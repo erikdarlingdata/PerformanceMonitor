@@ -192,7 +192,7 @@ export async function renderKnownPatterns(main) {
   }
   const session = await api.getSession();
   const canEdit = !!session.can_edit;
-  const newBtn = canEdit ? el("button", { class: "btn primary", type: "button", text: "New known pattern" }) : null;
+  const newBtn = canEdit ? el("button", { class: "btn primary", type: "button", text: "New Known Pattern" }) : null;
   const headEl = el("div", { class: "page-head" }, [
     el("h2", { text: "Known Patterns" }),
     el("div", { class: "meta", text: "Notes for expected alerts, such as a nightly job. Matching alerts are not muted." }),

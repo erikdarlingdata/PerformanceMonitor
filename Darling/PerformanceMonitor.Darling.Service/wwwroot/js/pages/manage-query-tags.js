@@ -287,7 +287,8 @@ function refreshOptions(state) {
 
 function draw(state) {
   drawNotice(state);
-  const mapLine = state.map
+  /* With no tag there is nothing to be up to date. */
+  const mapLine = state.map && state.tags.length
     ? el("div", { class: "meta tag-map-line", title: "Rules version " + state.map.rules_version + ", built version " + state.map.built_version,
       text: state.map.current ? "Query tags are up to date." : "Query tags are catching up with your latest rule changes." })
     : null;

@@ -304,7 +304,7 @@ function routeForm(options) {
     resolutions: select("resolutions", [{ value: "", label: "Follow each channel" }, { value: "true", label: "Always send" }, { value: "false", label: "Never send" }], entries.resolutions),
     fallback: text("fallback", entries.fallback, { placeholder: "route number, blank = none" }),
     /* #7656: the Slack channel id the bot posts the route's request threads into. The setup text sits under the box. */
-    botChannel: text("botChannel", entries.botChannel || "", { placeholder: "channel id such as C0123ABCDEF, blank = no threads", autocomplete: "off", spellcheck: "false" }),
+    botChannel: text("botChannel", entries.botChannel || "", { placeholder: "channel id such as C0123ABCDEF", autocomplete: "off", spellcheck: "false" }),
   };
   const botSetup = el("div", { class: "slack-bot-setup", "data-slack-bot-setup": "1" }, [
     el("span", { class: "mute-label", text: SLACK_BOT_SETUP_TEXT[0] }),

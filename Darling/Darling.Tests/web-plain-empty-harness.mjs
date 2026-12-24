@@ -268,4 +268,14 @@ out.durationTrendUnavailable = await runFanout(pgQueryDurationTrendSpecs({ label
   out.longQueryOff = longQuery.length ? describe(longQuery[0].findAll((x) => String(x.className).includes("panel-body"))[0]) : null;
 }
 
+/* #12805: the eviction figures are missing in a reply that has rows and starts late. The tile says why, not only where the data starts. */
+{
+  const { pgTopQueryPanels } = await import(pathToFileURL(root + "/pages/server-tabs/pg-activity.js").href);
+  const body = { window_truncated: true, truncation_note: "Data starts 2026-12-24 06:23:00 UTC.", queries: [{ query_id: "1", calls: 2 }], evictions: { eviction_passes_in_window: null, max_entries: null, note: "Unknown." } };
+  globalThis.fetch = async () => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(body) });
+  const panels = pgTopQueryPanels("get_pg_top_queries", "example-pg-01", { hours: 24, label: "last 24 hours", server: "example-pg-01" });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  out.evictionsMissing = panels[0].textContent;
+}
+
 console.log(JSON.stringify(out));

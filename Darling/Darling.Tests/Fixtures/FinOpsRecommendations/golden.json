@@ -70,7 +70,7 @@
         "Severity": "Low",
         "Confidence": "Medium",
         "Finding": "1 database with low I/O latency, so standard storage may suffice",
-        "Detail": "These databases have avg read latency under 5 ms and write under 3 ms across 6 samples over 15 hours: OrdersA (read 2.0 ms, write 1.0 ms). Premium/high-performance storage may not be needed.",
+        "Detail": "This database has avg read latency under 5 ms and write under 3 ms across 6 samples over 15 hours: OrdersA (read 2.0 ms, write 1.0 ms). Premium/high-performance storage may not be needed.",
         "EstMonthlySavings": null
       },
       {
@@ -152,7 +152,7 @@
         "Severity": "Low",
         "Confidence": "Medium",
         "Finding": "1 database with low I/O latency, so standard storage may suffice",
-        "Detail": "These databases have avg read latency under 5 ms and write under 3 ms across 6 samples over 15 hours: OrdersA (read 2.0 ms, write 1.0 ms). Premium/high-performance storage may not be needed.",
+        "Detail": "This database has avg read latency under 5 ms and write under 3 ms across 6 samples over 15 hours: OrdersA (read 2.0 ms, write 1.0 ms). Premium/high-performance storage may not be needed.",
         "EstMonthlySavings": null
       },
       {

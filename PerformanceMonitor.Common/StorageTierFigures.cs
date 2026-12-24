@@ -63,7 +63,7 @@ public static class StorageTierFigures
         var noWritesNote = lowLatencyDbs.Take(10).Any(d => d.AvgWriteMs is null) ? " A database with no writes was judged on reads only." : "";
         return new StorageTierText(
             $"{lowLatencyDbs.Count} {(lowLatencyDbs.Count == 1 ? "database" : "databases")} with low I/O latency, so standard storage may suffice",
-            $"These databases have avg read latency under 5 ms and write under 3 ms across {storageWindow}: {detail}" +
+            $"{(lowLatencyDbs.Count == 1 ? "This database has" : "These databases have")} avg read latency under 5 ms and write under 3 ms across {storageWindow}: {detail}" +
             (lowLatencyDbs.Count > 10 ? $" and {lowLatencyDbs.Count - 10} more" : "") +
             ". Premium/high-performance storage may not be needed." + noWritesNote);
     }

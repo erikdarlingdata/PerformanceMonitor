@@ -87,7 +87,7 @@ try {
     muteField: async () => { answer.body.message = "'metric_name': " + REFUSED; await forms.muteBanner(); },
     muteExists: async () => { answer = { status: 409, body: { status: "already_exists", rule_id: "r1", message: REFUSED } }; await forms.muteBanner(); },
     muteEmpty: async () => { await page("mute-rules.js", "renderMuteRules", "New Rule"); await click(button("Save")); await type("metric_name", "High CPU"); },
-    knownPattern: async () => { await page("known-patterns.js", "renderKnownPatterns", "New known pattern"); await type("note", "A note"); await click(button("Save")); await type("note", "A note 2"); },
+    knownPattern: async () => { await page("known-patterns.js", "renderKnownPatterns", "New Known Pattern"); await type("note", "A note"); await click(button("Save")); await type("note", "A note 2"); },
     queryTag: async () => { await page("manage-query-tags.js", "renderManageQueryTags", "New Tag"); await type("name", "t"); await click(button("Save")); await type("name", "t2"); },
     serverTag: async () => { await page("manage-tags.js", "renderManageTags", "New Tag"); await type("name", "t"); await click(button("Save")); await type("name", "t2"); },
     /* The server id has no box, so its refusal has no field to sit under. */

@@ -388,6 +388,13 @@ public sealed class WebPlainEmptyMessageBehaviourTests
     }
 
     [Fact]
+    public void MissingEvictionFigures_SayWhy_WhenTheRangeStartsLate()
+    {
+        Assert.Contains("No eviction figures: the extension's eviction counter was not read in this window.",
+            Run().GetProperty("evictionsMissing").GetString()!, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void LongQueryCompletionsOff_SaysWhy_AndWhereToTurnItOn()
     {
         var r = Run();

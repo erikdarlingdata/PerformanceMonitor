@@ -98,6 +98,16 @@ function toolWords(name) {
     .join(" ");
 }
 
+/* A collector's name in words, as the desktop's CollectorWords says it (#12805): no "pg", and CPU, I/O, AG and OS as they are written. */
+const COLLECTOR_WORDS = { cpu: "CPU", io: "I/O", ag: "AG", os: "OS", tempdb: "tempdb" };
+function collectorWords(name) {
+  return name
+    .replace(/^pg_/, "")
+    .split("_")
+    .map((w) => COLLECTOR_WORDS[w] || toolWords(w))
+    .join(" ");
+}
+
 /* #7670: what a count means, for the few a reader cannot work out from the label. The gate skips the XML read when the extended-events counter has not moved since the last run. */
 const COUNT_MEANINGS = {
   shred_gated: { 1: "no new events since the last run, so the XML was not read", 0: "the XML was read" },
@@ -264,8 +274,8 @@ function withoutToolNames(text) {
   let t = text;
 
   /* A collector name followed by the word "collector": its display name is its words, title-cased, as the tab titles are. */
-  t = t.replace(/(?<![\w.])((?:[Tt]he )?)([a-z][a-z0-9]*(?:_[a-z0-9]+)+) collector(?![\w])/g, (m, the, name) => the + toolWords(name) + " collector");
-  t = t.replace(/\bcollector '([a-z][a-z0-9]*(?:_[a-z0-9]+)+)'/g, (m, name) => "collector '" + toolWords(name) + "'");
+  t = t.replace(/(?<![\w.])((?:[Tt]he )?)([a-z][a-z0-9]*(?:_[a-z0-9]+)+) collector(?![\w])/g, (m, the, name) => the + collectorWords(name) + " collector");
+  t = t.replace(/\bcollector '([a-z][a-z0-9]*(?:_[a-z0-9]+)+)'/g, (m, name) => "collector '" + collectorWords(name) + "'");
 
   /* A read a tab shows. Any other tool name stays here and is dropped below. #7557: a name that opens the text or a sentence ("get_pg_top_queries has the
      statement's text.") becomes "The Activity tab ...", not "the Activity tab ...". */
@@ -509,9 +519,9 @@ function runtimePreconditionText(text) {
   const causes = SWITCHED_OFF_CAUSES.exec(text);
   const tail = (causes && causes[1] ? " " + causes[1] : "") + RECONNECT_STEP;
   const never = NEVER_RAN_OPENING.exec(text);
-  if (never) return "The " + toolWords(never[1]) + " collector has never run for this server, so there is nothing to show." + tail;
+  if (never) return "The " + collectorWords(never[1]) + " collector has never run for this server, so there is nothing to show." + tail;
   const dark = GONE_DARK_OPENING.exec(text);
-  if (dark) return "The " + toolWords(dark[1]) + " collector has not run for this server for over " + dark[2] + " hours, so there is nothing current to show." + tail;
+  if (dark) return "The " + collectorWords(dark[1]) + " collector has not run for this server for over " + dark[2] + " hours, so there is nothing current to show." + tail;
   return text.slice(0, text.indexOf(RUNTIME_PRECONDITION_MARK)).replace(DEGRADED_CLIENT_SENTENCE, "").trimEnd();
 }
 

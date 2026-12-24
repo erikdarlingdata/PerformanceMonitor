@@ -840,6 +840,7 @@ export function pgTopQueryPanels(read, server, ctx) {
         stats: PG_EVICTION_STATS,
         span: 1,
         emptyText: "No eviction figures: the extension's eviction counter was not read in this window.",
+        emptyStands: true,
       },
       {
         title: "Top Query Shapes",
