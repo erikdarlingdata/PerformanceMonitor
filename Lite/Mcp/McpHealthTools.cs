@@ -26,7 +26,7 @@ public sealed class McpHealthTools
     /// <summary>get_server_summary's description, VERBATIM Darling's (#3541 A10); the cross-SKU census pins them
     /// equal. Names the three clocks the payload carries, because the payload used to carry one.</summary>
     internal const string ServerSummaryDescription =
-        "Gets a quick health overview for a SQL Server instance: current CPU %, memory usage, recent blocking count, and deadlock count. Use this for a fast health check before drilling into specific areas. THREE CLOCKS, NAMED: cpu_percent is the newest CPU snapshot and cpu_captured_at is its instant; memory_mb is the newest memory snapshot and memory_captured_at is its instant; last_collection is the newest collection of ANY collector for this server - the store's freshness, NOT the age of the two figures above. cpu_percent is null, and cpu_captured_at with it, when the newest CPU snapshot is older than the freshness bound; memory_mb is still the newest memory snapshot at any age. blocking_count and deadlock_count cover the counts_window_hours ending now.";
+        "Gets a quick health overview for a SQL Server instance: current CPU %, memory usage, recent blocking count, and deadlock count. Use this for a fast health check before drilling into specific areas. THREE CLOCKS, NAMED: cpu_percent is the newest CPU snapshot and cpu_captured_at is its instant; memory_mb is the newest memory snapshot and memory_captured_at is its instant; last_collection is the newest collection of ANY collector for this server - the store's freshness, NOT the age of the two figures above. cpu_percent is null, and cpu_captured_at with it, when the newest CPU snapshot is older than the freshness bound; memory_mb is still the newest memory snapshot at any age. blocking_count and deadlock_count cover the counts_window_hours ending now. blocking_measured or deadlocks_measured false: that 0 was not watched.";
 
     /// <summary>The span <c>GetServerSummaryAsync</c>'s blocking and deadlock counts cover (its two
     /// <c>UtcNow.AddHours(-1)</c> bounds), published so "recent" has a number. Darling's twin is
@@ -48,6 +48,9 @@ public sealed class McpHealthTools
             memory_captured_at = McpHelpers.FormatUtcInstant(summary.MemoryCollectionTime),
             blocking_count = summary.BlockingCount,
             deadlock_count = summary.DeadlockCount,
+            /* #12948: false when the count is 0 and no collector watched the hour, so the 0 is not an all-clear. */
+            blocking_measured = summary.BlockingIsMeasured,
+            deadlocks_measured = summary.DeadlocksAreMeasured,
             counts_window_hours = ServerSummaryCountsWindowHours,
             last_collection = McpHelpers.FormatUtcInstant(summary.LastCollectionTime)
         }, McpHelpers.JsonOptions);
@@ -81,7 +84,7 @@ public sealed class McpHealthTools
         }
     }
 
-    [McpServerTool(Name = "get_daily_summary"), Description("Gets one day's health band (Healthy/Warning/Critical/NoData), wait time (sec), top wait, unique queries, deadlocks, blocking, high-CPU samples, memory pressure, errors, alerts for summary_date (UTC day, default today). status unavailable: nothing collected that day. Before retention_horizon: same, data_state purged, zeros are absences, no verdict; past_horizon if a signal table still holds the day (band NoData, non-zero counts real). Inside retention (collected or no_run_record) the band stands on real zeros, no_run_record too; only its collection-error share has no denominator. <<GUIDE>> Gets a daily health summary: overall composite health band (Healthy/Warning/Critical), total wait time, top wait type, unique query count (distinct statements with a stored row: a collection stores at most the top 200 by each ranking, so on a busy server this is a lower bound), deadlocks, blocking events, memory pressure (and severe memory pressure), high-CPU samples, collection errors, and actionable alert count for one day. Use this for a quick overview to decide which areas need investigation. A day before the store's retention_horizon (the oldest day the shortest-lived signal table still holds) returns status=unavailable with data_state=purged rather than a health band: its per-signal counts would be COALESCEd zeros, not measurements, and a zero is only a measurement inside retention. A returned day carries data_state=collected (a verdict), past_horizon (before the horizon but some signal table still holds rows, the purge has not reached it; health_band=NoData, non-zero counts real) or no_run_record (inside retention, no collector run recorded, banded on the counts as read, which are measurements there; the collection-error share has no denominator).")]
+    [McpServerTool(Name = "get_daily_summary"), Description("Gets one day's health band (Healthy/Warning/Critical/NoData), wait time (sec), top wait, unique queries, deadlocks, blocking, high-CPU samples, memory pressure, errors, alerts for summary_date (UTC day, default today). status unavailable: nothing collected that day. Before retention_horizon: same, data_state purged, zeros are absences, no verdict; past_horizon if a signal table still holds the day (band NoData, non-zero counts real). Inside retention the band stands on real zeros, but a quiet partly_watched or no_run_record day watched under an hour is NoData (see data_note). <<GUIDE>> Gets a daily health summary: overall composite health band (Healthy/Warning/Critical), total wait time, top wait type, unique query count (distinct statements with a stored row: a collection stores at most the top 200 by each ranking, so on a busy server this is a lower bound), deadlocks, blocking events, memory pressure (and severe memory pressure), high-CPU samples, collection errors, and actionable alert count for one day. Use this for a quick overview to decide which areas need investigation. A day before the store's retention_horizon (the oldest day the shortest-lived signal table still holds) returns status=unavailable with data_state=purged rather than a health band: its per-signal counts would be COALESCEd zeros, not measurements, and a zero is only a measurement inside retention. A returned day carries data_state=collected (a verdict), partly_watched (the blocking or deadlock collector did not watch the whole day: data_note says which part, a zero covers only that part, and with under an hour watched a quiet day is health_band=NoData), past_horizon (before the horizon but some signal table still holds rows, the purge has not reached it; health_band=NoData, non-zero counts real) or no_run_record (inside retention, no collector run recorded, banded on the counts as read, or NoData when quiet and known to be unwatched; the collection-error share has no denominator).")]
     public static async Task<string> GetDailySummary(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -106,7 +109,7 @@ public sealed class McpHealthTools
             if (row is { DataState: DailySummaryDataState.Purged })
                 return McpHelpers.Status(
                     "unavailable",
-                    $"{row.SummaryDate:yyyy-MM-dd} is before {resolved.DisplayName}'s retention_horizon ({row.RetentionHorizon:yyyy-MM-dd}): the per-signal tables the health band reads (deadlocks, blocking, CPU, memory, waits) have been purged for that day, so no health verdict is possible and the counts would be zeros by construction, not by measurement. Longer-lived sources may still record the day: collection_runs and alert_count below are real where non-zero.",
+                    DailySummaryRetention.PurgedDayMessage(row.SummaryDate, resolved.DisplayName, row.RetentionHorizon),
                     new
                     {
                         summary_date = row.SummaryDate.ToString("yyyy-MM-dd"),
@@ -142,10 +145,10 @@ public sealed class McpHealthTools
                    Dashboard's daily-summary column name) — removing it is a wire-shape change, not a spelling. */
                 overall_health = row.HealthBand.ToString(),
                 health_band = row.HealthBand.ToString(),
-                /* #3541 A9: collected, past_horizon or no_run_record here (purged returned above); the note
+                /* #3541 A9: collected, partly_watched, past_horizon or no_run_record here (purged returned above); the note
                    says what the zeros are on a non-collected day, null on a collected one. */
                 data_state = DailySummaryRetention.Label(row.DataState),
-                data_note = row.RetentionHorizon is { } horizon ? DailySummaryRetention.Note(row.DataState, horizon, row.SignalSourcesPresent) : null,
+                data_note = row.RetentionHorizon is { } horizon ? DailySummaryRetention.Note(row.DataState, horizon, row.SignalSourcesPresent, row.Watch) : null,
                 retention_horizon = row.RetentionHorizon?.ToString("yyyy-MM-dd"),
                 /* #8572: the store's numeric carries sixteen decimals (9387.6560000000000000); the source is whole milliseconds, so three places. */
                 total_wait_time_sec = Math.Round(row.TotalWaitTimeSec, 3),
@@ -178,7 +181,7 @@ public sealed class McpHealthTools
     /// version: a single-day tool returns scalars and a range returns rows, and one tool returning either by argument would make every
     /// consumer branch on it. Both share one aggregate, so they cannot disagree about a day.
     /// </summary>
-    [McpServerTool(Name = "get_daily_summary_range"), Description("Gets one row per day over a span ending at as_of (default now), same per-day fields as get_daily_summary: health band, wait time (sec), queries, deadlocks, blocking, CPU, memory, errors, alerts. A day with ANY collection appears here even if quiet (Healthy), so a gap is a COLLECTION gap. status empty: no collected day in range but the server has history elsewhere; status unavailable: nothing was ever collected. Before retention_horizon: data_state purged rows' zeros are absences; past_horizon rows are real but a zero may be either; both health_band NoData, never Healthy. <<GUIDE>> Gets the daily health summary for a SPAN of days rather than one: one row per collected day, each with its composite health band (Healthy/Warning/Critical), total wait time, top wait type, unique query count (distinct statements with a stored row: a collection stores at most the top 200 by each ranking, so on a busy server this is a lower bound), deadlocks, blocking events with the peak block wait, high-CPU samples, memory pressure, collection errors and actionable alert count. This is what the desktop viewer's Performance Calendar month grid draws, and it is the read to use when the question is WHICH day rather than how one day went: scan the bands, then call get_daily_summary for the day that stands out. A day on which anything at all was collected appears here even if every signal was quiet (that day is Healthy, not missing), so a gap in the returned days is a gap in COLLECTION: INSIDE RETENTION. The per-signal tables age out at the store's shortest retention while the collection log and alert log live longer, so retention_horizon is the oldest day every signal can still answer for; a returned day before it carries data_state=purged (no signal table holds it) or past_horizon (some still do, the purge has not reached it), health_band=NoData and a data_note, NEVER Healthy: a purged day's zeros are absences, and days_before_horizon counts both kinds. A day inside retention with no collector run recorded is data_state=no_run_record: it keeps its band (an alert-only day is Warning), with the caveat that the error share has no denominator. Purged and past_horizon rows carry no verdict The reply is held to the 32,768-byte response budget, whole days only, so a wide days_back can return fewer days than asked for: the newest days are kept, day_count is how many it lists, budget_truncated says days were left out, and budget_note names the as_of and days_back that read the older ones." + McpHelpers.UtcDayDescription)]
+    [McpServerTool(Name = "get_daily_summary_range"), Description("Gets one row per day over a span ending at as_of (default now), same per-day fields as get_daily_summary: health band, wait time (sec), queries, deadlocks, blocking, CPU, memory, errors, alerts. A day with ANY collection appears here even if quiet, so a gap is a COLLECTION gap. status unavailable: no collected day in range. partly_watched: a zero covers only the watched part; a quiet day watched under an hour is NoData. Before retention_horizon: data_state purged rows' zeros are absences; past_horizon rows are real but a zero may be either; both health_band NoData, never Healthy. <<GUIDE>> Gets the daily health summary for a SPAN of days rather than one: one row per collected day, each with its composite health band (Healthy/Warning/Critical), total wait time, top wait type, unique query count (distinct statements with a stored row: a collection stores at most the top 200 by each ranking, so on a busy server this is a lower bound), deadlocks, blocking events with the peak block wait, high-CPU samples, memory pressure, collection errors and actionable alert count. This is what the desktop viewer's Performance Calendar month grid draws, and it is the read to use when the question is WHICH day rather than how one day went: scan the bands, then call get_daily_summary for the day that stands out. A day on which anything at all was collected appears here even if every signal was quiet (that day is Healthy when it was watched, not missing), so a gap in the returned days is a gap in COLLECTION: INSIDE RETENTION. The per-signal tables age out at the store's shortest retention while the collection log and alert log live longer, so retention_horizon is the oldest day every signal can still answer for; a returned day before it carries data_state=purged (no signal table holds it) or past_horizon (some still do, the purge has not reached it), health_band=NoData and a data_note, NEVER Healthy: a purged day's zeros are absences, and days_before_horizon counts both kinds. A day that the blocking or deadlock collector did not watch whole is data_state=partly_watched: data_note says which part was watched, a zero covers only that part, with under an hour watched a quiet day is NoData, and partly_watched_day_count counts these days (collected_day_count includes them). A day inside retention with no collector run recorded is data_state=no_run_record: it keeps its band unless it is quiet and known to be unwatched (an alert-only day is Warning), with the caveat that the error share has no denominator. Purged and past_horizon rows carry no verdict The reply is held to the 32,768-byte response budget, whole days only, so a wide days_back can return fewer days than asked for: the newest days are kept, day_count is how many it lists, budget_truncated says days were left out, and budget_note names the as_of and days_back that read the older ones." + McpHelpers.UtcDayDescription)]
     public static async Task<string> GetDailySummaryRange(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -234,9 +237,9 @@ public sealed class McpHealthTools
                 var everCollected = await dataService.HasAnyCollectionLogAsync(resolved.ServerId);
                 return everCollected
                     ? McpHelpers.Status(
-                        "empty",
+                        "unavailable",
                         $"No collected days for {resolved.DisplayName} between {fromDate:yyyy-MM-dd} and {lastDay:yyyy-MM-dd}. A day with ANY collection appears here even when every signal was quiet, so this range is outside what the store holds for this server rather than a stretch of quiet days: widen days_back, or move as_of.",
-                        new { from_date = fromDate.ToString("yyyy-MM-dd"), to_date = lastDay.ToString("yyyy-MM-dd") })
+                        new { from_date = fromDate.ToString("yyyy-MM-dd"), to_date = lastDay.ToString("yyyy-MM-dd"), collected_elsewhere = true })
                     : McpHelpers.Status(
                         "unavailable",
                         $"No collector runs have EVER been recorded for {resolved.DisplayName}, so the calendar is empty because nothing has been collected, not because those days were quiet. Check that the service is running and that the server is enabled for collection.",
@@ -269,7 +272,7 @@ public sealed class McpHealthTools
                 retention_horizon = shown[0].RetentionHorizon?.ToString("yyyy-MM-dd"),
                 days_before_horizon = shown.Count(row => row.DataState is DailySummaryDataState.Purged or DailySummaryDataState.PastHorizon),
                 purged_day_count = shown.Count(row => row.DataState == DailySummaryDataState.Purged),
-                collected_day_count = shown.Count(row => row.DataState == DailySummaryDataState.Collected),
+                collected_day_count = shown.Count(row => row.DataState is DailySummaryDataState.Collected or DailySummaryDataState.PartlyWatched),
                 days = shown.Select(row => new
                 {
                     summary_date = row.SummaryDate.ToString("yyyy-MM-dd"),
@@ -277,7 +280,7 @@ public sealed class McpHealthTools
                     overall_health = row.HealthBand.ToString(),
                     health_band = row.HealthBand.ToString(),
                     data_state = DailySummaryRetention.Label(row.DataState),
-                    data_note = row.RetentionHorizon is { } rowHorizon ? DailySummaryRetention.Note(row.DataState, rowHorizon, row.SignalSourcesPresent) : null,
+                    data_note = row.RetentionHorizon is { } rowHorizon ? DailySummaryRetention.Note(row.DataState, rowHorizon, row.SignalSourcesPresent, row.Watch) : null,
                     total_wait_time_sec = Math.Round(row.TotalWaitTimeSec, 3),
                     top_wait_type = row.TopWaitType,
                     unique_queries = row.UniqueQueries,
@@ -299,6 +302,8 @@ public sealed class McpHealthTools
                     ? McpResponseBudget.PageCutNote(rows.Count, kept, "newest days first", "days",
                         $"The oldest {CountText.Plural(rows.Count - kept, "day")} {(rows.Count - kept == 1 ? "is" : "are")} not listed. Call again with as_of {beforeOldest:yyyy-MM-dd} and days_back {Math.Max(1, (beforeOldest - fromDate).Days + 1)} to read them.")
                     : null,
+                /* #13018: how many of collected_day_count the blocking or deadlock collector did not watch whole. */
+                partly_watched_day_count = shown.Count(row => row.DataState == DailySummaryDataState.PartlyWatched),
             }, McpHelpers.JsonOptions);
             }
 
@@ -406,6 +411,7 @@ public sealed class McpHealthTools
                 collector = r.CollectorName,
                 status = r.HealthStatus,
                 total_runs = r.TotalRuns,
+                successes = r.SuccessCount,
                 errors = r.ErrorCount,
                 /* #3754: runs whose XE session was missing or could not be created (SESSION_MISSING). Its
                    own number rather than folded into errors, because it is not one: it feeds no band (the
@@ -460,6 +466,7 @@ public sealed class McpHealthTools
                 runs_with_rows = r.RunsWithRows,
                 productive_run_pct = Math.Round(r.ProductiveRunPercent, 1),
                 last_success = McpHelpers.FormatUtcInstant(r.LastSuccessTime),
+                last_run = McpHelpers.FormatUtcInstant(r.LastRunTime),
                 last_error = r.LastError,
                 /* #3010: WHEN that error was, which the field never carried. `last_error` is a single slot
                    holding the newest ERROR/PERMISSIONS message in the window, and it was served with no
@@ -568,37 +575,22 @@ public sealed class McpHealthTools
                The verdict compares the collectors' combined execution demand (average duration amortized
                by cadence) against the minute the fastest cadence holds; heaviest_collectors names where
                the budget goes, which is the actionable half of the answer. */
-            var pressure = SweepPressureClassifier.Compute(
-                rows.Select(r => (r.CollectorName, r.AvgDurationMs, r.P95DurationMs, r.FrequencyMinutes)));
-            var heaviest = rows
-                .Where(r => r.FrequencyMinutes > 0 && r.AvgDurationMs > 0)
-                .OrderByDescending(r => r.AvgDurationMs / r.FrequencyMinutes)
-                .Take(3)
-                .Select(r => new
-                {
-                    collector = r.CollectorName,
-                    avg_duration_ms = Math.Round(r.AvgDurationMs, 0),
-                    p95_duration_ms = Math.Round(r.P95DurationMs, 0),
-                    max_duration_ms = Math.Round(r.MaxDurationMs, 0),
-                    frequency_minutes = r.FrequencyMinutes,
-                    /* #4938: the run time beside the shipped cadence it replaces for a daily collector; null when the
-                       collector has none. */
-                    run_at = runTimeReadings.TryGetValue(r.CollectorName, out var heaviestRunTime) ? heaviestRunTime.RunAt : null,
-                    /* #2446: the ranking key said out loud, beside the single-run cost it is derived from.
-                       The list still ranks by amortized contribution, because that is what explains
-                       busy_percent — but an operator reading it to find the collector that overran a body
-                       was reading the wrong column with nothing on the row to say so. */
-                    amortized_ms_per_minute = Math.Round(r.AvgDurationMs / r.FrequencyMinutes, 0),
-                    /* #2460: "% of the budget PER RUN" now comes from the run that actually costs
-                       something — PeakRunMs, the p95 floored at the mean — rather than from a mean that
-                       on a bimodal collector describes no run at all. It is the same number the peak
-                       cycle charges this collector, so the column and the cycle reconcile by hand;
-                       taken from the mean, this row said query_store cost 23% of a body when its heavy
-                       run costs 135% of one. Through the shared helper rather than re-derived here, so
-                       the floor rule cannot drift between the two SKUs' tools. */
-                    pct_of_sweep_budget_per_run = Math.Round(
-                        SweepPressureClassifier.PeakRunMs(r.AvgDurationMs, r.P95DurationMs) / SweepPressureClassifier.SweepBudgetMs * 100.0, 1)
-                });
+            var (pressure, heaviestRows) = LiteSweepPressure.From(rows);
+            var heaviest = heaviestRows.Select(r => new
+            {
+                collector = r.Collector,
+                avg_duration_ms = r.AvgDurationMs,
+                p95_duration_ms = r.P95DurationMs,
+                max_duration_ms = r.MaxDurationMs,
+                frequency_minutes = r.FrequencyMinutes,
+                /* #4938: the run time beside the shipped cadence it replaces for a daily collector; null when the
+                   collector has none. */
+                run_at = runTimeReadings.TryGetValue(r.Collector, out var heaviestRunTime) ? heaviestRunTime.RunAt : null,
+                /* #2446: the ranking key said out loud, beside the single-run cost it is derived from. */
+                amortized_ms_per_minute = r.AmortizedMsPerMinute,
+                /* #2460: from the run that actually costs something (PeakRunMs, the p95 floored at the mean). */
+                pct_of_sweep_budget_per_run = r.PctOfSweepBudgetPerRun
+            });
 
             /* #2446: the collector that owns the most of ONE sweep, which is a different collector from
                the ones above whenever it is infrequent enough for amortization to hide it. Named on every
@@ -1263,23 +1255,27 @@ public sealed class McpHealthTools
                         $"No collector runs have EVER been recorded for {resolved.DisplayName}. This is not an empty window: collection has not run at all for this server. Check that collection is running and that the server is enabled; get_collection_health will be equally empty until it does.");
                 }
 
-                var emptyNotice = await NoticeAsync(emptyAnswer: true);
+                /* #12948: a window with no logged run of any collector was not watched, whatever the filters were. */
+                var windowHoldsRuns = filtered && await dataService.CountRecentCollectionLogAsync(
+                    resolved.ServerId, hours, asOfUtc: windowEnd, collectorName: null, minDurationMs: null, status: null) > 0;
 
-                if (filtered)
+                if (windowHoldsRuns)
                 {
+                    var filteredNotice = await NoticeAsync(emptyAnswer: true);
                     return McpHelpers.Status(
                         "empty",
                         $"No collector runs on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))} matched {McpHelpers.DescribeCollectionLogFilters(collector_name, min_duration_ms, status)}. This says nothing about the window as a whole: the filters were applied, so unfiltered runs may well exist. Drop them to see what the window holds, and check collector_name against the names get_collection_health lists, since it is matched exactly.",
-                        emptyNotice.AsHints());
+                        filteredNotice.AsHints());
                 }
 
-                return McpHelpers.Status(
+                var emptyNotice = await McpQueryTools.WindowNoticeAsync(
+                    () => Task.FromResult<DateTime?>(null), requestedStart, windowEnd, "collection_log", emptyAnswer: true) with { WindowState = "not_held" };
+                return McpHelpers.WatchedStatus(McpHelpers.Status(
                     "empty",
-                    McpHelpers.QuietUnlessCut(
-                        emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                    emptyNotice.QuietUnlessCut(
                         factual: $"No collector runs recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}",
-                        coveredClaim: ". This server HAS collected before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent runs."),
-                    emptyNotice.AsHints());
+                        coveredClaim: "."),
+                    emptyNotice.AsHints()));
             }
 
             var notice = await NoticeAsync(emptyAnswer: false);
@@ -1457,9 +1453,10 @@ public sealed class McpHealthTools
                         $"No collector runs fleet-wide {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))} matched {McpHelpers.DescribeCollectionLogFilters(collector_name, min_duration_ms, status)}. This says nothing about the window as a whole: the filters were applied, so unfiltered runs may well exist. Drop them to see what the window holds.");
                 }
 
-                return McpHelpers.Status(
+                return McpHelpers.WatchedStatus(McpHelpers.Status(
                     "empty",
-                    $"No collector runs recorded fleet-wide {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}. At least one enabled server has collected before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent runs.");
+                    $"No collector runs recorded fleet-wide {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}. At least one enabled server has collected before, but no run is logged in this window, so nothing shows that any server was watched in it: widen hours_back to find the most recent runs.",
+                    new { window_state = "not_held" }));
             }
 
             var result = rows.Select(r => new
@@ -1584,18 +1581,29 @@ public sealed class McpHealthTools
                 var healthyEmpty = everCollected
                     ? null
                     : await McpRuntimePrecondition.HealthyEmptyMessageAsync(
-                        dataService, resolved.ServerId, resolved.DisplayName, "waiting_tasks", "waiting-task samples");
+                        dataService, resolved.ServerId, resolved.DisplayName, "waiting_tasks", "waiting-task samples", (windowEnd.AddHours(-hours), windowEnd));
                 if (healthyEmpty != null)
                 {
                     /* #7005: the window notice rides every empty answer of this tool. */
                     return await McpQueryTools.WithEmptyWindowNoticeAsync(McpHelpers.Status("empty", healthyEmpty), dataService, QueryWindowRelation.WaitingTasks, resolved.ServerId, windowEnd.AddHours(-hours), windowEnd, "waiting_tasks");
                 }
 
-                return await McpQueryTools.WithEmptyWindowNoticeAsync(everCollected
-                    ? McpHelpers.Status(
+                if (everCollected)
+                {
+                    /* #12940: the all-clear only for a window the store holds. #12959: a window before the first kept row names where the data starts. */
+                    var windowStart = windowEnd.AddHours(-hours);
+                    var notice = await McpQueryTools.EmptyWindowNoticeAsync(
+                        dataService, QueryWindowRelation.WaitingTasks, resolved.ServerId, windowStart, windowEnd, "waiting_tasks");
+                    return await McpQueryTools.WithEmptyWindowNoticeAsync(McpHelpers.Status(
                         "empty",
-                        $"Nothing was waiting on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}. The collector HAS sampled this server, so this is a genuine all-clear for the window rather than missing data.")
-                    : McpHelpers.Status(
+                        McpQueryTools.QuietWindowMessage(
+                            notice,
+                            factual: $"Nothing was waiting on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}",
+                            coveredClaim: ". The collector HAS sampled this server, so this is a genuine all-clear for the window rather than missing data.")),
+                        dataService, notice, resolved.ServerId, windowStart, windowEnd);
+                }
+
+                return await McpQueryTools.WithEmptyWindowNoticeAsync(McpHelpers.Status(
                         "unavailable",
                         $"No waiting-task samples have EVER been recorded for {resolved.DisplayName}, so this is NOT an all-clear: there is nothing to read. Check that collection is running for this server before concluding it was quiet."),
                     dataService, QueryWindowRelation.WaitingTasks, resolved.ServerId, windowEnd.AddHours(-hours), windowEnd, "waiting_tasks");
@@ -1623,19 +1631,38 @@ public sealed class McpHealthTools
     /// deadlocks. Within blocking the floor is the earlier of the two (<see cref="LocalDataService.EarlierCoverageFloor"/>), since either
     /// covering the window covers it. Across the two series it is the later (<see cref="LocalDataService.LaterCoverageFloor"/>): a series
     /// started inside the window has an empty head that reads as "none happened". A null probe gives way to the other floor. Each probe
-    /// reads its series' window column. A data answer over 90 minutes or less starts no probe, an empty answer always
-    /// probes both.
+    /// reads its series' window column. A data answer over 90 minutes or less starts no probe. An empty answer asks
+    /// <see cref="JudgeBlockingStatsAsync"/> instead.
     /// </summary>
     private static Task<McpQueryTools.McpWindowNotice> BlockingStatsWindowNoticeAsync(
-        LocalDataService dataService, int serverId, int hours, DateTime windowEnd, bool emptyAnswer = false)
+        LocalDataService dataService, int serverId, int hours, DateTime windowEnd)
     {
         var requestedStart = windowEnd.AddHours(-hours);
         return McpQueryTools.WindowNoticeAsync(
             async () => LocalDataService.LaterCoverageFloor(
                 await dataService.GetQueryWindowFloorAsync(QueryWindowRelation.BlockedProcessReports, serverId, requestedStart, windowEnd),
                 await dataService.GetQueryWindowFloorAsync(QueryWindowRelation.Deadlocks, serverId, requestedStart, windowEnd)),
-            requestedStart, windowEnd, "blocked_process_report and deadlocks", emptyAnswer: emptyAnswer);
+            requestedStart, windowEnd, "blocked_process_report and deadlocks");
     }
+
+    /// <summary>#12948: how much of the window each series of <c>get_blocking_stats</c> was watched. Either blocking collector can show blocking.</summary>
+    private static async Task<(WatchVerdict Blocking, WatchVerdict Deadlocks)> JudgeBlockingStatsAsync(
+        LocalDataService dataService, int serverId, int hours, DateTime windowEnd, bool overRows)
+    {
+        var start = windowEnd.AddHours(-hours);
+        return (
+            WatchVerdict.Either(
+                await dataService.JudgeWatchedRangeAsync(serverId, "blocked_process_report", start, windowEnd, overRows: overRows),
+                await dataService.JudgeWatchedRangeAsync(serverId, "dmv_blocking_snapshot", start, windowEnd, overRows: overRows)),
+            await dataService.JudgeWatchedRangeAsync(serverId, "deadlocks", start, windowEnd, overRows: overRows));
+    }
+
+    /// <summary>The <c>windows</c> block of <c>get_blocking_stats</c>: the state of each series (#12948).</summary>
+    private static object BlockingStatsWindows((WatchVerdict Blocking, WatchVerdict Deadlocks) watched) => new
+    {
+        blocking = new { state = watched.Blocking.State, note = watched.Blocking.Sentence },
+        deadlocks = new { state = watched.Deadlocks.State, note = watched.Deadlocks.Sentence },
+    };
 
     [McpServerTool(Name = "get_blocking_stats"), Description("Gets blocking SEVERITY over time for a server: per-minute blocking duration (event count, total, max and average wait) and per-minute deadlock severity (victim count plus total, max and average wait across every process in the graphs). Incident counts say how OFTEN; this says how BAD. Ten one-second blocks and one ten-minute block are the same count and are not the same problem. The source key names the collector that answered, blocked-process-report or DMV snapshot; the DMV snapshot is used only when the blocked process reports have no rows for the chosen databases, so source can differ between filters." + McpHelpers.UtcStampsDescription)]
     public static async Task<string> GetBlockingStats(
@@ -1692,26 +1719,39 @@ public sealed class McpHealthTools
                 var everRan =
                     await dataService.HasAnyBlockingCollectorRunAsync(resolved.ServerId)
                     || await dataService.HasAnyDeadlockCollectorRunAsync(resolved.ServerId);
-                var emptyNotice = everRan
-                    ? await BlockingStatsWindowNoticeAsync(dataService, resolved.ServerId, hours, windowEnd, emptyAnswer: true)
-                    : default;
+                /* #12948: the claim needs both series watched to the end of the window. */
+                var emptyWatched = await JudgeBlockingStatsAsync(dataService, resolved.ServerId, hours, windowEnd, overRows: false);
+                var emptyNotice = McpQueryTools.WindowNotice(windowEnd.AddHours(-hours), windowEnd.AddHours(-hours), "blocked_process_report and deadlocks", emptyAnswer: true).Judged(WatchVerdict.Both(emptyWatched.Deadlocks, emptyWatched.Blocking), windowEnd);
                 /* #8146: this read spans the blocked-process reports and the deadlocks, so the ring-buffer loss of either collector rides the empty answer's hints. */
                 var emptyLoss = everRan ? RingBufferLossAnswer.Combine(
                     await dataService.GetLossRunsInWindowAsync(resolved.ServerId, BlockedProcessReportCollector.Instance.Name, windowEnd.AddHours(-hours), windowEnd),
                     await dataService.GetLossRunsInWindowAsync(resolved.ServerId, DeadlocksCollector.Instance.Name, windowEnd.AddHours(-hours), windowEnd)) : null;
+                var span = $"recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}";
+                var chosen = database == null ? "" : McpDatabaseSelection.ForChosen(new[] { database });
+                var emptyTail = emptyNotice.WindowTruncated && emptyLoss is { } cutLoss ? " Also, " + RingBufferLossAnswer.Claim(cutLoss) + "." : "";
+                /* #13036: a half that was watched keeps its zero beside the half that was not. Darling's twin does the same. */
+                var oneHalf = McpHelpers.OneHalfWatched($"No blocking{chosen} {span}", emptyWatched.Blocking, $"No deadlocks {span}", emptyWatched.Deadlocks);
                 return RingBufferLossAnswer.AttachToHints(everRan
                     ? await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status(
                         "empty",
-                        McpHelpers.QuietUnlessCut(
-                            emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                        oneHalf is not null ? oneHalf + emptyTail : emptyNotice.QuietUnlessCut(
                             factual: database == null
-                                ? $"No blocking or deadlocks recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}"
-                                : $"No blocking{McpDatabaseSelection.ForChosen(new[] { database })} (and no deadlocks, which are not limited by database) recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}",
+                                ? $"No blocking or deadlocks {span}"
+                                : $"No blocking{chosen} (and no deadlocks, which are not limited by database) {span}",
                             /* #8146: a lossy window keeps the runs but not the all-clear; the lost events were never read. */
-                            coveredClaim: emptyLoss is null
+                            coveredClaim: emptyLoss is not { } claimed
                                 ? ". The blocking collectors have run successfully for this server, so there was no blocking or deadlock in this window."
-                                : ". The blocking collectors have run successfully for this server, but " + RingBufferLossAnswer.LostEventsClaim + "."),
-                        emptyNotice.AsHints()), windowEnd.AddHours(-hours))
+                                : ". The blocking collectors have run successfully for this server, but " + RingBufferLossAnswer.Claim(claimed) + ".",
+                            tail: emptyTail),
+                        new
+                        {
+                            effective_start = emptyNotice.EffectiveStart,
+                            effective_end = emptyNotice.EffectiveEnd,
+                            window_truncated = emptyNotice.WindowTruncated,
+                            window_state = emptyNotice.WindowState,
+                            truncation_note = emptyNotice.TruncationNote,
+                            windows = BlockingStatsWindows(emptyWatched),
+                        }), windowEnd.AddHours(-hours))
                     : McpHelpers.Status(
                         "unavailable",
                         $"The blocking collectors have NEVER run successfully for {resolved.DisplayName}, so this is NOT a clean bill of health: nothing looked. Blocked-process reports need the XE session running, or the DMV blocking snapshot collector enabled; check those before concluding this server does not block."),
@@ -1719,6 +1759,7 @@ public sealed class McpHealthTools
             }
 
             var notice = await BlockingStatsWindowNoticeAsync(dataService, resolved.ServerId, hours, windowEnd);
+            var watched = await JudgeBlockingStatsAsync(dataService, resolved.ServerId, hours, windowEnd, overRows: true);
 
             /* #8146: the ring-buffer loss of the two collectors this read spans is a top-level key when there was any. */
             return RingBufferLossAnswer.Attach(JsonSerializer.Serialize(new
@@ -1731,6 +1772,8 @@ public sealed class McpHealthTools
                 effective_start = notice.EffectiveStart,
                 window_truncated = notice.WindowTruncated,
                 truncation_note = notice.TruncationNote,
+                /* #12948: an empty series beside a full one is a zero only where its own collector watched. */
+                windows = BlockingStatsWindows(watched),
                 /* #5244: the database the blocking series is limited to (the deadlock series never is); null for all.
                    After the three notice keys, as on Darling's twin. */
                 database_name = database,

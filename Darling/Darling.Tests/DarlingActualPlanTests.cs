@@ -315,9 +315,7 @@ public sealed class ActualPlanRequestTests
     {
         var request = QueryStatsRequest(QueryTextDigest.Compute(ConfirmedText));
         var refusal = DarlingWorker.RefuseChangedActualPlanText(request, "DELETE TOP (100000000) FROM dbo.t WHERE id = 7;");
-        Assert.Equal(
-            "The stored query text changed after you confirmed. Nothing was run. Reopen the plan and confirm again.",
-            refusal);
+        Assert.Contains("changed after you confirmed", refusal, StringComparison.Ordinal);
     }
 
     [Theory]

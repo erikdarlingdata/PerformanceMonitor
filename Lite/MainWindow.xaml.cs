@@ -54,8 +54,8 @@ public partial class MainWindow : Window
        Switching to a server's tab words the status bar from this, so "Data loaded" is not lost on the way back (F19). */
     private readonly Dictionary<string, string> _serverStatusSuffix = new();
 
-    private const string ReadyCollectionActive = "Ready - Collection active";
-    private const string ReadyCollectionStarting = "Ready - Collection starting";
+    private const string ReadyCollectionActive = "Collection active";
+    private const string ReadyCollectionStarting = "Collection starting";
 
     /// <summary>
     /// The status bar's text once the window is up: "Collection active" when a collection cycle has run or is running, else
@@ -76,7 +76,11 @@ public partial class MainWindow : Window
     /// once the server's first collection has finished. One wording for the moment the tab opens and every later switch to it.
     /// </summary>
     internal static string ConnectedStatusText(string displayName, string? suffix) =>
-        string.IsNullOrEmpty(suffix) ? $"Connected to {displayName}" : $"Connected to {displayName} - {suffix}";
+        suffix == CollectionOffSuffix ? $"Collection is off for {displayName}"
+        : string.IsNullOrEmpty(suffix) ? $"Connected to {displayName}" : $"Connected to {displayName} - {suffix}";
+
+    /// <summary>#12900: the suffix of a server whose collection is off and that has no data: the bar says only that.</summary>
+    internal const string CollectionOffSuffix = "Collection is off";
 
     /// <summary>
     /// The status bar text for a server tab whose server the last connection check could not reach (#8304): the server is named
@@ -92,7 +96,7 @@ public partial class MainWindow : Window
     /// word the bar (a tab switch, the end of the tab's first collection, and the 30-second connection check) cannot disagree.
     /// </summary>
     internal static string ServerTabStatusText(bool? isOnline, string displayName, string? suffix) =>
-        isOnline == false ? OfflineStatusText(displayName) : ConnectedStatusText(displayName, suffix);
+        isOnline == false && suffix != CollectionOffSuffix ? OfflineStatusText(displayName) : ConnectedStatusText(displayName, suffix);
 
     /// <summary>The server list and connection-status cache this window reads; the status bar is worded from it.</summary>
     internal ServerManager ServerManager => _serverManager;
@@ -112,6 +116,8 @@ public partial class MainWindow : Window
         if (ServerTabControl.SelectedItem is TabItem { Content: ServerTab serverTab })
         {
             _serverStatusSuffix.TryGetValue(serverTab.Server.Id, out var suffix);
+            if (suffix == CollectionOffSuffix && serverTab.Server.IsEnabled)
+                suffix = null;
             _wordedStatusIsOnline = _serverManager.GetConnectionStatus(serverTab.Server.Id).IsOnline;
             _wordedStatusText = ServerTabStatusText(_wordedStatusIsOnline, serverTab.Server.DisplayNameWithIntent, suffix);
             StatusText.Text = _wordedStatusText;
@@ -639,7 +645,11 @@ public partial class MainWindow : Window
             }
 
             // Initialize data service for overview
-            _dataService = new LocalDataService(_databaseInitializer);
+            _dataService = new LocalDataService(_databaseInitializer)
+            {
+                RegisteredAtUtcLookup = serverId => Mcp.ServerResolver.RegisteredAtUtc(_serverManager, serverId),
+                EngineGatedLookup = (serverId, collector) => Mcp.McpEngineCapability.IsEngineGated(_serverManager, serverId, collector),
+            };
 
             /* #1812: the adapter's snapshot-freshness bound needs the server's EFFECTIVE running_jobs
                cadence. The adapter keys servers by the deterministic int hash; ScheduleManager keys by
@@ -1277,14 +1287,14 @@ public partial class MainWindow : Window
             selectedServerId = serverTab.ServerId;
         }
 
-        PaintCollectorHealth(CollectorHealthText, _collectorService.GetHealthSummary(selectedServerId));
+        PaintCollectorHealth(CollectorHealthText, _collectorService.GetHealthSummary(selectedServerId), allServers: selectedServerId is null);
     }
 
     /// <summary>
     /// Paints the status bar's collector-health text (#4679). Use <c>SetResourceReference</c>: a copied brush keeps the
     /// old theme's colour after a theme switch. Every Lite and Viewer theme declares <c>CriticalTextBrush</c>.
     /// </summary>
-    internal static void PaintCollectorHealth(TextBlock text, CollectorHealthSummary health)
+    internal static void PaintCollectorHealth(TextBlock text, CollectorHealthSummary health, bool allServers = false)
     {
         if (health.TotalCollectors == 0)
         {
@@ -1293,16 +1303,18 @@ public partial class MainWindow : Window
             return;
         }
 
+        var scope = allServers ? " (all servers)" : "";
+
         if (health.LoggingFailures > 0)
         {
-            text.Text = $"Logging: BROKEN ({health.LoggingFailures} failures)";
+            text.Text = $"Logging: failing ({health.LoggingFailures})";
             text.SetResourceReference(TextBlock.ForegroundProperty, "CriticalTextBrush");
-            text.ToolTip = $"collection_log INSERT is failing.\nThis means collector errors are invisible.\nCheck the log file for details.";
+            text.ToolTip = "Collector errors cannot be saved, so they do not show. Check the log file.";
         }
         else if (health.ErroringCollectors > 0)
         {
             var names = string.Join(", ", health.Errors.Select(e => e.CollectorName));
-            text.Text = $"Collectors: {health.ErroringCollectors} erroring";
+            text.Text = $"Collectors: {health.ErroringCollectors} erroring{scope}";
             text.SetResourceReference(TextBlock.ForegroundProperty, "CriticalTextBrush");
             text.ToolTip = $"Failing: {names}\n\n" +
                 string.Join("\n", health.Errors.Select(e =>
@@ -1314,14 +1326,14 @@ public partial class MainWindow : Window
                increment ConsecutiveErrors, so without this branch the status bar
                would show OK while a blocking, deadlock or long-query capture is dead. */
             var names = string.Join(", ", health.XeSessionFailures.Select(e => e.CollectorName));
-            text.Text = $"Capture down: {names}";
+            text.Text = $"Sessions down: {names}";
             text.SetResourceReference(TextBlock.ForegroundProperty, "CriticalTextBrush");
             text.ToolTip = string.Join("\n", health.XeSessionFailures.Select(e =>
                 $"{e.CollectorName}: {e.XeSessionMessage}"));
         }
         else
         {
-            text.Text = $"Collectors: {health.TotalCollectors} OK";
+            text.Text = $"Collectors: {health.TotalCollectors} OK{scope}";
             text.SetResourceReference(TextBlock.ForegroundProperty, "ForegroundBrush");
             /* No tooltip of its own: the status bar part's style shows the whole text while the part is trimmed. */
             text.ClearValue(FrameworkElement.ToolTipProperty);
@@ -1565,7 +1577,7 @@ public partial class MainWindow : Window
 
         OverviewItemsControl.ItemsSource = ServerOverviewSort.Order(
             filtered, App.OverviewSortMode,
-            s => s.ShownCpuPercentForAlert, s => s.DisplayName, s => s.ServerId);
+            s => s.ShownCpuPercentForAlert, s => s.DisplayName, s => s.ServerId, s => s.SeverityRank);
 
         /* #5352: a search that matched nothing says so (same sentence as the viewer) rather than leaving a blank grid. */
         var noMatch = _overviewSummaries.Count > 0 && filtered.Count == 0;
@@ -1748,7 +1760,8 @@ public partial class MainWindow : Window
         var serverTab = new ServerTab(server, _databaseInitializer, _serverManager.CredentialResolver, utcOffset, status.HasMsdbAccess, status.SqlEngineEdition, awsRdsKind: CollectorEngineCapability.AwsRdsKindOf(status.IsAwsRds, status.IsAwsRdsWebOrExpress),
             isLongQueryTraceEnabled: () => _scheduleManager.GetScheduleForServer(server.Id, "long_query_completions")?.Enabled ?? false,
             queryStoreHealthSchedule: () => _scheduleManager.GetScheduleForServer(server.Id, "query_store_health"),
-            sqlMajorVersion: status.SqlMajorVersion);
+            sqlMajorVersion: status.SqlMajorVersion,
+            collectorRunTimes: new Mcp.McpCollectorRunTimes(_scheduleManager, _serverManager));
         var tabHeader = CreateTabHeader(server);
         var tabItem = new TabItem
         {
@@ -1855,7 +1868,8 @@ public partial class MainWindow : Window
                    now: the status bar, the Overview card and the sidebar dot then say the same thing about this server. */
                 if (_serverManager.GetConnectionStatus(server.Id).IsOnline is null)
                     await _serverManager.CheckConnectionAsync(server.Id);
-                _serverStatusSuffix[server.Id] = "Data loaded";
+                var collectionOff = !server.IsEnabled && !await serverTab.HasCollectedAsync();
+                _serverStatusSuffix[server.Id] = collectionOff ? CollectionOffSuffix : "Data loaded";
                 /* #8304: worded from the connection check, so a server the check could not reach is called offline, not connected:
                    its collectors just ran and reached nothing, and the tab shows stored data. When the person has moved to another
                    tab meanwhile, the collecting line is replaced only while it is still what the bar shows. */
@@ -1865,7 +1879,7 @@ public partial class MainWindow : Window
                 }
                 else if (StatusText.Text == collecting)
                 {
-                    StatusText.Text = ServerTabStatusText(_serverManager.GetConnectionStatus(server.Id).IsOnline, server.DisplayNameWithIntent, "Data loaded");
+                    StatusText.Text = ServerTabStatusText(_serverManager.GetConnectionStatus(server.Id).IsOnline, server.DisplayNameWithIntent, _serverStatusSuffix[server.Id]);
                 }
                 serverTab.RefreshData();
                 UpdateCollectorHealth();
@@ -2057,7 +2071,7 @@ public partial class MainWindow : Window
                         if (hasLowDisk) extras.Add("low disk");
                         if (hasFailedJob) extras.Add("failed job");
                         var extraLine = extras.Count > 0 ? $"\n{string.Join(", ", extras)}" : "";
-                        text.ToolTip = $"Blocking: {blockingCount}, Deadlocks: {deadlockCount}{extraLine}\nClick to dismiss · Right-click for options";
+                        text.ToolTip = $"Blocking: {blockingCount}, Deadlocks: {deadlockCount}{extraLine}\nClick to dismiss. Right-click for options.";
                     }
                 }
                 else
@@ -2173,6 +2187,22 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>#12805: points the Overview card's Silence / Unsilence pair at the card's server, so both run the badge menu's handlers.</summary>
+    private void OverviewCard_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: Services.ServerSummaryItem card, ContextMenu: { } menu })
+        {
+            return;
+        }
+
+        var server = card.FindServer(_serverManager.GetAllServers());
+        var silenced = server != null && _alertStateService.IsServerSilenced(server.Id);
+        var items = menu.Items.OfType<MenuItem>().ToList();
+        items[0].Tag = items[1].Tag = server?.Id;
+        items[0].IsEnabled = server != null && !silenced;
+        items[1].IsEnabled = silenced;
+    }
+
     private void SilenceServer_Click(object sender, RoutedEventArgs e)
     {
         if (sender is MenuItem menuItem && menuItem.Tag is string serverId)
@@ -2265,14 +2295,11 @@ public partial class MainWindow : Window
     private void AddMultipleServersButton_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new AddMultipleServersDialog(_serverManager, _profileManager) { Owner = this };
-        if (dialog.ShowDialog() == true && dialog.AddedCount > 0)
+        dialog.ShowDialog();
+        if (dialog.AddedCount > 0)
         {
             RefreshServerList();
-            var msg = $"Added {CountText.Plural(dialog.AddedCount, "server")}";
-            if (dialog.SkippedCount > 0) msg += $", skipped {CountText.Plural(dialog.SkippedCount, "duplicate")}";
-            if (dialog.CollidedCount > 0) msg += $", {dialog.CollidedCount} collided";
-            if (dialog.FailedCount > 0) msg += $", {dialog.FailedCount} failed";
-            StatusText.Text = msg + ".";
+            StatusText.Text = dialog.CountsText() + ".";
         }
     }
 
@@ -2434,49 +2461,53 @@ public partial class MainWindow : Window
         try
         {
             // Import server connections (upsert by server name)
-            var (imported, skipped, collided) = _serverManager.ImportServersFromFile(serversJsonPath);
+            var (imported, skipped, collided, refused) = _serverManager.ImportServersFromFile(serversJsonPath);
 
             // Import credential profiles from the SHARED config dir (M-1: NOT the per-user copy loop
             // below — profiles.json, like servers.json, lives in App.SharedConfigDirectory, so it must
             // be imported via ProfileManager which is backed by that dir). Source path is built from
             // the SAME oldConfigDir variable serversJsonPath uses (M1-R2).
-            int profilesImported = 0;
+            int profilesImported = 0, profilesSkipped = 0, profilesRefused = 0;
+            string? profilesProblem = null;
             var profilesJsonPath = System.IO.Path.Combine(oldConfigDir, "profiles.json");
             if (System.IO.File.Exists(profilesJsonPath))
             {
                 try
                 {
-                    (profilesImported, _) = _profileManager.ImportProfilesFromFile(profilesJsonPath);
+                    (profilesImported, profilesSkipped, profilesRefused) = _profileManager.ImportProfilesFromFile(profilesJsonPath);
                 }
                 catch (Exception pex)
                 {
                     AppLogger.Warn("Import", $"Failed to import profiles.json: {pex.Message}");
+                    profilesProblem = pex.Message;
                 }
             }
 
             /* Copy the config files and alert_state.json that don't already exist in the current install. The lists
                live in SettingsImport (#4961), which a test reads: the previous install's install-id.json is never
                among them, because two installs that shared an id would drop each other's Extended Events sessions. */
+            var settingsFailed = new List<string>();
             int settingsCopied = SettingsImport.CopyMissing(
-                oldConfigDir, dialog.FolderName, App.ConfigDirectory, App.DataDirectory);
+                oldConfigDir, dialog.FolderName, App.ConfigDirectory, App.DataDirectory, settingsFailed);
 
-            var message = $"Imported {CountText.Plural(imported, "server connection")}.";
-            if (skipped > 0)
-                message += $"\nSkipped {CountText.Plural(skipped, "duplicate")} (already configured).";
-            if (collided > 0)
-                message += $"\n{collided} collided: not imported because the server's id matches a different server already configured (see the log).";
-            if (profilesImported > 0)
-                message += $"\nImported {CountText.Plural(profilesImported, "credential profile")}.";
-            if (settingsCopied > 0)
-                message += $"\nCopied {CountText.Plural(settingsCopied, "settings file")}.";
-            if (imported > 0)
-                message += "\n\nCredentials from the previous install are preserved.\nIf any connections fail to authenticate, re-enter the password in Manage Servers.";
-            if (profilesImported > 0)
-                message += "\n\nCredential profile secrets are NOT importable (they live only in Windows Credential Manager, per user).\nEdit each imported profile once in Manage Servers → Credential Profiles to re-enter its secret.";
-            if (settingsCopied > 0)
-                message += "\n\nRestart the application to apply imported settings.";
+            var outcome = new SettingsImport.Outcome
+            {
+                Imported = imported,
+                Skipped = skipped,
+                Collided = collided,
+                Refused = refused,
+                ProfilesImported = profilesImported,
+                ProfilesSkipped = profilesSkipped,
+                ProfilesRefused = profilesRefused,
+                ProfilesProblem = profilesProblem,
+                ServersMissingProfile = _serverManager.GetAllServers().Count(s =>
+                    !string.IsNullOrEmpty(s.CredentialProfileId) && _profileManager.GetProfile(s.CredentialProfileId) is null),
+                SettingsCopied = settingsCopied,
+                SettingsFailed = settingsFailed,
+            };
 
-            MessageBox.Show(message, "Import Settings", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(SettingsImport.ClosingMessage(outcome), "Import Settings", MessageBoxButton.OK,
+                outcome.HasProblems ? MessageBoxImage.Warning : MessageBoxImage.Information);
 
             if (imported > 0)
                 RefreshServerList();
@@ -2554,16 +2585,13 @@ public partial class MainWindow : Window
 
             if (result.Success)
             {
-                StatusText.Text = "Import complete";
+                StatusText.Text = result.HasFailures ? "Import finished with problems" : "Import complete";
 
                 MessageBox.Show(
-                    $"Import completed successfully.\n\n" +
-                    $"Tables flushed from old database: {result.TablesFlushed}\n" +
-                    $"Parquet files imported: {result.FilesImported}\n\n" +
-                    "Historical data is now available in all views.",
-                    "Import Complete",
+                    DataImportService.ClosingMessage(result),
+                    result.HasFailures ? "Import Finished With Problems" : "Import Complete",
                     MessageBoxButton.OK,
-                    MessageBoxImage.Information);
+                    result.HasFailures ? MessageBoxImage.Warning : MessageBoxImage.Information);
             }
             else
             {

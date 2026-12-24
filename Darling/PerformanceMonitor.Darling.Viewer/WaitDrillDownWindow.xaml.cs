@@ -17,7 +17,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
-using static PerformanceMonitor.Ui.WaitDrillDownHelper;
+using static PerformanceMonitor.Common.WaitDrillDownHelper;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -96,18 +96,22 @@ public partial class WaitDrillDownWindow : Window
         }
     }
 
+    /// <summary>#13021: a range the snapshot collector did not watch says so in place of <paramref name="ownText"/>.</summary>
+    private async Task<string> EmptyTextAsync(string ownText) =>
+        await _dataService.EmptyRangeClaimAsync(_serverId, "query_snapshots", _fromUtc, _toUtc, readRaw: true) ?? ownText;
+
     private async Task LoadDirectDataAsync(WaitClassification classification)
     {
         var data = await _dataService.GetQuerySnapshotsByWaitTypeAsync(_serverId, _waitType, _fromUtc, _toUtc);
         if (data.Count == 0)
         {
-            SummaryText.Text = $"No query-level data found for {_waitType} in the selected time range.";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await EmptyTextAsync($"No query-level data found for {_waitType} in this window."));
             return;
         }
 
         data = SortByProperty(data, classification.SortProperty);
         _filterManager.UpdateData(data);
-        SummaryText.Text = $"{CountText.Plural(data.Count, "snapshot")} | {classification.Description} | {GetTimeRangeDescription(data)}";
+        SummaryText.Text = $"{CountText.Plural(data.Count, "snapshot")}, {classification.Description}, {GetTimeRangeDescription(data)}";
         ApplyInitialSort(classification.SortProperty);
     }
 
@@ -119,14 +123,14 @@ public partial class WaitDrillDownWindow : Window
         var (totalCount, data) = await _dataService.GetLatestQuerySnapshotsAsync(_serverId, _fromUtc, _toUtc);
         if (data.Count == 0)
         {
-            SummaryText.Text = "No query snapshots found in the selected time range.";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await EmptyTextAsync("No query snapshots found in this window."));
             return;
         }
 
         data = SortByProperty(data, classification.SortProperty);
         _filterManager.UpdateData(data);
-        SummaryText.Text = $"{CountText.Plural(data.Count, "snapshot")} | {classification.Description} | {GetTimeRangeDescription(data)}" +
-            (data.Count < totalCount ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" | showing newest 1,000 of {totalCount:N0}") : "");
+        SummaryText.Text = $"{CountText.Plural(data.Count, "snapshot")}, {classification.Description}, {GetTimeRangeDescription(data)}" +
+            (data.Count < totalCount ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $", showing newest 1,000 of {totalCount:N0}") : "");
         ApplyInitialSort(classification.SortProperty);
     }
 
@@ -135,7 +139,7 @@ public partial class WaitDrillDownWindow : Window
         var waiters = await _dataService.GetQuerySnapshotsByWaitTypeAsync(_serverId, _waitType, _fromUtc, _toUtc);
         if (waiters.Count == 0)
         {
-            SummaryText.Text = $"No query-level data found for {_waitType} in the selected time range.";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await EmptyTextAsync($"No query-level data found for {_waitType} in this window."));
             return;
         }
 
@@ -144,14 +148,14 @@ public partial class WaitDrillDownWindow : Window
            the chain walk below only sees those rows, so a head blocker whose own snapshot falls outside the
            newest 1,000 is missed. truncationNote surfaces that instead of silently absorbing it. */
         var (allTotalCount, allSnapshots) = await _dataService.GetLatestQuerySnapshotsAsync(_serverId, _fromUtc, _toUtc, includeMonitor: true);
-        var truncationNote = allSnapshots.Count < allTotalCount ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $" | showing newest 1,000 of {allTotalCount:N0} snapshots") : "";
+        var truncationNote = allSnapshots.Count < allTotalCount ? string.Create(System.Globalization.CultureInfo.InvariantCulture, $", showing newest 1,000 of {allTotalCount:N0} snapshots") : "";
 
         var headBlockerInfos = WalkBlockingChains(waiters.Select(ToSnapshotInfo), allSnapshots.Select(ToSnapshotInfo));
 
         if (headBlockerInfos.Count == 0)
         {
             _filterManager.UpdateData(waiters);
-            SummaryText.Text = $"{CountText.Plural(waiters.Count, "snapshot")} | {classification.Description} | {GetTimeRangeDescription(waiters)} | No blocking chains found, showing waiters{truncationNote}";
+            SummaryText.Text = $"{CountText.Plural(waiters.Count, "snapshot")}, {classification.Description}, {GetTimeRangeDescription(waiters)}, No blocking chains found, showing waiters{truncationNote}";
             return;
         }
 
@@ -174,13 +178,13 @@ public partial class WaitDrillDownWindow : Window
         if (headBlockerRows.Count == 0)
         {
             _filterManager.UpdateData(waiters);
-            SummaryText.Text = $"{CountText.Plural(waiters.Count, "snapshot")} | {classification.Description} | {GetTimeRangeDescription(waiters)} | Head blockers not in snapshots, showing waiters{truncationNote}";
+            SummaryText.Text = $"{CountText.Plural(waiters.Count, "snapshot")}, {classification.Description}, {GetTimeRangeDescription(waiters)}, Head blockers not in snapshots, showing waiters{truncationNote}";
             return;
         }
 
         InsertChainColumn();
         _filterManager.UpdateData(headBlockerRows);
-        SummaryText.Text = $"{CountText.Plural(headBlockerRows.Count, "head blocker")} from {CountText.Plural(waiters.Count, "waiting session")} | {classification.Description} | {GetTimeRangeDescription(headBlockerRows)}{truncationNote}";
+        SummaryText.Text = $"{CountText.Plural(headBlockerRows.Count, "head blocker")} from {CountText.Plural(waiters.Count, "waiting session")}, {classification.Description}, {GetTimeRangeDescription(headBlockerRows)}{truncationNote}";
     }
 
     /// <summary>Inserts the "Blocking Path" chain column at the front (Lite's InsertChainColumns —
@@ -207,8 +211,8 @@ public partial class WaitDrillDownWindow : Window
     {
         if (classification.Category == WaitCategory.Uncapturable)
         {
-            WarningText.Text = $"Sessions experiencing {_waitType} waits may not be captured in query snapshots " +
-                               "because they may lack assigned worker threads. Showing all queries in this time range.";
+            WarningText.Text = $"{_waitType} waiters may not appear in snapshots. Showing all queries in this range.";
+            WarningText.ToolTip = "These sessions may lack assigned worker threads.";
             WarningBanner.Visibility = Visibility.Visible;
         }
         else if (classification.Category == WaitCategory.Correlated)
@@ -377,7 +381,7 @@ public partial class WaitDrillDownWindow : Window
         if (string.IsNullOrEmpty(planXml))
         {
             InAppMessage.Show(this, "No Plan Available",
-                "No execution plan was captured for this snapshot row.");
+                "No plan stored for this snapshot row.");
             return;
         }
 
@@ -433,7 +437,7 @@ public partial class WaitDrillDownWindow : Window
         if ((ResultsDataGrid.CurrentItem ?? ResultsDataGrid.SelectedItem) is not ViewerQuerySnapshotRow row) return;
         if (string.IsNullOrWhiteSpace(row.QueryText))
         {
-            MessageBox.Show(this, "No query text was captured for this snapshot, so its actual plan cannot be re-executed.",
+            MessageBox.Show(this, "No query text stored for this snapshot, so its actual plan cannot be re-executed.",
                 "No Query Text", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }

@@ -614,7 +614,7 @@ public sealed class ViewerServerSummaryDisplayTests
             DeadlockWindow = TimeSpan.FromHours(1),
             LastDeadlockMinutesAgo = 5,
         };
-        Assert.Equal("24.0/hr · Last: 5m ago", tight.DeadlockDetail);
+        Assert.Equal("24.0/hr, Last: 5m ago", tight.DeadlockDetail);
 
         /* The SAME count over a day is a different rate, so the detail differs where the value cannot —
            the whole reason the rate is rendered at all. */
@@ -624,7 +624,7 @@ public sealed class ViewerServerSummaryDisplayTests
             DeadlockWindow = TimeSpan.FromHours(24),
             LastDeadlockMinutesAgo = 5,
         };
-        Assert.Equal("1.0/hr · Last: 5m ago", wide.DeadlockDetail);
+        Assert.Equal("1.0/hr, Last: 5m ago", wide.DeadlockDetail);
         Assert.NotEqual(tight.DeadlockDetail, wide.DeadlockDetail);
 
         /* And the VALUE beside the detail is identical in both, which is the point. */

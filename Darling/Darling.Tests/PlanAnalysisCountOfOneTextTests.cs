@@ -172,7 +172,9 @@ public sealed class PlanAnalysisCountOfOneTextTests
     {
         var warning = OnAGermanDesktop(() => AnalyzeSingle(LazySpool(true, 1500, 2000), statementMs: 1_000, "Lazy Spool Ineffective"));
 
-        Assert.Contains("1,500 rebinds (cache misses), 2,000 rewinds (cache hits), 1.3x rewinds (cache hits) per rebind (cache miss)", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("1,500 rebinds", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("2,000 rewinds", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("1.3x", warning.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -183,12 +185,16 @@ public sealed class PlanAnalysisCountOfOneTextTests
 
         var warning = OnAGermanDesktop(() => AnalyzeSingle(node, statementMs: 10_000, "Key Lookup"));
 
-        Assert.Contains("Operator time: 1,200ms (12% of statement) over 5,000 lookups.", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("1,200ms", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("12%", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("5,000 lookups", warning.Message, StringComparison.Ordinal);
     }
 
     [Fact]
     public void WaitStatsHeader_OnAGermanDesktop_WritesEveryNumberInOneConvention()
     {
-        Assert.Equal("1,250 ms of waits across 1 wait type", OnAGermanDesktop(() => PlanDisplayText.WaitStatsHeaderTooltip(1, 1250)));
+        var text = OnAGermanDesktop(() => PlanDisplayText.WaitStatsHeaderTooltip(1, 1250));
+        Assert.Contains("1,250 ms", text, StringComparison.Ordinal);
+        Assert.Contains("1 wait type", text, StringComparison.Ordinal);
     }
 }

@@ -355,7 +355,7 @@ public sealed class ServerIdCollisionTests : IDisposable
 
         var result = manager.ImportServersFromFile(WriteImportFile(colliding));
 
-        Assert.Equal((0, 0, 1), result);
+        Assert.Equal((0, 0, 1, 0), result);
         Assert.Equal(new[] { holder.Id }, manager.GetAllServers().Select(s => s.Id));
         Assert.Null(manager.GetServerById(colliding.Id));
         Assert.Equal(before, File.ReadAllBytes(ServersJson));
@@ -375,7 +375,7 @@ public sealed class ServerIdCollisionTests : IDisposable
 
         var result = manager.ImportServersFromFile(WriteImportFile(holder, colliding));
 
-        Assert.Equal((1, 0, 1), result);
+        Assert.Equal((1, 0, 1, 0), result);
         Assert.Equal(new[] { holder.Id }, manager.GetAllServers().Select(s => s.Id));
 
         // What was saved is what was accepted: a manager that loads the file sees the first of the pair only.
@@ -396,7 +396,7 @@ public sealed class ServerIdCollisionTests : IDisposable
 
         var result = manager.ImportServersFromFile(WriteImportFile(Colliding(), again, free));
 
-        Assert.Equal((1, 1, 1), result);
+        Assert.Equal((1, 1, 1, 0), result);
         Assert.Equal(
             new[] { holder.Id, free.Id }.OrderBy(id => id, StringComparer.Ordinal),
             manager.GetAllServers().Select(s => s.Id).OrderBy(id => id, StringComparer.Ordinal));
@@ -414,7 +414,7 @@ public sealed class ServerIdCollisionTests : IDisposable
         // The same entry (the same GUID) and the same server under a new GUID: both are the server already monitored.
         var result = manager.ImportServersFromFile(WriteImportFile(holder, underANewGuid));
 
-        Assert.Equal((0, 2, 0), result);
+        Assert.Equal((0, 2, 0, 0), result);
         Assert.Single(manager.GetAllServers());
         Assert.DoesNotContain(log.Entries, e => e.Level == LogLevel.Warning);
     }
@@ -432,7 +432,7 @@ public sealed class ServerIdCollisionTests : IDisposable
         // Importing that same file again finds both servers already there, so neither is a collision to report.
         var result = manager.ImportServersFromFile(WriteImportFile(holder, colliding));
 
-        Assert.Equal((0, 2, 0), result);
+        Assert.Equal((0, 2, 0, 0), result);
         Assert.Equal(2, manager.GetAllServers().Count);
         Assert.DoesNotContain(log.Entries, e => e.Level == LogLevel.Warning);
     }

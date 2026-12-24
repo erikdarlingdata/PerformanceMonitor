@@ -497,7 +497,8 @@ public sealed class DarlingMcpPgTableBloatTools
            "nothing happened" otherwise); not_collected, decided above, stays bare. */
         var notice = await DarlingMcpWindowNotice.ReadAsync(
             () => DarlingMcpWindowNotice.Probe(postgres, BloatTable, registeredName, start, end, cancellationToken),
-            start, end, BloatTable, emptyAnswer: true, logger: logger, cancellationToken: cancellationToken);
+            start, end, BloatTable, emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
+            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, BloatTable, registeredName, start, end, logger, cancellationToken));
 
         var hints = DarlingMcpWindowNotice.AttachToHints(new
         {
@@ -512,8 +513,7 @@ public sealed class DarlingMcpPgTableBloatTools
         {
             return await DarlingServerOfflineNote.EmptyAsync(postgres, serverId, serverName, end, McpHelpers.Status(
                 "empty",
-                McpHelpers.QuietUnlessCut(
-                    notice is { IsUnavailable: false, WindowTruncated: true }, notice.EffectiveStart,
+                notice.QuietUnlessCut(
                     factual: $"No tables were recorded for {serverName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} even though "
                         + "collection ran. Every table on every collected database is under the collector's 1 MB "
                         + "floor, below which bloat is not an actionable amount of space",

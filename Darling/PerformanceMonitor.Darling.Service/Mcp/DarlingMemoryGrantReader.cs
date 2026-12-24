@@ -103,6 +103,17 @@ internal static class DarlingMemoryGrantReader
         return rows;
     }
 
+    /// <summary>How many resource pools the window holds, which sizes the bucket of an MCP chart answer (#12829).</summary>
+    public static async Task<int> GetMemoryGrantPoolCountAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        await using var command = postgres.CreateCommand(
+            "SELECT count(DISTINCT pool_id) FROM memory_grant_stats WHERE server_id = $1 AND collection_time >= $2 AND collection_time <= $3");
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddWindow(command, serverId, startUtc, endUtc);
+        return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
+    }
+
     /// <summary>
     /// The series behind the viewer's two Memory Grants charts (#6299), via
     /// <see cref="PerformanceMonitor.Darling.Storage.TrendBucketSql.MemoryGrantChartDataSql"/>:

@@ -149,14 +149,16 @@ public sealed class QueryStoreReadsDatabaseFilterLiveTests
             var noBaselineText = noBaseline.GetProperty("message").GetString()!;
             Assert.Contains("no Query Store capture of the chosen databases in the 7-day baseline window", noBaselineText, StringComparison.Ordinal);
             Assert.Contains("no baseline for those databases to compare against and no regression of their queries", noBaselineText, StringComparison.Ordinal);
-            Assert.Contains("Either those databases' whole collected history falls inside the last 24 hours, or they have none older", noBaselineText, StringComparison.Ordinal);
+            Assert.Contains("Either those databases' whole collected history falls in the last 24 hours, or they have none older", noBaselineText, StringComparison.Ordinal);
 
             var noRecent = Root(await Regressions(postgres, Of(BaseOnlyF, BaseOnlyG)));
             Assert.Equal("empty", noRecent.GetProperty("status").GetString());
             var noRecentText = noRecent.GetProperty("message").GetString()!;
-            Assert.Contains("has Query Store history of the chosen databases from before this window but nothing of them collected IN the last 24 hours, so those databases' recent side is missing", noRecentText, StringComparison.Ordinal);
+            Assert.Contains("has Query Store history of the chosen databases from before this window but nothing of them collected in the last 24 hours, so those databases' recent side is missing", noRecentText, StringComparison.Ordinal);
 
             // Both sides collected for every chosen database: the filtered answers fall through to the all-clear's own text.
+            /* #12948: the collector ran over the whole window, so the answer is the all-clear. */
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_store", DateTime.UtcNow.AddHours(-25), DateTime.UtcNow.AddMinutes(-1), ct);
             var quiet = Root(await Regressions(postgres, Of(QuietH, QuietI)));
             Assert.Equal("empty", quiet.GetProperty("status").GetString());
             Assert.DoesNotContain("NOT the all-clear", quiet.GetProperty("message").GetString()!, StringComparison.Ordinal);
@@ -167,9 +169,9 @@ public sealed class QueryStoreReadsDatabaseFilterLiveTests
             var oneNoBaseline = Root(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, ServerName, 24, RecentOnlyD));
             Assert.Equal("unavailable", oneNoBaseline.GetProperty("status").GetString());
             Assert.Contains($"no Query Store capture of database_name '{RecentOnlyD}' in the 7-day baseline window before this window, so there is no baseline for that database to compare against and no regression of its queries", oneNoBaseline.GetProperty("message").GetString()!, StringComparison.Ordinal);
-            Assert.Contains("Either that database's whole collected history falls inside the last 24 hours, or it has none older", oneNoBaseline.GetProperty("message").GetString()!, StringComparison.Ordinal);
+            Assert.Contains("Either that database's whole collected history falls in the last 24 hours, or it has none older", oneNoBaseline.GetProperty("message").GetString()!, StringComparison.Ordinal);
             var oneNoRecent = Root(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, ServerName, 24, BaseOnlyF));
-            Assert.Contains($"has Query Store history of database_name '{BaseOnlyF}' from before this window but nothing of it collected IN the last 24 hours, so that database's recent side is missing", oneNoRecent.GetProperty("message").GetString()!, StringComparison.Ordinal);
+            Assert.Contains($"has Query Store history of database_name '{BaseOnlyF}' from before this window but nothing of it collected in the last 24 hours, so that database's recent side is missing", oneNoRecent.GetProperty("message").GetString()!, StringComparison.Ordinal);
             // ... and the overload with one name says the same thing.
             Assert.Equal(oneNoRecent.GetProperty("message").GetString(), Root(await Regressions(postgres, DatabaseFilter.One(BaseOnlyF))).GetProperty("message").GetString());
 
@@ -227,6 +229,8 @@ public sealed class QueryStoreReadsDatabaseFilterLiveTests
             Assert.Equal(C, Root(oneOverload).GetProperty("database_name").GetString());
 
             // The idle-grid answer: the covered claim names the filter, and the window floor does not speak for it.
+            /* #12948: the collector ran over the whole window, so the answer is the all-clear. */
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_stats", DateTime.UtcNow.AddHours(-25), DateTime.UtcNow.AddMinutes(-1), ct);
             var twoIdle = Root(await Heatmap(postgres, Of(IdleX, IdleY)));
             Assert.Equal("empty", twoIdle.GetProperty("status").GetString());
             var twoIdleText = twoIdle.GetProperty("message").GetString()!;
@@ -297,6 +301,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
     {
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM query_store_stats WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM query_stats WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config_monitored_servers WHERE server_id = $1", ServerId);
     }

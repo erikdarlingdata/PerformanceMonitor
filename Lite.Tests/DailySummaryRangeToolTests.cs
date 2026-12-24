@@ -93,6 +93,12 @@ public sealed class DailySummaryRangeToolTests : IClassFixture<SharedDuckDbFixtu
             it is the gap, and the point of the read is that a gap is an ABSENT day rather than a quiet one.
         */
         await SeedRunAsync(Truncate(utcNow), "wait_stats", "SUCCESS", error: null);
+        foreach (var watcher in new[] { "blocked_process_report", "deadlocks" }) // #13018: a Healthy day is one that was watched
+        {
+            await SeedRunAsync(today, watcher, "SUCCESS", error: null);
+            await SeedRunAsync(Truncate(utcNow), watcher, "SUCCESS", error: null);
+        }
+
         await SeedRunAsync(twoDaysAgo.AddHours(12), "wait_stats", "SUCCESS", error: null);
         await SeedRunAsync(twoDaysAgo.AddHours(13), "query_store", "ERROR", error: "seeded failure");
 
@@ -149,7 +155,8 @@ public sealed class DailySummaryRangeToolTests : IClassFixture<SharedDuckDbFixtu
         var beforeHistory = Root(await McpHealthTools.GetDailySummaryRange(
             service, _serverManager, ServerName, 1, tenDaysAgo.ToString("yyyy-MM-dd")));
 
-        Assert.Equal("empty", beforeHistory.GetProperty("status").GetString());
+        Assert.Equal("unavailable", beforeHistory.GetProperty("status").GetString());
+        Assert.True(beforeHistory.GetProperty("hints").GetProperty("collected_elsewhere").GetBoolean());
         var beforeText = beforeHistory.GetProperty("message").GetString()!;
         Assert.Contains("A day with ANY collection appears here even when every signal was quiet", beforeText, StringComparison.Ordinal);
         Assert.DoesNotContain("EVER", beforeText, StringComparison.Ordinal);

@@ -299,7 +299,7 @@ public partial class FinOpsTab : UserControl
     {
         if (asOfUtc is not { } asOf) return null;
         var when = ServerTimeHelper.FormatInstant(asOf, zone, "yyyy-MM-dd HH:mm");
-        return $"Databases as of {when}, from the newest size snapshot. There is no recent database list, so a database dropped since may be listed";
+        return $"Databases as of {when}, from the latest size snapshot. There is no recent database list, so a database dropped since may be listed";
     }
 
     private int GetSelectedServerId()
@@ -485,6 +485,7 @@ public partial class FinOpsTab : UserControl
 
             /* #8115: while the read runs the sub-tab says so; empty headers under the caption are otherwise the same picture as no findings. */
             RecommendationsCountIndicator.Text = RecommendationsLoadingText;
+            RecommendationsNoCostNote.Visibility = _currentServerMonthlyCost > 0 ? Visibility.Collapsed : Visibility.Visible;
             RecommendationsNoDataMessage.Visibility = Visibility.Collapsed;
 
             /* The utility credential is resolved inside the guarded read: it can refuse (a host that is no longer the one confirmed for the
@@ -508,12 +509,14 @@ public partial class FinOpsTab : UserControl
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
             }
             var (data, skippedNote) = read!.Value;
+            /* #12805: this grid has no time window, and the panel's own sentence is the one empty message. */
+            PerformanceMonitor.Ui.EmptyState.SetText(RecommendationsDataGrid, "");
             _recommendationsFilterMgr!.UpdateData(data);
             /* #5558: databases this server holds only as an Availability Group secondary copy are left to the primary's findings. */
             RecommendationsSecondaryNoteText.Text = skippedNote ?? "";
             RecommendationsSecondaryNoteText.Visibility = skippedNote is null ? Visibility.Collapsed : Visibility.Visible;
             RecommendationsNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            RecommendationsCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "recommendation") : "";
+            RecommendationsCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "recommendation") + ", High severity first." : "";
         }
         catch (Exception ex)
         {
@@ -622,6 +625,7 @@ public partial class FinOpsTab : UserControl
             CpuCountText.Text = "-";
             CpuCountUnitText.Text = ServerHardwareScope.CpuCountUnit(null);
             WorkerThreadsText.Text = "-";
+            WorkerThreadsUnitText.Text = " workers, ";
             AvgCpuBar.Width = P95CpuBar.Width = MaxCpuBar.Width = 0;
             MemoryUtilBar.Width = MemoryRatioBar.Width = 0;
             MemoryUtilText.Text = MemoryRatioText.Text = "-";
@@ -667,7 +671,8 @@ public partial class FinOpsTab : UserControl
         CpuCountText.Text = ServerHardwareScope.CpuCountText(data.EngineEdition, data.CpuCount);
         CpuCountUnitText.Text = ServerHardwareScope.CpuCountUnit(data.EngineEdition);
         /* The in-use count is n/a where it was not collected (NULL on an Azure SQL Database), never 0; the maximum shows as stored. */
-        WorkerThreadsText.Text = ServerHardwareScope.WorkerThreadsText(data.CurrentWorkersCount, data.MaxWorkersCount);
+        WorkerThreadsText.Text = ServerHardwareScope.WorkerThreadsPart(data.CurrentWorkersCount, data.MaxWorkersCount);
+        WorkerThreadsUnitText.Text = ServerHardwareScope.WorkerThreadsUnit(data.MaxWorkersCount);
 
         SetBar(AvgCpuBar, AvgCpuFilled, AvgCpuEmpty, data.HasCpuSample ? (double)data.AvgCpuPct : 0);
         SetBar(P95CpuBar, P95CpuFilled, P95CpuEmpty, data.HasCpuSample ? (double)data.P95CpuPct : 0);
@@ -958,11 +963,8 @@ public partial class FinOpsTab : UserControl
                     var only = data.Select(d => d.DatabaseName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
                     scopeNote = only.Count == 1
-                        ? $". Azure SQL Database: only the CONNECTED database ('{only[0]}') is visible from "
-                          + "this connection, so its siblings are not missing, they are unreachable. Add a server "
-                          + "entry per database to see more."
-                        : ". Azure SQL Database: each connection sees only its own database, so this grid "
-                          + "covers the databases you have registered rather than every database on the server.";
+                        ? $". Azure SQL Database: only '{only[0]}' is visible on this connection. Add a server entry per database to see more."
+                        : ". Azure SQL Database: this grid covers only the databases you registered.";
                 }
             }
 
@@ -1279,6 +1281,20 @@ public partial class FinOpsTab : UserControl
         }
     }
 
+    internal const string HighImpactNoneFound = "No high-impact queries found for this time range.";
+
+    internal const string ExpensiveQueriesNoneFound = "No expensive queries found";
+    internal const string WaitCategoriesNoneFound = "No wait stats data available";
+
+    /// <summary>An empty panel's text: the watched-range sentence when the collector did not watch the whole range, else <paramref name="usual"/> (#12948, #13021).</summary>
+    internal static async System.Threading.Tasks.Task<string> EmptyRangeTextAsync(LocalDataService dataService, int serverId, string collectorName, string usual, int hoursBack, TimeZoneInfo zone)
+    {
+        var end = DateTime.UtcNow;
+        var verdict = await Task.Run(() => dataService.JudgeWatchedRangeAsync(serverId, collectorName, end.AddHours(-hoursBack), end,
+            t => ServerTimeHelper.FormatInstant(t, zone, "yyyy-MM-dd HH:mm")));
+        return verdict.Sentence ?? usual;
+    }
+
     private async System.Threading.Tasks.Task LoadHighImpactQueriesAsync(int serverId, System.Threading.CancellationToken cancellationToken = default)
     {
         if (_dataService == null) return;
@@ -1288,7 +1304,11 @@ public partial class FinOpsTab : UserControl
         {
             var hoursBack = LiteTimeRange.HoursBackOf(HighImpactTimeRangePicker, 24);
             var data = await Task.Run(() => _dataService.GetHighImpactQueriesAsync(serverId, hoursBack, cancellationToken));
+            var emptyText = data.Count == 0
+                ? await EmptyRangeTextAsync(_dataService, serverId, "query_stats", HighImpactNoneFound, hoursBack, await SelectedServerDayZoneAsync(serverId))
+                : HighImpactNoneFound;
             if (_loads.Superseded(nameof(LoadHighImpactQueriesAsync), gen)) return;
+            HighImpactNoDataMessage.Text = emptyText;
             _highImpactFilterMgr!.UpdateData(data);
             HighImpactNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             HighImpactCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "high-impact query", "high-impact queries") : "";
@@ -1312,7 +1332,11 @@ public partial class FinOpsTab : UserControl
         {
             var hoursBack = LiteTimeRange.HoursBackOf(WaitStatsTimeRangePicker, 24);
             var data = await Task.Run(() => _dataService.GetWaitCategorySummaryAsync(serverId, hoursBack, cancellationToken));
+            var emptyText = data.Count == 0
+                ? await EmptyRangeTextAsync(_dataService, serverId, "wait_stats", WaitCategoriesNoneFound, hoursBack, await SelectedServerDayZoneAsync(serverId))
+                : WaitCategoriesNoneFound;
             if (_loads.Superseded(nameof(LoadWaitCategorySummaryAsync), gen)) return;
+            WaitCategorySummaryNoDataMessage.Text = emptyText;
 
             // Compute proportional cost shares — scaled to time window
             if (_currentServerMonthlyCost > 0 && data.Count > 0)
@@ -1348,7 +1372,11 @@ public partial class FinOpsTab : UserControl
         {
             var hoursBack = LiteTimeRange.HoursBackOf(ExpensiveQueriesTimeRangePicker, 24);
             var data = await Task.Run(() => _dataService.GetExpensiveQueriesAsync(serverId, hoursBack, cancellationToken: cancellationToken));
+            var emptyText = data.Count == 0
+                ? await EmptyRangeTextAsync(_dataService, serverId, "query_stats", ExpensiveQueriesNoneFound, hoursBack, await SelectedServerDayZoneAsync(serverId))
+                : ExpensiveQueriesNoneFound;
             if (_loads.Superseded(nameof(LoadExpensiveQueriesAsync), gen)) return;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(ExpensiveQueriesNoDataMessage, emptyText);
 
             // Compute proportional cost shares — scaled to time window
             if (_currentServerMonthlyCost > 0 && data.Count > 0)

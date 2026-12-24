@@ -9,7 +9,10 @@
    A signed-in admin sees the form, anyone else sees the saved values as rows. Self-contained: admin.js hands this file its
    helpers, the way admin-agent-setup.js gets them. */
 
-import { el, readTool, apiWrite, browserZoneOrBlank } from "../util.js";
+import { el, showRefusal, readTool, apiWrite } from "../util.js";
+
+/** What a blank time zone means, in the settings row and in the form's empty box. */
+export const SERVICE_HOST_ZONE = "Service host's time zone";
 
 /** The PUT body from the form's values. A blank time zone or title is sent as null, which clears the saved value (a blank zone
     means the service host's zone, a blank title means "Daily Health Report"). */
@@ -102,10 +105,16 @@ export function dailyReportPreviewOnly() {
    save clears it, so the repaint shows what was saved, and so do a switch to another Admin tab and leaving Admin (admin.js calls
    clearDailyReportDraft), so coming back shows the saved values and not unsaved text as if it had been saved. */
 let reportDraft = null;
+/* The saved values the editor on screen was drawn from. */
+let reportSaved = null;
 
 /** Drops the typed values, so the next draw of the editor shows the saved ones. */
 export function clearDailyReportDraft() {
   reportDraft = null;
+}
+
+export function hasDailyReportEdits() {
+  return reportDraft !== null && JSON.stringify(reportDraft) !== JSON.stringify(reportSaved);
 }
 
 /** The editor, for a signed-in admin. `group` is the read's daily_report group (or undefined on a service that predates it);
@@ -115,11 +124,10 @@ export function dailyReportEditor(group, repaint) {
   const saved = {
     enabled: g.enabled === true,
     send_at: typeof g.send_at === "string" ? g.send_at : "07:00",
-    /* A report that is off and has no zone yet starts at the browser's zone, since the person setting it up is most likely in the
-       zone they want the report in. A saved zone, or a saved blank on a report that is already on, is left as it is. */
-    time_zone: typeof g.time_zone === "string" ? g.time_zone : (g.enabled === true ? "" : browserZoneOrBlank()),
+    time_zone: typeof g.time_zone === "string" ? g.time_zone : "",
     title: typeof g.title === "string" ? g.title : "",
   };
+  reportSaved = saved;
   const values = reportDraft || saved;
   const enabled = el("input", { type: "checkbox", "data-field": "daily-report-enabled" });
   enabled.checked = values.enabled === true;
@@ -127,7 +135,7 @@ export function dailyReportEditor(group, repaint) {
   sendAt.value = values.send_at;
   const zone = el("input", {
     type: "text", class: "tag-input", "data-field": "daily-report-time-zone", maxlength: "64",
-    placeholder: "Blank uses the service host's time zone",
+    placeholder: SERVICE_HOST_ZONE,
   });
   zone.value = values.time_zone;
   const title = el("input", {
@@ -147,23 +155,27 @@ export function dailyReportEditor(group, repaint) {
     onClick: async () => {
       if (busy || preview.busy) return;
       busy = true;
+      const sent = read();
       let out;
       try {
-        const res = await apiWrite("PUT", "/api/alert-settings/daily-report", dailyReportPayload(read()));
+        const res = await apiWrite("PUT", "/api/alert-settings/daily-report", dailyReportPayload(sent));
         out = dailyReportOutcome(res);
       } catch (e) {
         out = { message: "Could not save the settings: " + (e && e.message ? e.message : String(e)), isError: true };
       }
       busy = false;
-      if (out.isError === false) reportDraft = null;
+      /* Text typed during the write is not saved, so it stays. */
+      if (out.isError === false && JSON.stringify(reportDraft) === JSON.stringify(sent)) reportDraft = null;
       if (out.isError === false && repaint) return repaint();
       result.replaceChildren(statusLine(out));
+      showRefusal(result);
     },
   });
 
   const { preview, previewBox } = previewControls(() => busy, (v) => { busy = v; });
 
   return el("div", { class: "tag-form", "data-daily-report-form": "1" }, [
+    el("div", { class: "mute-label", text: "Covers the last 24 hours and goes to your notification channels." }),
     el("label", { class: "tag-field" }, [enabled, el("span", { text: " Send a daily health report" })]),
     el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Send at (HH:mm, in the time zone below):" }), sendAt]),
     el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Time zone (an IANA id such as America/New_York; blank uses the service host's zone):" }), zone]),

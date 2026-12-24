@@ -75,7 +75,7 @@ export const BLOCKING_REPORT_SERIES = [{ key: "count", label: "Reports" }];
 /* When get_blocking_trend has no blocked process reports for the window and falls back to the DMV blocking snapshot (AWS RDS and any
    server without the blocked process report event), a point counts snapshot rows, not reports: title, legend and axis follow the
    answer's `source` (panels.js applies it), so the chart never calls snapshot rows reports. */
-export const BLOCKING_BY_SOURCE = { "DMV snapshot": { title: "Blocking snapshot trend", label: "Snapshot rows", unit: "snapshot rows" } };
+export const BLOCKING_BY_SOURCE = { "DMV snapshot": { title: "Blocking Snapshot Trend", label: "Snapshot rows", unit: "snapshot rows" } };
 
 /* #2484: the aggregate lock-wait rate. One numeric key, per the same reasoning as the Current Waits series
    below — the LCK wait type is the grouping the read applied, not a second axis. */
@@ -257,7 +257,7 @@ export function deadlockGraphsPanel(server, ctx) {
     windowParams({ server, hours: ctx.hours, limit: 5 }, ctx, true),
     "deadlocks",
     deadlockXmlColumns(server, scope),
-    ctx.label,
+    "",
     "No deadlock graph XML captured in this window.",
     2,
     null,
@@ -396,7 +396,7 @@ export const OBJECT_LOCK_COLUMNS = [
   { key: "page_lock_wait_ms", label: "Page lock wait", format: "ms" },
   { key: "lock_escalations", label: "Escalations", format: "int" },
   { key: "page_latch_wait_ms", label: "Page latch", format: "ms" },
-  { key: "page_io_latch_wait_ms", label: "Page IO latch", format: "ms" },
+  { key: "page_io_latch_wait_ms", label: "Page I/O latch", format: "ms" },
   { key: "total_rows", label: "Rows", format: "int" },
 ];
 

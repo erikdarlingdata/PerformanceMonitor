@@ -152,6 +152,54 @@ public sealed class ActiveQueriesSnapshotListLiveTests
         }
     }
 
+    /// <summary>#12805: with <c>related</c>, a lock wait answers its head blockers and a CPU wait every query of the window by CPU.</summary>
+    [Fact]
+    public async Task RelatedWaitDrillDown_AnswersHeadBlockersForALock_AndEveryQueryByCpuForABriefWait()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live active-queries snapshot list test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+        try
+        {
+            await SeedAsync(cs!, ct);
+            await using (var update = postgres.CreateCommand(
+                $"UPDATE collect.query_snapshots SET cpu_time_ms = 9000 WHERE server_id = {ServerId} AND session_id = 54; " +
+                $"UPDATE collect.query_snapshots SET requested_memory_mb = 64 WHERE server_id = {ServerId} AND session_id = 91;"))
+            {
+                await update.ExecuteNonQueryAsync(ct);
+            }
+
+            var locks = Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, wait_type: "LCK_M_S", related: true, cancellationToken: ct));
+            Assert.Equal("head_blockers", locks.GetProperty("wait_view").GetProperty("kind").GetString());
+            var head = Assert.Single(locks.GetProperty("queries").EnumerateArray().ToArray());
+            Assert.Equal(91, head.GetProperty("session_id").GetInt32());
+            Assert.Equal(1, head.GetProperty("blocked_session_count").GetInt32());
+            Assert.Equal("Head SPID 91 blocking 1 session", head.GetProperty("blocking_path").GetString());
+            Assert.Equal(64, head.GetProperty("requested_memory_mb").GetDouble());
+
+            var cpu = Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, wait_type: "SOS_SCHEDULER_YIELD", related: true, cancellationToken: ct));
+            var view = cpu.GetProperty("wait_view");
+            Assert.Equal("related", view.GetProperty("kind").GetString());
+            Assert.Equal("cpu_time_ms", view.GetProperty("sorted_by").GetString());
+            var queries = cpu.GetProperty("queries").EnumerateArray().ToArray();
+            Assert.Equal(6, queries.Length);
+            Assert.Equal(54, queries[0].GetProperty("session_id").GetInt32());
+
+            // Without related the reply is the plain wait filter's: no view, no drill-down columns.
+            var plain = Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, wait_type: "LCK_M_S", cancellationToken: ct));
+            Assert.False(plain.TryGetProperty("wait_view", out _));
+            Assert.False(plain.GetProperty("queries")[0].TryGetProperty("blocked_session_count", out _));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     /// <summary>#6860: the snapshots form names a display-named server by its display name (#6179), not its connection key, in the
     /// answer's <c>server</c>, in both empty sentences and in the not_collected sentence, as the row-list form does.</summary>
     [Fact]
@@ -169,6 +217,7 @@ public sealed class ActiveQueriesSnapshotListLiveTests
             {
                 await connection.OpenAsync(ct);
                 await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE collect.servers SET display_name = 'Orders Primary' WHERE server_id = $1", ServerId);
+                await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_snapshots", DateTime.UtcNow.AddHours(-25), DateTime.UtcNow, ct);
             }
 
             var list = Parse(await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, snapshots_only: true, cancellationToken: ct));
@@ -241,7 +290,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         using var cleanup = new NpgsqlCommand(
-            $"DELETE FROM collect.query_snapshots WHERE server_id = {ServerId}; DELETE FROM collect.servers WHERE server_id = {ServerId};",
+            $"DELETE FROM collect.query_snapshots WHERE server_id = {ServerId}; DELETE FROM collect.collection_log WHERE server_id = {ServerId}; DELETE FROM collect.servers WHERE server_id = {ServerId};",
             connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }

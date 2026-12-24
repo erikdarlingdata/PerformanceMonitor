@@ -90,17 +90,17 @@ try {
     const run = async (server, pick) => {
       fetches.length = 0;
       const root = tab.build(server, {});
-      if (pick != null) pickRange(root, "Window", pick + "h");
+      if (pick != null) pickRange(root, "Range", pick + "h");
       await new Promise((r) => setTimeout(r, 20));
       /* The catalog read the picker makes is not a FinOps read; only get_finops reads count. */
       const reads = fetches.filter((u) => u.includes("get_finops"));
       return {
-        select: pickerText(root, "Window"),
+        select: pickerText(root, "Range"),
         hours: reads.map(hoursOf),
-        options: pickerItems(root, "Window").filter((i) => !i.disabled).map((i) => i.name),
-        disabled: pickerItems(root, "Window").filter((i) => i.disabled).map((i) => i.name + ": " + i.why),
-        shape: popupShape(root, "Window"),
-        refused: { subHour: pickRange(root, "Window", "30m"), calendar: pickRange(root, "Window", "yesterday"), fractional: pickRange(root, "Window", "90m"), tooLong: pickRange(root, "Window", "30d") },
+        options: pickerItems(root, "Range").filter((i) => !i.disabled).map((i) => i.name),
+        disabled: pickerItems(root, "Range").filter((i) => i.disabled).map((i) => i.name + ": " + i.why),
+        shape: popupShape(root, "Range"),
+        refused: { subHour: pickRange(root, "Range", "30m"), calendar: pickRange(root, "Range", "yesterday"), fractional: pickRange(root, "Range", "90m"), tooLong: pickRange(root, "Range", "30d") },
       };
     };
     out[name] = {

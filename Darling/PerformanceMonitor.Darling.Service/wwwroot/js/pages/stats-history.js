@@ -11,7 +11,7 @@
  * those rows (QueryStatsHistoryWindow, ProcedureHistoryWindow). A click opens a panel under the row with that one query's or
  * procedure's history over the page's window; a second click closes it.
  *
- * Queries read get_query_trend (query_hash + database) and draw average CPU and average elapsed. A procedure reads
+ * Queries read get_query_trend (query_hash + database) and draw one metric at a time from a selector. A procedure reads
  * get_procedure_duration_trend limited to that procedure (database_name + procedure_name, the grid's own full_name) and draws one
  * metric at a time from a selector, as the viewer's window does: average duration per execution, average CPU per execution (the
  * read's avg_cpu_ms, worker time over executions), duration in ms per second, and executions per second. The viewer's spill series is
@@ -20,8 +20,9 @@
  * An open panel is kept at module scope under its row's key, so the page's 60 s rebuild draws it again without a second read. The
  * entry remembers the window it was read for, and a rebuild under a different window reads it again. Every string is drawn as text.
  */
-import { el, readTool, fmtMs, fmtInt, fmtRate, tickDecimals, wholeWindowFromHours, widenedWindowNote, activeRangeStamp, chartNoteText, trendHeadNote } from "../util.js";
+import { el, readTool, fmtMs, fmtInt, fmtRate, tickDecimals, wholeWindowFromHours, widenedWindowNote, activeRangeStamp, chartNoteText, chartNoteDetail, trendHeadReason, trendHeadNote } from "../util.js";
 import { estimatedPlotPx } from "../trend-points.js";
+import { gridTable } from "../panels.js";
 import { zoomableLineChart, chartZoomScope, SERIES_COLORS } from "../charts.js";
 import { dockPanelUnderRow, undockPanel } from "../plan-row.js";
 import { historyWindow } from "../time-slicer.js";
@@ -33,9 +34,33 @@ const open = new Map();
 export const PROCEDURE_METRICS = [
   { value: "avg_elapsed_ms", label: "Avg Duration (ms)", unit: "ms" },
   { value: "avg_cpu_ms", label: "Avg CPU (ms)", unit: "ms" },
-  { value: "elapsed_ms_per_second", label: "Duration (ms/s)", unit: "ms/s" },
+  { value: "elapsed_ms_per_second", label: "Duration (ms/sec)", unit: "ms/sec" },
   { value: "executions_per_second", label: "Executions (per second)", unit: "/s" },
 ];
+
+/** #12805: the query chart's metrics, named as the viewer's selector names them; the first is the default. The hourly rollup carries no reads or spills, so those lines gap there. */
+export const QUERY_METRICS = [
+  { value: "avg_cpu_ms", label: "Avg CPU (ms)", unit: "ms" },
+  { value: "avg_elapsed_ms", label: "Avg Duration (ms)", unit: "ms" },
+  { value: "avg_reads", label: "Avg Logical Reads" },
+  { value: "execution_count", label: "Execution Count Delta" },
+  { value: "cpu_ms", label: "CPU Delta (ms)", unit: "ms" },
+  { value: "logical_reads", label: "Logical Reads Delta" },
+  { value: "spills", label: "Spilled Pages Delta" },
+];
+const metricsOf = (kind) => (kind === "procedures" ? PROCEDURE_METRICS : QUERY_METRICS);
+
+/** Adds the per-execution averages the read leaves to the reader: null where the sum is missing or nothing executed. Pure; tests run it. */
+export function queryPoints(trend) {
+  const per = (v, n) => (typeof v === "number" && n > 0 ? v / n : null);
+  return (Array.isArray(trend) ? trend : []).map((p) => ({
+    ...p,
+    avg_reads: per(p.logical_reads, p.execution_count),
+    avg_writes: per(p.logical_writes, p.execution_count),
+    avg_physical_reads: per(p.physical_reads, p.execution_count),
+    avg_rows: per(p.rows, p.execution_count),
+  }));
+}
 
 /**
  * One chart point per trend point, with the average duration per execution derived from the two rates the read returns (elapsed
@@ -108,7 +133,7 @@ function chartFor(kind, key, data, hours, axis, metric) {
         /* #7586: a duration reads in the unit of the axis's largest tick, as the grid prints it, with no caption (every tick carries its unit).
            #7587: the other measures take their decimals from the tick step, so a small range keeps its own gridlines.
            #7933: a tooltip gets no step, so the rate measures print it with fmtRate, which keeps two significant digits below 1: one 50 ms run
-           in a five-minute bucket reads 0.17 ms/s and a once-an-hour procedure 0.00028 a second, never 0. Only a true 0 reads 0. */
+           in a five-minute bucket reads 0.17 ms/sec and a once-an-hour procedure 0.00028 a second, never 0. Only a true 0 reads 0. */
         formatValue:
           m.unit === "ms"
             ? fmtMs
@@ -123,23 +148,54 @@ function chartFor(kind, key, data, hours, axis, metric) {
       chartZoomScope(hours)
     );
   }
+  const m = QUERY_METRICS.find((x) => x.value === metric) || QUERY_METRICS[0];
   return zoomableLineChart(
     {
-      points: data.trend || [],
+      points: queryPoints(data.trend),
       xKey: "collection_time",
-      series: [
-        { key: "avg_cpu_ms", label: "Avg CPU", color: SERIES_COLORS[0] },
-        { key: "avg_elapsed_ms", label: "Avg Elapsed", color: SERIES_COLORS[1] },
-      ],
+      series: [{ key: m.value, label: m.label, color: SERIES_COLORS[0] }],
       /* #7586: the unit the grid prints (ms, s, min), taken from the largest tick so one axis has one unit, and carried by every tick, not a caption. */
-      formatValue: fmtMs,
-      sizeUnit: "ms",
+      formatValue: m.unit === "ms" ? fmtMs : (v, o) => (hasStep(o) ? fmtInt(v, o) : fmtRate(v)),
+      sizeUnit: m.unit === "ms" ? "ms" : null,
       ...(axis || {}),
     },
-    "stats-history|" + key,
+    "stats-history|" + key + "|" + m.value,
     chartZoomScope(hours)
   );
 }
+
+const col = (key, label, format = "int") => ({ key, label, format });
+
+/* #12805: the per-point grid under the chart, with the viewer's column names for what the read carries. The rarer figures sit at the right. */
+const QUERY_COLUMNS = [
+  col("collection_time", "Collection Time", "time"),
+  col("execution_count", "Exec Delta"),
+  col("cpu_ms", "CPU Delta (ms)", "num2"),
+  col("elapsed_ms", "Duration Delta (ms)", "num2"),
+  col("avg_cpu_ms", "Avg CPU (ms)", "num2"),
+  col("avg_elapsed_ms", "Avg Duration (ms)", "num2"),
+  col("logical_reads", "Logical Reads"),
+  col("avg_reads", "Avg Reads", "num1"),
+  col("rows", "Rows"),
+  col("avg_rows", "Avg Rows", "num1"),
+  col("logical_writes", "Writes"),
+  col("avg_writes", "Avg Writes", "num1"),
+  col("physical_reads", "Physical Reads"),
+  col("avg_physical_reads", "Avg Phys Reads", "num1"),
+  col("spills", "Spilled Pages"),
+  col("min_dop", "Min DOP"),
+  col("max_dop", "Max DOP"),
+  { key: "query_plan_hash", label: "Plan Hash" },
+  col("plan_count", "Plans"),
+  col("collection_count", "Collections"),
+];
+const PROCEDURE_COLUMNS = [
+  col("time", "Collection Time", "time"),
+  col("avg_elapsed_ms", "Avg Duration (ms)", "num2"),
+  col("avg_cpu_ms", "Avg CPU (ms)", "num2"),
+  col("elapsed_ms_per_second", "Duration (ms/sec)", "num2"),
+  col("executions_per_second", "Executions (per second)", "num2"),
+];
 
 function panelFor(kind, key, state, hours, onMetric) {
   if (state.phase === "loading") return el("div", { class: "plan-panel stats-history" }, [strip("loading", "Loading the history...")]);
@@ -154,23 +210,31 @@ function panelFor(kind, key, state, hours, onMetric) {
     ]);
   }
   const notes = [];
+  const why = [chartNoteDetail(d, "summed")];
   if (state.widened) notes.push(state.widened);
   if (d.window_truncated) {
     notes.push(trendHeadNote(d, "History"));
+    why.push(trendHeadReason(d));
   }
   /* #6359: the facts only. The read's own `aggregate_note` is written for an MCP caller ("pass bucket_minutes (1-1440) for
      another width, or narrow hours_back"), advice a browser reader cannot act on, so the panel says what a point covers itself (util.js chartNoteText). */
   /* #8801: a query's history reads the hours the hourly rollup has not built from the raw rows, so only a procedure's owes the trailing-edge sentence. */
   const width = chartNoteText(d, "summed", kind === "queries");
   if (width) notes.push(width);
-  const parts = [notes.length ? strip("notice", notes.join(" ")) : null];
-  if (kind === "procedures") {
-    const select = el("select", { class: "stats-history-metric", "aria-label": "Metric" }, PROCEDURE_METRICS.map((m) => el("option", { value: m.value, text: m.label })));
-    select.value = state.metric;
-    select.addEventListener("change", () => onMetric(select.value));
-    parts.push(el("div", { class: "picker-row" }, [select]));
-  }
+  const head = notes.length ? strip("notice", notes.join(" ")) : null;
+  if (head) head.setAttribute("title", why.filter(Boolean).join(" "));
+  const parts = [head];
+  const select = el("select", { class: "stats-history-metric", "aria-label": "Metric" }, metricsOf(kind).map((m) => el("option", { value: m.value, text: m.label })));
+  select.value = state.metric;
+  select.addEventListener("change", () => onMetric(select.value));
+  parts.push(el("div", { class: "picker-row" }, [select]));
   parts.push(chartFor(kind, key, d, hours, state.window, state.metric));
+  const procedures = kind === "procedures";
+  parts.push(gridTable(procedures ? procedurePoints(rows) : queryPoints(rows), {
+    id: "stats-history-" + kind,
+    title: procedures ? "Procedure history" : "Query history",
+    columns: procedures ? PROCEDURE_COLUMNS : QUERY_COLUMNS,
+  }));
   return el("div", { class: "plan-panel stats-history" }, parts);
 }
 
@@ -212,7 +276,7 @@ export function statsHistoryColumn(kind, server, w, pickRow = null) {
             return;
           }
           const stamp = stampOf(w);
-          open.set(key, { phase: "loading", stamp, window: axisOf(w), widened: widenedOf(w), metric: PROCEDURE_METRICS[0].value, redraw: draw });
+          open.set(key, { phase: "loading", stamp, window: axisOf(w), widened: widenedOf(w), metric: metricsOf(kind)[0].value, redraw: draw });
           draw();
           load(kind, key, server, target, w, stamp);
         });

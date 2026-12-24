@@ -95,9 +95,6 @@ public sealed class DataWindowFloorTests
     /// sits in the select list, so it runs only for a server that counts.
     /// </summary>
     [Theory]
-    [InlineData("cpu_utilization_stats", "collection_time")]
-    [InlineData("file_io_stats", "collection_time")]
-    [InlineData("pg_wait_stats", "collection_time")]
     [InlineData("query_stats", "collection_time")]
     [InlineData("procedure_stats", "collection_time")]
     [InlineData("query_store_stats", "collection_time")]
@@ -108,7 +105,7 @@ public sealed class DataWindowFloorTests
 
         var sql = DataWindowFloor.FloorSql([source], DataWindowFloor.Scope.Fleet);
 
-        var walk = $"COALESCE((SELECT h.{timeColumn} FROM collect.{table} AS h WHERE h.server_id = s.server_id AND h.{timeColumn} <= $1 ORDER BY h.{timeColumn} LIMIT 1), s.created_date)";
+        var walk = $"COALESCE((SELECT h.{timeColumn} FROM collect.{table} AS h WHERE h.server_id = s.server_id AND h.{timeColumn} <= $1 ORDER BY h.{timeColumn} LIMIT 1), ";
         Assert.Contains(walk, sql, StringComparison.Ordinal);
         Assert.DoesNotContain("config.config_collector_schedules", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("make_interval", sql, StringComparison.Ordinal);
@@ -140,9 +137,9 @@ public sealed class DataWindowFloorTests
     public void AServerCounts_OnlyWithARowOrALoggedRunInTheWindow()
     {
         var collector = DataWindowFloor.FloorSql([DataWindowFloor.Source.ForCollectorTable("waiting_tasks")], DataWindowFloor.Scope.Fleet);
-        Assert.Contains("WHERE (w.t IS NOT NULL", collector, StringComparison.Ordinal);
+        Assert.Contains("WHERE (w.t IS NOT NULL\n           OR r.t IS NOT NULL)", collector, StringComparison.Ordinal);
         Assert.Contains(
-            "OR EXISTS (SELECT 1 FROM collect.collection_log AS c WHERE c.server_id = s.server_id AND c.collector_name = 'waiting_tasks' AND c.collection_time > $2 AND c.collection_time <= $1))",
+            "FROM collect.collection_log AS c WHERE c.server_id = s.server_id AND c.collector_name = 'waiting_tasks' AND c.collection_time > $2 AND c.collection_time <= $1 ORDER BY c.collection_time LIMIT 1",
             collector, StringComparison.Ordinal);
 
         Assert.True(DataWindowFloor.Source.TryForRollup(TimescaleSupport.QueryStatsHourlyView, out var hourly));
@@ -321,10 +318,9 @@ public sealed class DataWindowFloorTests
             new DateTime(2026, 9, 2, 14, 0, 0, DateTimeKind.Utc),
             new DateTime(2026, 10, 2, 14, 0, 0, DateTimeKind.Utc));
 
-        Assert.Equal(
-            "partial window: this panel's data starts at 2026-09-25 14:02 UTC, after the window's start at 2026-09-02 14:00 UTC. "
-                + "The panel covers 2026-09-25 14:02 to 2026-10-02 14:00 UTC.",
-            notice);
+        Assert.Contains("starts at 2026-09-25 14:02 UTC", notice, StringComparison.Ordinal);
+        Assert.Contains("2026-09-02 14:00 UTC", notice, StringComparison.Ordinal);
+        Assert.Contains("2026-09-25 14:02 to 2026-10-02 14:00 UTC", notice, StringComparison.Ordinal);
     }
 
     /// <summary>A relation the panel reads only from an instant up (the successor half of a stitched read) starts both

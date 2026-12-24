@@ -33,6 +33,7 @@ class FakeNode {
   get parentNode() { return this.parent; }
   closest(tag) { for (let n = this; n; n = n.parent) if (n.tag === tag) return n; return null; }
   get firstChild() { return this.children[0] || null; }
+  get lastChild() { return this.children[this.children.length - 1] || null; }
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
   set textContent(v) { this._text = String(v); this.children = []; }
   setAttribute(k, v) { this.attrs[k] = String(v); }
@@ -41,6 +42,13 @@ class FakeNode {
     if (c.parent) c.parent.children = c.parent.children.filter((x) => x !== c);
     c.parent = this;
     this.children.push(c);
+    return c;
+  }
+  insertBefore(c, ref) {
+    if (c.parent) c.parent.children = c.parent.children.filter((x) => x !== c);
+    c.parent = this;
+    const i = ref ? this.children.indexOf(ref) : -1;
+    this.children.splice(i < 0 ? this.children.length : i, 0, c);
     return c;
   }
   removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parent = null; }
@@ -64,7 +72,7 @@ const SNAPSHOTS = [
   { collection_time: "2026-10-21T12:01:00.0000000", row_count: 1 },
 ];
 const rowsAt = (time, n) =>
-  Array.from({ length: n }, (_, i) => ({ collection_time: time, session_id: 50 + i, database_name: "db1", status: "running", query_text: "select " + i }));
+  Array.from({ length: n }, (_, i) => ({ collection_time: time, session_id: 50 + i, database_name: "db1", status: "running", query_text: "select " + i, has_query_plan: true }));
 
 const asks = [];
 const answerFor = (name, q) => {
@@ -131,6 +139,7 @@ const report = (root) => {
     options: select ? all(select).filter((n) => n.tag === "option").map((o) => ({ value: o.attrs.value, label: o.textContent })) : [],
     selected: select ? select.value : null,
     subtitle: card ? card.textContent : "",
+    headers: card ? all(card).filter((n) => n.tag === "th").map((n) => n.textContent) : [],
     asks: asks.splice(0),
   };
 };
@@ -162,6 +171,9 @@ if (scenario === "default" || scenario === "listEmpty" || scenario === "kept") {
   out.again = report(await draw());
 } else if (scenario === "wait") {
   modules.util.setQueryWaitFilter("a", "PAGEIOLATCH_SH");
-  out.first = report(await draw());
+  const root = await draw();
+  out.first = report(root);
+  await choose(root, "latest");
+  out.latest = report(root);
 }
 console.log(JSON.stringify(out));

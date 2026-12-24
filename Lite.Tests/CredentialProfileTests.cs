@@ -439,7 +439,7 @@ public class CredentialProfileTests
 
         try
         {
-            var (imported, _) = dstPm.ImportProfilesFromFile(srcProfilesPath);
+            var (imported, _, _) = dstPm.ImportProfilesFromFile(srcProfilesPath);
             Assert.Equal(1, imported);
 
             var loaded = dstPm.GetProfile(profile.Id);
@@ -486,6 +486,47 @@ public class CredentialProfileTests
         finally
         {
             try { Directory.Delete(configDir, recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// #12973: an import counts a profile already here apart from one it refuses, and when profiles.json cannot be saved it
+    /// throws and leaves the list as it was.
+    /// </summary>
+    [Fact]
+    public void Import_CountsSkippedApartFromRefused_AndAFailedSaveLeavesTheListAsItWas()
+    {
+        var dir = NewTempConfigDir();
+        try
+        {
+            var manager = new ProfileManager(new ServerManager(dir));
+            manager.AddProfile(new CredentialProfile { Id = "held", Name = "held", AuthType = AuthenticationTypes.ManagedIdentity }, username: null, secret: null);
+            var source = Path.Combine(dir, "import-profiles.json");
+            File.WriteAllText(source, System.Text.Json.JsonSerializer.Serialize(new
+            {
+                Profiles = new CredentialProfile?[]
+                {
+                    new() { Id = "added", Name = "added", AuthType = AuthenticationTypes.ManagedIdentity },
+                    new() { Id = "other", Name = "HELD", AuthType = AuthenticationTypes.ManagedIdentity },
+                    null,
+                    new() { Id = "windows", Name = "windows", AuthType = AuthenticationTypes.Windows },
+                },
+            }));
+
+            using (new FileStream(Path.Combine(dir, "profiles.json"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.Throws<IOException>(() => manager.ImportProfilesFromFile(source));
+            }
+
+            Assert.Null(manager.GetProfile("added"));
+            Assert.NotNull(manager.GetProfile("held"));
+
+            Assert.Equal((1, 1, 2), manager.ImportProfilesFromFile(source));
+            Assert.NotNull(manager.GetProfile("added"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
         }
     }
 }

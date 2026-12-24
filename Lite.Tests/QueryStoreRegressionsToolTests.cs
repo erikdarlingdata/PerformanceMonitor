@@ -105,6 +105,12 @@ public sealed class QueryStoreRegressionsToolTests : IClassFixture<SharedDuckDbF
         await SeedAsync(baseNow.AddDays(-10), executions: 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 3, queryId: 99);
         await SeedAsync(baseNow.AddMinutes(-30), executions: 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 1);
 
+        /* #13021: nobody watched the window, so the same rows are no all-clear. */
+        var unwatched = Root(await McpQueryTools.GetQueryStoreRegressions(service, _serverManager, ServerName, 24));
+        Assert.Equal("unavailable", unwatched.GetProperty("status").GetString());
+        Assert.DoesNotContain("all-clear", unwatched.GetProperty("message").GetString()!, StringComparison.Ordinal);
+
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_store", 24);
         var clear = Root(await McpQueryTools.GetQueryStoreRegressions(service, _serverManager, ServerName, 24));
         Assert.Equal("empty", clear.GetProperty("status").GetString());
         var clearText = clear.GetProperty("message").GetString()!;
@@ -350,7 +356,7 @@ public sealed class QueryStoreRegressionsToolTests : IClassFixture<SharedDuckDbF
         Assert.NotEqual(JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
     }
 
-    /// <summary>#6877: a server whose first productive run is after the replay window keeps the first-interval answers, labelled as the server now.</summary>
+    /// <summary>#13018: a server whose first productive run is after the replay window is told where its history starts, with no claim that anything aged out.</summary>
     [Fact]
     public async Task AReplayWindowEndingBeforeTheStoredRows_OnAServerAddedAfterIt_DoesNotClaimTheDataAgedOut()
     {
@@ -363,9 +369,75 @@ public sealed class QueryStoreRegressionsToolTests : IClassFixture<SharedDuckDbF
 
         Assert.Equal("unavailable", root.GetProperty("status").GetString());
         var message = root.GetProperty("message").GetString()!;
-        Assert.DoesNotContain("This window (", message, StringComparison.Ordinal);
-        Assert.DoesNotContain("which starts", message, StringComparison.Ordinal);
+        Assert.Contains($"which starts {baseNow.AddDays(-3).ToString("MMM d", System.Globalization.CultureInfo.InvariantCulture)}", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("EVER", message, StringComparison.Ordinal);
         Assert.DoesNotContain("aged out", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("dropped by retention", message, StringComparison.Ordinal);
+    }
+
+    /// <summary>#13018: the plain Query Store reads of a range before the server's history say where it starts. A watched, quiet range stays empty. Darling's twin has the same.</summary>
+    [Theory]
+    [InlineData("top", false)]
+    [InlineData("top", true)]
+    [InlineData("trend", false)]
+    [InlineData("trend", true)]
+    [InlineData("trend", false, "NoRowsDb")]
+    public async Task AnOldRange_OfAServerWithHistory_SaysWhereTheHistoryIs(string tool, bool watched, string? database = null)
+    {
+        var service = new LocalDataService(_duckDb);
+        var held = Truncate(DateTime.UtcNow).AddDays(-1);
+        await SeedAsync(held, 100, 1000, 1000, intervalId: 1);
+        if (watched)
+        {
+            await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_store", 24 * 8);
+        }
+
+        var asOf = held.AddDays(-4).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
+        var root = Root(tool == "top"
+            ? await McpQueryTools.GetQueryStoreTop(service, _serverManager, ServerName, 24, as_of: asOf)
+            : await McpQueryTools.GetQueryStoreDurationTrend(service, _serverManager, ServerName, 24, as_of: asOf, database_name: database));
+        var message = root.GetProperty("message").GetString()!;
+
+        if (database is not null)
+        {
+            Assert.Contains($"{ServerName} has Query Store history", message, StringComparison.Ordinal);
+            Assert.DoesNotContain(database, message, StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotContain("may not be enabled", message, StringComparison.Ordinal);
+        Assert.Equal((watched ? "empty" : "unavailable", message), (root.GetProperty("status").GetString(), message));
+        Assert.Equal(!watched, message.Contains($"can be read from {held:yyyy-MM-dd HH:mm}Z", StringComparison.Ordinal));
+    }
+
+    /// <summary>#13018: samples older than the window and its baseline are samples. Only a server with none gets "no sample stored yet". Darling's twin has the same.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NoSampleStoredYet_IsSaidOnlyOfAServerWithNoSample(bool hasOldSamples)
+    {
+        var service = new LocalDataService(_duckDb);
+        var baseNow = Truncate(DateTime.UtcNow);
+        await SeedCollectionLogAsync(baseNow.AddDays(-21), baseNow);
+        if (hasOldSamples)
+        {
+            await SeedAsync(baseNow.AddDays(-20), 100, 1000, 1000, intervalId: 1);
+        }
+
+        using (_duckDb.AcquireReadLock())
+        {
+            var connection = await SeedConnectionAsync();
+            using var health = connection.CreateCommand();
+            health.CommandText = "INSERT INTO query_store_health (config_id, capture_time, server_id, server_name, database_name, actual_state, desired_state, readonly_reason) VALUES "
+                + $"({_nextId++}, TIMESTAMP '{baseNow.AddMinutes(-5):yyyy-MM-dd HH:mm:ss}', {_serverId}, '{ServerName}', '{Db}', 'READ_WRITE', 'READ_WRITE', 0)";
+            await health.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+        }
+
+        var root = Root(await McpQueryTools.GetQueryStoreRegressions(service, _serverManager, ServerName, 24));
+
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
+        var message = root.GetProperty("message").GetString()!;
+        Assert.Equal(!hasOldSamples, message.Contains("no Query Store sample has been stored yet", StringComparison.Ordinal));
+        Assert.DoesNotContain("EVER", message, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -390,8 +462,8 @@ public sealed class QueryStoreRegressionsToolTests : IClassFixture<SharedDuckDbF
         await SeedAsync(asOf.AddDays(-3), executions: 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 5, queryId: 97);
         await SeedAsync(asOf.AddMinutes(-30), executions: 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 4, queryId: 97);
 
-        await SeedRunAsync("SUCCESS", baseNow.AddMinutes(-2));
-        await SeedRunAsync("PERMISSIONS", baseNow.AddMinutes(-1));
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_store", 80);
+        await SeedRunAsync("PERMISSIONS", DateTime.UtcNow);
 
         var live = Root(await McpQueryTools.GetQueryStoreRegressions(service, _serverManager, ServerName, 24));
         Assert.Equal("empty", live.GetProperty("status").GetString());

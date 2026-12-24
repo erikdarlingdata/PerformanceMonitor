@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using System.Windows.Media;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 using PerformanceMonitor.Darling.Storage;
@@ -81,7 +82,8 @@ SELECT
     CAST(COALESCE(SUM(waiter_count), 0) AS bigint),
     CAST(COALESCE(SUM(timeout_error_count_delta), 0) AS bigint),
     CAST(COALESCE(SUM(forced_grant_count_delta), 0) AS bigint),
-    CAST(COALESCE(SUM(granted_memory_mb), 0) AS double precision)
+    CAST(COALESCE(SUM(granted_memory_mb), 0) AS double precision),
+    MAX(collection_time)
 FROM v_memory_grant_stats
 WHERE server_id = $1
 AND   COALESCE(resource_semaphore_id, 0) = 0 /* #7676: the small-query semaphore (id 1) is collected too; the Dashboard's filter now lives here */
@@ -302,6 +304,7 @@ LIMIT 1";
         long requestsWaitingForThreads = 0;
 
         long memoryWaiterCount = 0;
+        var memoryPressureRead = false;
         long memoryTimeoutCount = 0;
         long memoryForcedCount = 0;
         double? grantedMemoryMb = null;
@@ -383,6 +386,7 @@ LIMIT 1";
                 memoryTimeoutCount = reader.IsDBNull(1) ? 0 : Convert.ToInt64(reader.GetValue(1));
                 memoryForcedCount = reader.IsDBNull(2) ? 0 : Convert.ToInt64(reader.GetValue(2));
                 grantedMemoryMb = reader.IsDBNull(3) ? null : Convert.ToDouble(reader.GetValue(3));
+                memoryPressureRead = !reader.IsDBNull(4) && reader.GetDateTime(4) >= windowStart;
             }
         }
 
@@ -580,8 +584,9 @@ LIMIT 1";
             HasCapacityHistory = hasCapacityHistory,
             MemoryMb = memoryMb ?? hostMemoryMb,
             BufferPoolMb = bufferPoolMb,
-            GrantedMemoryMb = grantedMemoryMb,
+            GrantedMemoryMb = memoryPressureRead ? grantedMemoryMb : null,
             MemoryWaiterCount = memoryWaiterCount,
+            MemoryPressureRead = memoryPressureRead,
             MemoryTimeoutCount = memoryTimeoutCount,
             MemoryForcedCount = memoryForcedCount,
             BlockingCount = blockingCount,
@@ -751,14 +756,17 @@ public sealed class ServerSummaryItem
     /// <summary>True when the Database state row shows: collected, and at least one database deviates (#7647).</summary>
     public bool HasDatabaseStateDeviations => DatabaseStates is { Collected: true, Deviations.Count: > 0 };
 
+    /// <summary>The row shows for a deviation, and as "n/a" when the state is not collected (never a 0 or an OK).</summary>
+    public bool ShowsDatabaseState => HasDatabaseStateDeviations || DatabaseStates is { Collected: false };
+
     /// <summary>Database state value, "1 database" or "N databases" (the web chip's words).</summary>
-    public string DatabaseStateDisplay => DatabaseStates is { Collected: true, Deviations.Count: > 0 } ? (DatabaseStates.Deviations.Count == 1 ? "1 database" : $"{DatabaseStates.Deviations.Count} databases") : "";
+    public string DatabaseStateDisplay => DatabaseStates is { Collected: false } ? "n/a" : DatabaseStates is { Collected: true, Deviations.Count: > 0 } ? DatabaseStateCardRules.CountText(DatabaseStates.Deviations.Count) : "";
 
     /// <summary>Database state detail: the databases named, Critical first, at most <see cref="DarlingDatabaseStateDeviations.NamesShown"/> then "and N more".</summary>
-    public string DatabaseStateDetail => DatabaseStateReason;
+    public string DatabaseStateDetail => DatabaseStates is { Collected: false } ? DatabaseStateCardRules.NotCollected : DatabaseStateReason;
 
     /// <summary>The row's dot and value brush: the card's critical red when a Critical state bands the card, else its warning amber.</summary>
-    public SolidColorBrush DatabaseStateBrush => DatabaseStateCriticalCount > 0 ? s_criticalBrush : s_warningBrush;
+    public SolidColorBrush DatabaseStateBrush => DatabaseStates is { Collected: false } ? s_unknownBrush : DatabaseStateCriticalCount > 0 ? s_criticalBrush : s_warningBrush;
 
     /// <summary>True when the Identity capacity row shows.</summary>
     public bool HasIdentityCapacity => IdentityCapacity is { ColumnsAtBar: > 0 };
@@ -860,7 +868,7 @@ public sealed class ServerSummaryItem
     /// <summary>Latest buffer-pool MB (v_memory_stats.buffer_pool_mb) — the "BP" figure in the Memory detail.</summary>
     public double? BufferPoolMb { get; set; }
 
-    /// <summary>Total granted query-memory MB across all pools at the newest grant snapshot — the "QMG" figure.</summary>
+    /// <summary>Total granted query-memory MB across all pools at the newest grant snapshot in the card's window (the "QMG" figure), or null when there is none (#13018).</summary>
     public double? GrantedMemoryMb { get; set; }
 
     /// <summary>Grant waiters at the newest snapshot — the primary resource-semaphore pressure signal.</summary>
@@ -880,8 +888,8 @@ public sealed class ServerSummaryItem
 
     public long PgBlockingCapturesWithBlocking { get; set; }
 
-    /// <summary>Whether a PostgreSQL target's blocking was measured: at least one capture ran in the window.</summary>
-    public bool PgBlockingMeasured => PgBlockingCapturesTotal > 0;
+    /// <summary>Whether a PostgreSQL target's blocking was measured: a capture saw some, or captures ran and the window was watched to its end (#12948).</summary>
+    public bool PgBlockingMeasured => PgBlockingCapturesWithBlocking > 0 || (PgBlockingCapturesTotal > 0 && BlockingWatched);
 
     /// <summary>The worst blocking wait (ms) observed in the window — the "max: Ns" detail + Critical band input.</summary>
     public long MaxBlockingWaitMs { get; set; }
@@ -1113,7 +1121,7 @@ public sealed class ServerSummaryItem
         get
         {
             if (IsOffline) return "";
-            if (HasMemoryPressure)
+            if (MemoryPressureForBand == true)
             {
                 var parts = new List<string>();
                 if (MemoryWaiterCount > 0) parts.Add($"{MemoryWaiterCount} grant waiter{(MemoryWaiterCount == 1 ? "" : "s")}");
@@ -1133,7 +1141,16 @@ public sealed class ServerSummaryItem
        not have: a target with no capture in the window (#7654), and an offline server. */
     public string BlockingDisplay => IsOffline ? "--"
         : IsPostgres ? (PgBlockingMeasured ? PgBlockingCapturesWithBlocking + (PgBlockingCapturesWithBlocking == 1 ? " capture" : " captures") : "--")
-        : BlockingCount > 0 ? BlockingCount.ToString() : "0";
+        : BlockingCountForBand?.ToString() ?? "--";
+
+    /// <summary>#12948: whether a blocking collector watched the card's window to its end. A zero shows only then.</summary>
+    public bool BlockingWatched { get; set; } = true;
+
+    /// <summary>#13018: whether the newest resource-semaphore snapshot was taken in the card's window. An older one, or none, is not a reading.</summary>
+    public bool MemoryPressureRead { get; set; } = true;
+
+    /// <summary>#12948: <see cref="BlockingWatched"/> for the deadlock count.</summary>
+    public bool DeadlocksWatched { get; set; } = true;
 
     /// <summary>
     /// The blocking detail (Dashboard's BlockingDetailText): while blocking is present in the window, the banded rate then the worst wait ("2.0/hr,
@@ -1148,7 +1165,7 @@ public sealed class ServerSummaryItem
             /* #7616: PostgreSQL has captures, not waits, so no longest wait and no "Last"; the rate it banded on, then the sample size. */
             if (IsPostgres)
             {
-                if (!PgBlockingMeasured) return "no capture in the hour";
+                if (!PgBlockingMeasured) return PgBlockingCapturesTotal > 0 ? "not measured in the past hour" : "no capture in the hour";
                 if (PgBlockingCapturesTotal < ServerHealthClassifier.PostgresBlockingMinimumCaptures)
                 {
                     return ServerHealthClassifier.PostgresBlockingTooFewCapturesDetail;
@@ -1176,7 +1193,7 @@ public sealed class ServerSummaryItem
     /// <summary>The worst blocking wait in the window, in seconds.</summary>
     public double MaxBlockedSeconds => MaxBlockingWaitMs / 1000.0;
 
-    public string DeadlockDisplay => IsOffline ? "--" : DeadlockCount > 0 ? DeadlockCount.ToString() : "0";
+    public string DeadlockDisplay => IsOffline ? "--" : DeadlockCountForBand?.ToString() ?? "--";
 
     /// <summary>
     /// The deadlock detail: the banded rate, then how long since the last deadlock ever ("Last: N ago"). The rate leads because it is what coloured the dot
@@ -1203,7 +1220,7 @@ public sealed class ServerSummaryItem
                 parts.Add($"Last: {FormatMinutesAgo(LastDeadlockMinutesAgo.Value)}");
             }
 
-            return string.Join(" · ", parts);
+            return string.Join(", ", parts);
         }
     }
 
@@ -1255,7 +1272,7 @@ public sealed class ServerSummaryItem
                 parts.Add(DarlingPgInstanceReader.PendingRestartAdvisory(pg.PendingRestartCount, pg.PendingRestartSettings) ?? "");
             }
 
-            return string.Join(" · ", parts);
+            return string.Join(", ", parts);
         }
     }
 
@@ -1355,7 +1372,14 @@ public sealed class ServerSummaryItem
     public bool IsLoading { get; init; }
 
     /// <summary>The words the card's status line shows: "Loading…" on a card painted before its read returned (#11954), else <see cref="StatusDisplay"/>.</summary>
-    public string StatusLine => IsLoading ? "Loading…" : StatusDisplay;
+    public string StatusLine => IsLoading ? "Loading…" : StatusDisplay + Coverage;
+
+    /// <summary>", 4 of 6 measured" when some metrics have no reading, as the web card says (#12805).</summary>
+    private string Coverage => CardStatus != ServerCollectionStatus.AwaitingFirstCollection && MeasuredMetricCount < MetricCount
+        ? $", {MeasuredMetricCount} of {MetricCount} measured"
+        : "";
+
+    public string CpuLabel => IsPostgres && !IsOffline && TotalCpuPercent.HasValue ? "Total CPU:" : "CPU:";
 
     /// <summary>The colour of the card's status dot and line: grey while the card is loading, else <see cref="StatusBrush"/>.</summary>
     public SolidColorBrush StatusLineBrush => IsLoading ? MakeBrush("#888888") : StatusBrush;
@@ -1405,15 +1429,15 @@ public sealed class ServerSummaryItem
        #3539 - see DeadlockCountForBand. */
 
     /// <summary>Resource-semaphore pressure as a BANDABLE reading — null when this target's engine has no
-    /// semaphore to read (every PostgreSQL target).</summary>
-    public bool? MemoryPressureForBand => ServerMetricSources.DmvSourced(HasMemoryPressure, IsPostgres);
+    /// semaphore to read (every PostgreSQL target), or when no snapshot was taken in the card's window (#13018).</summary>
+    public bool? MemoryPressureForBand => ServerMetricSources.DmvSourced(HasMemoryPressure, IsPostgres || !MemoryPressureRead);
 
-    /// <summary>Blocking as a BANDABLE reading - null when this card reads no blocking source for this engine. It is
+    /// <summary>Blocking as a BANDABLE reading - null when this card reads no blocking source for this engine, or when it counted zero over a window nothing watched (#12948). It is
     /// the wait count the card shows (<see cref="BlockingCount"/>, #5644 W1 and #7028): the unit the blocking alerts
     /// count, so a tier set to the alert's number means the same thing on the card.</summary>
     public int? BlockingCountForBand => IsPostgres
         ? (PgBlockingMeasured ? (int)Math.Min(PgBlockingCapturesWithBlocking, int.MaxValue) : null)
-        : BlockingCount;
+        : BlockingCount > 0 || BlockingWatched ? BlockingCount : null;
 
     /// <summary>#7028: the blocking band's snapshot arm in milliseconds, the largest total blocked wait of one DMV
     /// snapshot in the window after the Blocking Wait Time alert's persistence gate. 0 when the window holds no
@@ -1423,11 +1447,12 @@ public sealed class ServerSummaryItem
     /// <summary>The snapshot arm as a BANDABLE reading in seconds - null on a card that reads no blocking source.</summary>
     public double? PeakSnapshotWaitSecondsForBand => BlockingCountForBand.HasValue ? PeakSnapshotWaitMs / 1000.0 : null;
 
-    /// <summary>Deadlocks as a bandable reading (#3539). On a SQL Server card it is the count itself (an observation even at zero, #3272). On a
+    /// <summary>Deadlocks as a bandable reading (#3539). On a SQL Server card it is the count itself, and on both engines a zero is an observation only over a watched window (#12948). On a
     /// PostgreSQL card it is the <c>pg_stat_database</c> counter differenced over the window, a measurement only when at least one difference was taken
     /// (<see cref="PgDeadlockIntervals"/>), so an empty set reads Unknown rather than a measured zero (#3539 A6). <see cref="DeadlockSource"/> names the
     /// instrument and whether its collector ran (#3017).</summary>
-    public int? DeadlockCountForBand => !IsPostgres || PgDeadlockIntervals > 0 ? DeadlockCount : null;
+    public int? DeadlockCountForBand =>
+        DeadlockCount > 0 || (DeadlocksWatched && (!IsPostgres || PgDeadlockIntervals > 0)) ? DeadlockCount : null;
 
     /// <summary>Memory band — Critical on any resource-semaphore pressure, else Healthy; no source Unknown.</summary>
     public HealthSeverity MemorySeverity => ServerHealthClassifier.MemorySeverity(MemoryPressureForBand);
@@ -1478,8 +1503,8 @@ public sealed class ServerSummaryItem
     /// legible.</summary>
     /* Through DeadlockCountForBand rather than the raw int so the rate and DeadlockSeverity below derive
        from ONE value - DeadlockDetail renders this on non-null alone, and a rate published for a count the
-       band did not see is the #3017 confusion one field over. Null exactly when the PostgreSQL arm took
-       no difference (#3539). */
+       band did not see is the #3017 confusion one field over. Null when the PostgreSQL arm took no
+       difference (#3539) or a zero was not watched (#12948). */
     public double? DeadlockRatePerHour =>
         DeadlockCountForBand.HasValue
             ? ServerHealthClassifier.DeadlockRatePerHour(DeadlockCountForBand.Value, DeadlockWindow)

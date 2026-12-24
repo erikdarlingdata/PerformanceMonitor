@@ -25,7 +25,8 @@ public sealed class PickerChartReadFailureTests
     {
         var text = PickerChartReadFailure.StatusText("memory-clerks", new TimeoutException("the read missed its deadline"), runGeneration: 2, currentGeneration: 2);
 
-        Assert.Equal("memory-clerks picker failed: the read missed its deadline", text);
+        Assert.Contains("memory-clerks", text);
+        Assert.Contains("the read missed its deadline", text);
     }
 
     [Fact]

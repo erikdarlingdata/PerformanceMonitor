@@ -18,6 +18,7 @@
 //   width-unused            at 2560 only: the page's content stops short of the right edge of #main by more than the share allowed
 //
 // A full-page PNG of every page at every width goes to <out>/layout/<page>@<width>.png (the workflow uploads <out>).
+// At 1280 the page's visible text also goes to <out>/layout/<page>.text.json, for reading a screen's wording (#12805). It fails nothing.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -29,6 +30,8 @@ const MIN_CHART_HEIGHT = 60;
 const MIN_CHART_WIDTH = 120;
 /* At 2560 the content may use less than this share of the width #main has only when a page has too little to fill it. */
 const MIN_FILL = 0.8;
+const TEXT_WIDTH = 1280;
+const TEXT_ROWS = 3;
 
 /* Runs in the page. Returns { failures, fill, docHeight }. */
 function probe(arg) {
@@ -161,6 +164,67 @@ function probe(arg) {
   return { failures, fill, docHeight: de.scrollHeight, checkFill };
 }
 
+/* Runs in the page: the visible text of #main and its tooltips, each with the panel it sits in. A table gives its first TEXT_ROWS rows. */
+function textProbe(textRows) {
+  const main = document.querySelector("#main");
+  const elements = [];
+  const tooltips = [];
+  if (!main) return { elements, tooltips };
+  const clean = (t) => (t || "").replace(/\s+/g, " ").trim();
+  const panelOf = (el) => {
+    const box = el.closest("[data-title], .panel, .card");
+    if (!box) return null;
+    return box.getAttribute("data-title") || clean(box.querySelector("h2, h3, h4, .section-title")?.textContent) || null;
+  };
+  const kindOf = (el) => {
+    if (el.closest("th")) return "column header";
+    if (el.closest("button, [role=button], [role=tab], a.btn")) return "button";
+    if (el.closest(".empty, .qh-empty, .loading, .error, .trp-error")) return "empty message";
+    if (el.closest("td")) return "cell";
+    if (el.closest("svg, .chart, .chart-legend")) return "chart text";
+    if (el.closest("h1, h2, h3, h4, .section-title, .strip-title") && !el.closest(".panel-sub")) return "panel title";
+    if (el.closest("p, .panel-sub, .panel-hint, .block-help, [class*=note], .status-line")) return "note";
+    return "other";
+  };
+  /* One of these is read whole, so a sentence with a link or a bold word in it stays one sentence. */
+  const whole = "th, td, button, p, h1, h2, h3, h4, .block-help, .empty, .panel-sub, .panel-hint, [class*=note]";
+  const pastCap = (el) => {
+    const row = el.closest("tbody tr");
+    return !!row && [...row.parentElement.children].indexOf(row) >= textRows;
+  };
+  const seenChart = new Set();
+  const add = (el, text) => {
+    if (!text) return;
+    const item = { panel: panelOf(el), kind: kindOf(el), text };
+    if (item.kind === "chart text") {
+      const key = item.panel + "\n" + text;
+      if (seenChart.has(key)) return;
+      seenChart.add(key);
+    }
+    elements.push(item);
+  };
+  const walk = (el) => {
+    for (const child of el.children) {
+      if (["SCRIPT", "STYLE", "TITLE", "OPTION"].includes(child.tagName.toUpperCase())) continue;
+      const cs = getComputedStyle(child);
+      if (cs.display === "none" || pastCap(child)) continue;
+      const rect = child.getBoundingClientRect();
+      const shown = rect.width > 1 && rect.height > 1 && cs.visibility !== "hidden";
+      const tip = child.getAttribute("title") || [...child.children].find((c) => c.tagName === "title")?.textContent;
+      if (shown && clean(tip)) tooltips.push({ panel: panelOf(child), text: clean(tip) });
+      if (shown && child.matches(whole) && !child.querySelector("table, .block-help, button, input, select")) {
+        add(child, clean(child.innerText ?? child.textContent));
+        for (const t of child.querySelectorAll("[title]")) tooltips.push({ panel: panelOf(t), text: clean(t.getAttribute("title")) });
+        continue;
+      }
+      if (shown) add(child, clean([...child.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join(" ")));
+      walk(child);
+    }
+  };
+  walk(main);
+  return { elements, tooltips };
+}
+
 export async function runLayout({ config, baseUrl, outDir, only, settle, browser, sessionCookie }) {
   const dir = join(outDir, "layout");
   mkdirSync(dir, { recursive: true });
@@ -190,6 +254,14 @@ export async function runLayout({ config, baseUrl, outDir, only, settle, browser
         }
         /* A chart draws at the width its box has once it is on screen: let one animation frame pass before measuring. */
         await page.evaluate(() => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res))));
+        if (width === TEXT_WIDTH) {
+          try {
+            const text = await page.evaluate(textProbe, TEXT_ROWS);
+            writeFileSync(join(dir, `${spec.name}.text.json`), JSON.stringify({ page: spec.name, ...text }, null, 2));
+          } catch (e) {
+            console.log(`layout: no text for ${spec.name}: ${String(e.message || e).split("\n")[0]}`);
+          }
+        }
         const result = await page.evaluate(probe, { minChartHeight: MIN_CHART_HEIGHT, minChartWidth: MIN_CHART_WIDTH, checkFill: width >= 2000 });
         if (width >= 2000 && result.fill != null && result.fill < MIN_FILL) {
           result.failures.push({ check: "width-unused", selector: "#main", detail: `content reaches ${(result.fill * 100).toFixed(0)}% of the ${width}px page, wanted at least ${MIN_FILL * 100}%` });

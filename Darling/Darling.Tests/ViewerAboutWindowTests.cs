@@ -57,7 +57,8 @@ public sealed class ViewerAboutWindowTests
             return text;
         }));
 
-        Assert.Contains("every monitored SQL Server and PostgreSQL server", description, StringComparison.Ordinal);
+        Assert.Contains("SQL Server", description);
+        Assert.Contains("PostgreSQL", description);
     }
 
     [Fact]

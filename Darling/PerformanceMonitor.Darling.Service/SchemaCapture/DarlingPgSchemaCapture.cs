@@ -8,9 +8,11 @@
 
 using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -62,6 +64,8 @@ public static class DarlingPgSchemaCapture
         private int _started;
         private int _planned;
         private bool _budgetStopped;
+        private int _finished;
+        private ExceptionDispatchInfo? _firstFailure;
 
         public Pass(DarlingCollectorRunner runner, ServerRuntime server, CancellationToken ct)
         {
@@ -124,6 +128,13 @@ public static class DarlingPgSchemaCapture
             }
 
             await WriteSizeJumpsAsync();
+
+            /* A pass that finished nothing is a failed run, with the first failure's own message and SQLSTATE. */
+            if (_finished == 0)
+            {
+                _firstFailure?.Throw();
+            }
+
             return new CollectorRunResult(_written, _sql.ElapsedMilliseconds, _storage.ElapsedMilliseconds, CollectorContext.NoMeasurements, Note());
         }
 
@@ -134,7 +145,7 @@ public static class DarlingPgSchemaCapture
             return read > tried ? read : tried;
         }
 
-        /* One part's failure never stops the others. */
+        /* One part's failure never stops the others. A lost store connection fails the run: every later part needs it. */
         private async Task RunOneAsync(string name, Func<CancellationToken, Task> work)
         {
             _ct.ThrowIfCancellationRequested();
@@ -142,13 +153,16 @@ public static class DarlingPgSchemaCapture
             try
             {
                 await work(budget?.Token ?? _ct);
+                _finished++;
             }
-            catch (Exception ex) when (!_ct.IsCancellationRequested)
+            catch (Exception ex) when (!_ct.IsCancellationRequested && Store.State == ConnectionState.Open)
             {
                 var reason = ex is OperationCanceledException
                     ? "not finished within " + ((int)_databaseBudget.TotalSeconds).ToString(CultureInfo.InvariantCulture) + " s"
                     : (ex as PostgresException)?.MessageText ?? ex.Message;
                 _failed.Add(name + " (" + reason + ")");
+                /* The run records no cancellation as a failure, so a spent time budget is rethrown as a timeout. */
+                _firstFailure ??= ExceptionDispatchInfo.Capture(ex is OperationCanceledException ? new TimeoutException(name + ": " + reason, ex) : ex);
                 _runner.Logger?.LogWarning("[{Server}] The schema change pass did not finish {Database}: {Message}", _server.Config.DisplayName, name, reason);
             }
         }
@@ -262,7 +276,7 @@ public static class DarlingPgSchemaCapture
                 : _runner.WritePgSchemaPassRowsAsync(
                     Store, changes.Select(c => new PgSchemaChangesCollector.Row(c)).ToList(), _server, _passTime, token);
 
-        /* Reads the store only, and never fails the pass. */
+        /* Reads the store only, and fails the pass only when the store connection is lost. */
         private async Task WriteSizeJumpsAsync()
         {
             try
@@ -273,7 +287,7 @@ public static class DarlingPgSchemaCapture
                     new JsonObject { ["bytes_before"] = j.BytesBefore, ["bytes_after"] = j.BytesAfter }.ToJsonString())).ToList();
                 _written += await Timed(_storage, () => WriteRowsAsync(changes, _ct));
             }
-            catch (Exception ex) when (!_ct.IsCancellationRequested)
+            catch (Exception ex) when (!_ct.IsCancellationRequested && Store.State == ConnectionState.Open)
             {
                 _runner.Logger?.LogWarning("[{Server}] The schema change pass could not check table size jumps: {Message}", _server.Config.DisplayName, ex.Message);
             }

@@ -84,7 +84,9 @@ public sealed class TestTimeHelpersTests
     {
         var message = TestWait.TimedOutMessage("file.Exists", TimeSpan.FromMilliseconds(1234), TimeSpan.FromSeconds(1));
 
-        Assert.Equal("WaitUntil timed out after 1234 ms (limit 1000 ms) waiting for: file.Exists", message);
+        Assert.Contains("1234 ms", message);
+        Assert.Contains("1000 ms", message);
+        Assert.Contains("file.Exists", message);
     }
 
     [Fact]

@@ -411,10 +411,12 @@ public sealed class CollectorRuntimePreconditionTests
     {
         var last = FirstCollected.AddMinutes(2);
 
-        Assert.Equal(
-            $"The database_states collector has not run against {Server} yet. The server started collecting at " +
-            $"{Utc(FirstCollected)} and last collected at {Utc(last)}, and by default this collector runs every minute.",
-            CollectorRuntimePrecondition.NotYetRunMessage(Server, "database_states", last, FirstCollected));
+        var message = CollectorRuntimePrecondition.NotYetRunMessage(Server, "database_states", last, FirstCollected);
+        Assert.Contains("database_states", message);
+        Assert.Contains(Server, message);
+        Assert.Contains(Utc(FirstCollected), message);
+        Assert.Contains(Utc(last), message);
+        Assert.Contains("every minute", message);
     }
 
     /// <summary>

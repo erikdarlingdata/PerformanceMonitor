@@ -37,7 +37,7 @@ public sealed partial class McpAlertTools
         "'digest' (default) keeps a lone uncorroborated finding off email, the webhooks and the tray, it is still "
         + "recorded (Alerts tab status Digest) and shown in Recommendations with a not-paged marker; 'page' restores delivery of "
         + "every finding at or above notify_severity. A corroborated finding is delivered under either value. Edited in "
-        + "Settings → Alerts ('Only notify on corroborated findings') or as analysis_uncorroborated_route in the settings file.";
+        + "Settings → Analysis ('Don't notify for findings with a single supporting fact') or as analysis_uncorroborated_route in the settings file.";
 
     /// <summary>
     /// Lite's <see cref="CpuAlertMode"/> in Darling's wire vocabulary (#1911). Not <c>App.AlertCpuMode.ToString()</c>:

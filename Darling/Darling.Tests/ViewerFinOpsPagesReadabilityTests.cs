@@ -332,8 +332,8 @@ public sealed class ViewerFinOpsPagesReadabilityTests
             }
 
             var statuses = Descendants(grid).OfType<DataGridCell>().Where(c => PathOf(c.Column) == "StatusDisplay").Select(c => Descendants(c).OfType<TextBlock>().First()).ToList();
-            var under = statuses.FirstOrDefault(t => t.Text.StartsWith("UNDER", StringComparison.Ordinal));
-            var over = statuses.FirstOrDefault(t => t.Text.StartsWith("OVER", StringComparison.Ordinal));
+            var under = statuses.FirstOrDefault(t => t.Text.StartsWith("Under", StringComparison.Ordinal));
+            var over = statuses.FirstOrDefault(t => t.Text.StartsWith("Over", StringComparison.Ordinal));
             if (under is null || over is null)
             {
                 found.Add($"the Status cells were not realized ({statuses.Count} seen)");
@@ -352,7 +352,8 @@ public sealed class ViewerFinOpsPagesReadabilityTests
             }
 
             var card = (FrameworkElement)tab.FindName("FinOpsProvisioningTrendCard");
-            if (!Descendants(card).OfType<TextBlock>().Any(t => t.Text.Contains("last 24 hours", StringComparison.Ordinal) && t.Text.Contains("whole day", StringComparison.Ordinal)))
+            if (!Descendants(card).OfType<TextBlock>().Select(System.Windows.Automation.AutomationProperties.GetHelpText)
+                .Any(t => t.Contains("last 24 hours", StringComparison.Ordinal) && t.Contains("whole day", StringComparison.Ordinal)))
             {
                 found.Add("the card does not say that the badge covers the last 24 hours and each row a whole day");
             }

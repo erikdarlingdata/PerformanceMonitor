@@ -104,6 +104,10 @@ public class ArchivableTableBareReadSweepTests
            archive that may hold rows in the window, or an unknown span, never reaches this read, and the answer is null. */
         [("LocalDataService.ServerDataStart.cs", "collection_log")] = 1,
 
+        /* #12948: the start of the run log is the older of two values: the oldest archived run, which the archive span probe
+           already gave, and this hot read. An unknown span, or a move to the archive between the two, reads the view instead. */
+        [("LocalDataService.WatchedRange.cs", "collection_log")] = 1,
+
         /* Collector path. The backfill's candidate databases share one rule with Darling's; its orphan prune
            compares against MAX(collection_time), which is NULL on an empty table, so it deletes nothing then.
            HasPriorCollectorSuccessAsync counts the live log first and v_collection_log when that is 0. */
@@ -116,6 +120,8 @@ public class ArchivableTableBareReadSweepTests
            deletes the pending rows whose hot row it just deleted (one existence check against the hot table), and the two table statements
            copy query_store_stats's column types from an empty read of it. */
         [("QueryStoreIntervalNewest.cs", "query_store_stats")] = 1,
+        /* The hot half of get_object_usage's newest collection_time; the archive half is the view's cached maximum (#12496). */
+        [("LocalDataService.ObjectUsageDaySums.cs", "query_store_stats")] = 1,
         [("Schema.cs", "query_store_stats")] = 2,
 
         /* #9994: a hot day file is built from the hot table's rows of a closed day, and its name carries a fingerprint of those rows (count, newest id,
@@ -146,6 +152,10 @@ public class ArchivableTableBareReadSweepTests
            reads the live log within the longest daily interval plus a day: a collector whose last run is older than
            that is due anyway, and the run it makes is then a live row. */
         [("RemoteCollectorService.RunTime.cs", "collection_log")] = 1,
+
+        /* #12953: the object usage day groups read the hot table live beside the kept rows of the archive files, and an empty arm of it gives
+           the listed files the table's columns. The archive arm is the kept rows and the listed files. */
+        [("DuckDbInitializer.ArchiveDayRows.cs", "query_store_stats")] = 2,
 
         /* #11244: the hot half of the last system_health capture. The hot table answers first, and the archive view is read when the hot
            table holds nothing, when the archive's span says it may hold a newer row, or when that span is unknown. */

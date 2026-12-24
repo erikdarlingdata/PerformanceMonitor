@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -104,7 +105,7 @@ internal static class DarlingSessionReader
     /// hidden (#7573).
     /// </summary>
     private static string PopulationPredicate(string row, string head) => $$"""
-        ({{row}}.query_text NOT LIKE 'WAITFOR%' OR {{head}}.session_id IS NOT NULL)
+        ({{row}}.query_text IS NULL OR {{row}}.query_text NOT LIKE 'WAITFOR%' OR {{head}}.session_id IS NOT NULL)
             {{DatabaseFilter.All.Clause(row + ".database_name", 5)}}
             /*TAG:hash:{{row}}.query_hash*/
             AND   (NOT $6::boolean OR {{row}}.blocking_session_id > 0 OR {{head}}.session_id IS NOT NULL)
@@ -340,6 +341,43 @@ internal static class DarlingSessionReader
         LIMIT $4
         """;
 
+    /// <summary>One snapshot row's memory grant and tempdb allocation figures, which only the wait drill-down shows.</summary>
+    public sealed record DrillDownMemory(double? RequestedMb, double? UsedMb, double? MaxUsedMb, double? TempdbAllocationsMb);
+
+    /// <summary>#12805: those figures for the rows of a drill-down page, by (collection_time, session_id). $1 server, $2 and $3 the rows' keys.</summary>
+    internal static async Task<Dictionary<(DateTime, int), DrillDownMemory>> GetDrillDownMemoryAsync(
+        NpgsqlDataSource postgres, int serverId, IReadOnlyList<ActiveQueryRow> rows, CancellationToken cancellationToken)
+    {
+        var memory = new Dictionary<(DateTime, int), DrillDownMemory>();
+        if (rows.Count == 0) return memory;
+
+        await using var command = postgres.CreateCommand("""
+            SELECT collection_time, session_id,
+                CAST(requested_memory_mb AS double precision), CAST(used_memory_mb AS double precision),
+                CAST(max_used_memory_mb AS double precision), CAST(tempdb_allocations_mb AS double precision)
+            FROM query_snapshots
+            WHERE server_id = $1
+            AND   collection_time >= $4
+            AND   collection_time <= $5
+            AND   (collection_time, session_id) IN (SELECT * FROM unnest($2::timestamp[], $3::integer[]))
+            """);
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddInt(command, serverId);
+        command.Parameters.Add(new NpgsqlParameter<DateTime[]> { TypedValue = rows.Select(r => DateTime.SpecifyKind(r.CollectionTime, DateTimeKind.Unspecified)).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = rows.Select(r => r.SessionId).ToArray() });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(rows.Min(r => r.CollectionTime), DateTimeKind.Unspecified) });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(rows.Max(r => r.CollectionTime), DateTimeKind.Unspecified) });
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            memory[(reader.GetDateTime(0), reader.GetInt32(1))] = new DrillDownMemory(
+                reader.IsDBNull(2) ? null : reader.GetDouble(2), reader.IsDBNull(3) ? null : reader.GetDouble(3),
+                reader.IsDBNull(4) ? null : reader.GetDouble(4), reader.IsDBNull(5) ? null : reader.GetDouble(5));
+        }
+
+        return memory;
+    }
+
     /// <summary>The filtered page plus the filtered population's size, from one statement.</summary>
     public sealed record ActiveQueriesPage(List<ActiveQueryRow> Rows, long PopulationCount);
 
@@ -532,7 +570,7 @@ internal static class DarlingSessionReader
         /* #7573: the monitor's own waits, left out unless $6 asks. The rows stay stored; a row stored before program_name existed has NULL and is never hidden. */
         AND   ($6::boolean OR {{PerformanceMonitor.Common.MonitorApplicationNames.StoreNotMonitorProgramPredicate("program_name")}})
         GROUP BY collection_time, session_id, rtrim(wait_type), database_name
-        ORDER BY collection_time DESC, MAX(wait_duration_ms) DESC
+        ORDER BY collection_time DESC, MAX(wait_duration_ms) DESC, session_id, rtrim(wait_type), database_name
         LIMIT $4
         """;
 

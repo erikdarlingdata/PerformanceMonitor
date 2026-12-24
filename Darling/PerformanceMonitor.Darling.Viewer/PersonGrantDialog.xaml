@@ -19,7 +19,7 @@
     </Window.Resources>
     <StackPanel Margin="20">
         <TextBlock x:Name="HeaderText" Text="Add a grant" FontSize="18" FontWeight="Bold" Margin="0,0,0,6"/>
-        <TextBlock Text="A grant gives one person one capability on the whole fleet, on every server with a tag, or on one server. It only narrows what the route already allows."
+        <TextBlock Text="A grant only narrows what the route already allows."
                    Foreground="{DynamicResource ForegroundMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,12"/>
         <TextBlock Text="Capability" FontWeight="Bold" Margin="0,0,0,4"/>
         <ComboBox x:Name="CapabilityCombo" DisplayMemberPath="Label" Margin="0,0,0,10" SelectionChanged="Capability_Changed"/>
@@ -32,7 +32,7 @@
         <TextBlock x:Name="ScopeNote" Foreground="{DynamicResource ForegroundMutedBrush}" TextWrapping="Wrap"/>
         <TextBlock x:Name="ErrorText" Foreground="{DynamicResource WarningTextBrush}" TextWrapping="Wrap" Margin="0,10,0,0" Visibility="Collapsed"/>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
-            <Button Content="_Add" Width="80" Height="28" Margin="0,0,8,0" IsDefault="True" Click="Ok_Click"/>
+            <Button x:Name="SaveButton" Content="_Add" Width="80" Height="28" Margin="0,0,8,0" IsDefault="True" Click="Ok_Click"/>
             <Button Content="_Cancel" Width="80" Height="28" IsCancel="True"/>
         </StackPanel>
     </StackPanel>

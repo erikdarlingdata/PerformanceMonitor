@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -111,6 +112,66 @@ public sealed class DarlingBlockingTrendEmptyTests
         }
     }
 
+    /// <summary>#13030: a good CPU run is no evidence about blocking. The offline answer names the collector that did not run, or the time blocking was last watched.
+    /// #13036: the waiting tasks answer has no window state of its own, so the offline note judges its collector.</summary>
+    [Theory]
+    [InlineData("blocking", false)]
+    [InlineData("blocking", true)]
+    [InlineData("waiting_tasks", false)]
+    public async Task AnOfflineServer_WhoseBlockingCollectorStoppedOrNeverRan_ClaimsOnlyWhatItWatched_AgainstDevPostgres(string tool, bool blockingRanEarlier)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live blocking-trend empty test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await SeedRunAsync(connection, ct, "cpu_utilization", HoursAgo(3));
+            var blockingRun = HoursAgo(10);
+            if (blockingRanEarlier)
+            {
+                await SeedRunAsync(connection, ct, "blocked_process_report", blockingRun);
+            }
+
+            var answer = tool == "waiting_tasks"
+                ? await DarlingMcpSessionTools.GetWaitingTasks(dataSource, ServerName, 24, cancellationToken: ct)
+                : await DarlingMcpBlockingTools.GetBlocking(dataSource, ServerName, 24);
+
+            var root = JsonDocument.Parse(answer).RootElement;
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
+            var message = root.GetProperty("message").GetString()!;
+            Assert.StartsWith(ServerName + " is offline: ", message, StringComparison.Ordinal);
+            if (blockingRanEarlier)
+            {
+                var at = DateTime.SpecifyKind(blockingRun, DateTimeKind.Utc).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+                Assert.EndsWith("Nothing was recorded through the last collection at " + at + ". Nothing after that is known.", message, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.EndsWith("collector did not run in this range, so nothing was watched.", message, StringComparison.Ordinal);
+                Assert.DoesNotContain("Nothing was recorded through", answer, StringComparison.Ordinal);
+                Assert.False(root.TryGetProperty("collected_through", out _));
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     [Fact]
     public async Task NeverCollected_AGapInTheWindow_AndAGenuineAllClear_AreThreeDifferentAnswers_AgainstDevPostgres()
     {
@@ -129,7 +190,7 @@ public sealed class DarlingBlockingTrendEmptyTests
 
         try
         {
-            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await RegisterHeldServerAsync(connection, ct);
 
             /* ── never collected: NOT an all-clear, and it must refuse to read as one ── */
             var never = await DarlingMcpBlockingTools.GetBlockingTrend(dataSource, ServerName, 4);
@@ -162,7 +223,11 @@ public sealed class DarlingBlockingTrendEmptyTests
 
             /* ── the collector ran inside the window and stored nothing: a genuine all-clear ── */
             var t10 = MinutesAgo(10);
-            await SeedRunAsync(connection, ct, "blocked_process_report", t10);
+            /* Runs every 20 minutes back past the window start, so the whole window was watched (#12948). */
+            for (var minutes = 10; minutes <= 250; minutes += 20)
+            {
+                await SeedRunAsync(connection, ct, "blocked_process_report", MinutesAgo(minutes));
+            }
             await SeedRunAsync(connection, ct, "dmv_blocking_snapshot", t10);
 
             var clear = await DarlingMcpBlockingTools.GetBlockingTrend(dataSource, ServerName, 4);
@@ -180,7 +245,7 @@ public sealed class DarlingBlockingTrendEmptyTests
             /* The denominator is the honest part: "no blocking" means something different across two
                captures than across two hundred, and the caller cannot supply that number itself. */
             var hints = clearRoot.GetProperty("hints");
-            Assert.Equal(2, hints.GetProperty("capture_count").GetInt64());
+            Assert.Equal(13, hints.GetProperty("capture_count").GetInt64());
             Assert.Equal(2, hints.GetProperty("captures").GetArrayLength());
 
             /* ── a real event: the trend payload comes back, envelope gone ── */
@@ -227,15 +292,18 @@ public sealed class DarlingBlockingTrendEmptyTests
 
         try
         {
-            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
-            await SeedRunAsync(connection, ct, "dmv_blocking_snapshot", MinutesAgo(10));
+            await RegisterHeldServerAsync(connection, ct);
+            for (var minutes = 10; minutes <= 250; minutes += 20)
+            {
+                await SeedRunAsync(connection, ct, "dmv_blocking_snapshot", MinutesAgo(minutes));
+            }
 
             var root = JsonDocument.Parse(
                 await DarlingMcpBlockingTools.GetBlockingTrend(dataSource, ServerName, 4)).RootElement;
 
             Assert.Equal("empty", root.GetProperty("status").GetString());
             Assert.Contains("genuine all-clear", root.GetProperty("message").GetString()!, StringComparison.Ordinal);
-            Assert.Equal(1, root.GetProperty("hints").GetProperty("capture_count").GetInt64());
+            Assert.Equal(12, root.GetProperty("hints").GetProperty("capture_count").GetInt64());
 
             bodySucceeded = true;
         }
@@ -268,7 +336,7 @@ public sealed class DarlingBlockingTrendEmptyTests
 
         try
         {
-            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await RegisterHeldServerAsync(connection, ct);
 
             var never = JsonDocument.Parse(
                 await DarlingMcpBlockingTools.GetDeadlockTrend(dataSource, ServerName, 4)).RootElement;
@@ -286,7 +354,10 @@ public sealed class DarlingBlockingTrendEmptyTests
             Assert.Equal("unavailable", stillNever.GetProperty("status").GetString());
             Assert.Contains("EVER", stillNever.GetProperty("message").GetString()!, StringComparison.Ordinal);
 
-            await SeedRunAsync(connection, ct, "deadlocks", MinutesAgo(10));
+            for (var minutes = 10; minutes <= 250; minutes += 20)
+            {
+                await SeedRunAsync(connection, ct, "deadlocks", MinutesAgo(minutes));
+            }
             var clear = JsonDocument.Parse(
                 await DarlingMcpBlockingTools.GetDeadlockTrend(dataSource, ServerName, 4)).RootElement;
             Assert.Equal("empty", clear.GetProperty("status").GetString());
@@ -295,7 +366,7 @@ public sealed class DarlingBlockingTrendEmptyTests
             var clearText = clear.GetProperty("message").GetString()!;
             Assert.Contains("genuine all-clear", clearText, StringComparison.Ordinal);
             Assert.DoesNotContain("EVER", clearText, StringComparison.Ordinal);
-            Assert.Equal(1, clear.GetProperty("hints").GetProperty("capture_count").GetInt64());
+            Assert.Equal(12, clear.GetProperty("hints").GetProperty("capture_count").GetInt64());
             /* #7010: the window keys ride beside the run counts under hints. */
             Assert.True(clear.GetProperty("hints").TryGetProperty("window_truncated", out _));
 
@@ -315,6 +386,71 @@ public sealed class DarlingBlockingTrendEmptyTests
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
                 await DeleteRowsAsync(cleanup, cleanupCt));
         }
+    }
+
+    /// <summary>#12940: a window the store holds only the newer part of, or nothing of (its runs are older than the server's registration),
+    /// keeps the run count and the status but claims no all-clear. The ring buffer loss stays beside it.</summary>
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(120, false)]
+    public async Task AWindowTheStoreDoesNotHold_ClaimsNoAllClear_AgainstDevPostgres(int windowEndHoursAgo, bool ringBufferLoss)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live blocking-trend empty test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            var run = HoursAgo(windowEndHoursAgo).AddMinutes(-10);
+            var note = ringBufferLoss ? "ring_buffer_evicted=12 ring_buffer_loss_window_s=60 ring_buffer_events_limit=1000" : null;
+            await SeedRunAsync(connection, ct, "blocked_process_report", run, note);
+            await SeedRunAsync(connection, ct, "deadlocks", run, note);
+
+            var asOf = windowEndHoursAgo == 0 ? null : WebDataStartNote.FormatWindowEnd(DateTime.SpecifyKind(HoursAgo(windowEndHoursAgo), DateTimeKind.Utc));
+            foreach (var answer in new[]
+            {
+                await DarlingMcpBlockingTools.GetBlockingTrend(dataSource, ServerName, 4, as_of: asOf),
+                await DarlingMcpBlockingTools.GetDeadlockTrend(dataSource, ServerName, 4, as_of: asOf),
+            })
+            {
+                var root = JsonDocument.Parse(answer).RootElement;
+                Assert.True(root.GetProperty("status").GetString() == "empty", answer);
+                var hints = root.GetProperty("hints");
+                Assert.Equal(1, hints.GetProperty("capture_count").GetInt64());
+                Assert.True(hints.GetProperty("window_truncated").GetBoolean());
+                /* The one run in the window is what was watched, so the answer names it (#12948). */
+                Assert.Equal(JsonValueKind.String, hints.GetProperty("effective_start").ValueKind);
+                var message = root.GetProperty("message").GetString()!;
+                Assert.DoesNotContain("all-clear", message, StringComparison.Ordinal);
+                Assert.Equal(ringBufferLoss, message.Contains("lost", StringComparison.Ordinal));
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>A server registered 30 days ago, so the store holds any short window (#12940).</summary>
+    private static async Task RegisterHeldServerAsync(NpgsqlConnection connection, CancellationToken ct)
+    {
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1",
+            ServerId, DarlingMcpTestData.Naive(HoursAgo(24 * 30)));
     }
 
     /// <summary>
@@ -367,14 +503,14 @@ public sealed class DarlingBlockingTrendEmptyTests
     /// <summary>A collector run that SUCCEEDED and stored nothing — the row that makes an empty trend
     /// interpretable, and the one the edge tables can never produce.</summary>
     private static async Task SeedRunAsync(
-        NpgsqlConnection connection, CancellationToken ct, string collector, DateTime collectionTimeUtc) =>
+        NpgsqlConnection connection, CancellationToken ct, string collector, DateTime collectionTimeUtc, string? note = null) =>
         await DarlingMcpTestData.ExecAsync(connection, ct, @"
 INSERT INTO collection_log
     (log_id, server_id, server_name, collector_name, collection_time,
      duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
             CollectionIdGenerator.Next(), ServerId, ServerName, collector,
-            DarlingMcpTestData.Naive(collectionTimeUtc), 100, "SUCCESS", null, 0, 80, 20);
+            DarlingMcpTestData.Naive(collectionTimeUtc), 100, "SUCCESS", note, 0, 80, 20);
 
     private static async Task SeedBlockedProcessReportAsync(
         NpgsqlConnection connection, CancellationToken ct, DateTime eventTimeUtc) =>

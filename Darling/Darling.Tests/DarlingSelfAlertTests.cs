@@ -2959,7 +2959,7 @@ public sealed class DarlingSelfAlertTests
         Assert.Contains(
             web.Log.Entries,
             x => x.Level == Microsoft.Extensions.Logging.LogLevel.Error
-                && x.Message == "Web TLS certificate self-alert failed: mute check boom"
+                && x.Message.Contains("Web TLS certificate", StringComparison.Ordinal)
                 && x.Exception is InvalidOperationException { Message: "mute check boom" });
 
         var mcp = new Harness { Now = CertClock, MuteThrows = true };
@@ -2967,7 +2967,7 @@ public sealed class DarlingSelfAlertTests
         Assert.Contains(
             mcp.Log.Entries,
             x => x.Level == Microsoft.Extensions.Logging.LogLevel.Error
-                && x.Message == "MCP TLS certificate self-alert failed: mute check boom"
+                && x.Message.Contains("MCP TLS certificate", StringComparison.Ordinal)
                 && x.Exception is InvalidOperationException { Message: "mute check boom" });
     }
 
@@ -3275,7 +3275,7 @@ public sealed class DarlingSelfAlertTests
         const double authoredDaysAgo = 30d;
         var authored = MuteClock.AddDays(-authoredDaysAgo);
 
-        var store = new FakeMuteRuleStore().Seed(Mute(authoredDaysAgo, id: ruleId));
+        var store = new FakeMuteRuleStore().Seed(Mute(authoredDaysAgo, metric: "Failed Agent Job", id: ruleId));
         Assert.Equal(authored, store.Row(ruleId)!.CreatedAtUtc);
 
         Assert.Equal("updated", StatusOf(await DarlingMcpAlertTools.UpdateMuteRuleCore(

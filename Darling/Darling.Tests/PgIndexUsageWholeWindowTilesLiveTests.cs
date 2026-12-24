@@ -97,7 +97,7 @@ VALUES ($1,$2,$3,$4,'postgres','public','widget',$5, $6, 0,0,0,0, $7, 20000000, 
 
             const int indexCount = 28 + 5 + 4 + 1 + 1 + 1;
 
-            using var cut = JsonDocument.Parse(await DarlingMcpPgIndexUsageTools.GetPgIndexUsage(dataSource, ServerName, 24, Limit, null, null, ct));
+            using var cut = JsonDocument.Parse(await DarlingMcpPgIndexUsageTools.GetPgIndexUsageUncapped(dataSource, ServerName, 24, Limit, null, ct));
             var root = cut.RootElement;
             Assert.True(root.GetProperty("truncated").GetBoolean());
             Assert.Equal(Limit, root.GetProperty("indexes_returned").GetInt32());
@@ -109,7 +109,7 @@ VALUES ($1,$2,$3,$4,'postgres','public','widget',$5, $6, 0,0,0,0, $7, 20000000, 
             Assert.True(root.GetProperty("statistics_were_reset_in_window").GetBoolean());
 
             /* The same tiles when the page holds everything: the page's SQL-classed flag and the tally agree. */
-            using var whole = JsonDocument.Parse(await DarlingMcpPgIndexUsageTools.GetPgIndexUsage(dataSource, ServerName, 24, 100, null, null, ct));
+            using var whole = JsonDocument.Parse(await DarlingMcpPgIndexUsageTools.GetPgIndexUsageUncapped(dataSource, ServerName, 24, 100, null, ct));
             var all = whole.RootElement;
             Assert.False(all.GetProperty("truncated").GetBoolean());
             Assert.Equal(28, all.GetProperty("unscanned_without_a_structural_blocker").GetInt32());
@@ -188,14 +188,14 @@ VALUES ($1,$2,$3,$4,'postgres','public','widget',$5, 0, 0,0,0,0, $6, 20000000, {
             const long candidateBytes = 4_000_000 + 3_000_000 + 2_000_000;
 
             /* Cut at 2 so the tiles come from the whole-window read, then uncut so they come from the rows: both must say the same. */
-            using var cut = JsonDocument.Parse(await DarlingMcpPgIndexUsageTools.GetPgIndexUsage(dataSource, ServerName, 24, 2, null, null, ct));
+            using var cut = JsonDocument.Parse(await DarlingMcpPgIndexUsageTools.GetPgIndexUsageUncapped(dataSource, ServerName, 24, 2, null, ct));
             Assert.True(cut.RootElement.GetProperty("truncated").GetBoolean());
             Assert.Equal(3, cut.RootElement.GetProperty("unscanned_without_a_structural_blocker").GetInt32());
             Assert.Equal(candidateBytes, cut.RootElement.GetProperty("bytes_held_by_those_indexes").GetInt64());
             Assert.Equal(0, cut.RootElement.GetProperty("invalid_index_count").GetInt32());
             Assert.Equal(4, cut.RootElement.GetProperty("indexes_in_window").GetInt64());
 
-            using var whole = JsonDocument.Parse(await DarlingMcpPgIndexUsageTools.GetPgIndexUsage(dataSource, ServerName, 24, 100, null, null, ct));
+            using var whole = JsonDocument.Parse(await DarlingMcpPgIndexUsageTools.GetPgIndexUsageUncapped(dataSource, ServerName, 24, 100, null, ct));
             var all = whole.RootElement;
             Assert.False(all.GetProperty("truncated").GetBoolean());
             Assert.Equal(3, all.GetProperty("unscanned_without_a_structural_blocker").GetInt32());

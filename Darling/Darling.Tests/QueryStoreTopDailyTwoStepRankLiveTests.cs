@@ -428,8 +428,8 @@ FROM generate_series(0, 5) AS i;";
     /// <summary>
     /// The window's length decides whether the daily statement runs at all: a window with whole built days inside it is answered by the
     /// daily statement (through its hourly edges), and its rows are the single aggregate's. A window under a day holds no whole day, so
-    /// the read returns rows with no day taken from the summary and the ranking here is not in its statement: from the raw table over
-    /// every database, from the interval table for a named one. Each for every combination of the three filters.
+    /// the read returns rows with no day taken from the summary and the ranking here is not in its statement. Each for every combination
+    /// of the three filters.
     /// </summary>
     [Theory]
     [MemberData(nameof(Filters))]
@@ -455,13 +455,12 @@ FROM generate_series(0, 5) AS i;";
             Assert.NotEmpty(expected);
             Assert.Equal(expected, QueryStoreTopDailyReadLiveTests.Format(week.Rows));
 
-            /* A read over every database under QueryStoreTopMinWindow never asks the gate and reads the raw table, and a read that names
-               its database is served by the interval table. The seed writes the interval table alone, so the raw table gets rows of this
-               window that pass each of the three filters. */
+            /* An old window under a day is served by the interval table, for every database and for a named one: this store has no raw chunk
+               floor, so the window has no minimum (#12998). The raw table gets rows of the window too, so the table is a choice and not all there is. */
             await QueryStoreTopDailyReadLiveTests.ExecAsync(connection, RawRowsUnderADaySql, ct);
             var underADay = await DarlingDataReader.GetQueryStoreTopWithReachAsync(source, ServerId, End.AddHours(-20), End, QueryStoreTopDailyReadLiveTests.Top, db, outcome, module, ct);
             Assert.NotEmpty(underADay.Rows);
-            Assert.Equal(db is null, underADay.Table is null);
+            Assert.NotNull(underADay.Table);
             Assert.Null(underADay.DailySpan);
             Assert.Equal(0, underADay.DailyDaysUsed);
         }, withFixtures: false);

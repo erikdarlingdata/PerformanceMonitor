@@ -111,9 +111,11 @@ public sealed class RemainingEmptyReadsToolTests : IClassFixture<SharedDuckDbFix
         var root = JsonDocument.Parse(
             await McpWaitTools.GetWaitTypes(service, _serverManager, ServerName, 1)).RootElement;
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         var text = root.GetProperty("message").GetString()!;
-        Assert.Contains("widen hours_back", text, StringComparison.Ordinal);
+        /* #12947: no run in the window either, so it was not collected and the answer does not call it quiet. */
+        Assert.Contains("so nothing was watched", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("this window was quiet", text, StringComparison.Ordinal);
         Assert.DoesNotContain("EVER", text, StringComparison.Ordinal);
     }
 

@@ -319,7 +319,9 @@ public sealed class DarlingMcpServerTrendTools
                 postgres,
                 collector == "collection_log" ? DataWindowFloor.Source.ForCollectionLog() : DataWindowFloor.Source.ForCollectorTable(collector),
                 serverName, start, end, cancellationToken),
-            start, end, collector, emptyAnswer: emptyAnswer, cancellationToken: cancellationToken);
+            start, end, collector, emptyAnswer: emptyAnswer, cancellationToken: cancellationToken,
+            /* #12948: the collection log is not a collector's own table, so it has no run of its own to judge. */
+            watched: collector == "collection_log" ? null : DarlingMcpWindowNotice.WatchedByTable(postgres, collector, serverName, start, end, null, cancellationToken));
 
     /// <summary>Series were named and none has a sample in the window: say so, and list what the window did record.</summary>
     private static async Task<string> NoNamedSeriesAsync(
@@ -411,8 +413,7 @@ public sealed class DarlingMcpServerTrendTools
         var answer = everCollected
             ? DarlingMcpWindowNotice.FinishEmpty(McpHelpers.Status(
                 "empty",
-                McpHelpers.QuietUnlessCut(
-                    notice.WindowTruncated, notice.EffectiveStart,
+                notice.QuietUnlessCut(
                     factual: $"No {what} recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}",
                     coveredClaim: ". This server HAS collected them before, so this window is genuinely quiet rather than broken - widen hours_back to find the most recent samples."),
                 notice.AsHints()), notice)
