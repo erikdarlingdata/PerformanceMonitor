@@ -381,12 +381,13 @@ public sealed class DarlingMcpPlanForcePrecheckTools
 
             /* 1. The existing gate: its findings are warnings; the one that says this very plan is forced is the blocker below. */
             var selfForcedByGate = await AddGateWarningsAsync(postgres, resolved.ServerId, database_name, query_id, candidate, windowEnd, string.IsNullOrWhiteSpace(as_of) ? null : windowEnd, logger, warnings, unknown, cancellationToken);
-            if (candidate.AsOfEnd?.IsForced == true || selfForcedByGate == true)
+            /* #13009: a row collected after as_of that differs from the newest one before it leaves open which of the two was true at as_of. */
+            var laterRowDiffers = candidate.NewestIsAfterEnd && candidate.AsOfEnd?.IsForced != candidate.IsForced;
+            if (selfForcedByGate == true || (candidate.AsOfEnd?.IsForced == true && !laterRowDiffers))
                 blockers.Add(new Finding(BlockerPlanAlreadyForced,
                     $"Plan {plan_id} is already the forced plan of query {query_id}, so a force would change nothing.",
                     new { plan_id, is_forced_plan = true, plan_forcing_type = candidate.AsOfEnd?.ForcingType }));
-            else if (selfForcedByGate is null && candidate.NewestIsAfterEnd && (candidate.AsOfEnd is null || candidate.IsForced))
-                /* #13009: a row collected after as_of cannot say whether the plan was forced by then. */
+            else if (selfForcedByGate is null && laterRowDiffers)
                 unknown.Add(new Unknown(BlockerPlanAlreadyForced,
                     $"the newest row of plan {plan_id} was collected after as_of and says is_forced_plan = {(candidate.IsForced ? "true" : "false")}. No snapshot of that interval as of then is held, so whether the plan was already forced at as_of is not known"));
 
@@ -699,10 +700,13 @@ public sealed class DarlingMcpPlanForcePrecheckTools
             warnings.Add(new Finding(blocker.Name, blocker.Evidence, null));
         }
 
-        /* #13009: plan_correction is kept longer than raw query_store_stats, so an old as_of can have only that half. An empty state is state_unavailable above. */
-        if (asOfUtc is not null && state is { IsEmpty: false, PlanObservedAtUtc: null, OtherForcedPlanObservedAtUtc: null })
+        /* #13009: plan_correction is kept longer than raw query_store_stats, and an idle plan has no recent row, so the state can lack the plan's half. An empty state is state_unavailable above. */
+        if (state is { IsEmpty: false, PlanObservedAtUtc: null })
+        {
+            var noOther = state.OtherForcedPlanObservedAtUtc is null;
             unknown.Add(new Unknown(CheckForcingState,
-                $"query_store_stats holds no row of this plan, and none of another forced plan of the query, for the {ForcePlanTargetState.Lookback.TotalHours:0} hours before as_of (rows that old are no longer kept, or the plan was not captured then), so a warning that another plan was forced, or that a force of this plan failed, can be missing"));
+                $"query_store_stats holds no row of this plan{(noOther ? ", and none of another forced plan of the query," : "")} for the {ForcePlanTargetState.Lookback.TotalHours:0} hours before as_of (rows that old are no longer kept, or the plan was not captured then), so a warning that {(noOther ? "another plan was forced, or that " : "")}a force of this plan failed{(noOther ? "," : "")} can be missing"));
+        }
 
         return state?.PlanIsForced;
     }
