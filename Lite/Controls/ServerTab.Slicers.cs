@@ -368,7 +368,7 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>What the Query Store panel says over a window that holds no rows.</summary>
-    internal const string QueryStoreEmptyWindowText = "No Query Store data in the selected time window.";
+    internal const string QueryStoreEmptyWindowText = PerformanceMonitor.Common.McpHelpers.QueryStoreNoIntervalInPanelWindow;
 
     /// <summary>Asks the store why the Query Store panel's window is empty and shows it on the slicer (#8541). A readable
     /// secondary Lite does not collect from gets the <c>get_query_store_top</c> sentence. Otherwise a

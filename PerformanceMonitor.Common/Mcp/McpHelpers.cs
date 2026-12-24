@@ -493,6 +493,13 @@ internal static class McpHelpers
         "The window holds no Query Store interval yet. A window is placed by each interval's start time, so an hourly interval that is still open, or one that started before the window, is not in it. Try a wider window with hours_back.";
 
     /// <summary>
+    /// #13076: the same rule on the desktop Query Store by Duration panels, over a watched window with no row. The duration chart draws an
+    /// interval that began before the window and overlaps it (#13035), so the panel says why it does not list that interval.
+    /// </summary>
+    public const string QueryStoreNoIntervalInPanelWindow =
+        "This list has no Query Store interval that started in the selected time window. An interval that began earlier and ran into the window is not listed. Try a wider window.";
+
+    /// <summary>
     /// The <c>empty</c> answer for an <c>execution_type</c> filter that matched nothing while the same read without it returns
     /// rows, a measured zero. <paramref name="scopeText"/> (#5245) replaces the <c>in database 'X'</c> text for a multi-database read.
     /// <paramref name="watched"/>, judged to <paramref name="windowEnd"/>, limits the zero to what was watched (#12948). The status stays
