@@ -103,7 +103,7 @@ public partial class TimeRangeSlicerControl : UserControl
     {
         // A narrowed selection is kept across a reload (auto-refresh) as its two instants, re-placed on the new span below.
         DateTime? prevStart = null, prevEnd = null;
-        if (_data.Count > 0 && (_rangeStart > 0 || _rangeEnd < 1.0))
+        if (IsNarrowed)
         {
             prevStart = UtcAtNorm(_rangeStart);
             prevEnd = UtcAtNorm(_rangeEnd);
@@ -242,6 +242,12 @@ public partial class TimeRangeSlicerControl : UserControl
         _metricLabel = metricLabel;
         Redraw();
     }
+
+    /// <summary>True while the selection is less than the whole strip.</summary>
+    internal bool IsNarrowed => _data.Count > 0 && (_rangeStart > 0 || _rangeEnd < 1.0);
+
+    /// <summary>#13019: raises the selection again, for a grid that a failed load left on another range.</summary>
+    internal void RaiseSelection() => FireRangeChanged(carried: true);
 
     public DateTime? SelectionStartUtc => _data.Count > 0 ? UtcAtNorm(_rangeStart) : null;
     public DateTime? SelectionEndUtc => _data.Count > 0 ? UtcAtNorm(_rangeEnd) : null;

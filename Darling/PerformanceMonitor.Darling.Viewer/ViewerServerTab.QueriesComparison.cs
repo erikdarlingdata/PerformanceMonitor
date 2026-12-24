@@ -204,8 +204,14 @@ public partial class ViewerServerTab
                 sourceNote: note => timer?.NotePhase("comparison read", note)))));
     }
 
-    private async Task ApplyQueryStatsComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison)
+    private async Task ApplyQueryStatsComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison, StripGridReads.Ticket mine)
     {
+        if (!mine.IsNewest)
+        {
+            _ = comparison?.Observe();
+            return;
+        }
+
         if (comparison == null)
         {
             SetComparisonMode(QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsComparisonBanner, active: false, null);
@@ -214,8 +220,8 @@ public partial class ViewerServerTab
 
         SetComparisonMode(QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsComparisonBanner, active: true, (comparison.BaselineFrom, comparison.BaselineTo));
 
-        var items = await AwaitComparisonAsync(comparison, QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsComparisonBanner);
-        if (items is null)
+        var items = await AwaitComparisonAsync(comparison, QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsComparisonBanner, mine);
+        if (items is null || !mine.IsNewest)
         {
             return;
         }
@@ -232,11 +238,10 @@ public partial class ViewerServerTab
     /// <summary>
     /// #11952: awaits a comparison read. A read that ran past its time limit leaves comparison mode, so the grid beside it shows the
     /// rows it was read with, the status line says the comparison timed out and how to ask again, and the result is null. Any other
-    /// failure leaves comparison mode too and propagates to the loader's own "did not load" line. When <paramref name="isNewest"/> says a
+    /// failure leaves comparison mode too and propagates to the loader's own "did not load" line. When <paramref name="mine"/> says a
     /// newer read has the grids, a failure leaves them alone (#13010).
     /// </summary>
-    private async Task<List<T>?> AwaitComparisonAsync<T>(
-        ComparisonRead<T> comparison, DataGrid normalGrid, DataGrid comparisonGrid, TextBlock banner, Func<bool>? isNewest = null)
+    private async Task<List<T>?> AwaitComparisonAsync<T>(ComparisonRead<T> comparison, DataGrid normalGrid, DataGrid comparisonGrid, TextBlock banner, StripGridReads.Ticket mine)
     {
         try
         {
@@ -246,7 +251,7 @@ public partial class ViewerServerTab
         {
             var seconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
             _ = ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries", "comparison read", seconds * 1000L, ex, hasRange: true);
-            if (isNewest?.Invoke() == false)
+            if (!mine.IsNewest)
             {
                 return null;
             }
@@ -256,7 +261,7 @@ public partial class ViewerServerTab
             StatusChanged?.Invoke(RefreshedStatus(_server.DisplayName, _partialFailureText, ViewerTimeHelper.RefreshedStamp()));
             return null;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException && isNewest?.Invoke() != false)
+        catch (Exception ex) when (ex is not OperationCanceledException && mine.IsNewest)
         {
             DropComparison(normalGrid, comparisonGrid, banner);
             throw;
@@ -285,8 +290,14 @@ public partial class ViewerServerTab
                 sourceNote: note => timer?.NotePhase("comparison read", note)))));
     }
 
-    private async Task ApplyProcStatsComparisonAsync(ComparisonRead<ProcedureStatsComparisonItem>? comparison)
+    private async Task ApplyProcStatsComparisonAsync(ComparisonRead<ProcedureStatsComparisonItem>? comparison, StripGridReads.Ticket mine)
     {
+        if (!mine.IsNewest)
+        {
+            _ = comparison?.Observe();
+            return;
+        }
+
         if (comparison == null)
         {
             SetComparisonMode(ProcedureStatsGrid, ProcStatsComparisonGrid, ProcStatsComparisonBanner, active: false, null);
@@ -295,8 +306,8 @@ public partial class ViewerServerTab
 
         SetComparisonMode(ProcedureStatsGrid, ProcStatsComparisonGrid, ProcStatsComparisonBanner, active: true, (comparison.BaselineFrom, comparison.BaselineTo));
 
-        var items = await AwaitComparisonAsync(comparison, ProcedureStatsGrid, ProcStatsComparisonGrid, ProcStatsComparisonBanner);
-        if (items is null)
+        var items = await AwaitComparisonAsync(comparison, ProcedureStatsGrid, ProcStatsComparisonGrid, ProcStatsComparisonBanner, mine);
+        if (items is null || !mine.IsNewest)
         {
             return;
         }
@@ -328,10 +339,9 @@ public partial class ViewerServerTab
         };
     }
 
-    /// <summary>Draws the comparison, unless <paramref name="isNewest"/> says a newer load or strip pick has the grids (#13010).</summary>
-    private async Task ApplyQueryStoreComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison, Func<bool> isNewest)
+    private async Task ApplyQueryStoreComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison, StripGridReads.Ticket mine)
     {
-        if (!isNewest())
+        if (!mine.IsNewest)
         {
             _ = comparison?.Observe();
             return;
@@ -345,8 +355,8 @@ public partial class ViewerServerTab
 
         SetComparisonMode(QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner, active: true, (comparison.BaselineFrom, comparison.BaselineTo));
 
-        var items = await AwaitComparisonAsync(comparison, QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner, isNewest);
-        if (items is null || !isNewest())
+        var items = await AwaitComparisonAsync(comparison, QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner, mine);
+        if (items is null || !mine.IsNewest)
         {
             return;
         }
