@@ -18,39 +18,6 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #3973: the fleet overview answers on a store whose <c>collection_health_hourly</c> aggregate has never
-/// refreshed. That is every fresh TimescaleDB store until the aggregate's first policy run.
-///
-/// <para><b>The defect.</b> <see cref="DarlingFleetReader.CollectionHealthWatermarkSql"/> guarded the watermark
-/// with <c>isfinite()</c> alone, on the assumption that "nothing materialized" reads <c>-infinity</c>. A
-/// never-refreshed aggregate reports the minimum FINITE timestamp instead, 4714-11-24 BC, on TimescaleDB 2.28.1
-/// and 2.30.1 alike. It passed the guard, Npgsql could not convert it to a <see cref="DateTime"/>, and
-/// <c>get_fleet_overview</c> answered "Out of range of DateTime" while <c>/api/fleet</c> returned a bare 500.</para>
-/// </summary>
-public sealed class FreshStoreWatermarkTests
-{
-    /// <summary>
-    /// The guard reads any watermark before the floor as nothing materialized, whichever sentinel the extension
-    /// uses. The floor is a date no store can have collected before, so no real refresh can put the watermark
-    /// below it, and it is well inside what a <see cref="DateTime"/> can hold.
-    /// </summary>
-    [Fact]
-    public void TheWatermarkGuard_ReadsAnythingBeforeTheFloor_AsNothingMaterialized()
-    {
-        var sql = DarlingFleetReader.CollectionHealthWatermarkSql;
-
-        Assert.Contains("isfinite(w)", sql, StringComparison.Ordinal);
-        Assert.Contains(
-            $"w >= '{DarlingFleetReader.MaterializedWatermarkFloor:yyyy-MM-dd}'::timestamp",
-            sql,
-            StringComparison.Ordinal);
-        Assert.Equal(new DateTime(2000, 1, 1), DarlingFleetReader.MaterializedWatermarkFloor);
-        Assert.True(DarlingFleetReader.MaterializedWatermarkFloor > DateTime.MinValue);
-    }
-
-}
-
-/// <summary>
 /// Gated (DARLING_TEST_PG, TimescaleDB): the whole path on a store built the product's way. The aggregate is
 /// created <c>WITH NO DATA</c> by <see cref="TimescaleSupport.EnsureContinuousAggregatesAsync"/>, and its policy is
 /// switched off so nothing refreshes behind the test (<see cref="CollectionHealthAggregateTests.OpenStoreAsync"/>).

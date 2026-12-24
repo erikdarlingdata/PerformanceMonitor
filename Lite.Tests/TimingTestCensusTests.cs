@@ -47,7 +47,6 @@ public sealed class TimingTestCensusTests
         ["PostCollectionCheckpointBudgetTests.cs"] = OwnCollection + " (CollectionResetGate)",
         ["ReadLockWaitLogTests.cs"] = OwnCollection + " (app-logger-statics); the 150 ms is a lower bound the writer holds the lock for, which load only lengthens",
         ["ServerTabOpenNativeMemoryTests.cs"] = Diagnostic + " (the Overview open's time after a trim and warm goes into the table the test writes, #8535)",
-        ["TestCpuAccountantTests.cs"] = HangGuard + " (the loops spin until the accountant has moved, with 30 s as the stop)",
     };
 
     [Fact]

@@ -20,7 +20,6 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <summary>
 /// The #3893 guard and composer for a 7-day fleet collection-health read over <c>collect.collection_health_hourly</c>
 /// (#4226), shared by the service and the WPF viewer so they cannot drift (#2530). <c>DarlingFleetReader</c> wraps it.
-/// <c>FreshStoreWatermarkTests</c> scans this file for the guard's catch clause.
 /// </summary>
 public static class CollectionHealthRollupSupport
 {

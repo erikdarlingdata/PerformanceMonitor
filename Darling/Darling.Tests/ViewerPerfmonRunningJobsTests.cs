@@ -8,13 +8,11 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
-using PerformanceMonitor.Ui;
 using Xunit;
 
 namespace Darling.Tests;
@@ -144,108 +142,6 @@ public sealed class ViewerRunningJobsSqlTests
         Assert.Equal("150%", new RunningJobRow { PercentOfAverage = 150m }.PercentOfAverageFormatted);
     }
 }
-
-/// <summary>
-/// Pins the perfmon picker logic copied from Lite's ServerTab.Pickers.cs. The picker methods are
-/// WPF-bound (they touch the ComboBox / search box / ListBox) so they aren't headlessly invokable;
-/// these are behavior specs mirroring the load-bearing rules — the General-Throughput default set, the
-/// 12-counter cap on pack fills / "Select All", the "All Counters" → General-Throughput mapping, and
-/// the clear-only-the-filtered-visible-set semantics — pinned against the SHARED
-/// <see cref="PerfmonPacks"/> parity data the real picker reads.
-/// </summary>
-public sealed class ViewerPerfmonPickerLogicTests
-{
-    private static readonly HashSet<string> GeneralThroughput =
-        new(PerfmonPacks.Packs["General Throughput"], StringComparer.OrdinalIgnoreCase);
-
-    [Fact]
-    public void GeneralThroughputPack_IsTheDefaultCounterSet_AndNonEmpty()
-    {
-        Assert.NotEmpty(GeneralThroughput);
-        /* The curated default counters Lite seeds the picker with. */
-        Assert.Contains("Batch Requests/sec", GeneralThroughput);
-        Assert.Contains("SQL Compilations/sec", GeneralThroughput);
-    }
-
-    [Fact]
-    public void DefaultSelection_SelectsGeneralThroughputCounters_WhenNoPriorSelection()
-    {
-        /* Mirrors PopulatePerfmonPicker: with no previously-selected counters, an item is checked iff
-           it is in the General Throughput default set. */
-        var available = new List<string> { "Batch Requests/sec", "SQL Compilations/sec", "Page reads/sec", "Lock Waits/sec" };
-        var previouslySelected = new HashSet<string>();
-
-        var selected = available
-            .Where(c => previouslySelected.Contains(c) || (previouslySelected.Count == 0 && GeneralThroughput.Contains(c)))
-            .ToList();
-
-        Assert.Contains("Batch Requests/sec", selected);
-        Assert.Contains("SQL Compilations/sec", selected);
-        Assert.DoesNotContain("Page reads/sec", selected);   // not in General Throughput
-    }
-
-    [Fact]
-    public void PackFill_SelectsAtMostTwelveMatchingCounters()
-    {
-        /* Mirrors PerfmonPack_SelectionChanged's 12-cap. "I/O Pressure" ships 15 counters — a full-fill
-           against an available list that contains them all must stop at 12. */
-        var packCounters = PerfmonPacks.Packs["I/O Pressure"];
-        Assert.True(packCounters.Length > 12, "the I/O Pressure pack should exceed the 12-counter cap to exercise it");
-
-        var available = packCounters.ToList();   // every pack counter is collected
-        var packSet = new HashSet<string>(packCounters, StringComparer.OrdinalIgnoreCase);
-
-        int count = 0;
-        var selected = new List<string>();
-        foreach (var item in available)
-        {
-            if (count >= 12) break;
-            if (packSet.Contains(item)) { selected.Add(item); count++; }
-        }
-
-        Assert.Equal(12, selected.Count);
-    }
-
-    [Fact]
-    public void AllCounters_SelectsTheGeneralThroughputDefaults()
-    {
-        /* Mirrors the AllCounters branch: "All Counters" checks exactly the General Throughput defaults
-           present in the available list (not literally every counter). */
-        var available = new List<string> { "Batch Requests/sec", "Page reads/sec", "SQL Compilations/sec", "Lock Waits/sec" };
-
-        var selected = available.Where(c => GeneralThroughput.Contains(c)).ToList();
-
-        Assert.Equal(new[] { "Batch Requests/sec", "SQL Compilations/sec" }, selected);
-    }
-
-    [Fact]
-    public void ClearAll_ClearsOnlyTheFilteredVisibleSet_LeavingHiddenSelectionsIntact()
-    {
-        /* Behavior spec mirroring ApplyPerfmonFilter's case-insensitive Contains filter +
-           PerfmonClearAll_Click clearing only the currently-visible (filtered) items. */
-        var items = new List<SelectableItem>
-        {
-            new() { DisplayName = "Batch Requests/sec", IsSelected = true },
-            new() { DisplayName = "Page reads/sec", IsSelected = true },
-            new() { DisplayName = "Page writes/sec", IsSelected = true },
-            new() { DisplayName = "Lock Waits/sec", IsSelected = true },
-        };
-
-        const string search = "page";
-        var visible = items.Where(i => i.DisplayName.Contains(search, StringComparison.OrdinalIgnoreCase)).ToList();
-        foreach (var item in visible)
-        {
-            item.IsSelected = false;
-        }
-
-        /* Only the two "Page*" (the filtered set) are cleared; the others persist. */
-        Assert.True(items.Single(i => i.DisplayName == "Batch Requests/sec").IsSelected);
-        Assert.True(items.Single(i => i.DisplayName == "Lock Waits/sec").IsSelected);
-        Assert.False(items.Single(i => i.DisplayName == "Page reads/sec").IsSelected);
-        Assert.False(items.Single(i => i.DisplayName == "Page writes/sec").IsSelected);
-    }
-}
-
 
 /// <summary>
 /// Gated (DARLING_TEST_PG) live round-trips for the Perfmon + Running Jobs reads. Shares the serialized

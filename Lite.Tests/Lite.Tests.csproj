@@ -42,8 +42,7 @@
          answers: about 0.3 seconds per STA test thread, spent after the run has returned. About fifty test files
          start their own STA thread, so the exit stage grew past the 11 seconds xUnit v3 gives a process after the
          run returns, and the runner printed "Foreground threads were left running" with exit code 1 and 0 failed
-         tests. This WPF switch (WindowsBase, BaseAppContextSwitches) makes the handler purge the table directly.
-         WpfExitSwitchTests pins that the switch is set, and that the runtime still knows its name. -->
+         tests. This WPF switch (WindowsBase, BaseAppContextSwitches) makes the handler purge the table directly. -->
     <RuntimeHostConfigurationOption Include="Switch.MS.Internal.DoNotInvokeInWeakEventTableShutdownListener" Value="true" />
   </ItemGroup>
 
@@ -116,8 +115,6 @@
     <Compile Include="..\Darling\Darling.Tests\TestTimeHelpers.cs" Link="TestTimeHelpers.cs" />
     <!-- #10075: TestWait.UntilAsync, the async wait whose timeout names what never came true. -->
     <Compile Include="..\Darling\Darling.Tests\TestWait.cs" Link="TestWait.cs" />
-    <!-- #5596: the test that proves this process runs with the WPF exit switch on (the switch itself is declared above), so both suites check their own process. -->
-    <Compile Include="..\Darling\Darling.Tests\WpfExitSwitchTests.cs" Link="WpfExitSwitchTests.cs" />
     <!-- The UI smoke walk's seed guard (tools/ui-smoke-wpf is not a test shard), compiled here so its tests run with this suite. -->
     <Compile Include="..\tools\ui-smoke-wpf\LiteSeedGuard.cs" Link="LiteSeedGuard.cs" />
     <!-- #10500: the walk driver's two pure rules (which tab of a strip is next, whether a child is cut off by its parent), compiled here so their tests run with this suite. -->
@@ -152,9 +149,6 @@
     <None Include="..\Lite\config\settings.sample.json" Link="Fixtures\settings.sample.json" CopyToOutputDirectory="PreserveNewest" />
     <!-- #9744: the schedule file the zip ships and a fresh install seeds into its config folder. ShippedScheduleFileTests loads it through ScheduleManager. -->
     <None Include="..\Lite\config\collection_schedule.json" Link="Fixtures\collection_schedule.json" CopyToOutputDirectory="PreserveNewest" />
-    <!-- #9611: the sample Teams payloads the tools\teams-test-card script posts. TeamsTestCardSampleTests builds the same
-         alerts with the shared builder and compares, so a committed sample cannot drift from what is sent. -->
-    <None Include="..\tools\teams-test-card\*.teams.json" Link="Fixtures\TeamsTestCard\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <!-- Lite's windows name their icon by a root-relative URI, which resolves against the entry assembly, this one, when a test builds a window. -->

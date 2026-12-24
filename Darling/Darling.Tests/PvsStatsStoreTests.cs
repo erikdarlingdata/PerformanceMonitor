@@ -38,8 +38,7 @@ public sealed class PvsStatsStoreTests
         /* The trap a StorageVersion bump sets: the viewer's connect-time gate probes the store and
            compares the result against RequiredStoreSchemaVersion. A probe that cannot SEE the newest
            migration reports every healthy store as skewed and refuses to open it — permanently.
-           (53 since #2068's store self-metrics table; the full-sentinel pin lives in
-           ViewerDataServiceTests.) Invariant form, no literal to go stale: the gate always
+           Invariant form, no literal to go stale: the gate always
            requires exactly the build's schema version. */
         Assert.Equal(StorageVersion.SchemaVersion, ViewerDataService.RequiredStoreSchemaVersion);
         Assert.Contains("table_name = 'pvs_stats'", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);

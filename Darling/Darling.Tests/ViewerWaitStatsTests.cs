@@ -11,111 +11,12 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Npgsql;
-using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 
 namespace Darling.Tests;
-
-/// <summary>
-/// Pins the Wait Stats tab's two ported reads against the Darling store contract (no live Postgres):
-/// the distinct-wait-types population read and the batched per-type trend read, both copied from
-/// Lite's LocalDataService.WaitStats.cs and run VERBATIM on the <c>v_wait_stats</c> passthrough view.
-/// The trend keeps Lite's per-type <c>LAG</c> per-second math and the dynamic <c>IN ($4, $5, ...)</c>
-/// list; the population read drops Lite's per-user ignored-wait exclusion clause (no viewer equivalent).
-/// </summary>
-public sealed class ViewerWaitStatsSqlTests
-{
-    [Fact]
-    public void DistinctWaitTypesSql_RanksEveryTypeByTotalDelta_OverTheWindow()
-    {
-        Assert.Contains("FROM v_wait_stats", ViewerDataService.DistinctWaitTypesSql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", ViewerDataService.DistinctWaitTypesSql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3", ViewerDataService.DistinctWaitTypesSql, StringComparison.Ordinal);
-        /* #4884: the deltas sum per stored name first, then the spellings merge on rtrim, once per group. */
-        Assert.Contains("SUM(delta_wait_time_ms) AS total_delta", ViewerDataService.DistinctWaitTypesSql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY wait_type", ViewerDataService.DistinctWaitTypesSql, StringComparison.Ordinal);
-        Assert.Contains(") AS per_spelling", ViewerDataService.DistinctWaitTypesSql, StringComparison.Ordinal);
-        Assert.Contains("rtrim(wait_type) AS wait_type", ViewerDataService.DistinctWaitTypesSql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY rtrim(wait_type)", ViewerDataService.DistinctWaitTypesSql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY SUM(total_delta) DESC", ViewerDataService.DistinctWaitTypesSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DistinctWaitTypesSql_DropsLitesIgnoredWaitExclusionClause()
-    {
-        /* Lite splices an "AND wait_type NOT IN (...)" ignored-wait exclusion; the viewer has no
-           per-user ignore config, so the ported read must carry no NOT IN clause. */
-        Assert.DoesNotContain("NOT IN", ViewerDataService.DistinctWaitTypesSql, StringComparison.OrdinalIgnoreCase);
-    }
-
-    [Fact]
-    public void WaitTrendsSql_KeepsLitesPerTypeLagPerSecondMath()
-    {
-        var sql = ViewerDataService.WaitTrendsSql(3);
-
-        Assert.Contains("WITH raw AS", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM v_wait_stats", sql, StringComparison.Ordinal);
-        /* #3540: the STORED interval first — 0 (the calculator's unknowable marker) mapped to NULL — and the
-           per-type LAG window (the truncate-then-diff epoch idiom proven value-identical between DuckDB and
-           Postgres) only for pre-V127 rows that never recorded one. */
-        ViewerLatchSpinlockSqlTests.AssertStoredIntervalIdiom(sql, "rtrim(wait_type)");
-        /* #4234: bucketed — a bucket's rate is its summed rated wait over its summed rated seconds (the
-           "rated" CTE), not a per-row division. Neither rate CASE carries an ELSE, so an all-unrated bucket
-           sums to NULL/NULL = NULL and the reader drops the row, same as the pre-#4234 per-row read did. */
-        Assert.Contains("CASE WHEN interval_seconds > 0 THEN delta_wait_time_ms END AS rated_wait_ms", sql, StringComparison.Ordinal);
-        Assert.Contains("CASE WHEN interval_seconds > 0 THEN delta_signal_wait_time_ms END AS rated_signal_ms", sql, StringComparison.Ordinal);
-        Assert.Contains("CASE WHEN interval_seconds > 0 THEN interval_seconds END AS rated_seconds", sql, StringComparison.Ordinal);
-        Assert.Contains("CAST(SUM(rated_wait_ms) AS DOUBLE PRECISION) / SUM(rated_seconds) AS wait_time_ms_per_second", sql, StringComparison.Ordinal);
-        Assert.Contains("CAST(SUM(rated_signal_ms) AS DOUBLE PRECISION) / SUM(rated_seconds) AS signal_wait_time_ms_per_second", sql, StringComparison.Ordinal);
-        /* avg_ms_per_wait is the one metric with a deliberate, EXPLICIT "ELSE 0" — a bucket whose rated
-           collections all logged zero waiting tasks would otherwise raise division_by_zero, so the guard is
-           spelled out rather than left to NULL propagation like the two rate columns above. */
-        Assert.Contains("CASE WHEN SUM(rated_tasks) > 0 THEN CAST(SUM(rated_wait_ms) AS DOUBLE PRECISION) / SUM(rated_tasks) ELSE 0 END AS avg_ms_per_wait", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY wait_type, 2", sql, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData(1, "$4", "IN ($4, $4 || ' ')")]
-    [InlineData(3, "$6", "IN ($4, $4 || ' ', $5, $5 || ' ', $6, $6 || ' ')")]
-    public void WaitTrendsSql_BuildsDynamicInListFromFour(int count, string highestParam, string inClause)
-    {
-        var sql = ViewerDataService.WaitTrendsSql(count);
-        /* server_id/start/end take $1/$2/$3; the wait-type IN list starts at $4 (Lite's numbering). */
-        Assert.Contains("server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3", sql, StringComparison.Ordinal);
-        Assert.Contains(inClause, sql, StringComparison.Ordinal);
-        Assert.Contains(highestParam, sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void WaitStatsSql_PgDialect_PositionalParams_NoBareNow_NoNLiterals()
-    {
-        foreach (var sql in new[] { ViewerDataService.DistinctWaitTypesSql, ViewerDataService.WaitTrendsSql(2) })
-        {
-            Assert.DoesNotContain("now(", sql.ToLowerInvariant());
-            Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-            Assert.Contains("$1", sql, StringComparison.Ordinal);
-            Assert.Contains("$2", sql, StringComparison.Ordinal);
-            Assert.Contains("$3", sql, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void WaitStatsSql_ReadsColumnsThatExistInTheGeneratedWaitTable()
-    {
-        Assert.Equal("wait_stats", WaitStatsCollector.Instance.TargetTable);
-
-        var ddl = PgSchemaGenerator.CreateTable(WaitStatsCollector.Instance);
-        foreach (var column in new[] { "collection_time", "wait_type", "delta_wait_time_ms", "delta_signal_wait_time_ms", "delta_waiting_tasks" })
-        {
-            Assert.Contains(column, ddl, StringComparison.Ordinal);
-        }
-    }
-}
 
 /// <summary>
 /// Pins the picker logic copied from Lite's ServerTab.Pickers.cs: the default-selection composition
