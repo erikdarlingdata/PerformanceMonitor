@@ -17,6 +17,7 @@ using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Npgsql;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
@@ -466,7 +467,8 @@ public sealed class DarlingMcpQueryStoreRegressionTools
             /* #6877: a window that ENDS before the kept data starts (an as_of replay) is not a server that has stored nothing yet: when
                the server was being collected before the window, its data was stored and aged out. Say that, with the window-floor hints,
                and leave out the first-interval answer, which describes the server now and not the window. */
-            if (await RetentionCause.ForWindowAsync(postgres, serverId, baselineStart, end, floor, tableSpans is not null, cancellationToken) is { } aged)
+            var beforeHistory = await RetentionCause.ForWindowAsync(postgres, serverId, baselineStart, end, floor, tableSpans is not null, cancellationToken);
+            if (beforeHistory is { MonitoredBefore: true } aged)
             {
                 /* The notice read above had no floor to report (the probe answers null for a window that ends before the data), so
                    the hints are built from the oldest row found here: effective_start is where the data starts. */
@@ -481,6 +483,14 @@ public sealed class DarlingMcpQueryStoreRegressionTools
                 postgres, serverId, "query_store", baselineStart, end, () => Task.FromResult(windowNotice), "Query Store", "there is nothing to compare", cancellationToken) is { } notHeld)
             {
                 return McpHelpers.Status("unavailable", notHeld.Finding, notHeld.Notice.AsHints());
+            }
+
+            /* #13018: the answers below are for a server that has stored nothing at all. One with history outside the range is told that. */
+            if (await DarlingTrendReader.HasAnyQueryStoreHistoryAsync(postgres, serverId, cancellationToken))
+            {
+                return beforeHistory is { } early
+                    ? McpHelpers.Status("unavailable", early.Message, DarlingMcpWindowNotice.Build(early.Floor, baselineStart, "query_store_stats").AsHints())
+                    : McpHelpers.Status("unavailable", CollectorRuntimePrecondition.QueryStoreNothingInRangeMessage(serverName, baselineStart, end), notice.AsHints());
             }
 
             /* #6181: Query Store on, collector healthy, first interval not closed yet: say so instead of "may be OFF". */

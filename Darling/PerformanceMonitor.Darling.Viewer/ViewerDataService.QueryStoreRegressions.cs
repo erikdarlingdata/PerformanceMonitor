@@ -325,8 +325,8 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// #5809: <see cref="QueryStoreRegressionsTableSql"/> behind <see cref="QueryStoreIntervalWide.ResolveReadAsync"/>
     /// (baseline start to window end, so the #5541 floor applies), gate and read in one read-only REPEATABLE READ
-    /// transaction. Null when the gate says raw or anything faults (cancellation propagates). An empty list is a real
-    /// answer. Binds <see cref="QueryStoreIntervalWide.WideReadPlan.ClampedStart"/>, the span raw would read.
+    /// transaction. Null when the gate says raw or anything faults (cancellation propagates, and so does a fault over a range raw holds
+    /// none of, #13010). An empty list is a real answer. Binds <see cref="QueryStoreIntervalWide.WideReadPlan.ClampedStart"/>, the span raw would read.
     /// </summary>
     internal async Task<List<ViewerQueryStoreRegressionRow>?> TryGetQueryStoreRegressionsFromTableAsync(
         int serverId, DateTime startUtc, DateTime endUtc, DateTime? literalEndUtc, IReadOnlyList<string>? databaseNames, DateTime baselineStartUtc, IReadOnlyList<string>? excludedDatabases, CancellationToken cancellationToken, DateTime? dataStartUtc = null)
@@ -355,6 +355,11 @@ public sealed partial class ViewerDataService
                 splitAtLiteralEnd: QueryStoreIntervalWide.StartIsOlderThanRaw(startUtc), inTransaction: true);
             if (!plan.UseTable)
             {
+                if (plan.DecisionError is { } decisionError)
+                {
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+                }
+
                 return null;
             }
 
@@ -395,7 +400,7 @@ public sealed partial class ViewerDataService
 
             List<ViewerQueryStoreRegressionRow> rows;
             int afterEnd;
-            await using (var command = new NpgsqlCommand(wideSql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds })
+            await using (var command = new NpgsqlCommand(wideSql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentQueryStoreTableReadSeconds })
             {
                 AddQueryStoreRegressionsParameters(command, serverId, startUtc, endUtc, databaseNames, spans.RegularStart, baselinePlan, excludedDatabases, spans.FailureStart);
                 await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
@@ -415,6 +420,7 @@ public sealed partial class ViewerDataService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
             System.Diagnostics.Trace.TraceWarning($"#5809 regressions table read fell back to raw: {ex.GetType().Name}: {ex.Message}");
             return null;
         }

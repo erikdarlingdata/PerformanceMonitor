@@ -252,7 +252,12 @@ public partial class ServerTab : UserControl
         _collectorRunTimes = collectorRunTimes;
         foreach (var db in _server.ViewFilterDatabases)
             _selectedDatabases.Add(db);
-        _dataService = new LocalDataService(duckDb) { RegisteredAtUtcLookup = id => id == _serverId ? _server.RegisteredAtUtc : null };
+        _dataService = new LocalDataService(duckDb)
+        {
+            RegisteredAtUtcLookup = id => id == _serverId ? _server.RegisteredAtUtc : null,
+            EngineGatedLookup = (id, collector) =>
+                id == _serverId && Mcp.McpEngineCapability.IsEngineGated(_engineEdition, _awsRdsKind, _sqlMajorVersion, collector),
+        };
         _configAuditAnalysis = new AnalysisService(duckDb);
         _serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
         _credentialResolver = credentialResolver;
@@ -650,6 +655,8 @@ public partial class ServerTab : UserControl
             using var reader = await command.ExecuteReaderAsync();
             var results = await ReadLiveSnapshotRowsAsync(reader, DateTime.UtcNow, ActiveQueriesIncludeMonitor);
 
+            /* #13019: the live rows own the grid, so an older read that ends later draws nothing over them. */
+            _activeQueriesReads.DrawWithoutStrip();
             /* Live rows come from the server itself, so a collector note from the last range read does not apply. */
             PerformanceMonitor.Ui.EmptyState.SetText(QuerySnapshotsGrid, "No active queries in this window.");
             _querySnapshotsFilterMgr!.UpdateData(results);

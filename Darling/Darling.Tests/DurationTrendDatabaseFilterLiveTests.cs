@@ -625,7 +625,12 @@ public sealed class DurationTrendDatabaseFilterHourlyLiveTests
                 Assert.Equal(wideA + wideB, await Wide(Of(A, B)), 2e-6);
                 Assert.Equal(18_000 * twoHours, await Wide(DatabaseFilter.All), 6);
 
-                /* [M4] A list that matches nothing in the rollup is "empty", and the message names the chosen databases. */
+                /* [M4] A list that matches nothing in the rollup is "empty", and the message names the chosen databases. #13018: only over a
+                   range the read's own collector watched, so its runs are logged here, after the reads that count logged hours. */
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                      SELECT $1 + row_number() OVER (), $2, $3, $4, t, 10, 'SUCCESS', 0 FROM generate_series($5::timestamp, $6::timestamp, INTERVAL '1 minute') AS t",
+                    CollectionIdGenerator.Next(), ServerId, ServerName, procedures ? "procedure_stats" : "query_stats", WindowStart.AddMinutes(-5), windowEnd);
                 var emptyJson = await Read(Of("NoSuchDatabase", "NoSuchEither"));
                 Assert.Equal("empty", DarlingMcpTestData.StatusOf(emptyJson));
                 Assert.Contains(DatabaseFilter.ManyDatabasesDescription, JsonDocument.Parse(emptyJson).RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);

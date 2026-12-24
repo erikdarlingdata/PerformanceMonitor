@@ -120,7 +120,7 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
     }
 
     [Fact]
-    public async Task QueryStoreTop_RanSuccessfullyAndStoredNothing_IsEmpty_AndOnlyInsideTheRawTier()
+    public async Task QueryStoreTop_RanSuccessfullyAndStoredNothing_IsEmpty_UnlessItsRowsWerePurged()
     {
         await RunAsync(async (connection, postgres, now, ct) =>
         {
@@ -136,10 +136,18 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
             Assert.StartsWith($"query_store ran 2 times in the 1 hour ending at {now:yyyy-MM-dd HH:mm} UTC and found no Query Store intervals to store.", ran.GetProperty("message").GetString(), StringComparison.Ordinal);
             Assert.Equal(2, ran.GetProperty("hints").GetProperty("successful_runs_in_window").GetInt64());
 
-            /* Past the raw tier's retention the collection log outlives the rows, so its runs prove nothing about the window. */
+            /* #13018: past the raw tier's retention, runs that stored no row left nothing to purge, so they still show the part they watched. */
             var longWindow = (int)TimescaleSupport.RawRetentionSpan.TotalHours + 24;
             var beyond = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(postgres, ServerName, longWindow, as_of: now.ToString("o"))).RootElement;
-            Assert.Equal("unavailable", beyond.GetProperty("status").GetString());
+            var beyondMessage = beyond.GetProperty("message").GetString()!;
+            Assert.Equal(("empty", beyondMessage), (beyond.GetProperty("status").GetString(), beyondMessage));
+            Assert.Matches("Only .+ was watched", beyondMessage);
+
+            /* The collection log outlives the raw rows: a run that stored rows, with none left, means they were purged. */
+            await PlantRunAsync(connection, ct, "query_store", now.AddHours(-(longWindow - 5)), "SUCCESS", rows: 40);
+            var purged = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(postgres, ServerName, longWindow, as_of: now.ToString("o"))).RootElement;
+            var purgedMessage = purged.GetProperty("message").GetString();
+            Assert.Equal(("unavailable", purgedMessage), (purged.GetProperty("status").GetString(), purgedMessage));
         });
     }
 

@@ -365,12 +365,15 @@ public sealed class DarlingMcpBlockingTools
     private static readonly DataWindowFloor.Source[] BlockingPageSources =
         [DataWindowFloor.Source.ForCollectorTable("blocked_process_reports"), DataWindowFloor.Source.ForCollectorTable("dmv_blocking_snapshots")];
 
-    /// <summary>An event read's empty answer (#12948): only a range watched to its end says plainly that nothing was found in it.</summary>
+    /// <summary>An event read's empty answer (#12948, #13034): only a range watched to its end that lost no events says plainly that nothing was found in it.</summary>
     private static string EmptyEvents(
         string factual, McpWindowNotice notice, RingBufferLossNote.LossWindow? loss = null, bool databaseFiltered = false, bool reportsOff = false) =>
         McpHelpers.Status(
             "empty",
-            notice.QuietUnlessCut(factual: factual, coveredClaim: "."),
+            notice.QuietUnlessCut(
+                factual: factual,
+                coveredClaim: loss is { } claimed ? ", but " + RingBufferLossAnswer.Claim(claimed) + "." : ".",
+                tail: notice.WindowTruncated && loss is { } cutLoss ? " Also, " + RingBufferLossAnswer.Claim(cutLoss) + "." : ""),
             BlockedProcessThresholdOffNote.WithHint(RingBufferLossAnswer.WithLoss(notice.AsHints(), loss, databaseFiltered), reportsOff));
 
     /// <summary>The table names <see cref="BlockingPageSources"/> probes, as the truncation note names them.</summary>
@@ -678,7 +681,8 @@ public sealed class DarlingMcpBlockingTools
                         await DarlingMcpWindowNotice.ReadEventAsync(
                             () => DarlingMcpWindowNotice.Probe(postgres, "deadlocks", resolved.ServerName, windowStart, now, cancellationToken),
                             null, windowStart, now, "deadlocks", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
-                            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "deadlocks", resolved.ServerName, windowStart, now, logger, cancellationToken))), cancellationToken, windowStart), cancellationToken);
+                            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "deadlocks", resolved.ServerName, windowStart, now, logger, cancellationToken)),
+                            await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, DeadlocksCollector.Instance.Name, windowStart, now, cancellationToken)), cancellationToken, windowStart), cancellationToken);
 
             var examined = candidates.Count;
             var keys = DarlingIncidentFingerprint.DeadlockKeys(
@@ -866,7 +870,8 @@ public sealed class DarlingMcpBlockingTools
                         await DarlingMcpWindowNotice.ReadEventAsync(
                             () => DarlingMcpWindowNotice.Probe(postgres, "blocked_process_reports", resolved.ServerName, windowStart, now, cancellationToken),
                             null, windowStart, now, "blocked_process_reports", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
-                            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "blocked_process_reports", resolved.ServerName, windowStart, now, logger, cancellationToken))), cancellationToken, windowStart), cancellationToken);
+                            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "blocked_process_reports", resolved.ServerName, windowStart, now, logger, cancellationToken)),
+                            await DarlingSystemHealthReader.GetLossRunsInWindowAsync(postgres, resolved.ServerId, BlockedProcessReportCollector.Instance.Name, windowStart, now, cancellationToken), !databases.IsAll), cancellationToken, windowStart), cancellationToken);
 
             /* #4966: the XE collector's coverage, earlier-of the oldest report shown (see get_deadlocks).
                #6180: "shown" is the reports the page SERVES, and the size target decides how many that is after this point, so the
@@ -1342,10 +1347,9 @@ public sealed class DarlingMcpBlockingTools
         {
             hints[RingBufferLossAnswer.Key] = lost.ToPayload(!databases.IsAll);
             /* #12948: the web page shows only truncation_note, so the loss is said there too. */
-            var lostSentence = "Also, " + RingBufferLossAnswer.LostEventsClaim + ".";
             hints["truncation_note"] = window?.TruncationNote is { } cut
-                ? cut + " " + lostSentence
-                : "T" + RingBufferLossAnswer.LostEventsClaim[1..] + ".";
+                ? cut + " Also, " + RingBufferLossAnswer.Claim(lost) + "."
+                : RingBufferLossAnswer.ClaimSentence(lost);
         }
 
         /* #8146: runs that saw nothing say nothing about the events the ring buffer lost before they read it, so a lossy window
@@ -1357,9 +1361,9 @@ public sealed class DarlingMcpBlockingTools
                 McpHelpers.QuietUnlessCut(
                     window?.WindowTruncated == true, window?.EffectiveStart, note: window?.WatchSentence,
                     factual: $"No {subject} was recorded for {serverName}{ForChosenDatabases(databases)} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}. {CountText.Plural(captureCount, "collector run")} did execute over this window",
-                    coveredClaim: (loss is null ? ", so this is a genuine all-clear rather than missing data" : ", but " + RingBufferLossAnswer.LostEventsClaim)
+                    coveredClaim: (loss is not { } claimed ? ", so this is a genuine all-clear rather than missing data" : ", but " + RingBufferLossAnswer.Claim(claimed))
                         + ": see hints.captures for which collectors ran and when.",
-                    tail: window?.WindowTruncated == true && loss is not null ? " Also, " + RingBufferLossAnswer.LostEventsClaim + "." : ""),
+                    tail: window?.WindowTruncated == true && loss is { } cutLoss ? " Also, " + RingBufferLossAnswer.Claim(cutLoss) + "." : ""),
                 hints);
         }
 

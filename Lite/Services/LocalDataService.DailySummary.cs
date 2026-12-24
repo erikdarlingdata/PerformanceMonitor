@@ -196,9 +196,11 @@ ORDER BY s.d";
 
     /// <summary>
     /// Returns one <see cref="DailySummaryRow"/> per collected day in the half-open [fromDate, toDate)
-    /// window (dates normalized to their date component). Powers the Performance Calendar month grid.
+    /// window (dates normalized to their date component). Powers the Performance Calendar month grid. <paramref name="formatTime"/> writes the
+    /// times of a partly watched day's sentence (null: UTC).
     /// </summary>
-    public async Task<List<DailySummaryRow>> GetDailySummaryRangeAsync(int serverId, DateTime fromDate, DateTime toDate, DateTime? asOfUtc = null)
+    public async Task<List<DailySummaryRow>> GetDailySummaryRangeAsync(int serverId, DateTime fromDate, DateTime toDate, DateTime? asOfUtc = null,
+        Func<DateTime, string>? formatTime = null)
     {
         /* An Azure SQL Database master's separately monitored databases show on their own days; master's days
            count only its own events. A null or empty list leaves today's SQL untouched. */
@@ -275,7 +277,7 @@ ORDER BY s.d";
                 var cut = await ReadAsync(cutSource);
                 if (_duckDb.ArchiveViewGeneration == generation)
                 {
-                    return cut;
+                    return await WithWatchAsync(cut);
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -284,7 +286,22 @@ ORDER BY s.d";
             }
         }
 
-        return await ReadAsync("v_query_stats");
+        return await WithWatchAsync(await ReadAsync("v_query_stats"));
+
+        /* #13018: a zero counts only over what was watched, so the days inside the horizon are judged together and banded again. */
+        async Task<List<DailySummaryRow>> WithWatchAsync(List<DailySummaryRow> rows)
+        {
+            var judged = rows.Where(r => r.DataState is DailySummaryDataState.Collected or DailySummaryDataState.NoRunRecord).ToList();
+            var watches = await JudgeWatchedDaysAsync(serverId, judged.ConvertAll(r => r.SummaryDate.Date), referenceUtc, formatTime);
+            foreach (var row in judged)
+            {
+                row.Watch = watches.GetValueOrDefault(row.SummaryDate.Date);
+                row.DataState = DailySummaryRetention.WithWatch(row.DataState, row.Watch);
+                row.HealthBand = DailyHealthBandCalculator.Classify(row.ToSignals());
+            }
+
+            return rows;
+        }
     }
 
     /// <summary>The text the Daily statement's <c>queries</c> CTE reads in place of <see cref="DailyQueriesSourceMarker"/> (#11500): the hot
@@ -434,6 +451,9 @@ public class DailySummaryRow
     /// (the tests' hand-built rows) bands as it always did.</summary>
     public DailySummaryDataState DataState { get; set; } = DailySummaryDataState.Collected;
 
+    /// <summary>What was watched of the day (#13018). Null on a day nobody judged, or when that read failed.</summary>
+    public DailySummaryWatch? Watch { get; set; }
+
     /// <summary>The horizon <see cref="DataState"/> was judged against; null on a row nobody judged.</summary>
     public DateTime? RetentionHorizon { get; set; }
 
@@ -456,15 +476,18 @@ public class DailySummaryRow
     /// <summary>Multi-line hover text summarizing the day's signals, for the calendar cell tooltip — with the
     /// retention state spoken (#3653, twinned with the Darling viewer): a purged cell says retention took the
     /// day, not "No data collected."</summary>
-    public string SignalsTooltip => DailyHealthBandCalculator.Describe(ToSignals(), DataState, RetentionHorizon, SignalSourcesPresent);
+    public string SignalsTooltip => DailyHealthBandCalculator.Describe(ToSignals(), DataState, RetentionHorizon, SignalSourcesPresent, Watch);
 
     /// <summary>Projects this row's counts into the shared banding input.</summary>
     public DailyHealthSignals ToSignals() => new()
     {
         /* #3541 A9: a purged or past-horizon day is a NoData day to the band, whatever the spine still holds
            for it — its COALESCEd zeros may be absences, and measured-zero-Healthy was the lie. Inside retention
-           (Collected, NoRunRecord) a zero IS a measurement and the band stands. */
+           a zero is a measurement of the watched part, and TooLittleWatched says when that is too short (#13018). */
         HasData = HasData && DataState is not (DailySummaryDataState.Purged or DailySummaryDataState.PastHorizon),
+        TooLittleWatched = Watch?.TooShortForVerdict == true,
+        BlockingWatched = Watch?.BlockingWatched,
+        DeadlocksWatched = Watch?.DeadlocksWatched,
         Deadlocks = DeadlockCount,
         CollectionErrors = CollectionErrors,
         CollectionRuns = CollectionRuns,

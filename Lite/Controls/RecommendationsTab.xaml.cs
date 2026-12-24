@@ -84,6 +84,7 @@ public partial class RecommendationsTab : UserControl
         _dataService = new LocalDataService(_duckDb)
         {
             RegisteredAtUtcLookup = serverId => Mcp.ServerResolver.RegisteredAtUtc(serverManager, serverId),
+            EngineGatedLookup = (serverId, collector) => Mcp.McpEngineCapability.IsEngineGated(serverManager, serverId, collector),
         };
         _historyProbe = new AnalysisService(_duckDb);
 

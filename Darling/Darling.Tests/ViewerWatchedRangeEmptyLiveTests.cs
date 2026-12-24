@@ -39,7 +39,7 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
     private static readonly string[] AllCollectors =
     [
         "blocked_process_report", "dmv_blocking_snapshot", "deadlocks", "query_snapshots", "plan_correction", "long_query_completions",
-        "system_health_events", "default_trace_events", "server_config", "database_config", "trace_flags",
+        "system_health_events", "default_trace_events", "server_config", "database_config", "trace_flags", "query_store",
     ];
 
     [Theory]
@@ -91,8 +91,63 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
         }, zeroLines: true);
     }
 
-    private static async Task RunAsync(
-        int hours, Func<NpgsqlConnection, DateTime, DateTime, Task> seed, Action<Dictionary<string, (string? Text, string? Own)>> check, bool zeroLines, int endsDaysAgo = 0)
+    /// <summary>
+    /// #13075: a range older than the stored Query Store data says so once. The empty grid says it, unless the range was not watched,
+    /// and then the banner does. The banner keeps what else it has to say.
+    /// </summary>
+    [Fact]
+    public async Task QueryStoreRegressions_NameAStartAfterTheRange_InTheGridOrTheBanner_NotInBoth()
+    {
+        await RunTabAsync(24, (connection, start, end) => SeedRunsAsync(connection, "query_store", start, end, "SUCCESS", 0), 0, async (tab, start, end) =>
+        {
+            async Task<(string? Grid, string? Banner)> ShownAsync(DateTime from, DateTime to, DateTime dataStart, int afterEnd = 0)
+            {
+                tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+                {
+                    RegressionsDataStart = (_, _) => Task.FromResult<DateTime?>(dataStart),
+                    Regressions = (_, _) => Task.FromResult(new ViewerQueryStoreRegressionsRead([], null, AfterEndIntervals: afterEnd)),
+                };
+                await Load(tab, "LoadQueryStoreRegressionsAsync", from, to, null);
+                var banner = Named<TextBlock>(tab, "QueryStoreRegressionsTruncationBanner");
+                return (EmptyState.GetText(Named<DataGrid>(tab, "QueryStoreRegressionsGrid")), banner.Visibility == Visibility.Visible ? banner.Text : null);
+            }
+
+            var (from, to) = (Naive(start), Naive(end));
+            var later = to.AddDays(1);
+            var sentence = ViewerServerTab.QueryStoreRegressionsStartAfterRangeText(later, to);
+            Assert.NotNull(sentence);
+
+            /* No run watched this range, so the grid says that and the start is the banner's. */
+            var unwatched = await ShownAsync(from.AddDays(-20), to.AddDays(-20), later);
+            Assert.NotEqual(sentence, unwatched.Grid);
+            Assert.NotEqual(ViewerServerTab.QueryStoreRegressionsEmptyText, unwatched.Grid);
+            Assert.Equal(sentence, unwatched.Banner);
+
+            Assert.Equal((sentence, null), await ShownAsync(from, to, later));
+
+            var note = new ViewerQueryStoreRegressionsRead([], null, AfterEndIntervals: 2).AfterEndNote;
+            Assert.Equal((sentence, note), await ShownAsync(from, to, later, afterEnd: 2));
+
+            /* Data that starts inside the range keeps its banner. */
+            var inside = await ShownAsync(from, to, from.AddHours(6));
+            Assert.Equal(ViewerServerTab.QueryStoreRegressionsEmptyText, inside.Grid);
+            Assert.StartsWith("Showing since ", inside.Banner, StringComparison.Ordinal);
+        });
+    }
+
+    private static Task RunAsync(
+        int hours, Func<NpgsqlConnection, DateTime, DateTime, Task> seed, Action<Dictionary<string, (string? Text, string? Own)>> check, bool zeroLines, int endsDaysAgo = 0) =>
+        RunTabAsync(hours, seed, endsDaysAgo, async (tab, start, end) =>
+        {
+            check(await LoadAllAsync(tab, Naive(start), Naive(end)));
+            foreach (var chart in new[] { "BlockingTrendChart", "DeadlockTrendChart" })
+            {
+                Assert.Equal(zeroLines, Named<WpfPlot>(tab, chart).Plot.GetPlottables<ScottPlot.Plottables.Scatter>().Any());
+            }
+        });
+
+    private static async Task RunTabAsync(
+        int hours, Func<NpgsqlConnection, DateTime, DateTime, Task> seed, int endsDaysAgo, Func<ViewerServerTab, DateTime, DateTime, Task> body)
     {
         var baseConnection = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnection), "Set DARLING_TEST_PG to run the live viewer watched-range tests.");
@@ -122,12 +177,7 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
             try
             {
                 Named<TimeRangePicker>(tab, "RangePicker").Value = TimeRangeSpec.FixedRange(start, end);
-                var texts = await LoadAllAsync(tab, Naive(start), Naive(end));
-                check(texts);
-                foreach (var chart in new[] { "BlockingTrendChart", "DeadlockTrendChart" })
-                {
-                    Assert.Equal(zeroLines, Named<WpfPlot>(tab, chart).Plot.GetPlottables<ScottPlot.Plottables.Scatter>().Any());
-                }
+                await body(tab, start, end);
             }
             finally
             {

@@ -336,6 +336,9 @@ AND   {CollectionRunSql.SuccessfulCollectorRun}";
     /// </summary>
     internal Func<int, DateTime?>? RegisteredAtUtcLookup { get; set; }
 
+    /// <summary>#13018: whether the engine of the server with this storage id does not run the named collector. Null claims nothing.</summary>
+    internal Func<int, string, bool>? EngineGatedLookup { get; set; }
+
     /// <summary>
     /// #7167: what the server with this storage id is called (its display name), or null for an unknown one. Wired with
     /// <see cref="RegisteredAtUtcLookup"/>; the offline answer names the server with it, as Darling's does. Null keeps "This server".

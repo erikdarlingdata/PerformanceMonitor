@@ -37,9 +37,8 @@ public sealed class QueryTagUsageWindow : Window
     internal string MessageText => _message.Text;
     private IReadOnlyList<Storage.QueryTagNode> _tags = [];
     private bool _loading;
-    private bool _loadAgain;
-    private bool _fillingTags;
     private readonly Dictionary<int, DateTime?> _dataStarts = [];
+    private readonly PerformanceMonitor.Ui.NewestChoiceRead _reads = new();
 
     public QueryTagUsageWindow(ViewerDataService data, DarlingServer here, Func<Task<List<DarlingServer>>> fleet)
     {
@@ -82,29 +81,19 @@ public sealed class QueryTagUsageWindow : Window
         Loaded += async (_, _) => await LoadAsync();
     }
 
-    /// <summary>Loads the tables, and loads them again when the server, range or tag changed while a load ran, so the tables match the pickers.</summary>
+    /// <summary>Loads the tables, then the picker's note of where the stored data starts. A choice made while a load runs is read by that load.</summary>
     private async Task LoadAsync()
     {
-        if (_fillingTags)
-        {
-            return;
-        }
-
         if (_loading)
         {
-            _loadAgain = true;
+            await LoadTablesAsync();
             return;
         }
 
         _loading = true;
         try
         {
-            do
-            {
-                _loadAgain = false;
-                await LoadTablesAsync();
-            }
-            while (_loadAgain);
+            await LoadTablesAsync();
         }
         finally
         {
@@ -140,58 +129,67 @@ public sealed class QueryTagUsageWindow : Window
         }
     }
 
-    internal async Task LoadTablesAsync()
+    internal Task LoadTablesAsync() => _reads.ReadNewestAsync(ReadAsync, Draw, DrawError);
+
+    /// <summary>#12805: old figures never sit under an error.</summary>
+    private void DrawError(Exception ex)
     {
-        try
+        _message.Text = $"Could not read resource use by tag: {ex.Message}";
+        _tables.Children.Clear();
+    }
+
+    /// <summary>One read's answer. <paramref name="Sentence"/> is the whole answer when it is set.</summary>
+    private sealed record Answer(QueryTagRollupData Data, List<(int Id, string Name)> Scope, bool AllServers, double RangeHours, Dictionary<int, string> NotCollected,
+        Dictionary<int, string>? QueryStoreNotCollected, string? Sentence);
+
+    private async Task<Answer> ReadAsync()
+    {
+        var allServers = _scope.SelectedIndex == 1;
+        var servers = allServers ? await _fleet() : [_here];
+        var scope = servers.Select(s => (Id: s.ServerId, Name: s.DisplayName)).ToList();
+        var (start, end, _) = ViewerTimeRangeWindow.Window(_range.Value, DateTime.UtcNow, _range.Zone);
+        var rangeHours = _range.Value.Kind == TimeRangeKind.Relative ? _range.Value.Span.TotalHours : 0;
+        var data = await _data.GetQueryTagRollupDataAsync(scope.Select(s => s.Id).ToList(), start, end);
+
+        /* #7374: every server is read first, in both scopes (a server whose registry row says PostgreSQL but that holds SQL Server rows keeps
+           them). Only a server the read found no rows for is asked the engine question: a PostgreSQL server has none of these sources, so it
+           reads not_collected with the engine reason. If every server in scope is such a server, the reason is the whole answer. */
+        var notCollected = QueryTagUsageView.NotCollectedReasons(servers, data);
+        /* #12363: a PostgreSQL target reads not_collected in the six SQL Server sections, but it has its own PostgreSQL table, so a scope that holds one is not answered by the engine reason alone. */
+        if (notCollected.Count == scope.Count && !scope.Any(s => data.PgServerIds?.Contains(s.Id) == true))
         {
-            var allServers = _scope.SelectedIndex == 1;
-            var servers = allServers ? await _fleet() : [_here];
-            var scope = servers.Select(s => (Id: s.ServerId, Name: s.DisplayName)).ToList();
-            var (start, end, _) = ViewerTimeRangeWindow.Window(_range.Value, DateTime.UtcNow, _range.Zone);
-            var rangeHours = _range.Value.Kind == TimeRangeKind.Relative ? _range.Value.Span.TotalHours : 0;
-            var data = await _data.GetQueryTagRollupDataAsync(scope.Select(s => s.Id).ToList(), start, end);
-
-            if (_tag.Items.Count <= 1)
-            {
-                _tags = data.Tags;
-                var choices = QueryTagUsageView.Choices(_tags);
-                _fillingTags = true;
-                _tag.ItemsSource = choices;
-                _tag.SelectedItem = QueryTagUsageView.AllChoice;
-                _fillingTags = false;
-            }
-
-            /* #7374: every server is read first, in both scopes (a server whose registry row says PostgreSQL but that holds SQL Server rows keeps
-               them). Only a server the read found no rows for is asked the engine question: a PostgreSQL server has none of these sources, so it
-               reads not_collected with the engine reason. If every server in scope is such a server, the reason is the whole answer. */
-            var notCollected = QueryTagUsageView.NotCollectedReasons(servers, data);
-            /* #12363: a PostgreSQL target reads not_collected in the six SQL Server sections, but it has its own PostgreSQL table, so a scope that holds one is not answered by the engine reason alone. */
-            if (notCollected.Count == scope.Count && !scope.Any(s => data.PgServerIds?.Contains(s.Id) == true))
-            {
-                _message.Text = notCollected[scope[0].Id];
-                _tables.Children.Clear();
-                return;
-            }
-
-            /* #8115: with no tag defined every table would be one untagged row equal to its total, so the answer is one sentence. A scope that is all not-collected servers keeps the engine reason (#7374) ahead of this. */
-            if (QueryTagUsageText.NoTagsAnswer(data.Tags.Count) is { } noTags)
-            {
-                _message.Text = noTags;
-                _tables.Children.Clear();
-                return;
-            }
-
-            var filter = QueryTagUsageView.FilterFor(data.Tags, _tag.SelectedItem as string);
-            /* #7376: Query Store alone reads not_collected for a readable secondary Darling does not collect it from, with get_query_store_top's reason. */
-            var queryStoreNotCollected = await _data.GetQueryStoreNotCollectedAsync(data, servers, notCollected);
-            Render(QueryTagUsageView.Build(data, scope, allServers, filter, notCollected: notCollected, queryStoreNotCollected: queryStoreNotCollected, rangeHours: rangeHours));
+            return new Answer(data, scope, allServers, rangeHours, notCollected, null, notCollected[scope[0].Id]);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+
+        /* #8115: with no tag defined every table would be one untagged row equal to its total, so the answer is one sentence. A scope that is all not-collected servers keeps the engine reason (#7374) ahead of this. */
+        if (QueryTagUsageText.NoTagsAnswer(data.Tags.Count) is { } noTags)
         {
-            _message.Text = $"Could not read resource use by tag: {ex.Message}";
-            /* #12805: old figures never sit under an error. Loads run one at a time, so this never clears a newer load's tables. */
+            return new Answer(data, scope, allServers, rangeHours, notCollected, null, noTags);
+        }
+
+        /* #7376: Query Store alone reads not_collected for a readable secondary Darling does not collect it from, with get_query_store_top's reason. */
+        return new Answer(data, scope, allServers, rangeHours, notCollected, await _data.GetQueryStoreNotCollectedAsync(data, servers, notCollected), null);
+    }
+
+    private void Draw(Answer answer)
+    {
+        if (_tag.Items.Count <= 1)
+        {
+            _tags = answer.Data.Tags;
+            var choices = QueryTagUsageView.Choices(_tags);
+            _tag.ItemsSource = choices;
+            _tag.SelectedItem = QueryTagUsageView.AllChoice;
+        }
+
+        if (answer.Sentence is not null)
+        {
+            _message.Text = answer.Sentence;
             _tables.Children.Clear();
+            return;
         }
+
+        var filter = QueryTagUsageView.FilterFor(answer.Data.Tags, _tag.SelectedItem as string);
+        Render(QueryTagUsageView.Build(answer.Data, answer.Scope, answer.AllServers, filter, notCollected: answer.NotCollected, queryStoreNotCollected: answer.QueryStoreNotCollected, rangeHours: answer.RangeHours));
     }
 
     /// <summary>#12805: the tag a row opens (its path, which is the tag picker's choice), or null for the untagged and total rows.</summary>

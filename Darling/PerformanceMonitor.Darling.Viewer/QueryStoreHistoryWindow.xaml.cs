@@ -80,7 +80,8 @@ public partial class QueryStoreHistoryWindow : Window
     {
         try
         {
-            _historyData = await _dataService.GetQueryStoreHistoryAsync(_serverId, _databaseName, _queryId, _startUtc, _endUtc);
+            DateTime? rawStart = null;
+            _historyData = await _dataService.GetQueryStoreHistoryAsync(_serverId, _databaseName, _queryId, _startUtc, _endUtc, at => rawStart = at, default);
             _filterManager.UpdateData(_historyData);
             ApplyDefaultDescendingByCollectionTime();
 
@@ -103,6 +104,12 @@ public partial class QueryStoreHistoryWindow : Window
                 /* #13021: a range the collector did not watch says so. A start older than raw can read the interval table. */
                 PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await _dataService.EmptyRangeClaimAsync(_serverId, "query_store", _startUtc, _endUtc, readRaw: !QueryStoreIntervalWide.StartIsOlderThanRaw(_startUtc))
                     ?? "No history data found for this query in this window.");
+            }
+
+            /* #13010: raw answered a range it holds only part of. */
+            if (rawStart is { } since)
+            {
+                SummaryText.Text += $" | Showing since {ViewerServerTab.BannerTime(since)}";
             }
 
             UpdateChart();

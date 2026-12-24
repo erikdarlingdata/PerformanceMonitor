@@ -11,6 +11,7 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
@@ -46,9 +47,9 @@ internal static class RetentionCause
     }
 
     /// <summary>#6877: the answer for a window that ENDS before the kept data starts, which an <c>as_of</c> replay can ask for. Null unless the data
-    /// starts at or after the window's end (less the slack) and the server was monitored before the window began. The sentence says the window's data
-    /// may have been dropped by retention, never that it was.</summary>
-    internal static async Task<(string Message, DateTime Floor)?> ForWindowAsync(
+    /// starts at or after the window's end (less the slack). For a server monitored before the window began the sentence says the window's data
+    /// may have been dropped by retention, never that it was. For any other it makes no such claim (#13018).</summary>
+    internal static async Task<(string Message, DateTime Floor, bool MonitoredBefore)?> ForWindowAsync(
         NpgsqlDataSource postgres, int serverId, DateTime windowStart, DateTime windowEnd, DateTime? floor, bool fromTables,
         CancellationToken cancellationToken)
     {
@@ -57,10 +58,7 @@ internal static class RetentionCause
            stored row is read here and stands for where the data starts. The table path's floor is the arms' own start, a real row. */
         if (!fromTables)
         {
-            await using var oldest = postgres.CreateCommand("SELECT min(collection_time) FROM collect.query_store_stats WHERE server_id = $1");
-            oldest.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-            DarlingMcpReadParameters.AddInt(oldest, serverId);
-            floor = await oldest.ExecuteScalarAsync(cancellationToken) is DateTime first ? first : null;
+            floor = await OldestRawAsync(postgres, serverId, cancellationToken);
         }
 
         if (floor is not { } kept || kept + DurationTrendRouting.TruncationSlack < windowEnd)
@@ -70,12 +68,37 @@ internal static class RetentionCause
 
         if (!await CollectedBeforeAsync(postgres, serverId, windowStart, registrationStandsIn: true, cancellationToken))
         {
-            return null;
+            return (CollectorRuntimePrecondition.QueryStoreRangeBeforeHistoryMessage(windowStart, windowEnd, kept, DataKind(fromTables)), kept, false);
         }
 
         return ($"This window ({Date(windowStart)} to {Date(windowEnd)}) is older than this server's {DataKind(fromTables)}, which starts {Date(kept)}, "
             + "so there is nothing to compare. This server was already being monitored before this window began, so the window's data may have been dropped by retention. "
-            + "get_collection_health shows whether the collector was running then.", kept);
+            + "get_collection_health shows whether the collector was running then.", kept, true);
+    }
+
+    private static async Task<DateTime?> OldestRawAsync(NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken)
+    {
+        await using var oldest = postgres.CreateCommand("SELECT min(collection_time) FROM collect.query_store_stats WHERE server_id = $1");
+        oldest.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        DarlingMcpReadParameters.AddInt(oldest, serverId);
+        return await oldest.ExecuteScalarAsync(cancellationToken) is DateTime first ? first : null;
+    }
+
+    /// <summary>
+    /// #13018: the message of a plain Query Store read that found nothing, for a server with history outside the range, or null when the store holds
+    /// none. <paramref name="tierFloor"/>: where the tier that answered starts. With <paramref name="fromRaw"/> the oldest raw row stands for it.
+    /// </summary>
+    internal static async Task<string?> OutsideHistoryAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, DateTime start, DateTime end, DateTime? tierFloor, bool fromRaw, WatchVerdict watched,
+        CancellationToken cancellationToken)
+    {
+        if (!await DarlingTrendReader.HasAnyQueryStoreHistoryAsync(postgres, serverId, cancellationToken))
+        {
+            return null;
+        }
+
+        var historyStart = fromRaw ? await OldestRawAsync(postgres, serverId, cancellationToken) : tierFloor;
+        return CollectorRuntimePrecondition.QueryStoreOutsideHistoryMessage(serverName, start, end, historyStart, DataKind(!fromRaw), watched.Sentence);
     }
 
     /// <summary>The answer for a database filter, reached only when the server has a baseline. The kept data starts inside the baseline

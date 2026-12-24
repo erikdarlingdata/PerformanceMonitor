@@ -432,7 +432,13 @@ namespace PerformanceMonitor.Ui
             DayDetailReasons.ItemsSource = DailyHealthBandCalculator.BuildReasons(signals, day?.PeakBlockMs ?? 0);
             DayDetailWhyLabel.Visibility = Visibility.Visible;
 
+            /* A day's note says which part was watched only when its state is about that, so the sentence joins any other note here. */
             var note = day?.DataNote;
+            if (day?.WatchSentence is { } watched && note?.Contains(watched, StringComparison.Ordinal) != true)
+            {
+                note = note is null ? watched : note + " " + watched;
+            }
+
             var shortNote = day?.ShortDataNote ?? note;
             var purged = day?.Purged ?? (RetentionHorizon is { } horizon
                 && DailySummaryRetention.StateFor(selected.Value, 0, 0, horizon) == DailySummaryDataState.Purged);
