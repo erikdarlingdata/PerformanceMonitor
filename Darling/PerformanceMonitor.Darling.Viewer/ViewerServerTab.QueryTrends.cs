@@ -328,7 +328,7 @@ public partial class ViewerServerTab
         MarkDiscontinuities(QueryStoreDurationTrendChart, discontinuities);
 
         QueryStoreDurationTrendChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
-        QueryStoreDurationTrendChart.Plot.Axes.SetLimitsX(ChartXStart(QueryStoreDurationTrendChart.Plot, rangeStart, rangeEnd), rangeEnd);
+        QueryStoreDurationTrendChart.Plot.Axes.SetLimitsX(PerformanceMonitor.Ui.ChartAxisStart.CoverFirstInterval(QueryStoreDurationTrendChart.Plot, ChartXStart(QueryStoreDurationTrendChart.Plot, rangeStart, rangeEnd), rangeStart, rangeEnd), rangeEnd);
         ReapplyAxisColors(QueryStoreDurationTrendChart);
         QueryStoreDurationTrendChart.Plot.YLabel("ms/sec");
         SetChartYLimitsWithLegendPadding(QueryStoreDurationTrendChart, 0, values.Max());
