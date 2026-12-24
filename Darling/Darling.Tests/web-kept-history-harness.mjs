@@ -731,13 +731,15 @@ Object.assign(scenarios, {
   customBucketOverlap: async () => {
     const at = (hhmm) => "2026-01-02T" + hhmm + ":00.0000000Z";
     const span = (a, b) => ({ time: at(a), value: 1, interval_end: at(b) });
-    const minutes = (field, stamps) => ({ bucket_minutes: 60, trend: stamps.map((s) => ({ [field]: at(s), value: 1 })) });
+    const minutes = (field, stamps, width = 60) => ({ bucket_minutes: width, trend: stamps.map((s) => ({ [field]: at(s), value: 1 })) });
     const cases = {
       startsBefore: ["get_query_store_duration_trend", { bucket_minutes: null, trend: [span("07:00", "08:00")] }],
       coversAll: ["get_query_store_duration_trend", { bucket_minutes: null, trend: [span("06:00", "12:00")] }],
       touchesEdges: ["get_query_store_duration_trend", { bucket_minutes: null, trend: [span("06:15", "07:15"), span("08:00", "09:00"), span("10:30", "11:30")] }],
       rollupHours: ["get_query_store_duration_trend", { bucket_minutes: null, routing: { raw_from: at("08:00") }, trend: [{ time: at("06:00"), value: 1 }, { time: at("07:00"), value: 1 }] }],
       statedWidth: ["get_wait_trend", minutes("time", ["06:15", "07:00", "10:00", "10:30"])],
+      shortFirst: ["get_wait_trend", minutes("time", ["06:50"], 30)],
+      shortFirstInside: ["get_wait_trend", minutes("time", ["07:05"], 30)],
       oneQuery: ["get_query_trend", minutes("collection_time", ["06:15", "07:00", "10:00", "10:30"])],
       events: ["get_memory_pressure_events", { events: [{ sample_time: at("07:10") }, { sample_time: at("07:15") }, { sample_time: at("10:30") }] }],
     };

@@ -517,8 +517,9 @@ export function renderLineChart(spec) {
       let barW;
       if (hasWindow && xs.length > 1) {
         let minGap = Infinity;
-        for (let i = 1; i < xs.length; i++) {
-          const g = xs[i] - xs[i - 1];
+        /* From the rows' own times: the bucket drawn at the axis start is closer to its neighbour than one bucket (#13035). */
+        for (let i = 1; i < rowTimes.length; i++) {
+          const g = ((rowTimes[i] - rowTimes[i - 1]) / spanMs) * plotW;
           if (g > 0 && g < minGap) minGap = g;
         }
         barW = Math.max(1, (isFinite(minGap) ? minGap : plotW / rows.length) * 0.7);

@@ -2613,13 +2613,14 @@ function stampsBucketStarts(tool) {
   return TREND_POINT_READS.has(tool) || MEAN_ONLY_READS.has(tool) || OTHER_BUCKET_READS.has(tool);
 }
 
-/* #13035: where the bucket that starts at `at` ends, in ms, or NaN when the reply does not say: the row's own `interval_end` (a raw Query Store
-   interval), else the reply's `bucket_minutes`, else one hour for a Query Store rollup point, which lies before `routing.raw_from`. */
+/* #13035: where a bucket ends, in ms, or NaN when the reply does not say: the row's `interval_end`, else the next line of the `bucket_minutes`
+   grid (all grids fit the epoch's), else one hour for a Query Store rollup point, which lies before `routing.raw_from`. A first bucket cut short
+   by the read's window is stamped with the window's start, so stamp plus width would be too late. */
 function bucketEndMs(row, at, reply) {
   const end = parseUtc(row.interval_end);
   if (end) return end.getTime();
-  const minutes = Number(reply.bucket_minutes);
-  if (minutes > 0) return at + minutes * 60000;
+  const width = Number(reply.bucket_minutes) * 60000;
+  if (width > 0) return (Math.floor(at / width) + 1) * width;
   const rawFrom = reply.routing ? parseUtc(reply.routing.raw_from) : null;
   return rawFrom && at < rawFrom.getTime() ? at + 3600000 : NaN;
 }

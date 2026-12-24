@@ -119,6 +119,19 @@ public sealed class WebChartDataStartBehaviourTests
         Assert.True(r.GetProperty("reachesInZoomed").GetProperty("line").GetProperty("first").GetDouble() < 0);
     }
 
+    /// <summary>#13035: a bucket drawn at the left edge is closer to its neighbour than one bucket, and that does not make the stacked bars thinner.</summary>
+    [Fact]
+    public void ABucketThatStartsBeforeTheWindow_LeavesTheStackedBarsAsWide()
+    {
+        var r = Run();
+        double[] Widths(string name) => r.GetProperty(name).EnumerateArray().Select(w => w.GetDouble()).ToArray();
+        var inside = Widths("barsInside");
+        var reachIn = Widths("barsReachIn");
+        Assert.Equal(24, inside.Length);
+        Assert.Equal(25, reachIn.Length);
+        Assert.All(inside.Concat(reachIn), w => Assert.Equal(inside[0], w, 6));
+    }
+
     private static string[] Notes(JsonElement r, string name) =>
         r.GetProperty("notes").GetProperty(name).EnumerateArray().Select(n => n.GetString()!).ToArray();
 

@@ -192,6 +192,15 @@ out.reachesIn = reach([early]);
 out.reachesInLine = reach([early, { t: iso(END - 12 * MIN), v: 7 }], { bucketMs: HOUR });
 out.reachesInZoomed = reach([early, { t: iso(END - 12 * MIN), v: 7 }], { bucketMs: HOUR, windowExact: true });
 out.reachesInTime = new Date(END - 29 * MIN).toLocaleString();
+// Stacked bars of 5 minute buckets in a 121 minute window, with and without the bucket that starts 4 minutes before it.
+const barWidths = (from) => {
+  const rows = [];
+  for (let m = from; m > 0; m -= 5) rows.push({ t: iso(END - m * MIN), v: 5 });
+  const host = charts.renderLineChart(specFor(rows, { windowStart: END - 121 * MIN, mode: "stacked-bar" }));
+  return find(host, (n) => n.attrs.class === "series-bar").map((n) => Number(n.attrs.width));
+};
+out.barsReachIn = barWidths(125);
+out.barsInside = barWidths(120);
 
 // 10. #13022: the window note of shipped line panels over a reply that starts three hours back in a 24 hour range (each entry: the notes drawn)
 const NOW = Date.now();

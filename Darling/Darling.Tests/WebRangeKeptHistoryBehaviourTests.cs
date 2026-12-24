@@ -369,7 +369,8 @@ public sealed class WebRangeKeptHistoryBehaviourTests
     }
 
     /// <summary>#13035: a bucket that starts before the picked range (07:15 to 10:30) and reaches into it is kept, whichever way its read states the
-    /// width. One that ends at the range's start or starts at its end is outside it and cut, and so is an event five minutes before it.</summary>
+    /// width. One that ends at the range's start or starts at its end is outside it and cut, and so is an event five minutes before it. A half-hour
+    /// bucket stamped off its grid (06:50, 07:05) is a first bucket its window cut short: it ends at the next grid line.</summary>
     [Fact]
     public void TheCustomRange_KeepsTheBucketItStartsInside_AndCutsTheOnesThatOnlyTouchIt()
     {
@@ -382,6 +383,8 @@ public sealed class WebRangeKeptHistoryBehaviourTests
             () => Assert.Equal("08:00", Kept("touchesEdges")),
             () => Assert.Equal("07:00", Kept("rollupHours")),
             () => Assert.Equal("07:00 10:00", Kept("statedWidth")),
+            () => Assert.Equal("", Kept("shortFirst")),
+            () => Assert.Equal("07:05", Kept("shortFirstInside")),
             () => Assert.Equal("07:00 10:00", Kept("oneQuery")),
             () => Assert.Equal("07:15 10:30", Kept("events")));
     }
