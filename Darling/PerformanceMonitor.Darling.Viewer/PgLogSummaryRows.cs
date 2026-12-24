@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -26,6 +27,7 @@ internal sealed record PgLogFilterChoice(
         { Family: "temp_file" } => "temp files",
         { SqlState: not null } => $"SQLSTATE {SqlState}",
         { Application: not null } => $"application {Application}",
+        { User: not null, Database: not null, Client: PgLogFilters.NoClient } => $"user {User} on database {Database}, no client address",
         { User: not null, Database: not null, Client: not null } => $"user {User} on database {Database} from {Client}",
         { User: not null, Database: not null } => $"user {User} on database {Database}",
         { User: not null } => $"user {User}",
@@ -58,6 +60,10 @@ internal static class PgLogSummaryRows
     internal static DateTime ReadStart(DateTime startUtc, DateTime endUtc) =>
         endUtc - startUtc > s_longestRead ? endUtc - s_longestRead : startUtc;
 
+    /// <summary>The note over rows whose log stopped being read before the end of the range, or null.</summary>
+    internal static string? LastReadNote(WatchVerdict? watched, Func<DateTime, string> formatTime) =>
+        watched?.StoppedAtUtc is { } at ? $"Log last read {formatTime(at)}. Later events are missing." : null;
+
     /// <summary>The filter that survives a new summary: kept while a row still carries it.</summary>
     internal static PgLogFilterChoice? Keep(PgLogFilterChoice? filter, IReadOnlyList<PgLogSummaryRow> rows) =>
         filter is not null && rows.Any(r => r.Filter == filter) ? filter : null;
@@ -82,8 +88,14 @@ internal static class PgLogSummaryRows
             var name = s.User is null && s.Database is null ? NotInLine : $"{s.User ?? NotInLine} on {s.Database ?? NotInLine}";
             name = s.Client is null ? name : $"{name} from {s.Client}";
             return new PgLogSummaryRow("Failed sign-in", name, name, s.Count, null, s.Last,
-                s.User is null || s.Database is null ? null : new PgLogFilterChoice(User: s.User, Database: s.Database, Client: s.Client));
+                s.User is null || s.Database is null ? null : new PgLogFilterChoice(User: s.User, Database: s.Database, Client: s.Client ?? PgLogFilters.NoClient));
         });
+        if (summary.SignInsNotCountable)
+        {
+            rows.Add(new PgLogSummaryRow("Failed sign-in", DarlingPgLogSummaryReader.SignInsNotCountableNote,
+                DarlingPgLogSummaryReader.SignInsNotCountableNote, null, null, null, null));
+        }
+
         Add(rows, "Lock wait", summary.LockWaits, l => new PgLogSummaryRow("Lock wait", l.Relation ?? NotInLine, l.Relation, l.Count,
             null, null, l.Relation is null ? null : new PgLogFilterChoice(Family: "lock_wait")));
         Add(rows, "Temp files", summary.TempFiles, t =>

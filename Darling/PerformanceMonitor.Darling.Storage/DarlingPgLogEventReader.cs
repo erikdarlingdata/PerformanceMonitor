@@ -107,7 +107,7 @@ public static class DarlingPgLogEventReader
     /// database, user, application and SQLSTATE, or NULL for all (#12817).
     /// </summary>
     public static readonly string EventsSql = $$"""
-        WITH first_sightings AS MATERIALIZED (
+        WITH sightings AS (
             /* Keys only (#10110): the dedupe, the sightings count and the newest-first order run over the hash and the two times, never over the
                message, detail and context text, so a wide window is held as narrow rows. The first sighting of an entry is its earliest collection. */
             SELECT DISTINCT ON (e.raw_line_hash)
@@ -116,7 +116,8 @@ public static class DarlingPgLogEventReader
                 e.occurred_at,
                 /* Sightings of the SAME entry, never a count of events -- see the class remarks. Evaluated
                    before DISTINCT ON, so it counts every sighting the distinct then collapses. */
-                COUNT(*) OVER (PARTITION BY e.raw_line_hash)::int AS times_seen
+                COUNT(*) OVER (PARTITION BY e.raw_line_hash)::int AS times_seen,
+                (e.client_address IS NULL) AS no_client
             FROM pg_log_events AS e
             WHERE e.server_id = $1
             AND   e.occurred_at > $2
@@ -129,9 +130,15 @@ public static class DarlingPgLogEventReader
             AND   ($8::text IS NULL OR e.user_name = $8)
             AND   ($9::text IS NULL OR e.application_name = $9)
             AND   ($10::text IS NULL OR e.sqlstate = $10)
-            AND   ($11::text IS NULL OR e.client_address = $11)
+            AND   ($11::text IS NULL OR $11 = '{{PgLogFilters.NoClient}}' OR e.client_address = $11)
             /* #12817: of two copies of one event, the one that has a client address wins. */
             ORDER BY e.raw_line_hash, (e.client_address IS NULL), e.collection_time
+        ),
+        /* "No address" is decided after the dedupe: an event with one copy that has an address has one. */
+        first_sightings AS MATERIALIZED (
+            SELECT s.raw_line_hash, s.collection_time, s.occurred_at, s.times_seen
+            FROM sightings AS s
+            WHERE $11 IS DISTINCT FROM '{{PgLogFilters.NoClient}}' OR s.no_client
         ),
         page AS (
             SELECT f.raw_line_hash, f.collection_time, f.occurred_at, f.times_seen
