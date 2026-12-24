@@ -113,7 +113,7 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
     public async Task OfflineServer_WithACollectionInTheWindow_SaysWhatWasCollectedThrough(string family)
     {
         var last = DateTime.UtcNow.AddDays(-3);
-        await SeedAsync(last);
+        await SeedAsync(last, rows: 0);
         await SeedCollectionLogAsync("wait_stats", DateTime.UtcNow.AddMinutes(-1), "ERROR");
 
         var service = new LocalDataService(_duckDb);
@@ -138,6 +138,51 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
             System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal);
         Assert.InRange((through - last).TotalSeconds, -2, 2);
         Assert.DoesNotContain("genuine all-clear", answer, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// #13030: a good CPU run is no evidence about blocking. The offline answer names the collector that did not run, or the time blocking was
+    /// last watched, through the event list and through a window wrapper, which adds no second notice.
+    /// </summary>
+    [Theory]
+    [InlineData("blocked_process_reports", false)]
+    [InlineData("blocked_process_reports", true)]
+    [InlineData("memory_trend", false)]
+    [InlineData("analysis_findings", false)]
+    public async Task OfflineServer_WhoseOwnCollectorStoppedOrNeverRan_ClaimsOnlyWhatItWatched(string family, bool ranEarlier)
+    {
+        await SeedCollectionLogAsync("cpu_utilization", DateTime.UtcNow.AddHours(-3), "SUCCESS", rows: 0);
+        await SeedMemoryAsync(DateTime.UtcNow.AddHours(-48));
+        var ownRun = DateTime.UtcNow.AddHours(-10);
+        if (ranEarlier)
+        {
+            await SeedCollectionLogAsync("blocked_process_report", ownRun, "SUCCESS", rows: 0);
+        }
+
+        var service = new LocalDataService(_duckDb);
+        ServerResolver.WireOfflineLookups(service, _serverManager);
+        var answer = family switch
+        {
+            "blocked_process_reports" => await McpBlockingTools.GetBlockedProcessReports(service, _serverManager, ServerName, 24),
+            "analysis_findings" => await McpAnalysisTools.GetAnalysisFindings(new AnalysisService(_duckDb) { MinimumDataHours = 0 }, _serverManager, ServerName, 24),
+            _ => await McpMemoryTools.GetMemoryTrend(service, _serverManager, ServerName, 24),
+        };
+
+        var root = JsonDocument.Parse(answer).RootElement;
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
+        var message = root.GetProperty("message").GetString()!;
+        Assert.StartsWith(ServerName + " is offline: ", message, StringComparison.Ordinal);
+        if (ranEarlier)
+        {
+            var at = ownRun.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+            Assert.EndsWith("Nothing was recorded through the last collection at " + at + ". Nothing after that is known.", message, StringComparison.Ordinal);
+            return;
+        }
+
+        Assert.EndsWith("collector did not run in this range, so nothing was watched.", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("Nothing was recorded through", answer, StringComparison.Ordinal);
+        Assert.False(root.TryGetProperty("collected_through", out _));
+        Assert.DoesNotContain("window_truncated", answer, StringComparison.Ordinal);
     }
 
     private const string UnavailableEnvelope = "{\"status\":\"unavailable\",\"message\":\"The procedure stats collector has not run in this window.\"}";
@@ -346,6 +391,62 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
         Assert.Null(service.ServerDisplayNameLookup(-1));
     }
 
+    /// <summary>
+    /// #13036: a past range that nothing watched, or that the run history no longer covers, gets that fact alone. A server that never stored a
+    /// plan correction row still says so first.
+    /// </summary>
+    [Theory]
+    [InlineData("waiting_tasks", "waiting_tasks", true, false)]
+    [InlineData("plan_corrections", "plan_correction", true, false)]
+    [InlineData("waiting_tasks", "waiting_tasks", true, true)]
+    [InlineData("plan_corrections", "plan_correction", true, true)]
+    [InlineData("plan_corrections", "plan_correction", false, true)]
+    public async Task ARangeNothingWatched_SaysOnlyThat_UnlessNoCycleWasEverStored(string family, string collector, bool stored, bool ranBefore)
+    {
+        var name = "OldRange" + Guid.NewGuid().ToString("N")[..6];
+        var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = name, IsEnabled = true, CreatedDate = DateTime.Now.AddDays(-30) };
+        _serverManager.AddServer(server);
+        var id = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+        var asOf = DateTime.UtcNow.AddDays(-3);
+        await SeedCollectionLogAsync(collector, DateTime.UtcNow.AddHours(-1), "SUCCESS", id, name, rows: stored ? 5 : 0);
+        if (ranBefore)
+        {
+            await SeedCollectionLogAsync(collector, asOf.AddHours(-24), "SUCCESS", id, name, rows: 0);
+        }
+
+        if (family == "plan_corrections" && stored)
+        {
+            using var readLock = _duckDb.AcquireReadLock();
+            using var cmd = (await SeedConnectionAsync()).CreateCommand();
+            cmd.CommandText = "INSERT INTO plan_correction (collection_id, collection_time, server_id, server_name, database_name) VALUES ($1, $2, $3, $4, 'AppDb')";
+            cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
+            cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified) });
+            cmd.Parameters.Add(new DuckDBParameter { Value = id });
+            cmd.Parameters.Add(new DuckDBParameter { Value = name });
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        var service = new LocalDataService(_duckDb);
+        ServerResolver.WireOfflineLookups(service, _serverManager);
+        var past = asOf.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+        var answer = family == "waiting_tasks"
+            ? await McpWaitTools.GetWaitingTasks(service, _serverManager, name, 4, as_of: past)
+            : await McpPlanCorrectionTools.GetPlanCorrections(service, _serverManager, name, 4, as_of: past);
+
+        var message = JsonDocument.Parse(answer).RootElement.GetProperty("message").GetString()!;
+        var sentence = ranBefore
+            ? $"The {collector} collector did not run in this range, so nothing was watched."
+            : "The run history no longer covers this range, so it cannot show whether anything was watched.";
+        if (stored)
+        {
+            Assert.Equal(sentence, message);
+            return;
+        }
+
+        Assert.Contains("has not stored a cycle", message, StringComparison.Ordinal);
+        Assert.EndsWith(" " + sentence, message, StringComparison.Ordinal);
+    }
+
     private async Task<string> ReadAsync(string family)
     {
         var service = new LocalDataService(_duckDb);
@@ -373,7 +474,7 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
     /// The server's last successful run at <paramref name="lastSuccessUtc"/> for every collector the cases read, plus one row of
     /// memory and query history 48 hours back so the trend tools' "has been sampled before" answer (a quiet window) is the one in play.
     /// </summary>
-    private async Task SeedAsync(DateTime lastSuccessUtc)
+    private async Task SeedAsync(DateTime lastSuccessUtc, long rows = 1)
     {
         foreach (var collector in new[]
         {
@@ -381,27 +482,28 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
             "server_config", "default_trace_events", "long_query_completions", "memory_pressure_events", "plan_correction", "wait_stats",
         })
         {
-            await SeedCollectionLogAsync(collector, lastSuccessUtc, "SUCCESS");
+            await SeedCollectionLogAsync(collector, lastSuccessUtc, "SUCCESS", rows: rows);
         }
 
         await SeedMemoryAsync(DateTime.UtcNow.AddHours(-48));
         await SeedQueryAsync(DateTime.UtcNow.AddHours(-48));
     }
 
-    private async Task SeedCollectionLogAsync(string collector, DateTime collectionTimeUtc, string status, int? serverId = null, string? serverName = null)
+    private async Task SeedCollectionLogAsync(string collector, DateTime collectionTimeUtc, string status, int? serverId = null, string? serverName = null, long rows = 1)
     {
         using var readLock = _duckDb.AcquireReadLock();
         var connection = await SeedConnectionAsync();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = @"
 INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
-VALUES ($1, $2, $3, $4, $5, 10, $6, 1)";
+VALUES ($1, $2, $3, $4, $5, 10, $6, $7)";
         cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
         cmd.Parameters.Add(new DuckDBParameter { Value = serverId ?? _serverId });
         cmd.Parameters.Add(new DuckDBParameter { Value = serverName ?? ServerName });
         cmd.Parameters.Add(new DuckDBParameter { Value = collector });
         cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(collectionTimeUtc, DateTimeKind.Unspecified) });
         cmd.Parameters.Add(new DuckDBParameter { Value = status });
+        cmd.Parameters.Add(new DuckDBParameter { Value = rows });
         await cmd.ExecuteNonQueryAsync();
     }
 

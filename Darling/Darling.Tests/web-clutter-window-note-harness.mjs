@@ -106,7 +106,9 @@ const settle = async () => {
    the cut arms. Each scenario value is a JSON literal ("72", "null", "true") or "none" for a block that carries no such field, so a null or a boolean
    reaches the page as one. effective_hours_back is the first arm the note names: plan churn when it is cut, else the wait arm. */
 const planChurn = process.argv[3] === "none" ? undefined : JSON.parse(process.argv[3]);
-const wait = process.argv[4] === "none" ? undefined : JSON.parse(process.argv[4]);
+/* #13036: "purged" is an answer with no wait row whose own range is not held. */
+const purged = process.argv[4] === "purged";
+const wait = process.argv[4] === "none" || purged ? undefined : JSON.parse(process.argv[4]);
 const cut = (v) => v !== undefined && v !== null;
 const arms = [];
 const detail = [];
@@ -128,7 +130,11 @@ window.effective_hours_back = cut(planChurn) ? planChurn : wait === undefined ? 
 const body = {
   window,
   databases: [{ database_name: "db1", verdict: "ok" }],
-  qs_overhead: { wait_stats: { included: [{ wait_type: "QDS_X", wait_ms_delta: 5 }], excluded_note: null }, memory_clerk: { note: null } },
+  qs_overhead: { wait_stats: {
+    included: purged ? [] : [{ wait_type: "QDS_X", wait_ms_delta: 5, wait_ms_total: 5 }],
+    excluded_note: null,
+    window: purged ? { state: "not_held", note: "The wait_stats collector ran in this range, but its rows are no longer stored." } : null,
+  }, memory_clerk: { note: null } },
 };
 globalThis.fetch = async (url) => {
   const u = String(url);
@@ -147,6 +153,6 @@ walk(holder, (node) => {
   walk(node, (x) => {
     if (hasClass(x, "notice")) notices.push(x.textContent);
   });
-  found.push({ title: h3 && h3.children[0] ? h3.children[0].textContent : "", notices });
+  found.push({ title: h3 && h3.children[0] ? h3.children[0].textContent : "", notices, text: node.textContent });
 });
 console.log(JSON.stringify({ panels: found, rejections }));

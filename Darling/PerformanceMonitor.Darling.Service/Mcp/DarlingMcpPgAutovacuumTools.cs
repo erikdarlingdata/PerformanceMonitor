@@ -351,7 +351,13 @@ public sealed class DarlingMcpPgAutovacuumTools
             ct => DarlingPgVacuumAdvice.ReadEngineAsync(postgres, serverId, ct),
             (what, ex, readFailed) => LogSkippedSource(logger, gate ?? ReadFailureGate, serverId, TimeProvider.System.GetUtcNow().UtcDateTime, what, ex, readFailed),
             cancellationToken);
-        return RecommendationsShape(section);
+        /* #13021: no advice is an all-clear only for a range the autovacuum collector watched. */
+        var watched = section.Result.Items.Count > 0
+            ? null
+            : await CollectorWatchReader.JudgeAsync(
+                postgres, serverId, null, "pg_autovacuum_stats", start, end,
+                onFailure: ex => logger?.LogWarning(ex, "get_pg_autovacuum_health: the watched range could not be read"), cancellationToken: cancellationToken);
+        return RecommendationsShape(section, watched);
     }
 
     private static readonly VacuumReadFailureLogGate ReadFailureGate = new();
@@ -375,7 +381,7 @@ public sealed class DarlingMcpPgAutovacuumTools
     }
 
     /// <summary>The <c>recommendations</c> section as the tool and the web page read it.</summary>
-    internal static object RecommendationsShape(DarlingPgVacuumAdvice.Section section)
+    internal static object RecommendationsShape(DarlingPgVacuumAdvice.Section section, WatchVerdict? watched = null)
     {
         var result = section.Result;
         return new
@@ -387,6 +393,8 @@ public sealed class DarlingMcpPgAutovacuumTools
             freeze_list_note = result.FreezeListNote,
             advice_only = "Nothing here is run by the product. Each sql is for a DBA to review and apply.",
             count = result.Items.Count,
+            /* #13021: set only with no items. */
+            window = watched is null ? null : new { state = watched.State, note = watched.Sentence },
             tables_truncated = section.TablesTruncated,
             items = result.Items.Select(i => new
             {

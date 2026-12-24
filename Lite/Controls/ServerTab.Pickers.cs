@@ -173,7 +173,20 @@ public partial class ServerTab : UserControl
             ApplyTheme(WaitStatsChart);
             _waitStatsHover?.Clear();
 
-            if (selected.Count == 0) { _chartHelper.RefreshNothingToPlotChart(WaitStatsChart, _waitTypeListLoaded, _waitTypeItems.Count, "Wait Stats", "wait types", ""); return; } // #8647
+            if (selected.Count == 0)
+            {
+                /* #13021: no type to pick means the range has no waits. Types with none ticked is the user's own choice. */
+                string? noTypes = null;
+                if (_waitTypeListLoaded && _waitTypeItems.Count == 0)
+                {
+                    noTypes = await WaitStatsUnwatchedAsync();
+                    if (gen != _waitStatsPickerGen || ReadScope.IsCancelled) return;
+                }
+
+                _chartHelper.RefreshNothingToPlotChart(WaitStatsChart, _waitTypeListLoaded, _waitTypeItems.Count, "Wait Stats", "wait types", ""); // #8647
+                PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(WaitStatsChart, noTypes);
+                return;
+            }
 
             bool useAvgPerWait = WaitStatsMetricCombo?.SelectedIndex == 1;
             if (_waitStatsHover != null) _waitStatsHover.Unit = useAvgPerWait ? "ms/wait" : "ms/sec";
@@ -206,7 +219,16 @@ public partial class ServerTab : UserControl
             }
 
             /* #8644: types are ticked but none has a row in the window: the empty look, not the default axes with no legend. */
-            if (drawn == 0) { RefreshEmptyChart(WaitStatsChart, "Wait Stats", ""); return; }
+            if (drawn == 0)
+            {
+                var unwatched = await WaitStatsUnwatchedAsync();
+                if (gen != _waitStatsPickerGen || ReadScope.IsCancelled) return;
+                RefreshEmptyChart(WaitStatsChart, "Wait Stats", "");
+                PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(WaitStatsChart, unwatched);
+                return;
+            }
+
+            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(WaitStatsChart, null);
 
             WaitStatsChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
             DateTime rangeStart, rangeEnd;
@@ -231,8 +253,20 @@ public partial class ServerTab : UserControl
             /* The chart was cleared above, so a failed read reaches the status line; a superseded run says nothing. */
             var status = PickerChartReadFailure.StatusText("wait-stats", ex, gen, _waitStatsPickerGen);
             if (status is not null)
+            {
+                PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(WaitStatsChart, null);
                 ConnectionStatusText.Text = status;
+            }
         }
+    }
+
+    /// <summary>Why a Wait Stats chart with no series is not an all-clear, or null for a watched window (#13021).</summary>
+    private async System.Threading.Tasks.Task<string?> WaitStatsUnwatchedAsync()
+    {
+        if (NothingNote is { } nothing) return nothing;
+        var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
+        var endUtc = toDate ?? DateTime.UtcNow;
+        return (await JudgeCollectorAsync("wait_stats", fromDate ?? endUtc.AddHours(-hoursBack), endUtc))?.Sentence;
     }
 
     /* ========== Memory Clerks Picker ========== */

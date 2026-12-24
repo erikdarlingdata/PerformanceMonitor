@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
@@ -27,7 +28,10 @@ public sealed class WebClutterWindowNoteBehaviourTests
     private const string Clutter = "Query Store Clutter";
     private const string Overhead = "Query Store Overhead (per server)";
 
-    private static string[] NoticesOf(string planChurn, string wait, string title)
+    private static string[] NoticesOf(string planChurn, string wait, string title) =>
+        PanelOf(planChurn, wait, title).GetProperty("notices").EnumerateArray().Select(n => n.GetString()!).ToArray();
+
+    private static JsonElement PanelOf(string planChurn, string wait, string title)
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-clutter-window-note-harness.mjs"));
@@ -43,7 +47,7 @@ public sealed class WebClutterWindowNoteBehaviourTests
         catch (Win32Exception)
         {
             Assert.Skip("Node is not installed, so the shipped page script cannot be run.");
-            return [];
+            return default;
         }
 
         using (proc)
@@ -62,7 +66,7 @@ public sealed class WebClutterWindowNoteBehaviourTests
             var panels = doc.RootElement.GetProperty("panels").EnumerateArray()
                 .Where(p => p.GetProperty("title").GetString() == title).ToArray();
             Assert.Single(panels);
-            return panels[0].GetProperty("notices").EnumerateArray().Select(n => n.GetString()!).ToArray();
+            return panels[0].Clone();
         }
     }
 
@@ -106,6 +110,17 @@ public sealed class WebClutterWindowNoteBehaviourTests
         Assert.Equal("The QDS wait table covers the last 2 hours, not the whole time range.", overhead);
         AssertWholeSentenceWithNoFieldOrTable(clutter);
         AssertWholeSentenceWithNoFieldOrTable(overhead);
+    }
+
+    /// <summary>#13036: purged waits say so in place of the empty sentence, and a window of null draws the rows.</summary>
+    [Fact]
+    public void PurgedWaits_TheOverheadPanelSaysTheRowsAreGone_AndANullWindowDrawsTheRows()
+    {
+        var purged = PanelOf("null", "purged", Overhead).GetProperty("text").GetString();
+        Assert.Contains("no longer stored", purged, StringComparison.Ordinal);
+        Assert.DoesNotContain("No non-sleep", purged, StringComparison.Ordinal);
+
+        Assert.Contains("QDS_X", PanelOf("null", "null", Overhead).GetProperty("text").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]

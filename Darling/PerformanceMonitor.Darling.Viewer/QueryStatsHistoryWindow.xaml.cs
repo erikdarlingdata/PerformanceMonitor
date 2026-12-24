@@ -89,7 +89,9 @@ public partial class QueryStatsHistoryWindow : Window
             }
             else
             {
-                SummaryText.Text = "No history data found for this query in the selected time range.";
+                /* #13021: a range the collector did not watch says so. */
+                SummaryText.Text = await _dataService.EmptyRangeClaimAsync(_serverId, "query_stats", _startUtc, _endUtc, readRaw: true)
+                    ?? "No history data found for this query in the selected time range.";
             }
 
             UpdateChart();

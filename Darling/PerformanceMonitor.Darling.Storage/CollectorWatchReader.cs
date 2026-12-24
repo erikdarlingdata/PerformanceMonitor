@@ -58,8 +58,8 @@ public static class CollectorWatchReader
                CAST(EXTRACT(EPOCH FROM PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY t - p) FILTER (WHERE ok AND p IS NOT NULL)) / 60 AS double precision),
                (ARRAY_AGG(s ORDER BY t DESC) FILTER (WHERE NOT ok AND i))[1],
                MAX(t) FILTER (WHERE NOT ok AND i),
-               COALESCE((ARRAY_AGG(fresh ORDER BY t) FILTER (WHERE ok AND t <= $4))[1], false),
-               COALESCE((ARRAY_AGG(fresh ORDER BY t) FILTER (WHERE ok AND t > $4))[1], false),
+               COALESCE(MIN(t) FILTER (WHERE ok AND fresh AND t <= $4) = MIN(t) FILTER (WHERE ok AND t <= $4), false),
+               COALESCE(MIN(t) FILTER (WHERE ok AND fresh AND t > $4) = MIN(t) FILTER (WHERE ok AND t > $4), false),
                COUNT(*) FILTER (WHERE ok AND fresh AND i AND p IS NOT NULL AND t - c > make_interval(mins => $5)),
                (ARRAY_AGG(c ORDER BY t - c DESC, t) FILTER (WHERE ok AND fresh AND i AND p IS NOT NULL))[1],
                (ARRAY_AGG(t ORDER BY t - c DESC, t) FILTER (WHERE ok AND fresh AND i AND p IS NOT NULL))[1]
@@ -123,14 +123,20 @@ public static class CollectorWatchReader
     /// <param name="formatTime">Writes a UTC instant in the screen's display time zone. Null: UTC, as the MCP texts do.</param>
     /// <param name="overRows">True for a banner above rows, which must not say nothing was found.</param>
     /// <param name="onFailure">Told of a failed read, for the caller's log.</param>
+    /// <param name="heldElsewhere">True when a rollup, which keeps rows the raw table lost, was read: the runs alone decide.</param>
     public static async Task<WatchVerdict> JudgeAsync(
         NpgsqlDataSource postgres, int? serverId, string? serverName, string collectorName, DateTime startUtc, DateTime endUtc,
         Func<DateTime, string>? formatTime = null, bool overRows = false, Action<Exception>? onFailure = null,
-        CancellationToken cancellationToken = default)
+        bool heldElsewhere = false, CancellationToken cancellationToken = default)
     {
         try
         {
             var range = await ReadAsync(postgres, serverId, serverName, collectorName, startUtc, endUtc, cancellationToken);
+            if (heldElsewhere && range is not null)
+            {
+                range = range with { HeldFromUtc = range.StartUtc };
+            }
+
             return range?.Judge(formatTime, overRows) ?? WatchVerdict.Unknown;
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))

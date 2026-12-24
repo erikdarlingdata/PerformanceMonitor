@@ -710,9 +710,10 @@ INSERT INTO plan_correction (collection_id, collection_time, server_id, server_n
 VALUES ($1, $2, $3, $4, 'Db', $5, 'Active', 50, 'Enabled', 'Enabled')",
         _nextId++, Naive(collectedAt), _serverId, ServerName, recommendation);
 
+    /// <summary>One event at medium: with none at medium or worse the reply words the watched range instead of the data's start (#13021).</summary>
     private Task SeedMemoryPressureAsync(DateTime sampleTime, DateTime collectedAt) => ExecuteAsync(@"
 INSERT INTO memory_pressure_events (collection_id, collection_time, server_id, server_name, sample_time, memory_notification, memory_indicators_process, memory_indicators_system)
-VALUES ($1, $2, $3, $4, $5, 'RESOURCE_MEMPHYSICAL_LOW', 1, 1)",
+VALUES ($1, $2, $3, $4, $5, 'RESOURCE_MEMPHYSICAL_LOW', 2, 2)",
         _nextId++, Naive(collectedAt), _serverId, ServerName, Naive(sampleTime));
 
     /// <summary>The collector's runs in collection_log, every <paramref name="everyMinutes"/> minutes, whether or not anything happened.</summary>

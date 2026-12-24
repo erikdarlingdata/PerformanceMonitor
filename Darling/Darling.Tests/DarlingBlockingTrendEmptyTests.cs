@@ -112,6 +112,66 @@ public sealed class DarlingBlockingTrendEmptyTests
         }
     }
 
+    /// <summary>#13030: a good CPU run is no evidence about blocking. The offline answer names the collector that did not run, or the time blocking was last watched.
+    /// #13036: the waiting tasks answer has no window state of its own, so the offline note judges its collector.</summary>
+    [Theory]
+    [InlineData("blocking", false)]
+    [InlineData("blocking", true)]
+    [InlineData("waiting_tasks", false)]
+    public async Task AnOfflineServer_WhoseBlockingCollectorStoppedOrNeverRan_ClaimsOnlyWhatItWatched_AgainstDevPostgres(string tool, bool blockingRanEarlier)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs),
+            "Set DARLING_TEST_PG to a Postgres connection string to run the live blocking-trend empty test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var dataSource = NpgsqlDataSource.Create(cs!);
+        var bodySucceeded = false;
+
+        try
+        {
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await SeedRunAsync(connection, ct, "cpu_utilization", HoursAgo(3));
+            var blockingRun = HoursAgo(10);
+            if (blockingRanEarlier)
+            {
+                await SeedRunAsync(connection, ct, "blocked_process_report", blockingRun);
+            }
+
+            var answer = tool == "waiting_tasks"
+                ? await DarlingMcpSessionTools.GetWaitingTasks(dataSource, ServerName, 24, cancellationToken: ct)
+                : await DarlingMcpBlockingTools.GetBlocking(dataSource, ServerName, 24);
+
+            var root = JsonDocument.Parse(answer).RootElement;
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
+            var message = root.GetProperty("message").GetString()!;
+            Assert.StartsWith(ServerName + " is offline: ", message, StringComparison.Ordinal);
+            if (blockingRanEarlier)
+            {
+                var at = DateTime.SpecifyKind(blockingRun, DateTimeKind.Utc).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+                Assert.EndsWith("Nothing was recorded through the last collection at " + at + ". Nothing after that is known.", message, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.EndsWith("collector did not run in this range, so nothing was watched.", message, StringComparison.Ordinal);
+                Assert.DoesNotContain("Nothing was recorded through", answer, StringComparison.Ordinal);
+                Assert.False(root.TryGetProperty("collected_through", out _));
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     [Fact]
     public async Task NeverCollected_AGapInTheWindow_AndAGenuineAllClear_AreThreeDifferentAnswers_AgainstDevPostgres()
     {
