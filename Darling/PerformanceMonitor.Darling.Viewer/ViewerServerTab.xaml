@@ -4978,7 +4978,7 @@
                     </DataGrid.Columns>
                 </DataGrid>
                 <StackPanel Grid.Row="7">
-                    <TextBlock Text="Schema Changes" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                    <TextBlock Text="Schema Changes" Style="{StaticResource SectionHeader}" Margin="0,10,0,2"/>
                     <TextBlock x:Name="PgSchemaChangesNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <TextBlock x:Name="PgSchemaChangesDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
