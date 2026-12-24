@@ -68,6 +68,8 @@ public sealed class WebRefusalInViewTests
     [InlineData("route", "refused this save")]
     [InlineData("routeStale", "refused this save")]
     [InlineData("dailyReport", "refused this save")]
+    [InlineData("settingsEditor", "refused this save")]
+    [InlineData("scheduleEditor", "refused this save")]
     [InlineData("person", "sign-in key")]
     [InlineData("serverAction", "refused this save")]
     [InlineData("serverActionQuestion", "Turn on: ")]

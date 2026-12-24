@@ -10,6 +10,7 @@ const [pagePath, scenario] = process.argv.slice(-2);
 const source = fs.readFileSync(pagePath, "utf8").replace(/^import .*;[ \t]*\r?$/gm, "").replace(/^export /gm, "");
 if (/^import /m.test(source)) throw new Error("mute-rules.js layout changed: the harness cannot strip a multi-line import");
 
+const metricNames = fs.readFileSync(path.join(path.dirname(pagePath), "..", "metric-names.js"), "utf8").replace(/^export /gm, "");
 const ctxSource = fs.readFileSync(path.join(path.dirname(pagePath), "..", "mute-context.js"), "utf8").replace(/^export /gm, "");
 let expiredCalls = 0;
 let nextResponse = { status: 200, text: "" };
@@ -22,11 +23,11 @@ const context = vm.createContext({
   showRefusal() {},
   storeHeaders: (h) => h, /* util.js: adds X-Darling-Store behind a front door (#6840); a store is not behind one */
   el: (tag, attrs = {}, children = []) => ({
-    value: attrs.value, textContent: attrs.text || "", children: children.filter(Boolean),
+    tag, attrs: { ...attrs }, setAttribute(k, v) { this.attrs[k] = v; }, value: attrs.value, textContent: attrs.text || "", children: children.filter(Boolean),
     appendChild(c) { this.children.push(c); }, addEventListener() {},
   }),
 });
-vm.runInContext(source + "\nglobalThis.__p = { TEXT_FIELDS, actionOf, scheduleOf, scheduleCell, valuesOf, formToCreateBody, buildPatch, isEmptyCreate, interpretWrite, EMPTY_CREATE_WARNING, send, closeForm, parsePrefill, openForm: (f) => { form = { errors: {}, ...f }; }, setLast: (v) => { lastPrefillQuery = v; }, getLast: () => lastPrefillQuery, fieldRow, submit };", context);
+vm.runInContext(metricNames + "\n" + source + "\nglobalThis.__p = { openShipped: (f) => { openForm(f); return form.values; }, TEXT_FIELDS, actionOf, scheduleOf, scheduleCell, valuesOf, formToCreateBody, buildPatch, isEmptyCreate, interpretWrite, EMPTY_CREATE_WARNING, send, closeForm, parsePrefill, openForm: (f) => { form = { errors: {}, ...f }; }, setLast: (v) => { lastPrefillQuery = v; }, getLast: () => lastPrefillQuery, fieldRow, submit };", context);
 const ctx2 = vm.createContext({});
 vm.runInContext(ctxSource + "\nglobalThis.__c = { mutePrefillParams, parseDetailContext };", ctx2);
 const c = ctx2.__c;
@@ -95,6 +96,25 @@ const scenarios = {
     p.openForm({ mode: "create", values: {} });
     p.closeForm();
     return { last: p.getLast() };
+  },
+  /* #12805: the end a form starts with, in hours from now: a new rule, one from a link, an edited rule with no end, and what a
+     cleared box sends. */
+  newRuleEnd: () => {
+    const hours = (v) => (v ? Math.round((new Date(v).getTime() - Date.now()) / 360000) / 10 : v);
+    const cleared = p.openShipped({ mode: "create", values: { metric_name: "High CPU" } });
+    cleared.expires_at_utc = "";
+    return {
+      fresh: hours(p.openShipped({ mode: "create", values: {} }).expires_at_utc),
+      link: hours(p.openShipped({ mode: "create", values: p.parsePrefill("?metric_name=High%20CPU"), fromLink: true }).expires_at_utc),
+      edited: p.openShipped({ mode: "edit", id: "r1", original, values: p.valuesOf(original) }).expires_at_utc,
+      cleared: j(p.formToCreateBody(cleared)),
+    };
+  },
+  metricChoices: () => {
+    p.openForm({ mode: "create", values: {} });
+    const row = p.fieldRow("metric_name", "Metric", "text");
+    const list = row.children.find((n) => n.tag === "datalist" && n.attrs.id === row.children[1].attrs.list);
+    return { choices: list ? list.children.map((o) => o.attrs.value) : [] };
   },
   untouchedTimes: () => {
     const rule = { ...original, starts_at_utc: "2026-08-01T10:15:12.0000000Z", expires_at_utc: "2026-08-02T14:30:47.0000000Z" };

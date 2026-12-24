@@ -209,8 +209,8 @@ asks.length = 0;
 const qroot = await draw(ctxOf(), "queries", "b");
 out.queriesTab = {
   slicers: byClass(qroot, "slicer").map((n) => n.attrs["data-slicer"]),
-  activeStripDrawn: byClass(slicerOf(qroot, "Active queries"), "slicer-line").every((n) => (n.attrs.d || "").startsWith("M")),
-  storeStripDrawn: byClass(slicerOf(qroot, "Query Store duration"), "slicer-line").every((n) => (n.attrs.d || "").startsWith("M")),
+  activeStripDrawn: byClass(slicerOf(qroot, "Active Queries"), "slicer-line").every((n) => (n.attrs.d || "").startsWith("M")),
+  storeStripDrawn: byClass(slicerOf(qroot, "Query Store Duration"), "slicer-line").every((n) => (n.attrs.d || "").startsWith("M")),
   activeList: lastAsk("get_active_queries", (a) => a.snapshots_only),
   activeGrid: lastAsk("get_active_queries", (a) => !a.snapshots_only),
   store: lastAsk("get_query_store_top"),
@@ -218,7 +218,7 @@ out.queriesTab = {
 
 /* 8. A drag on the Active Queries strip narrows the Active Queries list and grid AND the Query Store grid (one narrowing per server). */
 asks.length = 0;
-await drag(qroot, 250, 500, "Active queries");
+await drag(qroot, 250, 500, "Active Queries");
 out.queriesDragged = {
   activeList: lastAsk("get_active_queries", (a) => a.snapshots_only),
   activeGrid: lastAsk("get_active_queries", (a) => !a.snapshots_only),
@@ -236,7 +236,7 @@ await flush();
 const buttonPicked = asks.some((a) => a.name === "get_query_store_query_history");
 qsRow.fire("click", {});
 await flush();
-const qsStrip = slicerOf(qroot, "Query Store duration");
+const qsStrip = slicerOf(qroot, "Query Store Duration");
 out.storeOverlay = {
   buttonPicked,
   ask: lastAsk("get_query_store_query_history"),
@@ -248,7 +248,7 @@ out.storeOverlay = {
 
 /* 10. Reset on the Query Store strip puts the whole range back for the Query Store grid and the Active Queries list and grid. */
 asks.length = 0;
-byClass(slicerOf(qroot, "Query Store duration"), "slicer-reset")[0].fire("click", {});
+byClass(slicerOf(qroot, "Query Store Duration"), "slicer-reset")[0].fire("click", {});
 await flush();
 out.queriesReset = {
   activeList: lastAsk("get_active_queries", (a) => a.snapshots_only),
@@ -271,7 +271,7 @@ asks.length = 0;
 await drag(broot, 250, 500, "Deadlocks");
 out.blockingDragged = { grids: Object.fromEntries(blockingReads.map((n) => [n, lastAsk(n)])), expectedAsOf: new Date(START + 12 * HOUR).toISOString() };
 asks.length = 0;
-byClass(slicerOf(broot, "Blocked process reports"), "slicer-reset")[0].fire("click", {});
+byClass(slicerOf(broot, "Blocked Process Reports"), "slicer-reset")[0].fire("click", {});
 await flush();
 out.blockingReset = { grids: Object.fromEntries(blockingReads.map((n) => [n, lastAsk(n)])) };
 
@@ -285,7 +285,7 @@ await flush();
 const procButtonPicked = asks.some((a) => a.name === "get_procedure_duration_trend");
 procRow.fire("click", {});
 await flush();
-const procStrip = slicerOf(proot, "Procedure duration");
+const procStrip = slicerOf(proot, "Procedure Duration");
 out.procedureOverlay = {
   buttonPicked: procButtonPicked,
   ask: lastAsk("get_procedure_duration_trend", (a) => a.procedure_name),
@@ -320,7 +320,7 @@ out.historyNarrowed = {
 
 /* 14. The Query Store History button follows the narrowing the same way. */
 const sroot = await draw(ctxOf(), "queries", "f");
-await drag(sroot, 250, 500, "Query Store duration");
+await drag(sroot, 250, 500, "Query Store Duration");
 out.storeHistoryNarrowed = { ask: await historyOf(sroot, /select qs/, "get_query_store_query_history"), expectedAsOf: new Date(START + 12 * HOUR).toISOString() };
 
 /* ───────────── review round 1 (#6301) ───────────── */
@@ -388,7 +388,7 @@ await compareChange(croot, "off");
 
 /* 19. The Active strip says so when the snapshot list was cut; a whole list says nothing. */
 const kroot = await draw(ctxOf(), "queries", "k");
-out.activeNote = { cut: byClass(slicerOf(kroot, "Active queries"), "slicer-strip-note")[0].textContent, whole: byClass(slicerOf(qroot, "Active queries"), "slicer-strip-note")[0].textContent };
+out.activeNote = { cut: byClass(slicerOf(kroot, "Active Queries"), "slicer-strip-note")[0].textContent, whole: byClass(slicerOf(qroot, "Active Queries"), "slicer-strip-note")[0].textContent };
 
 /* 20. A row's overlay is read once: narrowing (a grid redraw that puts the pick back on its row) draws it from the first read. */
 const oroot = await draw(ctxOf(), "cpu", "o");

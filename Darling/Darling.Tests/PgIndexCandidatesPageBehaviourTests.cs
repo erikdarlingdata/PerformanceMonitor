@@ -108,6 +108,7 @@ public sealed class PgIndexCandidatesPageBehaviourTests
         Assert.Equal("Sampled predicates (pg_qualstats) is not collected on this server. reason for not_collected.", Str(r, "not_collected"));
         Assert.Equal("Sampled predicates (pg_qualstats) is waiting on a setup step on the monitored server. reason for precondition.", Str(r, "precondition"));
         Assert.Equal("Sampled predicates (pg_qualstats) gave no answer for this range, so this is not an all-clear.", Str(r, "noReason"));
+        Assert.Equal("Sampled predicates (pg_qualstats) gave no answer for this range, so this is not an all-clear. Nothing was collected for it in this window. Check the Collectors panel.", Str(r, "noSamples"));
         Assert.Equal("The predicate read was cut.", Str(r, "warned"));
     }
 

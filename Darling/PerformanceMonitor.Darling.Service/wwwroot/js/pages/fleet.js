@@ -813,7 +813,7 @@ function sortControl() {
   const sel = el("select", { class: "sort-select", "aria-label": "Sort servers" }, [
     el("option", { value: "severity", text: "Severity" }),
     el("option", { value: "name", text: "Name" }),
-    el("option", { value: "cpu", text: "CPU" }),
+    el("option", { value: "cpu", text: "CPU %" }),
   ]);
   sel.value = fleetSort;
   sel.addEventListener("change", () => {
@@ -903,7 +903,7 @@ export function rollup(d) {
     const lblId = rollupTextId(lbl, "lbl", usedIds);
     const subId = sub ? rollupTextId(lbl, "sub", usedIds) : null;
     return el("div", { class: "tile " + (cls || ""), title: title || null }, [
-      el("div", { class: "num", text: num === "n/a" ? num : fmtInt(num), "aria-describedby": subId ? lblId + " " + subId : lblId }),
+      el("div", { class: "num", text: num === "--" ? num : fmtInt(num), "aria-describedby": subId ? lblId + " " + subId : lblId }),
       el("div", { class: "lbl", id: lblId, text: lbl }),
       /* The sub-line's colour tracks COVERAGE, not the tile's number severity: "read all 12 servers" under a
          red count is good news about a bad number and must not be painted as part of the alarm. */
@@ -920,7 +920,7 @@ export function rollup(d) {
      incomplete denominator, and the sub-line under it already says the count may be short. */
   /* #6927: banded by the service through the same classifier and the store's tiers as the cards, not on any non-zero count. */
   const totalClass = (sev) => (sev === "Critical" ? "critical" : sev === "Warning" ? "warning" : "");
-  /* #12948: a total of 0 that no card measured is "n/a", with no severity colour. */
+  /* #12948: a total of 0 that no card measured is "--", with no severity colour. */
   const blockingUnwatched = d.total_blocking_measured === false;
   const deadlocksUnwatched = d.total_deadlocks_measured === false;
   /* A total some servers did not measure says how many did. `note` keeps its own words after it. */
@@ -933,6 +933,8 @@ export function rollup(d) {
     return [reach, note ? plainText(note) : null].filter(Boolean).join(" ") || null;
   };
   const deadlockClass = deadlocksUnwatched ? "" : totalClass(d.total_deadlock_severity) || (deadlockSub && deadlockSub.partial ? "warning" : "");
+
+  const failingServers = (d.servers || []).filter((s) => s.failed_collector_count > 0).length;
 
   /* Two fixed groups (server-band counts | event counts) split by a divider; a non-zero blocking / deadlock
      total takes a severity color. */
@@ -948,8 +950,8 @@ export function rollup(d) {
     el("div", { class: "rollup-group" }, [
       /* #7616 / #3631: the total adds SQL Server blocked waits and PostgreSQL blocking captures, so the hover names the unit(s) the fleet has. */
       tile(
-        blockingUnwatched ? "n/a" : d.total_blocking_events,
-        "Blocking (recent)",
+        blockingUnwatched ? "--" : d.total_blocking_events,
+        "Blocking (past hour)",
         blockingUnwatched ? "" : totalClass(d.total_blocking_severity),
         null,
         reachNote("blocking", blockingUnwatched, d.blocking_servers_measured, blockingUnwatched ? null : d.total_blocking_detail),
@@ -958,12 +960,14 @@ export function rollup(d) {
          service already renders for get_fleet_overview, so the hover is DETAIL on a signal that is already
          visible rather than the only place the signal exists. */
       tile(
-        deadlocksUnwatched ? "n/a" : d.total_deadlocks,
-        "Deadlocks (recent)",
+        deadlocksUnwatched ? "--" : d.total_deadlocks,
+        "Deadlocks (past hour)",
         deadlockClass,
         deadlockSub,
         reachNote("deadlock", deadlocksUnwatched, d.deadlock_servers_measured, coverage ? coverage.note : null),
       ),
+      /* #12805: the Viewer's "Collection failures" figure, servers with at least one failing collector. */
+      tile(failingServers, "Collection failures", failingServers > 0 ? "warning" : "", { text: failingServers === 1 ? "server" : "servers" }),
     ]),
   ]);
 }
@@ -979,18 +983,18 @@ function serverCard(c, store, own = true) {
      nothing has been measured yet. */
   const coverage =
     c.metric_count > 0 && c.measured_metric_count < c.metric_count
-      ? " · " + c.measured_metric_count + " of " + c.metric_count + " measured"
+      ? ", " + c.measured_metric_count + " of " + c.metric_count + " measured"
       : "";
   /* #3935: an Offline card's last collection can be days old, or absent (nothing in the fleet read's
      window), so it reads as an age, never as a bare time of day that implies today. */
   const lastCollect =
     c.connect_down_since
-      ? " · unreachable since " + relTime(c.connect_down_since) + (c.last_collection ? " · last collect " + relTime(c.last_collection) : "")
+      ? ", unreachable since " + relTime(c.connect_down_since) + (c.last_collection ? ", last collect " + relTime(c.last_collection) : "")
       : c.is_online === false
       ? c.last_collection
-        ? " · last collect " + relTime(c.last_collection)
-        : " · " + DARK_PAST_WINDOW
-      : " · last collect " + localClock(c.last_collection);
+        ? ", last collect " + relTime(c.last_collection)
+        : ", " + DARK_PAST_WINDOW
+      : ", last collect " + localClock(c.last_collection);
   const statusLine = c.awaiting_first_collection
     ? el("div", { class: "status-line awaiting", text: c.status })
     : el("div", { class: "status-line", text: c.status + lastCollect + coverage, ...(c.connect_down_since && c.last_connect_error ? { title: c.last_connect_error } : {}) });
@@ -1051,8 +1055,9 @@ export function metricBandsPending(engine, holdReason, usualExtra) {
     ]);
   };
   /* metricBands' standard tiles: CPU, Threads or Connections, Memory, Blocking, Deadlocks, Collectors, and a PostgreSQL target's Uptime. */
-  const tiles = [tile(), tile(), tile(), tile(usualExtra === true && engine === "postgres" ? 2 : 1), tile(), tile()];
-  if (engine !== "sqlserver") tiles.push(tile());
+  const tiles = [tile(), tile(), tile(usualExtra === true && engine === "postgres" ? 2 : 1), tile(), tile()];
+  if (engine !== "postgres") tiles.splice(2, 0, tile());
+  if (engine === "postgres") tiles.push(tile());
   /* #12527: a server with no remembered height also holds what its engine's card usually draws past those: one more chip whose detail wraps to the
      three lines a tile clamps at (Protection on SQL Server, Restart pending on PostgreSQL), and on PostgreSQL one first-row detail on two lines.
      Tiles rather than a pixel height, so the room wraps as the band does at any width. */
@@ -1064,9 +1069,12 @@ export function metricBandsPending(engine, holdReason, usualExtra) {
 }
 
 export function metricBands(c, store) {
+  /* A tile this engine can never fill is left out: PostgreSQL has no memory-grant reading, Azure SQL Database (edition 5) no thread data. */
+  const hasMemory = c.is_postgres !== true;
+  const hasThreads = c.is_postgres === true || c.engine_edition !== 5 || c.threads_severity !== "Unknown";
   const threadsValue =
     c.threads_severity === "Unknown"
-      ? "n/a"
+      ? "--"
       : c.requests_waiting_for_threads > 0
       ? fmtInt(c.requests_waiting_for_threads) + " starved"
       : c.threads_waiting_for_cpu >= 20
@@ -1074,16 +1082,13 @@ export function metricBands(c, store) {
       : "OK";
   /* #8778: the line under the value is the worker count over the ceiling, not threads in use: idle pooled workers and
      the workers of system tasks are counted, so it can pass the ceiling on a server where nothing waits. */
-  /* #6178: an Azure SQL Database (engine_edition 5) has no scheduler data, so its Threads chip is "n/a" for good. Say why under the "n/a". */
   const threadsDetail =
     c.total_threads != null
       ? fmtInt(c.current_workers ?? 0) + " workers / " + fmtInt(c.total_threads) + " max"
-      : threadsValue === "n/a" && c.engine_edition === 5
-      ? "Azure SQL Database has no thread data"
       : null;
 
   const cpuValue =
-    c.total_cpu_percent != null || c.cpu_percent != null ? fmtPct(c.total_cpu_percent ?? c.cpu_percent) : "n/a";
+    c.total_cpu_percent != null || c.cpu_percent != null ? fmtPct(c.total_cpu_percent ?? c.cpu_percent) : "--";
   /* #3281: on a serverless PostgreSQL target cpuValue above is percent of the capacity CURRENTLY ALLOCATED,
      which is NOT what cpu_severity banded — so the detail names the figure that did, and the ceiling it is a
      fraction of. Without it the chip reads a green 100% and the band looks broken. */
@@ -1098,15 +1103,15 @@ export function metricBands(c, store) {
       : noHostFigure
       ? "host CPU not reported"
       : c.cpu_percent != null
-      ? "SQL " + fmtPct(c.cpu_percent) + (c.other_process_cpu_percent != null ? " · other " + fmtPct(c.other_process_cpu_percent) : "")
+      ? "SQL " + fmtPct(c.cpu_percent) + (c.other_process_cpu_percent != null ? ", other " + fmtPct(c.other_process_cpu_percent) : "")
       : null;
 
-  /* #7560: PostgreSQL has no memory-grant reading, so its Memory chip says "n/a" as CPU and Threads do when they have none. The reply
+  /* #7560: PostgreSQL has no memory-grant reading, so its Memory chip says "--" as CPU and Threads do when they have none. The reply
      sends has_memory_pressure null there, and the false it used to send printed "OK" beside a gray Unknown band. */
-  const memValue = c.has_memory_pressure == null ? "n/a" : c.has_memory_pressure ? fmtInt(c.memory_waiter_count) + " waiters" : "OK";
+  const memValue = c.has_memory_pressure == null ? "--" : c.has_memory_pressure ? fmtInt(c.memory_waiter_count) + " waiters" : "OK";
   const memDetail =
     c.memory_mb != null
-      ? fmtMb(c.memory_mb) + (c.buffer_pool_mb != null ? " · BP " + fmtMb(c.buffer_pool_mb) : "")
+      ? fmtMb(c.memory_mb) + (c.buffer_pool_mb != null ? ", buffer pool " + fmtMb(c.buffer_pool_mb) : "")
       : null;
 
   /* #7507: both tiles count the roll-up's window (the one hour /api/fleet answers by default), which nothing on the page said — and
@@ -1114,24 +1119,24 @@ export function metricBands(c, store) {
      with no events still names it. A card with no stamped window keeps the details it had. */
   const windowWords = windowPhrase(c.window_hours);
   const blockingWait = c.blocking_count > 0 && c.max_blocking_wait_ms > 0 ? "max wait " + fmtMs(c.max_blocking_wait_ms) : null;
-  const blockingDetail = [windowWords, blockingWait].filter(Boolean).join(" · ") || null;
-  /* #12948: a 0 that no collector watched to the window's end is "n/a". A SQL Server reply without the field shows its count. */
+  const blockingDetail = [windowWords, blockingWait].filter(Boolean).join(", ") || null;
+  /* #12948: a 0 that no collector watched to the window's end is "--". A SQL Server reply without the field shows its count. */
   const notMeasured = "not measured" + (windowWords ? " in the " + windowWords : "");
   const blockingUnmeasured = c.is_postgres === true ? c.blocking_measured !== true : c.blocking_measured === false;
   const deadlocksUnmeasured = c.deadlock_measured === false;
   const blockingValue = blockingUnmeasured
-    ? "n/a"
+    ? "--"
     : c.is_postgres === true
     ? fmtInt(c.blocking_count) + (c.blocking_count === 1 ? " capture" : " captures")
     : fmtInt(c.blocking_count);
   const blockingChipDetail = blockingUnmeasured && (c.is_postgres !== true || c.blocking_captures > 0)
     ? notMeasured
     : blockingUnmeasured
-    ? "no blocking capture ran" + (windowWords ? " " + windowWords : "")
+    ? "not checked" + (windowWords ? " in the " + windowWords : "")
     : c.is_postgres === true && c.blocking_detail
     ? c.blocking_detail
     : c.is_postgres === true && c.blocking_captures != null
-    ? [windowWords, "of " + fmtInt(c.blocking_captures) + " sampled"].filter(Boolean).join(" · ")
+    ? [windowWords, "of " + fmtInt(c.blocking_captures) + " sampled"].filter(Boolean).join(", ")
     : blockingDetail;
   /* #3368: the chip's VALUE is the count and its colour is banded on the RATE, so the detail carries the
      rate — a chip that bands on a figure it does not show leaves "Deadlocks 3" against an amber border with
@@ -1139,18 +1144,18 @@ export function metricBands(c, store) {
      the window was too short to normalise, which is the reading the band itself had to go on. */
   const deadlockRate = c.deadlock_rate_per_hour != null ? fmtPerHour(c.deadlock_rate_per_hour) + "/hr" : null;
   const deadlockLast = c.deadlock_count > 0 && c.deadlock_last_seen ? "last " + relTime(c.deadlock_last_seen) : null;
-  const deadlockDetail = [windowWords, deadlockRate, deadlockLast].filter(Boolean).join(" · ") || null;
+  const deadlockDetail = [windowWords, deadlockRate, deadlockLast].filter(Boolean).join(", ") || null;
 
   /* #2779: a server that has stopped collecting has stale collector counts — its collectors are not "OK", they
      are unmeasured. collector_severity keys only on the FAILING count (a stale collector is neither healthy nor
      failing), so it stays green while the server is offline. Rather than invent a stale-count threshold, reuse
      the reachability signal the card already carries (is_online, the same one that bands the card Offline and
      titles the header "no recent collection"): when the server is offline the chip reads "Stale" in the neutral
-     Unknown tone instead of a green "OK · N healthy" (the "no recent collection" detail carries the specifics,
+     Unknown tone instead of a green "OK, N healthy" (the "no recent collection" detail carries the specifics,
      and "Stale" is the word the Collection Health tab lands on for these rows once its own floor is crossed).
 
      #3539 A6: a REACHABLE server with no collector banded at all (collector_count 0, nothing failing) arrives
-     with collector_severity "Unknown" from the shared band, and its value reads "n/a" — the chip's word for a
+     with collector_severity "Unknown" from the shared band, and its value reads "--" — the chip's word for a
      metric with no reading (the Threads chip's) — rather than "OK". R1: the severity is read off the card, not
      re-derived here; only the WORD keys on the count, and only so a green word never sits under a grey chip. */
   /* #7590: the service's own connect to this server has failed, so no collector can run. The Collectors chip does not say OK (or Stale, which
@@ -1158,7 +1163,7 @@ export function metricBands(c, store) {
      labelled with their age, because those values are all that is known. */
   const unreachable = !!c.connect_down_since;
   const lastKnown = unreachable ? "last known, " + (c.last_collection ? relTime(c.last_collection) : "no value") : null;
-  const known = (detail) => (unreachable ? [lastKnown, detail].filter(Boolean).join(" · ") : detail);
+  const known = (detail) => (unreachable ? [lastKnown, detail].filter(Boolean).join(", ") : detail);
   const sevOf = (sev) => (unreachable ? "Unknown" : sev);
   const collectorsStale = c.is_online === false;
   const collectorsValue = unreachable
@@ -1169,29 +1174,29 @@ export function metricBands(c, store) {
     ? fmtInt(c.failed_collector_count) + " failing"
     : c.collector_count > 0
     ? "OK"
-    : "n/a";
+    : "--";
   const collectorsDetail = unreachable
-    ? "waiting on the connection · " + (c.last_connect_error ? c.last_connect_error : "server unreachable")
+    ? "waiting on the connection, " + (c.last_connect_error ? c.last_connect_error : "server unreachable")
     : collectorsStale
-    ? "no recent collection · " + (c.last_collection ? "last " + relTime(c.last_collection) : DARK_PAST_WINDOW)
+    ? "no recent collection, " + (c.last_collection ? "last " + relTime(c.last_collection) : DARK_PAST_WINDOW)
     : c.collector_count > 0
-    ? fmtInt(c.healthy_collector_count) + " healthy · " + (c.warning_collector_count > 0 ? fmtInt(c.warning_collector_count) + " warning · " : "") + fmtInt(c.failed_collector_count) + " failing" + (c.not_collected_collector_count > 0 ? " · " + fmtInt(c.not_collected_collector_count) + " not collected" : "") + (c.no_permission_collector_count > 0 ? " · " + fmtInt(c.no_permission_collector_count) + " need setup" : "")
-    : "no collector banded yet";
+    ? fmtInt(c.healthy_collector_count) + " healthy, " + (c.warning_collector_count > 0 ? fmtInt(c.warning_collector_count) + " warning, " : "") + fmtInt(c.failed_collector_count) + " failing" + (c.not_collected_collector_count > 0 ? ", " + fmtInt(c.not_collected_collector_count) + " not collected" : "") + (c.no_permission_collector_count > 0 ? ", " + fmtInt(c.no_permission_collector_count) + " need setup" : "")
+    : "no collector results yet";
   const collectorsSeverity = collectorsStale || unreachable ? "Unknown" : c.collector_severity;
 
   /* #5489: a server whose newest collection is past the fleet's offline mark (is_online === false, the same
      signal the Collectors chip above and the card's status line read) has no CURRENT reading. The values the
      read still holds are the last ones collected, days ago: a 0% CPU, "ok" memory and 77 free threads off a
      12-day-old row read as live health beside a CPU chart that says it has no data. So the five measurement
-     chips read "n/a" in the neutral Unknown tone, and each says when the last collection was. */
+     chips read "--" in the neutral Unknown tone, and each says when the last collection was. */
   if (c.is_online === false && !unreachable) {
     const staleDetail = c.last_collection ? "last collected " + relTime(c.last_collection) : DARK_PAST_WINDOW;
     return el("div", { class: "metric-bands stale" }, [
-      chip("CPU", "n/a", "Unknown", staleDetail),
-      chip(c.is_postgres === true ? "Connections" : "Threads", "n/a", "Unknown", staleDetail),
-      chip("Memory", "n/a", "Unknown", staleDetail),
-      chip("Blocking", "n/a", "Unknown", staleDetail),
-      chip("Deadlocks", "n/a", "Unknown", staleDetail),
+      chip("CPU", "--", "Unknown", staleDetail),
+      hasThreads ? chip(c.is_postgres === true ? "Connections" : "Threads", "--", "Unknown", staleDetail) : null,
+      hasMemory ? chip("Memory", "--", "Unknown", staleDetail) : null,
+      chip("Blocking", "--", "Unknown", staleDetail),
+      chip("Deadlocks", "--", "Unknown", staleDetail),
       chip("Collectors", collectorsValue, collectorsSeverity, collectorsDetail, true),
     ]);
   }
@@ -1205,12 +1210,12 @@ export function metricBands(c, store) {
        the analysis result PG_CONNECTION_SATURATION grades saturation, and this tile shows the level beside it. */
     c.is_postgres === true
       ? chip("Connections", pgConnectionsValue(c), "Unknown", known(pgConnectionsDetail(c)))
-      : chip("Threads", threadsValue, sevOf(c.threads_severity), known(threadsDetail)),
-    chip("Memory", memValue, sevOf(c.memory_severity), known(memDetail)),
+      : hasThreads ? chip("Threads", threadsValue, sevOf(c.threads_severity), known(threadsDetail)) : null,
+    hasMemory ? chip("Memory", memValue, sevOf(c.memory_severity), known(memDetail)) : null,
     /* #7616 / #7654: a PostgreSQL target's Blocking is how many of its per-minute blocking captures saw any blocking, so the value names that unit.
-       A measured 0 prints "0 captures". "n/a" is only for a target with no capture in the window, and the detail says so in words. */
+       A measured 0 prints "0 captures". "--" is only for a target with no capture in the window, and the detail says so in words. */
     chip("Blocking", blockingValue, sevOf(c.blocking_severity), known(blockingChipDetail)),
-    chip("Deadlocks", deadlocksUnmeasured ? "n/a" : fmtInt(c.deadlock_count), sevOf(c.deadlock_severity), known(deadlocksUnmeasured ? notMeasured : deadlockDetail)),
+    chip("Deadlocks", deadlocksUnmeasured ? "--" : fmtInt(c.deadlock_count), sevOf(c.deadlock_severity), known(deadlocksUnmeasured ? notMeasured : deadlockDetail)),
     chip("Collectors", collectorsValue, collectorsSeverity, collectorsDetail, true),
     /* #6875: a chip only when a column is at the warning bar or past it. It is not a band: nothing above reads it, and a server without one shows no extra chip. */
     ...identityCapacityChip(c, store),
@@ -1220,7 +1225,7 @@ export function metricBands(c, store) {
     /* #6873: a chip only when a full backup, a log backup or a CHECKDB is overdue. It is not a band: nothing above reads it, and a
        server with nothing overdue (or a platform-managed one) shows no extra chip. The words come from the server. */
     ...databaseProtectionChip(c),
-    /* #7647: a chip when a database's state deviates (a Critical one bands the server), and a muted "n/a" when the state is not collected, never a 0 or an OK. */
+    /* #7647: a chip when a database's state deviates (a Critical one bands the server), and a muted "--" when the state is not collected, never a 0 or an OK. */
     ...databaseStateChip(c),
     /* #12095: a PostgreSQL target's uptime, since the postmaster started. #12094: a chip only when settings wait for a restart. */
     ...pgUptimeChip(c),
@@ -1230,9 +1235,9 @@ export function metricBands(c, store) {
   ]);
 }
 
-/* #12095: "42 of 100" when both the backend count and max_connections were collected, the bare count when only it was, "n/a" otherwise. */
+/* #12095: "42 of 100" when both the backend count and max_connections were collected, the bare count when only it was, "--" otherwise. */
 export function pgConnectionsValue(c) {
-  if (c.pg_connections == null) return "n/a";
+  if (c.pg_connections == null) return "--";
   return c.pg_max_connections != null ? fmtInt(c.pg_connections) + " of " + fmtInt(c.pg_max_connections) : fmtInt(c.pg_connections);
 }
 
@@ -1272,8 +1277,8 @@ export function pgUptimeText(seconds) {
 
 function pgUptimeChip(c) {
   if (c.is_postgres !== true) return [];
-  if (c.pg_uptime_seconds == null) return [chip("Uptime", "n/a", "Unknown", "no recent postmaster start time")];
-  return [chip("Uptime", pgUptimeText(c.pg_uptime_seconds), "Unknown", "since the postmaster started")];
+  if (c.pg_uptime_seconds == null) return [chip("Uptime", "--", "Unknown", "no recent start time")];
+  return [chip("Uptime", pgUptimeText(c.pg_uptime_seconds), "Unknown")];
 }
 
 function pgPendingRestartChip(c) {
@@ -1292,7 +1297,7 @@ export function databaseStateDetail(ds) {
 function databaseStateChip(c) {
   const ds = c.database_states;
   if (!ds) return [];
-  if (ds.collected === false) return [chip("Database state", "n/a", "Unknown", "Database state is not collected on this server.")];
+  if (ds.collected === false) return [chip("Database state", "--", "Unknown", "Database state is not collected on this server.")];
   if (!ds.deviation_count) return [];
   const n = ds.deviation_count;
   return [chip("Database state", fmtInt(n) + (n === 1 ? " database" : " databases"), ds.critical_count > 0 ? "Critical" : "Warning", databaseStateDetail(ds), true)];
@@ -1331,7 +1336,7 @@ function groupDigits(v) {
    sends no column (an older one) keeps the generic sentence. */
 export function identityCapacityDetail(ic) {
   const n = ic.columns_at_bar;
-  if (!ic.worst_column) return "At or past 70% used, or under 30 days left (the shipped bars, the alert's own percent bars may differ). The worst is " + ic.worst_band + ".";
+  if (!ic.worst_column) return "At or past 70% used, or under 30 days left (the alert's own percent setting may differ). The worst is " + ic.worst_band + ".";
   const name = [ic.worst_database, ic.worst_table, ic.worst_column].filter(Boolean).join(".");
   const pct = ic.worst_percent_used == null ? "" : ": " + fmtNum(ic.worst_percent_used, ic.worst_percent_used >= 99.95 || ic.worst_percent_used === 0 ? 0 : 1) + "% used";
   const left = ic.worst_values_remaining == null ? "" : ", " + groupDigits(ic.worst_values_remaining) + " left";

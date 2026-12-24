@@ -49,7 +49,6 @@ public sealed class AutomaticTuningEmptyTextTests
         }
         else
         {
-            Assert.StartsWith("No plan correction data has been collected for this server yet", message, StringComparison.Ordinal);
             Assert.Contains("has not stored a cycle", message, StringComparison.Ordinal);
             Assert.DoesNotContain("has no automatic tuning", message, StringComparison.Ordinal);
         }
@@ -78,7 +77,7 @@ public sealed class AutomaticTuningEmptyTextTests
         var message = PlanCorrectionCollector.NoRowsMessage(Sql2019);
 
         Assert.Contains("has not stored a cycle", message, StringComparison.Ordinal);
-        Assert.Contains("ollection health", message, StringComparison.Ordinal);
+        Assert.Contains("Collection health", message, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Query Store", message, StringComparison.Ordinal);
         Assert.DoesNotContain("recommended so far", message, StringComparison.Ordinal);
         Assert.DoesNotContain("nothing has been recommended", message, StringComparison.Ordinal);

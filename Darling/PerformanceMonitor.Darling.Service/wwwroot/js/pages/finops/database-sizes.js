@@ -37,32 +37,32 @@ function growthSort(row) {
 
 export const COLUMNS = [
   { key: "database_name", label: "Database", name: true },
-  { key: "file_name", label: "File", name: true },
-  { key: "file_type", label: "Type" },
-  { key: "total_size_mb", label: "Total", format: "mbfit" },
-  { key: "used_size_mb", label: "Used", format: "mbfit" },
-  { key: "free_space_mb", label: "Free", format: "mbfit" },
+  { key: "file_name", label: "File Name", name: true },
+  { key: "file_type", label: "File Type" },
+  { key: "total_size_mb", label: "Total Size", format: "mbfit" },
+  { key: "used_size_mb", label: "Used Size", format: "mbfit" },
+  { key: "free_space_mb", label: "Free Space", format: "mbfit" },
   { key: "used_pct", label: "Used %", format: "num1" },
   {
     key: "max_size_mb",
-    label: "Max size",
+    label: "Max Size",
     align: "right",
     sortValue: (row) => (row.max_size_mb === -1 ? Infinity : row.max_size_mb),
     render: (row) => el("span", { text: row.max_size_mb === -1 ? "Unlimited" : row.max_size_mb == null ? "—" : maxSizeText(row.max_size_mb) }),
   },
   {
     key: "auto_growth_mb",
-    label: "Auto growth",
+    label: "Auto Growth",
     align: "right",
     sortValue: growthSort,
     render: (row) => el("span", { text: growthText(row) }),
   },
-  { key: "recovery_model", label: "Recovery model" },
-  { key: "vlf_count", label: "VLF count", format: "int" },
+  { key: "recovery_model", label: "Recovery Model" },
+  { key: "vlf_count", label: "VLF Count", format: "int" },
   { key: "volume_mount_point", label: "Volume" },
-  { key: "volume_total_mb", label: "Volume total", format: "mbfit" },
-  { key: "volume_free_mb", label: "Volume free", format: "mbfit" },
-  { key: "monthly_cost_usd", label: "Monthly cost ($)", format: "num2", hideWhenEmpty: true },
+  { key: "volume_total_mb", label: "Volume Total", format: "mbfit" },
+  { key: "volume_free_mb", label: "Volume Free", format: "mbfit" },
+  { key: "monthly_cost_usd", label: "Monthly Cost ($)", format: "num2", hideWhenEmpty: true },
   { key: "size_note", label: "Note", wrap: true, hideWhenEmpty: true },
 ];
 
@@ -88,7 +88,7 @@ export const tab = {
         if (typeof data.note === "string" && data.note.trim()) notes.push(noticeStrip(data.note));
         mount(body, [
           ...notes,
-          VIZ.table({ files }, { rowsKey: "files", columns: COLUMNS, emptyText: "No database files were reported for this server." }),
+          VIZ.table({ files }, { rowsKey: "files", columns: COLUMNS, emptyText: "No database size data collected yet." }),
         ]);
       } catch (e) {
         if (e?.name !== "AbortError") mount(body, errorStrip(String(e)));

@@ -213,15 +213,16 @@ public static class ServerHardwareScope
     public static string RightSizedExplanation(decimal avgCpuPct, decimal p95CpuPct, int maxCpuPct, decimal grantUtilizationPct, double bufferPoolPct, bool azureSqlDatabase)
     {
         var target = azureSqlDatabase ? "database" : "server";
-        var cpu = avgCpuPct >= ProvisioningVerdict.IdleAvgCpuPercent
+        var moderate = avgCpuPct >= ProvisioningVerdict.IdleAvgCpuPercent;
+        var cpu = moderate
             ? string.Create(CultureInfo.CurrentCulture, $"CPU is moderately loaded (avg {avgCpuPct:N1}%, p95 {p95CpuPct:N1}%)")
             : maxCpuPct >= ProvisioningVerdict.IdleMaxCpuPercent
                 ? string.Create(CultureInfo.CurrentCulture, $"CPU averaged {avgCpuPct:N1}% (p95 {p95CpuPct:N1}%), but one sample reached {maxCpuPct:N0}%, so this {target} is not rated over-provisioned")
                 : string.Create(CultureInfo.CurrentCulture, $"CPU is lightly loaded (avg {avgCpuPct:N1}%, p95 {p95CpuPct:N1}%), but its memory grants peaked at {grantUtilizationPct:N0}% of their target (threshold: {ProvisioningVerdict.IdleGrantUtilizationPercent:N0}%), so this {target} is not rated over-provisioned");
         var memory = bufferPoolPct >= ProvisioningVerdict.WellUtilizedBufferPoolPercent
-            ? string.Create(CultureInfo.CurrentCulture, $"memory is well-utilized (buffer pool uses {bufferPoolPct:N0}% of {MemoryBasis(azureSqlDatabase)})")
-            : string.Create(CultureInfo.CurrentCulture, $"the buffer pool uses {bufferPoolPct:N0}% of {MemoryBasis(azureSqlDatabase)}");
-        return cpu + " and " + memory + ". No action needed.";
+            ? string.Create(CultureInfo.CurrentCulture, $"{(moderate ? "memory" : "Memory")} is well-utilized (buffer pool uses {bufferPoolPct:N0}% of {MemoryBasis(azureSqlDatabase)})")
+            : string.Create(CultureInfo.CurrentCulture, $"{(moderate ? "the" : "The")} buffer pool uses {bufferPoolPct:N0}% of {MemoryBasis(azureSqlDatabase)}");
+        return cpu + (moderate ? " and " : ". ") + memory + ". No action needed.";
     }
 
     /// <summary>

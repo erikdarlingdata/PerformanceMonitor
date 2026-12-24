@@ -210,7 +210,7 @@ try {
   const workersPastCeiling = threadsChip({ server_name: "ag", display_name: "ag", is_online: true, has_memory_pressure: false, total_threads: 1472, current_workers: 1782, available_threads: 0, threads_waiting_for_cpu: 0, requests_waiting_for_threads: 0, threads_severity: "Healthy" });
   /* #8778: a Warning band from runnable tasks names them, the same as the Viewer's Threads value. */
   const runnableWarning = threadsChip({ server_name: "rq", display_name: "rq", is_online: true, has_memory_pressure: false, total_threads: 512, current_workers: 100, threads_waiting_for_cpu: 25, requests_waiting_for_threads: 0, threads_severity: "Warning" });
-  /* #7560: a PostgreSQL card (has_memory_pressure null, blocking_count a structural 0, Unknown severities) prints n/a on Memory and
+  /* #7560: a PostgreSQL card (has_memory_pressure null, blocking_count a structural 0, Unknown severities) has no Memory tile and prints -- on
      Blocking, and a SQL Server card with the same zero keeps printing it. */
   const unmeasuredChips = (card) => Object.fromEntries(
     findAll(fleet.metricBands(card, null), (n) => hasClass(n, "metric-chip"))
@@ -224,7 +224,7 @@ try {
     postgres: unmeasuredChips({ server_name: "pg", display_name: "pg", is_online: true, is_postgres: true, has_memory_pressure: null, memory_severity: "Unknown", blocking_count: 0, blocking_severity: "Unknown" }),
     sqlServer: unmeasuredChips({ server_name: "sq", display_name: "sq", is_online: true, is_postgres: false, has_memory_pressure: false, memory_severity: "Healthy", blocking_count: 0, blocking_severity: "Healthy", deadlock_count: 0, deadlock_severity: "Healthy" }),
     /* #7616 / #7654: a PostgreSQL card with captures prints the count of captures that saw blocking, a measured 0 prints 0, and only a target
-       with no capture in the window prints n/a with a plain sentence. */
+       with no capture in the window prints -- with a plain sentence. */
     postgresBlocking: unmeasuredChips({ server_name: "pgb", display_name: "pgb", is_online: true, is_postgres: true, has_memory_pressure: null, memory_severity: "Unknown", blocking_count: 2, blocking_captures: 60, blocking_measured: true, blocking_severity: "Healthy" }),
     postgresQuiet: unmeasuredChips({ server_name: "pgq", display_name: "pgq", is_online: true, is_postgres: true, has_memory_pressure: null, memory_severity: "Unknown", blocking_count: 0, blocking_captures: 60, blocking_measured: true, blocking_severity: "Healthy" }),
     postgresNoCapture: unmeasuredChips({ server_name: "pgn", display_name: "pgn", is_online: true, is_postgres: true, has_memory_pressure: null, memory_severity: "Unknown", blocking_count: 0, blocking_captures: 0, blocking_measured: false, blocking_severity: "Unknown" }),
@@ -234,7 +234,7 @@ try {
   /* #7616 / #3631: the Blocking (recent) tile adds waits and captures into one number, so its hover names the units the service sent. */
   const blockingTileTitle = (detail) => {
     const tile = findAll(fleet.rollup({ total_servers: 2, total_blocking_events: 31, total_blocking_detail: detail, total_deadlocks: 0 }), (n) => hasClass(n, "tile"))
-      .find((n) => n.children[1] && n.children[1].textContent === "Blocking (recent)");
+      .find((n) => n.children[1] && n.children[1].textContent === "Blocking (past hour)");
     return tile ? tile.getAttribute("title") : "no tile";
   };
   const blockingTile = {
@@ -243,7 +243,7 @@ try {
     /* #12948: the two event totals by whether any card measured them: value, class, hover. */
     totals: Object.fromEntries([["measured", true, 2], ["partly", true, 1], ["unmeasured", false, 0]].map(([key, measured, servers]) => [key,
       findAll(fleet.rollup({ total_servers: 2, total_blocking_events: 0, blocking_servers_measured: servers, deadlock_servers_measured: servers, total_blocking_measured: measured, total_blocking_severity: "Unknown", total_deadlocks: 0, total_deadlocks_measured: measured, total_deadlock_severity: "Unknown", deadlock_coverage: { servers_total: 2, servers_read: 1, note: "NOTE" } }), (n) => hasClass(n, "tile"))
-        .filter((n) => /\(recent\)/.test(n.textContent))
+        .filter((n) => /\(past hour\)/.test(n.textContent))
         .map((n) => [n.children[0].textContent, hasClass(n, "warning") ? "warning" : "", n.getAttribute("title")].join("|"))])),
   };
   const quietChips = Object.fromEntries(findAll(quietCard, (n) => hasClass(n, "metric-chip")).map((n) => [n.textContent, true]));

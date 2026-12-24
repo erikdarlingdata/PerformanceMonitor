@@ -506,7 +506,7 @@ public class FinOpsTests : IClassFixture<SharedDuckDbFixture>
 
         var storage = Assert.Single(recs, r => r.Category == "Storage");
         // The seed's samples span 225 minutes: the text names that, not "7 days".
-        Assert.Contains("under 3ms across 16 samples over 3 hours", storage.Detail, StringComparison.Ordinal);
+        Assert.Contains("under 3 ms across 16 samples over 3 hours", storage.Detail, StringComparison.Ordinal);
         Assert.DoesNotContain("the last", storage.Detail, StringComparison.Ordinal);
         Assert.DoesNotContain("7 days", storage.Detail, StringComparison.Ordinal);
     }

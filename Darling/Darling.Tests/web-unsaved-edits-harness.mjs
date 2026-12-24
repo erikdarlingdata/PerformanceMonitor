@@ -1,7 +1,7 @@
 /* #12975: runs the shipped app.js (the real router and the real editors) against a scripted service, a stand-in DOM and a history
    that keeps entries the way a browser does. Prints what one scenario saw as one line of JSON. WebUnsavedEditsBehaviourTests
    starts it as
-       node web-unsaved-edits-harness.mjs <path to wwwroot/js> <view|notebook|rule> <scenario>
+       node web-unsaved-edits-harness.mjs <path to wwwroot/js> <view|notebook|rule|settings|daily|protection|states|schedules|servers> <scenario>
    The js tree is copied into a scratch folder first (#5279). */
 import fs from "node:fs";
 import os from "node:os";
@@ -91,7 +91,16 @@ globalThis.sessionStorage = store();
 const winListeners = {};
 globalThis.addEventListener = (t, fn) => { (winListeners[t] ||= []).push(fn); };
 globalThis.removeEventListener = () => {};
-const EDIT = { view: "#/view/41/edit", notebook: "#/notebook/41/edit", rule: "#/alert-rule/41" }[kind];
+/* #12805: the Admin editors that keep typed work in module drafts. `box` finds the one box a scenario types in. */
+const ADMIN = {
+  settings: { tab: "settings", action: "save-settings", box: (n) => n.attrs["data-setting"] === "cooldown_minutes" },
+  daily: { tab: "settings", action: "save-daily-report", box: (n) => n.attrs["data-field"] === "daily-report-title" },
+  protection: { tab: "settings", action: "save-database-protection", box: (n) => n.attrs["data-field"] === "database-protection-backup_overdue" },
+  states: { tab: "states", action: "save-states", picker: "Server", box: (n) => n.attrs["aria-label"] === "Expected state of Sales" },
+  schedules: { tab: "schedules", action: "save-schedules", picker: "Scope", box: (n) => n.attrs["aria-label"] === "Every (min) of wait_stats" },
+  servers: { tab: "servers", box: (n) => n.attrs["data-field"] === "host" },
+}[kind];
+const EDIT = ADMIN ? "#/admin/" + ADMIN.tab : { view: "#/view/41/edit", notebook: "#/notebook/41/edit", rule: "#/alert-rule/41" }[kind];
 const LIST = kind === "rule" ? "#/alert-rules" : "#/views";
 const entries = [LIST, EDIT];
 let at = 1;
@@ -122,11 +131,38 @@ const API = (kind === "rule" ? "/api/alerts" : "/api/views") + "/41";
 let gets = 0;
 const writes = [];
 let putStatus = 200;
+let signedOut = false;
 let heldPut = null; /* set to an array to hold each save until the scenario releases it */
 globalThis.fetch = async (url, init = {}) => {
   const u = new URL(String(url), "http://viewer.test");
   const method = (init.method || "GET").toUpperCase();
-  if (u.pathname === "/api/session") return reply(200, { can_edit: true });
+  if (signedOut) return reply(401, { error: "Signed out.", login: "/" });
+  if (ADMIN && method === "PUT") {
+    if (heldPut) await new Promise((r) => heldPut.push(r));
+    return reply(200, { status: "changed" });
+  }
+  if (ADMIN && u.pathname.includes("list_servers")) return reply(200, { servers: ["SRV1", "SRV2"].map((s) => ({ server_name: s, display_name: s })) });
+  if (ADMIN && u.pathname.includes("get_alert_settings")) {
+    return reply(200, { cooldown_minutes: 15, backup_overdue: { threshold_hours: 168 }, daily_report: { enabled: false, send_at: "07:00", time_zone: "", title: "Saved" } });
+  }
+  if (ADMIN && u.pathname === "/api/admin/servers") {
+    return reply(200, { servers: [1, 2].map((id) => ({ server_id: id, server_name: "SRV" + id, display_name: "SRV" + id })) });
+  }
+  if (ADMIN && u.pathname.startsWith("/api/admin/servers/")) {
+    return reply(200, { engine: "postgres", host: "host" + u.pathname.slice(-1), port: 0, username: "u", encrypt_mode: "Optional", modified_at: "token" });
+  }
+  if (ADMIN && method === "PATCH") {
+    if (heldPut) await new Promise((r) => heldPut.push(r));
+    return reply(400, { error: "refused" });
+  }
+  if (ADMIN && u.pathname === "/api/service-flags") return reply(200, { flags: null });
+  if (ADMIN && u.pathname === "/api/database-states") {
+    return reply(200, { can_edit: true, allowed_states: ["ONLINE", "OFFLINE", "RESTORING"], databases: [{ database_name: "Sales", current_state: "ONLINE", expected_state: "ONLINE", is_user_override: false }] });
+  }
+  if (ADMIN && u.pathname === "/api/collector-schedules") {
+    return reply(200, { can_edit: true, collectors: [{ collector: "wait_stats", enabled: true, frequency_minutes: 1, run_at: "", retention_days: 30, default_retention_days: 30, databases: "", source: "Default" }] });
+  }
+  if (u.pathname === "/api/session") return reply(200, { can_edit: true, managed_store: true });
   if (u.pathname === "/api/catalog") {
     return reply(200, {
       reads: [], viz: [],
@@ -154,8 +190,18 @@ const all = (n, out = []) => { out.push(n); for (const c of n.children) all(c, o
 const flush = async () => { for (let i = 0; i < 60; i++) await new Promise((r) => setTimeout(r, 0)); };
 const button = (text) => all(main).find((n) => n.tag === "button" && n.textContent === text);
 const press = async (text) => { const b = button(text); if (!b) throw new Error("no button " + text + " in: " + main.textContent.slice(0, 400)); b.fire("click"); await flush(); };
-const box = () => all(main).find((n) => n.tag === "input" && /^(View|Notebook|Rule) name$/.test(n.attrs["aria-label"] || ""));
-const type = (text) => { const b = box(); b.value = text; b.fire("input"); };
+const box = () => all(main).find((n) => ADMIN ? ADMIN.box(n) : n.tag === "input" && /^(View|Notebook|Rule) name$/.test(n.attrs["aria-label"] || ""));
+const type = (text) => { const b = box(); b.value = text; b.fire(b.tag === "select" ? "change" : "input"); };
+/* A settings section shows its boxes once Edit is pressed. */
+const editRow = async (id) => { all(main).find((n) => n.attrs["data-server-id"] === String(id)).fire("click"); await flush(); };
+const openEditor = async () => {
+  if (kind === "servers") await editRow(1);
+  if (kind === "settings" && button("Edit")) await press("Edit"); };
+const save = async () => { all(main).find((n) => n.attrs["data-action"] === ADMIN.action).fire("click"); await flush(); };
+const go = async (hash) => { location.hash = hash; await flush(); };
+const redraw = async () => { for (const fn of winListeners.hashchange) fn({}); await flush(); };
+const picker = () => all(main).find((n) => n.tag === "select" && n.attrs["aria-label"] === ADMIN.picker);
+const pick = async (server) => { const p = picker(); p.value = server; p.fire("change"); await flush(); };
 const asked = () => all(main).some((n) => n.attrs.role === "alertdialog");
 const seen = () => ({ asked: asked(), hash: location.hash, typed: box() ? box().value : null });
 /* Closing or reloading the tab: true when the page asks the browser to confirm. */
@@ -170,9 +216,155 @@ try {
   fs.rmSync(scratch, { recursive: true, force: true });
 }
 await flush();
+await openEditor();
 if (!box()) throw new Error("the editor did not open: " + main.textContent.slice(0, 400));
 
+const [FIRST, SECOND] = { settings: ["20", "25"], daily: ["First", "Second"], protection: ["200", "300"], states: ["OFFLINE", "RESTORING"], schedules: ["5", "10"] }[kind] || [];
+
+const field = (key) => all(main).find((n) => n.attrs["data-field"] === key);
+const put = (key, text) => { const b = field(key); b.value = text; b.fire("input"); return b; };
+
 const scenarios = {
+  async servers() {
+    const out = {};
+    await editRow(2);
+    out.cleanRow = seen();
+    await go("#/admin/pending");
+    out.cleanTab = seen();
+    await go(EDIT);
+    await editRow(1);
+
+    /* Each kind of edit on its own is enough to ask. */
+    out.each = {};
+    for (const [key, text] of [["host", "typed"], ["port", "abc"], ["monthly_cost_usd", "abc"], ["password", "pw"], ["aws_external_id", "id"]]) {
+      const was = field(key).value;
+      put(key, text);
+      out.each[key] = tabAsks();
+      put(key, was);
+      out.each[key + " put back"] = tabAsks();
+    }
+
+    put("host", "typed");
+    let secret = put("password", "pw");
+    let external = put("aws_external_id", "id");
+    await go("#/admin");
+    out.otherAddress = { ...seen(), secret: secret.value };
+    await go(EDIT);
+    await go("#/admin/pending");
+    out.tab = seen();
+    await press("Stay");
+    out.stayed = { ...seen(), secret: secret.value };
+    await editRow(2);
+    out.row = seen();
+    await press("Stay");
+    out.rowStayed = { ...seen(), secret: secret.value };
+    await editRow(2);
+    await press("Leave without saving");
+    out.rowLeft = { ...seen(), secret: secret.value, external: external.value };
+
+    put("host", "typed");
+    await go("#/admin/pending");
+    await press("Cancel");
+    out.cancelled = seen();
+    await editRow(1);
+    secret = put("password", "pw");
+    external = put("aws_external_id", "id");
+    await go("#/admin/pending");
+    await press("Leave without saving");
+    out.tabLeft = { ...seen(), secret: secret.value, external: external.value };
+
+    /* A save that starts while the question is on screen takes it away, and does not ask while it runs. */
+    await go(EDIT);
+    await editRow(1);
+    put("display_name", "typed");
+    await editRow(2);
+    out.beforeSave = seen();
+    heldPut = [];
+    await press("Save");
+    out.saving = { ...seen(), held: heldPut.length, tabAsks: tabAsks() };
+    heldPut.forEach((r) => r());
+    heldPut = null;
+    await flush();
+    out.refused = { ...seen(), tabAsks: tabAsks() };
+
+    secret = put("password", "pw");
+    external = put("aws_external_id", "id");
+    signedOut = true;
+    await redraw();
+    out.expired = { ...seen(), secret: secret.value, external: external.value, kept: main.textContent.includes("Your unsaved edits are still on this page"), signIn: main.textContent.includes("Sign in again") };
+    return out;
+  },
+  async adminLeave() {
+    const before = box().value;
+    const out = { tabClean: tabAsks() };
+    type(FIRST);
+    type(before);
+    await go("#/admin/pending");
+    out.clean = { asked: asked(), hash: location.hash };
+    await go(EDIT);
+    await openEditor();
+    type(FIRST);
+    await redraw();
+    out.redrawn = seen();
+    out.tabDirty = tabAsks();
+    await go("#/admin/pending");
+    out.tab = seen();
+    await press("Stay");
+    await redraw();
+    out.stayed = seen();
+    /* The held tab click left an entry that carries the editor address, so the second Back changes the address. */
+    history.back();
+    history.back();
+    await flush();
+    out.back = seen();
+    await press("Stay");
+    await go("#/fleet");
+    out.page = seen();
+    await press("Leave without saving");
+    out.left = { asked: asked(), hash: location.hash };
+    await go(EDIT);
+    await openEditor();
+    return { ...out, before, again: seen(), tabAgain: tabAsks() };
+  },
+  async adminSave() {
+    type(FIRST);
+    heldPut = [];
+    await save();
+    type(SECOND);
+    heldPut.forEach((r) => r());
+    heldPut = null;
+    await flush();
+    const out = { during: seen(), tabDuring: tabAsks() };
+    await save();
+    out.tabSaved = tabAsks();
+    await go("#/fleet");
+    return { ...out, asked: asked(), hash: location.hash };
+  },
+  async adminPicker() {
+    const before = box().value;
+    const own = picker().value;
+    type(FIRST);
+    await pick("SRV2");
+    const out = { ask: seen(), kept: picker().value === own };
+    await press("Stay");
+    out.stayed = seen();
+    await pick("SRV2");
+    await press("Leave without saving");
+    out.left = seen();
+    out.server = picker().value;
+    type(FIRST);
+    await go("#/fleet");
+    return { ...out, before, watched: seen() };
+  },
+  async adminExpired() {
+    type(FIRST);
+    signedOut = true;
+    await redraw();
+    const out = { ...seen(), says: main.textContent.includes("Your unsaved edits are still on this page"), reloadsBefore: reloads };
+    signedOut = false;
+    await save();
+    return { ...out, reloads };
+  },
   async leave() {
     const out = { tabClean: tabAsks() };
     type("Typed");

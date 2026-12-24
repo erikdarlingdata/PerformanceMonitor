@@ -90,7 +90,7 @@ export function noteMissing(values) {
   if (text.trim() === "") return "Enter the note's text.";
   const over = overLimit("Note", text, NOTE_MAX_LENGTH);
   if (over) return over;
-  if (values.server_missing === true) return "About: server " + values.server_id + " is not in the list of servers now, so pick a server or Fleet.";
+  if (values.server_missing === true) return "About: server " + values.server_id + " is not in the list of servers now, so pick a server or All servers.";
   if (values.days_bad === true) return "Keep for days must be a whole number from 1 to " + NOTE_MAX_DAYS + ".";
   return null;
 }

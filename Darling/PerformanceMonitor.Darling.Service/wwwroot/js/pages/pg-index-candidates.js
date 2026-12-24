@@ -34,6 +34,9 @@ const SOURCE_STATE_TEXT = {
   precondition: "is waiting on a setup step on the monitored server",
 };
 
+/** The read's reason for a source with no stored samples. It repeats the state's words and names a table and a collector. */
+const NO_SAMPLES_REASON = /^No \S+ row in the window and no clean run of the /;
+
 /** Overlap with an index the table already has, as words. `none` and `unknown` are different answers: unknown means the store holds no index row for the table. */
 const OVERLAP_TEXT = {
   none: "No existing index overlaps it",
@@ -155,6 +158,7 @@ function missReason(s) {
   const said = text(s.reason);
   /* `empty` needs none: the read filters rows the collector stored, so "stored nothing" in its reason can be untrue. */
   if (!said || s.state === "empty") return null;
+  if (NO_SAMPLES_REASON.test(said)) return "Nothing was collected for it in this window. Check the Collectors panel.";
   /* An engine gap's sentence, which plainText reduces to one general line, holds the reason: the extension, or else the text before the mark. */
   const extension = /does not offer the (.+?) extension/.exec(said);
   if (s.state === "not_collected" && extension) return "This engine does not offer the " + extension[1] + " extension, and no setup step adds it.";

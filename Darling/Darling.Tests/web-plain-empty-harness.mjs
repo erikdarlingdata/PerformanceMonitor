@@ -87,6 +87,30 @@ out.unknownReason = describe(panelEmptyStrip({}, { kind: "empty", status: "empty
 /* A panel's agreed sentence (emptyWins) still replaces an empty reply's message. */
 out.emptyWins = describe(panelEmptyStrip({ emptyWins: true, emptyText: "No deadlocks." }, { kind: "empty", status: "empty", message: "Long tool text about deadlocks.", hints: null }));
 
+/* #12805: a long message is one sentence per status, with the whole text behind "More detail". */
+{
+  const never = "No Waiting Tasks collector run has ever been recorded for example-sql-01, so nothing has been collected yet and this is not an all-clear: there is nothing to read.";
+  const quiet = "No deadlock was recorded for example-sql-01 in the last 4 hours. 48 collector runs did execute over this window, so this is a genuine all-clear rather than missing data: see hints.captures.";
+  const lossy = "No deadlock was recorded for example-sql-01 in the last 4 hours. 48 collector runs did execute over this window, but the ring buffer lost events before they were collected, so the window is incomplete.";
+  const strip = (status, message, desc, hints) => describe(panelEmptyStrip(desc || {}, { kind: "empty", status, message, hints: hints || null }));
+  const panel = { emptyText: "No deadlocks in this window." };
+  out.longMessages = { never, quiet, lossy };
+  out.longUnavailable = strip("unavailable", never, panel);
+  out.longEmpty = strip("empty", quiet, panel);
+  out.longEmptyNoText = strip("empty", quiet);
+  out.longPrecondition = strip("precondition", never, panel);
+  out.longNotCollected = strip("not_collected", quiet, panel);
+  out.longLossy = strip("empty", lossy, panel, { ring_buffer_loss: { events_lost: 3 } });
+  out.longLossyWins = strip("empty", lossy, { ...panel, emptyWins: true }, { ring_buffer_loss: { events_lost: 3 } });
+  /* #12948: a range that was not watched to its end, as the server words it. */
+  const cut = { window_state: "partly_watched", truncation_note: "Only 10:00 to 11:00 was watched, and nothing was found in it. The longest gap in it is 10:20 to 10:40, and the collector ran again after it." };
+  out.longMessages.cut = cut.truncation_note;
+  out.longCut = strip("empty", quiet, { ...panel, emptyLine: true }, cut);
+  out.longCutPanel = strip("empty", quiet, panel, cut);
+  out.longCutNoText = strip("empty", quiet, {}, cut);
+  out.longCutLossy = strip("empty", lossy, panel, { ...cut, ring_buffer_loss: { events_lost: 3 } });
+}
+
 /* #7410: `emptyLine: true` says the panel's own empty sentence for a true negative and keeps the tool's text behind a click. A reply that is not a true negative keeps the tool's text. */
 out.emptyLineTrue = describe(panelEmptyStrip({ emptyLine: true, emptyText: "No lock activity was sampled in this window." }, { kind: "empty", status: "empty", message: longMessage, hints: null }));
 out.emptyLineUnavailable = describe(panelEmptyStrip({ emptyLine: true, emptyText: "No lock activity was sampled in this window." }, { kind: "empty", status: "unavailable", message: longMessage, hints: null }));
@@ -213,6 +237,46 @@ out.durationTrendUnavailable = await runFanout(pgQueryDurationTrendSpecs({ label
   out.settingsUnavailable = describe(settingsUnavailableStrip({ kind: "empty", status: "unavailable", message: toolSaid, hints: null }));
   out.settingsToolSaid = toolSaid;
   out.settingsOtherReply = settingsUnavailableStrip({ kind: "empty", status: "empty", message: "x", hints: null }) === null;
+}
+
+/* #12805: a page that draws a read's own message shortens a long one and keeps it behind "More detail"; a short one and a reply with none stay as they were. */
+{
+  const { emptyAlertsStrip } = await import(pathToFileURL(root + "/pages/alerts.js").href);
+  const { replyStrip } = await import(pathToFileURL(root + "/util.js").href);
+  const long = "No alerts were recorded for example-sql-01 in the last 4 hours. The evaluator ran over the whole window, so the list is empty rather than unread: see hints.";
+  out.replyLongMessage = long;
+  out.replyLong = describe(emptyAlertsStrip({ kind: "empty", status: "empty", message: long, hints: null }));
+  out.replyNone = describe(replyStrip({ kind: "empty", message: "" }, "No data for this statement."));
+}
+
+/* #12805: the Waiting Tasks chart says what a gap means, and Long Query Completions on a server with the collector off says why and where to turn it on. */
+{
+  const { SERVER_TABS } = await import(pathToFileURL(root + "/pages/server-tabs.js").href);
+  const off = "Long query completions have not been collected for this server: the long_query_completions collector has never run for it. It is off by default; turn it on with enable_collector (collector long_query_completions) and read again after its first pass.";
+  globalThis.fetch = async (url) => {
+    const body = String(url).includes("get_long_query_completions") ? { status: "not_collected", message: off } : { status: "unavailable", message: "n/a" };
+    return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(body) };
+  };
+  const panelsOf = async (id, title) => {
+    const built = SERVER_TABS.find((t) => t.id === id).build("example-sql-01", { hours: 6, label: "last 6 hours", server: "example-sql-01" });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const flat = [built].flat(Infinity).filter(Boolean);
+    return flat.flatMap((n) => n.findAll((x) => x.attrs && x.attrs["data-title"] === title));
+  };
+  const waiting = await panelsOf("blocking", "Waiting Tasks");
+  out.waitingChart = waiting.length ? waiting[0].textContent : null;
+  const longQuery = await panelsOf("queries", "Long Query Completions");
+  out.longQueryOff = longQuery.length ? describe(longQuery[0].findAll((x) => String(x.className).includes("panel-body"))[0]) : null;
+}
+
+/* #12805: the eviction figures are missing in a reply that has rows and starts late. The tile says why, not only where the data starts. */
+{
+  const { pgTopQueryPanels } = await import(pathToFileURL(root + "/pages/server-tabs/pg-activity.js").href);
+  const body = { window_truncated: true, truncation_note: "Data starts 2026-12-24 06:23:00 UTC.", queries: [{ query_id: "1", calls: 2 }], evictions: { eviction_passes_in_window: null, max_entries: null, note: "Unknown." } };
+  globalThis.fetch = async () => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify(body) });
+  const panels = pgTopQueryPanels("get_pg_top_queries", "example-pg-01", { hours: 24, label: "last 24 hours", server: "example-pg-01" });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  out.evictionsMissing = panels[0].textContent;
 }
 
 console.log(JSON.stringify(out));

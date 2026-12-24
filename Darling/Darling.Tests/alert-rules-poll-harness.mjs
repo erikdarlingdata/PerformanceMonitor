@@ -141,7 +141,7 @@ const templateItems = (node) => (node ? withClass(node, "template-item").map((n)
 const hero = (main) => withClass(main, "views-hero")[0] || null;
 const heroTitle = (main) => { const h = hero(main); return h ? withClass(h, "hero-title").map((n) => n.textContent)[0] || null : null; };
 const errorStrips = (main) => all(main, (n) => (" " + n.className + " ").includes(" error ") && !(" " + n.className + " ").includes(" refresh-error ")).map((n) => n.textContent);
-const newRuleLinks = (main) => all(main, (n) => n.tag === "a" && n.textContent === "New rule").length;
+const newRuleLinks = (main) => all(main, (n) => n.tag === "a" && n.textContent === "New Rule").length;
 
 /* A second copy of the page script, with its own session cache: the first good session answer is kept for the life of the page. */
 const loadPage = (dir) => {
