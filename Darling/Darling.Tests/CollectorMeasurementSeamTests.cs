@@ -614,6 +614,8 @@ public class CollectorMeasurementSeamTests
                 RingBufferLossAccounting.AtLeastMeasurement,
                 RingBufferLossAccounting.MemoryCappedMeasurement,
                 RingBufferLossAccounting.LimitBelowSettingMeasurement,
+                /* #13020: measured by attention through XeShredGate.StageRestart. */
+                XeShredGate.SessionRestartedMeasurement,
                 /* #6441 part 2: which source system_health_events read this pass. The event count on an event_file read (0 on a
                    quiet pass), the fallback flag on a ring-buffer read. Declared in SystemHealthEventsCollector.cs beside its
                    .Measure( calls. */

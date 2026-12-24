@@ -736,6 +736,7 @@ OUTER APPLY
                 /* #12812: with no position stored, the create time the skip compares is stored on its own. */
                 if (count is not null || observation.Created is not null)
                 {
+                    /* No restart marker: the telemetry holds what a restarted session lost, so the run still catches up (#13020). */
                     XeShredGate.StageOwnCreated(context, observation.Created);
                 }
             }
