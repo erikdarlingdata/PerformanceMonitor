@@ -210,7 +210,7 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
         var held = DarlingMcpTestData.Naive(now.AddDays(state == "rollup_only" ? -10 : -1));
         if (state == "rollup_only")
         {
-            Assert.SkipWhen(!await PerformanceMonitor.Darling.Storage.TimescaleSupport.TryEnableAsync(connection, null, ct), "The rollup needs TimescaleDB.");
+            Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The rollup needs TimescaleDB.");
             await PerformanceMonitor.Darling.Storage.TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
         }
 
