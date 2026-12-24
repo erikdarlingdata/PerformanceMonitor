@@ -98,6 +98,14 @@ public class DailyHealthBandTests
             Assert.Equal(DailyHealthBand.Critical, DailyHealthBandCalculator.Classify(watched));
             Assert.Contains("30.0", Assert.Single(DailyHealthBandCalculator.BuildReasons(watched)), StringComparison.Ordinal);
         }
+
+        /* Under an hour there is no rate, and a count that is Critical over the whole day stays Critical. */
+        var fortyMinutes = TimeSpan.FromMinutes(40);
+        foreach (var (count, band) in new[] { (3, DailyHealthBand.Warning), (2400, DailyHealthBand.Critical) })
+        {
+            Assert.Equal(band, DailyHealthBandCalculator.Classify(Signals(deadlocks: count, window: Day) with { DeadlocksWatched = fortyMinutes }));
+            Assert.Equal(band, DailyHealthBandCalculator.Classify(Signals(blocking: count, window: Day) with { BlockingWatched = fortyMinutes }));
+        }
     }
 
     /// <summary>

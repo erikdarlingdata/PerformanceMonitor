@@ -239,8 +239,9 @@ namespace PerformanceMonitor.Common
                its unrateable-window arm (a sub-hour or undeclared span) is exactly the fallback this
                classifier wants — a non-zero count reads Warning, a zero count (Unknown) stays out of the
                deadlock trigger entirely. */
-            var deadlockSeverity = ServerHealthClassifier.DeadlockSeverity(
-                signals.Deadlocks, signals.DeadlockRateWindow, t.DeadlockRates);
+            var deadlockSeverity = Worse(
+                ServerHealthClassifier.DeadlockSeverity(signals.Deadlocks, signals.DeadlockRateWindow, t.DeadlockRates),
+                ServerHealthClassifier.DeadlockSeverity(signals.Deadlocks, signals.Window, t.DeadlockRates));
 
             /* Blocking bands the same way (#3539 A2/A3): through the card band's own BlockingSeverity, over
                the same window, with the day's peak block as the wait arm. The count trigger this replaced
@@ -250,9 +251,12 @@ namespace PerformanceMonitor.Common
                the day cell, the card dot and the sweep one banding, and its unrateable arm (a sub-hour or
                undeclared span) is the fallback this classifier wants: a non-zero count reads Warning, a zero
                count (Unknown) stays out of the blocking trigger. */
-            var blockingSeverity = ServerHealthClassifier.BlockingSeverity(
-                signals.BlockingReports ?? signals.BlockingEvents, signals.PeakBlockWaitMs / 1000.0, signals.BlockingRateWindow, t.BlockingBands,
-                signals.PeakSnapshotWaitMs.HasValue ? signals.PeakSnapshotWaitMs.Value / 1000.0 : null);
+            var blockingReports = signals.BlockingReports ?? signals.BlockingEvents;
+            var peakBlockSeconds = signals.PeakBlockWaitMs / 1000.0;
+            double? peakSnapshotSeconds = signals.PeakSnapshotWaitMs.HasValue ? signals.PeakSnapshotWaitMs.Value / 1000.0 : null;
+            HealthSeverity Blocking(TimeSpan window) => ServerHealthClassifier.BlockingSeverity(
+                blockingReports, peakBlockSeconds, window, t.BlockingBands, peakSnapshotSeconds);
+            var blockingSeverity = Worse(Blocking(signals.BlockingRateWindow), Blocking(signals.Window));
 
             var cpuSeverity = HighCpuSeverity(signals.HighCpuEvents, signals.Window, t);
             var collectionSeverity = CollectionErrorSeverity(signals.CollectionErrors, signals.CollectionRuns);
@@ -283,6 +287,10 @@ namespace PerformanceMonitor.Common
 
             return signals.TooLittleWatched ? DailyHealthBand.NoData : DailyHealthBand.Healthy;
         }
+
+        /// <summary>A watched span under an hour gives no rate, so it reads Warning at most. A count that is Critical over the whole window
+        /// stays Critical (#13018).</summary>
+        private static HealthSeverity Worse(HealthSeverity a, HealthSeverity b) => a > b ? a : b;
 
         /// <summary>
         /// The high-CPU arm of the composite band (#3539 A2): hot samples against a bar that is the greater of an
