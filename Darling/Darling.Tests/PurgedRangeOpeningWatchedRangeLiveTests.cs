@@ -22,6 +22,8 @@ namespace Darling.Tests;
 [Collection("live-postgres")]
 public sealed class PurgedRangeOpeningWatchedRangeLiveTests
 {
+    /// <summary>The end of every range, past each table's retention: the watched-range rule reads a purge from the retention edge.</summary>
+    private const int DaysBack = 400;
     private const string NeverStored = "has not stored a cycle";
     private static readonly string[] Tables =
         ["waiting_tasks", "attention_events", "plan_correction", "pg_database_stats", "pg_statement_stats", "pg_io_stats", "query_store_stats", "wait_stats", "memory_clerks"];
@@ -43,17 +45,18 @@ public sealed class PurgedRangeOpeningWatchedRangeLiveTests
 
             if (tool == "plan_corrections")
             {
-                await SeedPlanCorrectionAsync(connection, name, end.AddDays(-3), ct);
+                await SeedPlanCorrectionAsync(connection, name, end.AddDays(DaysBack - 1), ct);
             }
 
+            var asOf = end.ToString("yyyy-MM-ddTHH:mm:ssZ");
             var json = tool switch
             {
-                "waiting_tasks" => await DarlingMcpSessionTools.GetWaitingTasks(postgres, name, 24, cancellationToken: ct),
-                "pg_database_trend" => await DarlingMcpPgTrendTools.GetPgDatabaseTrend(postgres, name, hours_back: 24, cancellationToken: ct),
-                "pg_query_duration_trend" => await DarlingMcpPgTrendTools.GetPgQueryDurationTrend(postgres, name, hours_back: 24, cancellationToken: ct),
-                "pg_io_trend" => await DarlingMcpPgTrendTools.GetPgIoTrend(postgres, name, hours_back: 24, cancellationToken: ct),
-                "client_timeouts" => await DarlingMcpClientTimeoutTools.GetClientTimeouts(postgres, name, 24, cancellationToken: ct),
-                _ => await DarlingMcpPlanCorrectionTools.GetPlanCorrections(postgres, name, 24, as_of: end.AddDays(-4).ToString("yyyy-MM-ddTHH:mm:ssZ"), cancellationToken: ct),
+                "waiting_tasks" => await DarlingMcpSessionTools.GetWaitingTasks(postgres, name, 24, as_of: asOf, cancellationToken: ct),
+                "pg_database_trend" => await DarlingMcpPgTrendTools.GetPgDatabaseTrend(postgres, name, hours_back: 24, as_of: asOf, cancellationToken: ct),
+                "pg_query_duration_trend" => await DarlingMcpPgTrendTools.GetPgQueryDurationTrend(postgres, name, hours_back: 24, as_of: asOf, cancellationToken: ct),
+                "pg_io_trend" => await DarlingMcpPgTrendTools.GetPgIoTrend(postgres, name, hours_back: 24, as_of: asOf, cancellationToken: ct),
+                "client_timeouts" => await DarlingMcpClientTimeoutTools.GetClientTimeouts(postgres, name, 24, as_of: asOf, cancellationToken: ct),
+                _ => await DarlingMcpPlanCorrectionTools.GetPlanCorrections(postgres, name, 24, as_of: asOf, cancellationToken: ct),
             };
             var message = Message(json);
             Assert.Contains("no longer stored", message, StringComparison.Ordinal);
@@ -83,6 +86,7 @@ public sealed class PurgedRangeOpeningWatchedRangeLiveTests
     public async Task ClutterOverhead_WithPurgedWaitsAndClerk_SaysSo_AgainstDevPostgres() =>
         await RunAsync("clutter", "wait_stats", "purged", async (postgres, connection, name, end, ct) =>
         {
+            var asOf = end.ToString("yyyy-MM-ddTHH:mm:ssZ");
             var id = ServerIdHelper.GetDeterministicHashCode(name);
             for (var hour = 24; hour >= 0; hour--)
             {
@@ -97,7 +101,7 @@ public sealed class PurgedRangeOpeningWatchedRangeLiveTests
                 FROM generate_series($3::timestamp, $4::timestamp, interval '1 hour') AS t
                 """, id, name, DarlingMcpTestData.Naive(end.AddHours(-20)), DarlingMcpTestData.Naive(end.AddHours(-1)));
 
-            var overhead = WindowFloorLiveHarness.Parse(await DarlingMcpQueryStoreClutterTools.GetQueryStoreClutter(postgres, name, hours_back: 24, cancellationToken: ct)).GetProperty("qs_overhead");
+            var overhead = WindowFloorLiveHarness.Parse(await DarlingMcpQueryStoreClutterTools.GetQueryStoreClutter(postgres, name, hours_back: 24, as_of: asOf, cancellationToken: ct)).GetProperty("qs_overhead");
             var window = overhead.GetProperty("wait_stats").GetProperty("window");
             Assert.Equal("not_held", window.GetProperty("state").GetString());
             Assert.Contains("no longer stored", window.GetProperty("note").GetString(), StringComparison.Ordinal);
@@ -113,7 +117,7 @@ public sealed class PurgedRangeOpeningWatchedRangeLiveTests
                     signal_wait_time_ms, delta_waiting_tasks, delta_wait_time_ms, delta_signal_wait_time_ms, sample_interval_seconds)
                 VALUES (1303601, $3, $1, $2, 'QDS_LOADDB', 10, 100, 0, 1, 1, 0, 60)
                 """, id, name, DarlingMcpTestData.Naive(end.AddHours(-2)));
-            overhead = WindowFloorLiveHarness.Parse(await DarlingMcpQueryStoreClutterTools.GetQueryStoreClutter(postgres, name, hours_back: 24, cancellationToken: ct)).GetProperty("qs_overhead");
+            overhead = WindowFloorLiveHarness.Parse(await DarlingMcpQueryStoreClutterTools.GetQueryStoreClutter(postgres, name, hours_back: 24, as_of: asOf, cancellationToken: ct)).GetProperty("qs_overhead");
             Assert.Equal(JsonValueKind.Null, overhead.GetProperty("wait_stats").GetProperty("window").ValueKind);
             Assert.Null((await viewer.GetQueryStoreClutterAsync(id, end.AddHours(-24), end, cancellationToken: ct)).Overhead.WaitsNote);
         });
@@ -125,7 +129,7 @@ public sealed class PurgedRangeOpeningWatchedRangeLiveTests
             "INSERT INTO plan_correction (collection_id, collection_time, server_id, server_name, database_name, force_last_good_plan_desired_state, force_last_good_plan_actual_state) VALUES (1303602, $3, $1, $2, 'AppDb', 'ON', 'ON')",
             ServerIdHelper.GetDeterministicHashCode(name), name, DarlingMcpTestData.Naive(at));
 
-    /// <summary>One server whose collector ran over the 24 hours to the end in <paramref name="state"/>. The plan correction purge case ends 4 days back, before its one stored row.</summary>
+    /// <summary>One server whose collector ran over the 24 hours to the end in <paramref name="state"/>.</summary>
     private static async Task RunAsync(
         string caseName, string collector, string state, Func<NpgsqlDataSource, NpgsqlConnection, string, DateTime, CancellationToken, Task> body)
     {
@@ -133,9 +137,8 @@ public sealed class PurgedRangeOpeningWatchedRangeLiveTests
         await WindowFloorLiveHarness.RunAsync(Environment.GetEnvironmentVariable("DARLING_TEST_PG"), [collector], [name], Tables, async (connection, postgres, _) =>
         {
             var ct = TestContext.Current.CancellationToken;
-            var end = WindowFloorLiveHarness.AnchorNow();
-            var runsEnd = caseName == "purged-plan_corrections" ? end.AddDays(-4) : end;
-            await WindowFloorLiveHarness.SeedWatchStateAsync(connection, name, collector, state, runsEnd, Tables, ct);
+            var end = WindowFloorLiveHarness.AnchorNow().AddDays(-DaysBack);
+            await WindowFloorLiveHarness.SeedWatchStateAsync(connection, name, collector, state, end, Tables, ct);
             await WindowFloorLiveHarness.SeedRunAsync(connection, name, "cpu_utilization", "SUCCESS", end.AddMinutes(-1), ct);
             await body(postgres, connection, name, end, ct);
         });

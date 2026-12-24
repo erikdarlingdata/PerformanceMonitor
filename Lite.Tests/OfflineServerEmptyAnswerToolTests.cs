@@ -395,7 +395,8 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
     [InlineData("plan_corrections", "plan_correction")]
     public async Task APurgedRange_OpensWithTheCollector(string family, string collector)
     {
-        var asOf = DateTime.UtcNow.AddHours(-24);
+        /* Past the archive's retention, where the floor says the rows are purged. */
+        var asOf = DateTime.UtcNow.AddDays(-400);
         for (var minutes = 330; minutes >= 0; minutes -= 10)
         {
             await SeedCollectionLogAsync(collector, asOf.AddMinutes(-minutes), "SUCCESS", rows: 5);
