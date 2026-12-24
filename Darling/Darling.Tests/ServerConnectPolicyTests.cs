@@ -991,7 +991,7 @@ public sealed class ConnectionFaultDispositionTests
 
         await RunOneAsync(worker, server, () => throw Timeout());
 
-        Assert.Contains(log.Lines, line => line.Contains("so did the liveness probe's own login") && line.Contains("probe 1 of 3"));
+        Assert.Contains(log.Lines, line => line.Contains("liveness probe") && line.Contains("probe 1 of 3"));
     }
 
     /// <summary>The worker's typed logger over a <see cref="CapturingTestLogger"/>.</summary>

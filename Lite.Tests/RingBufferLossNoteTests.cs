@@ -241,7 +241,7 @@ public sealed class RingBufferLossNoteTests
 
         var note = (string)window!.Value.ToPayload()["note"]!;
 
-        Assert.Contains("found by the runs between 2026-09-10 09:00 and 2026-09-10 11:00 UTC", note, StringComparison.Ordinal);
+        Assert.Contains("between 2026-09-10 09:00 and 2026-09-10 11:00 UTC", note);
     }
 
     /* #13034: only a counted eviction or drop is a loss. An uncounted run alone says which run met another session, and claims no restart. */

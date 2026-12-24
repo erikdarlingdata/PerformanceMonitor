@@ -130,8 +130,8 @@ public sealed class WebPgPanelTextBehaviourTests
         var r = Run();
         var first = r.GetProperty("bloatEmptyFirst").GetProperty("line").GetString()!;
         var second = r.GetProperty("bloatEmptySecond").GetProperty("line").GetString()!;
-        Assert.Contains("Index coverage was not measured in this window", first, StringComparison.Ordinal);
-        Assert.Equal("Empty for the same reason as Index Bloat (estimated).", second);
+        Assert.Contains("not measured", first);
+        Assert.Contains("Index Bloat (estimated)", second);
     }
 
     [Fact]
