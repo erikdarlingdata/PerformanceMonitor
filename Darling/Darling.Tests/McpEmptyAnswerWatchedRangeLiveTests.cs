@@ -386,6 +386,35 @@ SELECT n, 'a-server-with-a-long-name-' || n, 'a-server-with-a-long-name-' || n, 
         });
 
     /// <summary>
+    /// #13018: a week that starts before the 60 days of run history. The server watched ever since is not judged. The one whose collector
+    /// stopped inside the week and the one without a run are not watched.
+    /// </summary>
+    [Fact]
+    public async Task AnEmptyFleetJobHistory_AcrossTheStartOfTheRunHistory_TellsAnUnknownOlderPartFromAStoppedCollector() =>
+        await WithOlderReadsServerAsync(async (connection, postgres, end, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", OlderReadsId);
+            var (edge, asOf) = (end.AddDays(-60).AddMinutes(10), end.AddDays(-57));
+            foreach (var (name, lastRun) in new[] { ("edge-silent", (DateTime?)null), ("edge-steady", end), ("edge-stopped", edge.AddDays(1)) })
+            {
+                var id = ServerIdHelper.GetDeterministicHashCode(name);
+                await DarlingMcpTestData.RegisterServerAsync(connection, id, name, ct);
+                await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2, sql_engine_edition = 3 WHERE server_id = $1", id, DarlingMcpTestData.Naive(end.AddDays(-100)));
+                if (lastRun is { } last) await SeedRunsAsync(connection, name, "job_history", edge, last, "SUCCESS", null, ct);
+            }
+
+            var json = await DarlingMcpJobTools.GetJobHistory(
+                postgres, hours_back: 168, as_of: asOf.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), cancellationToken: ct);
+            var root = JsonDocument.Parse(json).RootElement;
+            string[] Listed(string key) => root.GetProperty("hints").TryGetProperty(key, out var list)
+                ? list.EnumerateArray().Select(s => s.GetProperty("server").GetString()!).ToArray() : [];
+
+            Assert.Equal(("empty", "partly_watched"), (root.GetProperty("status").GetString(), StateOf(root)));
+            Assert.True(Listed("servers_not_watched") is ["edge-silent", "edge-stopped"], json);
+            Assert.True(Listed("servers_not_judged") is ["edge-steady"], json);
+        });
+
+    /// <summary>
     /// #13018: the fleet form of get_job_history. Nine of ten servers whose collector stopped are named, all ten stopped is unavailable, and
     /// a server that has no Agent is not counted among them.
     /// </summary>
@@ -411,7 +440,7 @@ SELECT n, 'a-server-with-a-long-name-' || n, 'a-server-with-a-long-name-' || n, 
                 id, DarlingMcpTestData.Naive(end.AddDays(-30)), name == "jobs-azure" ? 5 : 3);
             if (name != "jobs-azure")
             {
-                await SeedRunsAsync(connection, name, "job_history", end.AddHours(-26), end, "SUCCESS", null, ct);
+                await SeedRunsAsync(connection, name, "job_history", end.AddHours(-50), end, "SUCCESS", null, ct);
             }
         }
 
@@ -430,6 +459,13 @@ SELECT n, 'a-server-with-a-long-name-' || n, 'a-server-with-a-long-name-' || n, 
         var watched = await ReadAsync();
         Assert.Equal(("empty", "all_clear"), (watched.Status, watched.State));
         Assert.Empty(watched.Named);
+
+        /* All ten watched the two days, but only the last one is kept: the Job History page needs to know it was the retention. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, "INSERT INTO config.config_collector_schedules (server_id, collector_name, retention_days) VALUES (NULL, 'job_history', 1)");
+        var cut = JsonDocument.Parse(await DarlingMcpJobTools.GetJobHistory(postgres, hours_back: 48, cancellationToken: ct)).RootElement;
+        Assert.Equal("partly_watched", StateOf(cut));
+        Assert.True(cut.GetProperty("hints").TryGetProperty("cut_by_retention", out _), cut.ToString());
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config.config_collector_schedules WHERE collector_name = 'job_history'");
 
         foreach (var name in names.Skip(1)) await StopAsync(name);
         var nine = await ReadAsync();

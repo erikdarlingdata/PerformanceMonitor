@@ -111,7 +111,7 @@ public sealed class DarlingMcpPgFunctionTools
                         ? McpHelpers.Status(
                             "empty",
                             notice.QuietUnlessCut(
-                                factual: $"No function activity{where} in the {hours_back}-hour window ending {Format(windowEnd)}",
+                                factual: $"No function activity{where} is stored for the {hours_back}-hour window ending {Format(windowEnd)}",
                                 coveredClaim: ".",
                                 tail: $" The pg_function_stats collector completed a clean run at {Format(ranAt)}. {setting} A function needs two captures in the window before its activity is counted."),
                             notice.AsHints())

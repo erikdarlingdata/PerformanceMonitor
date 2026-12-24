@@ -64,14 +64,14 @@ internal readonly record struct McpWindowNotice(string? EffectiveStart, bool Win
     internal string WatchSentenceOr(string otherwise) => WatchSentence ?? otherwise;
 
     /// <summary>
-    /// This notice for an <c>unavailable</c> answer over a range with no run in it (#13018). A slow collector's last run before the range
-    /// counts as watching it, but no row of the range was read, so <c>all_clear</c> is left out. The row floor finds no start in such a
-    /// range either, and <see cref="Judged"/> reads that as <c>not_held</c>, but the rule found nothing purged.
+    /// This notice for an <c>unavailable</c> answer (#13018): a range the rule calls covered is no all-clear when none of its rows was read.
+    /// Without a good run in the range the row floor finds no start either, which <see cref="Judged"/> reads as <c>not_held</c>, but nothing
+    /// was purged. With <paramref name="ranInside"/> the row floor's own note stays.
     /// </summary>
-    internal McpWindowNotice WithoutAllClear() => WatchSentence is not null ? this : WindowState switch
+    internal McpWindowNotice WithoutAllClear(bool ranInside = false) => WatchSentence is not null ? this : WindowState switch
     {
         "all_clear" => this with { WindowState = null },
-        "not_held" => this with { WindowState = null, TruncationNote = "No run of the collector falls inside this range. Its last run before the range is on schedule." },
+        "not_held" when !ranInside => this with { WindowState = null, TruncationNote = "No good run of the collector falls inside this range." },
         _ => this,
     };
 

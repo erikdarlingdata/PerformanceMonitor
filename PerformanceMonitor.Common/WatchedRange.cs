@@ -35,6 +35,10 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
 
     public bool IsAllClear => Kind == WatchKind.AllClear;
 
+    /// <summary>The run history starts inside the range and the part it covers was watched to the end, so the older part is unknown and
+    /// not unwatched (#13018).</summary>
+    public bool OnlyOlderPartUnknown { get; init; }
+
     /// <summary>The <c>window_state</c> word of a reply.</summary>
     public string State => Kind switch
     {
@@ -236,7 +240,10 @@ public sealed record WatchedRange(
                 : $"Only {time(from)} to {time(to)} was watched")
                 + (overRows ? "." : ", and nothing was found in it.")
                 + (hole ? $" The longest gap in it is {time(HoleFromUtc!.Value)} to {time(HoleToUtc!.Value)}." : ""),
-            from, to);
+            from, to)
+        {
+            OnlyOlderPartUnknown = historyEdge && ends && !hole,
+        };
     }
 
     /// <summary>A hole counts unless the next run caught up on it, or the collector's own pace over the range is that slow.</summary>

@@ -126,14 +126,18 @@ public sealed class DarlingMcpPgCronTools
                     return McpHelpers.Status("unavailable",
                         $"No pg_cron job is stored in the {hours_back}-hour window ending {Format(windowEnd)}, and the newest run of the pg_cron_job_runs collector on {resolved.DisplayName} failed. " +
                         $"This is not an all-clear. {notice.WatchSentenceOr("")}{(notice.WatchSentence is null ? "" : " ")}get_collection_log with collector_name pg_cron_job_runs shows the error.",
-                        notice.WithoutAllClear().AsHints());
+                        notice.WithoutAllClear(ranInside: true).AsHints());
                 }
 
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd,
                     McpHelpers.Status("unavailable",
                         $"No pg_cron job is stored in the {hours_back}-hour window ending {Format(windowEnd)}. "
-                        + notice.WatchSentenceOr("No finished run of the pg_cron_job_runs collector falls inside it. Widen hours_back, or wait for the first run on a target registered a moment ago."),
-                        notice.WithoutAllClear().AsHints()),
+                        + notice.WatchSentenceOr(latest is null
+                            ? "No finished run of the pg_cron_job_runs collector was found in it. Widen hours_back, or wait for the first run on a target registered a moment ago."
+                            : $"The newest run of the pg_cron_job_runs collector in it logged {latest}"
+                                + (installed == 0 ? ", but the collected extension list does not show whether pg_cron is installed" : "")
+                                + ". get_collection_log shows its runs."),
+                        notice.WithoutAllClear(ranInside: latest is not null).AsHints()),
                     cancellationToken, start);
             }
 

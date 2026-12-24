@@ -88,7 +88,7 @@ public sealed class DarlingMcpPgSubscriptionTools
                     DarlingMcpWindowNotice.FinishEmpty(McpHelpers.Status(
                         "empty",
                         notice.QuietUnlessCut(
-                            factual: $"No logical replication subscription{which} on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
+                            factual: $"No logical replication subscription{which} is stored for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                             coveredClaim: ". A server that is only a publisher, or has no logical replication, has none, and that is the expected answer there."),
                         notice.AsHints()), notice),
                     cancellationToken, start);

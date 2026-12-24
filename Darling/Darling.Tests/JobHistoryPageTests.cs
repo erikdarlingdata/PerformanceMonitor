@@ -325,6 +325,9 @@ public sealed class JobHistoryPageTests
         var unwatched = Run().GetProperty("unwatched");
         Assert.Equal(0, unwatched.GetProperty("noticeCount").GetInt32());
         Assert.Contains("No server was watched.", unwatched.GetProperty("text").GetString());
+        var floorCut = Run().GetProperty("floorCut");
+        Assert.Equal(1, floorCut.GetProperty("noticeCount").GetInt32());
+        Assert.Contains("Partial window: the store keeps job history from ", floorCut.GetProperty("text").GetString());
     }
 
     [Fact]

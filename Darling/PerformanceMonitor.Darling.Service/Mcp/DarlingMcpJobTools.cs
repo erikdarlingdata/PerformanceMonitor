@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -254,6 +255,8 @@ public sealed class DarlingMcpJobTools
                 }
 
                 notice.AddTo(emptyHints);
+                /* #13018: tells the Job History page a range the row floor alone cut from one that was not watched. */
+                if (notice is { WindowState: "partly_watched", WatchSentence: null }) emptyHints["cut_by_retention"] = true;
                 foreach (var (key, value) in fleetHints) emptyHints[key] = value;
                 await AddAgentStateAsync(postgres, emptyHints, scope, answerNames, windowEnd, cancellationToken);
                 return McpHelpers.WatchedStatus(McpHelpers.Status("empty", notice.QuietUnlessCut(factual: "No job runs matched in the requested time range", coveredClaim: "."), emptyHints));
@@ -315,7 +318,7 @@ public sealed class DarlingMcpJobTools
 
     /// <summary>
     /// #13018: an empty fleet answer judged for every server that can have an Agent, in one read. A server that was not watched for the whole
-    /// range and a server that could not be judged (its run history is gone, or the read failed) are counted and named apart. The state is
+    /// range and a server that could not be judged (its run history is gone or starts later, or the read failed) are counted and named apart. The state is
     /// <c>partly_watched</c> while one server watched a part of the range. The hints hold the lists and their counts.
     /// </summary>
     private static async Task<(McpWindowNotice Notice, Dictionary<string, object?> Hints)> JudgeFleetAsync(
@@ -347,14 +350,15 @@ public sealed class DarlingMcpJobTools
             return (notice.Judged(new WatchVerdict(WatchKind.AllClear, null), end), hints);
         }
 
-        var groups = missed.ToLookup(s => s.Verdict.Kind is WatchKind.NotHeld or WatchKind.Unknown ? s.Verdict.Kind : WatchKind.NotWatched);
+        /* PartlyWatched is the group whose older part alone is unknown. */
+        var groups = missed.ToLookup(s => Unjudged(s.Verdict) ? s.Verdict.Kind : WatchKind.NotWatched);
         var unwatched = groups[WatchKind.NotWatched].ToList();
-        var unjudged = missed.Where(s => s.Verdict.Kind is WatchKind.NotHeld or WatchKind.Unknown).ToList();
+        var unjudged = missed.Where(s => Unjudged(s.Verdict)).ToList();
         AddServers("servers_not_watched", unwatched);
         AddServers("servers_not_judged", unjudged);
 
-        /* One reason holds for the whole fleet: its own sentence says it. */
-        if (unjudged.Count == servers.Count && groups.Count == 1)
+        /* One reason holds for the whole fleet: its own sentence says it. A partly watched range has times of its own per server. */
+        if (unjudged.Count == servers.Count && groups.Count == 1 && !groups.Contains(WatchKind.PartlyWatched))
         {
             return (notice.Judged(unjudged[0].Verdict, end), hints);
         }
@@ -367,6 +371,12 @@ public sealed class DarlingMcpJobTools
             parts.Add(nothingWatched && unjudged.Count == 0
                 ? $"No server was watched in this range, so this is not an all-clear: {Named(unwatched)}."
                 : $"The job_history collector did not watch the whole range on {unwatched.Count} {of}, so a run there can be missing: {Named(unwatched)}.");
+        }
+
+        if (groups[WatchKind.PartlyWatched].ToList() is { Count: > 0 } older)
+        {
+            parts.Add($"The run history does not reach back to the start of this range on {older.Count} {of}, so it cannot show whether all of the part before "
+                + $"{older.Max(s => s.Verdict.FromUtc!.Value).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} UTC was watched: {Named(older)}.");
         }
 
         if (groups[WatchKind.NotHeld].ToList() is { Count: > 0 } gone)
@@ -396,6 +406,8 @@ public sealed class DarlingMcpJobTools
                 WatchSentence = sentence,
             },
             hints);
+
+        static bool Unjudged(WatchVerdict verdict) => verdict.Kind is WatchKind.NotHeld or WatchKind.Unknown || verdict.OnlyOlderPartUnknown;
 
         static string Named(List<(string Name, WatchVerdict Verdict)> group) =>
             string.Join(", ", group.Take(MaxNamedNotWatched).Select(s => s.Name))
