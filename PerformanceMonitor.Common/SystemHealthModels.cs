@@ -27,12 +27,8 @@ namespace PerformanceMonitor.Common
      * (severity, duration, wait_type, status, notification, lastNotification) is preserved.
      */
 
-    /// <summary>
-    /// One scheduler-monitor utilization sample, shredded from a
-    /// <c>scheduler_monitor_system_health_ring_buffer_recorded</c> event. Mirrors sp_HealthParser's
-    /// "Parsing scheduler monitor data" section. It is a periodic CPU/memory sample and carries no scheduler_id,
-    /// status, or per-scheduler flags and timers.
-    /// </summary>
+    /// <summary>One scheduler-monitor event: a periodic CPU and memory sample, or a scheduler problem such as a non-yielding scheduler
+    /// (#12885). A problem fills <see cref="Problem"/> and the fields after it, which are null for a sample.</summary>
     public sealed record SchedulerIssueRecord
     {
         /// <summary>Event <c>@timestamp</c>, parsed as UTC (sp_HealthParser converts to server-local at render; kept UTC here).</summary>
