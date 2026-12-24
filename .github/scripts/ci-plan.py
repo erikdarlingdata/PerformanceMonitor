@@ -444,6 +444,8 @@ _SPANNED_DIRECTIVE = re.compile(r"^[ \t]*#[ \t]*(?:if|elif|else|endif|region|end
 # Line ends of C# that the scanner does not know, and the two marks the functions below write.
 _ODD_CHARS = re.compile("\r(?!\n)|[\x00\x01\x85\u2028\u2029]")
 _JSON_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
+# The shipped darling.sample.json has commas before a closing bracket.
+_JSON_LAST_COMMA = re.compile(r'"(?:\\.|[^"\\])*"|(?<=[^\[{,:\s])\s*,(?=\s*[}\]])')
 _XAML_TOKEN = re.compile(r"""<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>|<(?:[^<>"']|"[^"]*"|'[^']*')*>|[^<]+""", re.S)
 
 
@@ -493,6 +495,7 @@ def _json_content(text: str) -> str:
     def refuse(word: str):
         raise ValueError(f"{word} is not JSON")
     bare = _JSON_TOKEN.sub(lambda m: m.group(0) if m.group(0)[0] == '"' else " ", text.removeprefix("\ufeff"))
+    bare = _JSON_LAST_COMMA.sub(lambda m: m.group(0) if m.group(0)[0] == '"' else " ", bare)
     return repr(json.loads(bare, object_pairs_hook=lambda pairs: ("object", pairs), parse_float=lambda s: ("float", s),
                            parse_constant=refuse))
 
