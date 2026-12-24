@@ -154,7 +154,7 @@ function tabBar(server, active) {
 }
 
 /** #8095: the one line the page shows above its tabs when the server list holds no SQL Server target. */
-export const ONLY_POSTGRES_LINE = "FinOps covers SQL Server targets, and this store has none. Every panel below says so for its own data.";
+export const ONLY_POSTGRES_LINE = "Most FinOps tabs need a SQL Server target, and this store has none. Cost Savings and Optimization also cover Aurora and RDS PostgreSQL.";
 
 function serverPicker(rows, server, tabId) {
   const sel = el(

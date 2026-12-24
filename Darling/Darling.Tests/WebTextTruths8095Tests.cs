@@ -110,8 +110,8 @@ public sealed class WebTextTruths8095Tests
         Assert.Equal(JsonValueKind.Null, r.GetProperty("emptyAllServers").ValueKind);
     }
 
-    /// <summary>Item 5: on a store whose every target is PostgreSQL, the FinOps page says once at the top that FinOps covers SQL Server
-    /// targets and this store has none, above the panels that each say "not collected". A store with a SQL Server target gets no such line.</summary>
+    /// <summary>Item 5: on a store whose every target is PostgreSQL, the FinOps page says once at the top that the store has no SQL Server
+    /// target and which tabs cover Aurora and RDS. A store with a SQL Server target gets no such line.</summary>
     [Fact]
     public void FinOpsOnAStoreWithOnlyPostgresTargets_SaysSoOnceAtTheTop()
     {
@@ -134,8 +134,9 @@ public sealed class WebTextTruths8095Tests
             new { server_name = "CC-SQL", display_name = "CC-SQL", engine_kind = "sqlserver" },
         });
 
-        const string line = "FinOps covers SQL Server targets, and this store has none. Every panel below says so for its own data.";
-        Assert.Equal(line, Strings(Strips(onlyPg)).First());
+        var line = Strings(Strips(onlyPg)).First();
+        Assert.Contains("SQL Server target", line);
+        Assert.Contains("Cost Savings and Optimization", line);
         Assert.DoesNotContain(line, Strings(Strips(mixed)));
     }
 

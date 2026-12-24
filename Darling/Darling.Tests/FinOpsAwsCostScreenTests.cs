@@ -97,5 +97,8 @@ public sealed class FinOpsAwsCostScreenTests
         Assert.Contains(NoEstimate, text);
         Assert.DoesNotContain("Idle Databases", text);
         Assert.DoesNotContain(NoCost, text);
+        /* The checks have fixed windows, so the Range picker of a SQL Server answer is not on the page. */
+        Assert.DoesNotContain("Range", text.Split('\n'));
+        Assert.Contains("Range", Run("optimization", """{"monthly_cost_usd":null}""").Split('\n'));
     }
 }
