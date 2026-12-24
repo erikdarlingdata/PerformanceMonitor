@@ -107,6 +107,8 @@ const sandbox = {
   /* #12273: the per-query page, and the route parser app.js asks first. */
   renderPgQuery: renderPage,
   pgQueryRoute: () => null,
+  renderPgCompare: renderPage,
+  compareQueryRoute: (h) => (String(h).startsWith("#/pg-compare") ? { name: "pgCompare", server: "pg" } : null),
   renderEditor: renderPage,
   renderNotebookEditor: renderPage,
   renderAlertEditor: renderPage,
@@ -277,6 +279,13 @@ const scenarios = {
     const during = pollRenderOn;
     advance(5000);
     return { first, settledFirst, second, during, after: pollRenderOn, renders: renders.length };
+  },
+  /* #12810: the period comparison reads once, so the clock never draws it again. */
+  periodComparison() {
+    sandbox.location.hash = "#/pg-compare?server=pg";
+    boot();
+    advance(5 * MINUTE);
+    return { route: get("currentRoute()").name, renders: renders.length };
   },
   /* A render that is still loading, with no hide and no pause: 45 s of reads on a 60 s page. */
   stillLoading() {
