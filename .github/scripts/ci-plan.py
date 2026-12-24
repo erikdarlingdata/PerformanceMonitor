@@ -10,6 +10,8 @@ the changed file list. Outputs, as `key=value` lines (stdout, and $GITHUB_OUTPUT
   outcome          run | train-blocked  (train-blocked: the verdict job must fail, see below)
   why              one plain sentence for the job log
   areas            docs-only | darling | lite | all | none | classes
+  leg_areas        what the test legs run by: `areas`, or `classes` when rule 12 left classes out (#13072). Only the legs and the leg plan
+                   read it: the other jobs decide by `areas`, which stays the whole pull request's answer
   darling_scope    full | reads-lite | classes | none   (reads-lite: the Stage=Guard classes plus the classes that read a Lite file)
   lite_scope       full | reads | classes | none        (reads: the Lite classes that read a Darling file)
                    classes: only the test classes the pull request changed (#6734), named in darling_classes and lite_classes
@@ -105,6 +107,13 @@ Rules, in order:
      the test build project and the quarantine list; a project file under tools/ is a repro with its own job, so not one).
      #11437: .editorconfig (BUILD_SETTINGS_FILES) is not one of them: only the build reads it, so it plans the build, the Guard classes of
      both suites and the classes that read it as text, and the rest of the change plans as it would alone.
+
+ 12. A repeat run of a pull request (#13072, --repeat, written by ci-repeat.py): the classes the rules above pick, less those an earlier
+     finished run of the same pull request passed. A class stays when it failed there, has no passing result there, is one the map picks
+     for a file the pull request changed since, or is Stage=Guard. What came in from dev is not a change. The classes left out are
+     written as carried-<suite>.txt beside the class lists, so the next run counts them as passed. Nothing is left out (narrow_repeat
+     says why) when the earlier run cannot be read, a file is gone from the pull request, a CI or build input changed since, or
+     the map answers FULL for the files changed since.
 
 Standard library only. Run: python -I .github/scripts/ci-plan.py --event pull_request --base dev --files-file FILE
 """
@@ -735,8 +744,9 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
          rules, catalog: "dict | None" = None, draft: bool = False, selection: "dict | None" = None,
          self_test_map: "Callable[[], tuple[object, str]] | None" = None, now=None,
          readers_of: "Callable[[list[str]], dict[str, list[str]]] | None" = None,
-         decide_only: bool = False) -> "dict[str, str]":
-    """decide_only (#10053): the build jobs ask only `run` and `build`, to start with the plan job and end early on a run that
+         decide_only: bool = False, repeat: "dict | None" = None) -> "dict[str, str]":
+    """repeat: ci-repeat.py's answer (rule 12), None leaves the rule off.
+    decide_only (#10053): the build jobs ask only `run` and `build`, to start with the plan job and end early on a run that
     builds nothing. It answers them without the catalog, the map or any scan, from the gate and the docs-only rule. `build` is
     the plan's own answer except for one case: documentation plus files no area knows is "true" here, and the plan may say
     "false" (no test class reads those files). The build job then builds a run that has no test legs; it never skips a build
@@ -746,7 +756,7 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
     draft: accepted and ignored (#10387): a draft plans exactly as a ready pull request does."""
     outcome, why = gate(event, head_ref, labels)
     out = {"run": "true" if outcome == "run" else "false", "outcome": outcome, "why": why,
-           "areas": "none", "darling_scope": "none", "lite_scope": "none", "build": "false",
+           "areas": "none", "leg_areas": "none", "darling_scope": "none", "lite_scope": "none", "build": "false",
            "darling_classes": "", "lite_classes": "", "test_minutes": "0", "legs": "0", "legs_json": "[]",
            "actionlint": "false", "check_web_js": "false", "pg_old_targets": "false", "full_suite": "false",
            "script_tests": "false", "self_test_darling": "", "self_test_lite": "", "self_test_note": ""}
@@ -761,7 +771,7 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
         catalog = catalog if catalog is not None else (load_catalog() if picks_from_map or _may_narrow(files) else None)
     c = classify(rules, event, base, files, catalog, selection, readers_of, decide_only)
     out.update(darling_classes=",".join(c.get("darling_classes", [])), lite_classes=",".join(c.get("lite_classes", [])))
-    out.update(areas=c["areas"], darling_scope=c["darling_scope"], lite_scope=c["lite_scope"])
+    out.update(areas=c["areas"], leg_areas=c["areas"], darling_scope=c["darling_scope"], lite_scope=c["lite_scope"])
     out["why"] = f"{why} {c['reason']}"
     out["build"] = "false" if c["areas"] == "docs-only" else "true"
     if decide_only:
@@ -795,6 +805,15 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
             out.update(darling_classes="", lite_classes="", test_minutes="0", legs="0", legs_json="[]")
             out["why"] += " A dev push plans no test legs: the pull request ran them, and the hourly full suite catches the rest (#10785)."
             return out
+        if repeat is not None and event == "pull_request":
+            narrowed, note = narrow_repeat(rules, base, files, catalog, selection, repeat, c, readers_of)
+            out["repeat_note"] = note
+            out["why"] += " " + note
+            if narrowed is not None:
+                c = narrowed
+                out.update(leg_areas="classes", darling_scope=c["darling_scope"], lite_scope=c["lite_scope"],
+                           darling_classes=",".join(c["darling_classes"]), lite_classes=",".join(c["lite_classes"]),
+                           carried_darling=",".join(c["carried"]["darling"]), carried_lite=",".join(c["carried"]["lite"]))
         # A plan that runs every class of both suites reads only the class names, so it skips the Reads scan (#11284). A self-test leg
         # picks classes by the traits, so it keeps the whole catalog.
         every_class = c["darling_scope"] == "full" and c["lite_scope"] == "full" and not c.get("self_test")
@@ -826,6 +845,132 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
         out["legs"] = str(n)
         out["legs_json"] = json.dumps(list(range(1, n + 1)), separators=(",", ":"))
     return out
+
+
+# The scopes the legs run for each `areas` that is no class list (run-ci-leg.ps1's Get-DarlingClasses and Get-LiteClasses).
+LEG_SCOPES = {"all": ("full", "full"), "darling": ("full", "reads"), "lite": ("reads-lite", "full")}
+
+
+def _diff_of(text: str, files: "set[str]") -> str:
+    """The parts of a symbol_diff_text() that belong to `files`. The const source blocks stay out: map_select then answers FULL for a const."""
+    kept, keep = [], False
+    for line in text.split("\n"):
+        if line.startswith(_CS._SRC_MARK):
+            continue
+        if line.startswith("diff --git "):
+            m = re.match(r"diff --git a/(.+?) b/\1$", line.rstrip("\r"))
+            keep = m is None or m.group(1) in files
+        if keep:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def _changed_since_picks(rules, base: str, changed: "list[str]", catalog: dict, selection: "dict | None", old_symbols: str,
+                         readers_of) -> "tuple[dict[str, set[str]] | None, str]":
+    """({suite: classes}, "") the map picks for the files changed since the earlier run, or (None, why every class must run)."""
+    stop = next((f for f in changed if keeps_full(f) or _is_ci_script(f) or f.startswith(".github/") or f in BUILD_SETTINGS_FILES), None)
+    if stop:
+        return None, f"{stop} changed since run"
+    if selection is None or not isinstance(selection.get("map"), dict) or not isinstance(selection.get("shared_diff"), str):
+        return None, f"the files changed since cannot be mapped to classes ({(selection or {}).get('error') or 'no readable map or diff'}), after run"
+    # The earlier run's diff too: a name or const this push takes back is only there.
+    text = _diff_of(selection["shared_diff"], set(changed)) + "\n" + _diff_of(old_symbols, set(changed))
+    tokens, _tests = _CS.changed_symbols(text)
+    named = _CS.with_description_classes(_CS.named_classes(_CS.symbol_matches(tokens, set(), _CS.test_file_index(ROOT), None)), changed, ROOT)
+    quiet = [f for f in unknown_paths(rules, changed)]
+    # No `compiled` and no `rung`: a const or enum is then FULL and a migration file selects by the map's edges, both the wider answer.
+    picks, why = ready_picks(rules, changed, base, catalog, {"map": selection["map"], "error": "", "now": selection.get("now"),
+                                                              "shared_diff": text, "named": named}, quiet=quiet)
+    if picks is None:
+        return None, f"the test map cannot narrow the files changed since ({why}), after run"
+    readers = _readers(catalog, quiet, selection, readers_of, rules) if quiet else {}
+    return {s: set(picks[s]) | set(readers.get(s, ())) for s in ("darling", "lite")}, ""
+
+
+def narrow_repeat(rules, base: str, files: "list[str]", catalog: "dict | None", selection: "dict | None", repeat: dict, c: dict,
+                  readers_of=None) -> "tuple[dict | None, str]":
+    """(the plan `c` as class lists without the classes an earlier run passed, a sentence for `why`), or (None, the sentence that says
+    why every picked class runs): rule 12. Never raises, and every doubt runs more classes."""
+    def whole(why: str) -> "tuple[None, str]":
+        return None, f"No class is left out as already passed: {why} (#13072)."
+
+    try:
+        if repeat.get("use") is not True:
+            return whole(str(repeat.get("why") or "the earlier run could not be read"))
+        run_id, changed = int(repeat["run_id"]), list(repeat["changed"])
+        if not files or any(f.startswith("unknown/") for f in files):
+            return whole("the list of changed files cannot be trusted")
+        if repeat["gone"]:
+            return whole(f"{repeat['gone'][0]} is gone from the pull request since run {run_id}")
+        catalog = catalog if catalog is not None else load_catalog()
+        picks: "dict[str, set[str]]" = {"darling": set(), "lite": set()}
+        if changed:
+            picks, why = _changed_since_picks(rules, base, changed, catalog, selection, repeat["old_symbols"], readers_of)
+            if picks is None:
+                return whole(f"{why} {run_id}")
+        out = {**c, "areas": "classes", "carried": {}}
+        count = {"failed": 0, "unfinished": 0, "changed": 0, "guard": 0}
+        for i, suite in enumerate(("darling", "lite")):
+            tree = catalog["classes"].get(suite, {})
+            failed = set(repeat["failed"][suite])
+            passed = set(repeat["passed"][suite]) - failed
+            missing = sorted(failed - tree.keys())
+            if missing:
+                return whole(f"{missing[0]} failed in run {run_id} and the source scan does not find it")
+            if c["areas"] == "classes":
+                full = list(c.get(f"{suite}_classes", []))
+            else:
+                mapped = ((selection or {}).get("map") or {}).get("classes", {}).get(suite, {})
+                full = _real(catalog, suite, _selected(tree, LEG_SCOPES[c["areas"]][i], READS_TRAITS[suite]), {*mapped, *passed, *failed})
+            guard = {x for x in full if "Stage=Guard" in tree.get(x, ())}
+            # A class that failed runs even when the pull request no longer picks it (a newer map can drop it).
+            full += sorted(failed - set(full))
+            run = []
+            for x in full:
+                reason = ("failed" if x in failed else "unfinished" if x not in passed else "changed" if x in picks[suite]
+                          else "guard" if x in guard else "")
+                if reason:
+                    run.append(x)
+                    count[reason] += 1
+            out["carried"][suite] = [x for x in full if x not in set(run)]
+            out[f"{suite}_classes"] = run
+            out[f"{suite}_scope"] = "classes" if run else "none"
+        left_out = sum(map(len, out["carried"].values()))
+        if not left_out:
+            return whole(f"run {run_id} passed none that this run can leave out")
+        if not sum(count.values()):
+            return whole(f"nothing would be left to run after run {run_id}")
+        return out, (f"{left_out} classes that run {run_id} of this pull request passed are left out, and {sum(count.values())} run: "
+                     f"{count['failed']} failed there, {count['unfinished']} have no passing result there, {count['changed']} are picked "
+                     f"for the {len(changed)} files changed since, {count['guard']} are Guard classes (#13072).")
+    except Exception as exc:  # the earlier run is never a reason for a red run
+        return whole(f"the earlier run could not be used ({type(exc).__name__}: {str(exc)[:80]})")
+
+
+def read_repeat(path: str) -> dict:
+    """ci-repeat.py's file, or a "not used" answer when it cannot be read."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            got = json.load(fh)
+        if isinstance(got, dict):
+            return got
+    except (OSError, ValueError):
+        pass
+    return {"use": False, "why": "the step that reads the earlier run left no readable answer"}
+
+
+def write_repeat_lists(directory: str, out: "dict[str, str]") -> None:
+    """Beside the class lists, for the pull request's next run: carried-<suite>.txt, the classes this run relies on an earlier run for,
+    and quarantined.txt, the classes with a test the quarantine leaves out of this run, which the next run does not count as passed."""
+    decided = json.loads(out.get("quarantine") or "{}")
+    lists = {f"carried-{s}.txt": [x for x in out.get(f"carried_{s}", "").split(",") if x] for s in ("darling", "lite")}
+    # A test's name is Namespace.Class.Method, or Namespace.Outer+Nested.Method: every part goes in, so no form of it is missed.
+    lists["quarantined.txt"] = sorted({p for h in decided.get("honored", []) for p in re.split(r"[.+/(]", h["name"]) if p})
+    for name, rows in lists.items():
+        if rows:
+            os.makedirs(directory, exist_ok=True)
+            with open(os.path.join(directory, name), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write("\n".join(rows) + "\n")
 
 
 def _is_ci_script(f: str) -> bool:
@@ -953,7 +1098,7 @@ def build_selection(map_path: str, map_error: str, root: str = ROOT, event: str 
     return out
 
 
-CLASS_LIST_KEYS = ("darling_classes", "lite_classes", "self_test_darling", "self_test_lite", "self_test_note")
+CLASS_LIST_KEYS = ("darling_classes", "lite_classes", "self_test_darling", "self_test_lite", "self_test_note", "repeat_note", "carried_darling", "carried_lite")
 
 
 def fetch_nightly_map(dest: str) -> "tuple[str, str]":
@@ -1093,6 +1238,7 @@ def main(argv: "list[str]") -> int:
                     help="the CI quarantine list in the work tree (a push reads it, a pull request run reads its base's copy instead, #10400)")
     ap.add_argument("--dev-run", default="false", help="true when the run is on the dev branch (a push or the hourly full run)")
     ap.add_argument("--summary-file", default=None, help="append the quarantine summary lines here ($GITHUB_STEP_SUMMARY)")
+    ap.add_argument("--repeat", default=None, help="ci-repeat.py's answer on the pull request's earlier run (rule 12, #13072)")
     args = ap.parse_args(argv)
 
     if args.files_file:
@@ -1127,7 +1273,11 @@ def main(argv: "list[str]") -> int:
         return (loaded, "") if isinstance(loaded, dict) else (None, "the downloaded test map cannot be read")
 
     out = plan(args.event, args.base, args.head_ref, parse_labels(args.labels), files,
-               _CS.Rules(), selection=selection, self_test_map=self_test_map)
+               _CS.Rules(), selection=selection, self_test_map=self_test_map,
+               repeat=read_repeat(args.repeat) if args.repeat is not None else None)
+    if out.get("repeat_note") and args.summary_file:
+        with open(args.summary_file, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(out["repeat_note"] + "\n")
     if args.quarantine_file:
         decision, summary = quarantine_for_run(args.event, parse_bool(args.dev_run), quarantine_list_text(args.event, args.quarantine_file),
                                                selection)
@@ -1142,6 +1292,7 @@ def main(argv: "list[str]") -> int:
         lines = [f"{k}={v}" for k, v in out.items() if k not in CLASS_LIST_KEYS]
         lines += write_class_lists(args.class_lists_dir, out)
         write_leg_extras(args.class_lists_dir, out)
+        write_repeat_lists(args.class_lists_dir, out)
     print("\n".join(lines))
     if out["legs"] != "0":
         print(f"legs: {out['legs']} chosen ({out['test_minutes']} weighted test minutes)")

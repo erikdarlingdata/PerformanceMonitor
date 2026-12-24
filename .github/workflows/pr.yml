@@ -91,7 +91,8 @@ jobs:
     outputs:
       run: ${{ steps.plan.outputs.run }}
       outcome: ${{ steps.plan.outputs.outcome }}
-      areas: ${{ steps.plan.outputs.areas }}
+      # #13072: what the legs run by. It is `classes` when a repeat run leaves out what an earlier run passed, else `areas`.
+      leg_areas: ${{ steps.plan.outputs.leg_areas }}
       darling_scope: ${{ steps.plan.outputs.darling_scope }}
       class_lists: ${{ steps.plan.outputs.class_lists }}
       script_tests: ${{ steps.plan.outputs.script_tests }}
@@ -154,6 +155,8 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_FORCED: ${{ github.event.forced || 'false' }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MAP_FILE: ${{ steps.map.outputs.map_file }}
           MAP_ERROR: ${{ steps.map.outputs.map_error || 'the nightly test map was not fetched' }}
         run: bash .github/scripts/ci-plan-run.sh
@@ -168,7 +171,7 @@ jobs:
         shell: bash
         env:
           LEGS: ${{ steps.plan.outputs.legs }}
-          AREAS: ${{ steps.plan.outputs.areas }}
+          AREAS: ${{ steps.plan.outputs.leg_areas }}
         run: |
           set -uo pipefail
           args=(-Areas "${AREAS}" -LegCount "${LEGS}")
@@ -186,8 +189,9 @@ jobs:
       # script_tests is true for a changed file under .github/scripts/ or .github/workflows/ and for a dev push or the hourly run
       # that plans every area, not for a pull request that plans every area for a product file (#10424). The script-tests job
       # downloads this folder for script-tests.txt, the test legs for the class lists (#10698).
+      # #13072: it goes up for every pull request run with test legs, for pr-patch.json, which the pull request's next run reads.
       - name: Upload the class lists
-        if: steps.plan.outputs.class_lists == 'true' || steps.plan.outputs.script_tests == 'true' || steps.legplan.outputs.leg_plan == 'true'
+        if: steps.plan.outputs.class_lists == 'true' || steps.plan.outputs.script_tests == 'true' || steps.legplan.outputs.leg_plan == 'true' || (steps.plan.outputs.pr_patch == 'true' && steps.plan.outputs.legs != '0')
         uses: actions/upload-artifact@v6
         with:
           name: ci-class-lists
@@ -1103,7 +1107,7 @@ jobs:
       # A Lite-only change whose plan has darling_scope 'none' and areas 'lite' runs the same Stage=Guard and Lite-reads
       # classes under -Areas lite, so it needs the runtime and PostgreSQL too (#6656, #6684).
       - name: Cache Darling pg-runtime.zip
-        if: (needs.plan.outputs.darling_scope != 'none' || needs.plan.outputs.areas == 'lite')
+        if: (needs.plan.outputs.darling_scope != 'none' || needs.plan.outputs.leg_areas == 'lite')
         id: cache-pg-runtime
         uses: actions/cache@v6
         with:
@@ -1111,12 +1115,12 @@ jobs:
           key: pg-runtime-${{ runner.os }}-${{ hashFiles('Darling/tools/fetch-pg-runtime.ps1') }}
 
       - name: Build Darling pg-runtime.zip (cache miss only)
-        if: (needs.plan.outputs.darling_scope != 'none' || needs.plan.outputs.areas == 'lite') && steps.cache-pg-runtime.outputs.cache-hit != 'true'
+        if: (needs.plan.outputs.darling_scope != 'none' || needs.plan.outputs.leg_areas == 'lite') && steps.cache-pg-runtime.outputs.cache-hit != 'true'
         shell: pwsh
         run: ./Darling/tools/fetch-pg-runtime.ps1
 
       - name: Extract pg-runtime
-        if: (needs.plan.outputs.darling_scope != 'none' || needs.plan.outputs.areas == 'lite')
+        if: (needs.plan.outputs.darling_scope != 'none' || needs.plan.outputs.leg_areas == 'lite')
         shell: pwsh
         run: |
           $zip  = "$env:GITHUB_WORKSPACE\Darling\artifacts\pg-runtime.zip"
@@ -1150,11 +1154,11 @@ jobs:
           RUN_ATTEMPT: ${{ github.run_attempt }}
           LEG: ${{ matrix.leg }}
           LEG_COUNT: ${{ needs.plan.outputs.legs }}
-          AREAS: ${{ needs.plan.outputs.areas }}
+          AREAS: ${{ needs.plan.outputs.leg_areas }}
           CLASS_LISTS: ${{ needs.plan.outputs.class_lists }}
           LEG_PLAN: ${{ needs.plan.outputs.leg_plan }}
           QUARANTINE: ${{ needs.plan.outputs.quarantine }}
-          START_PG: ${{ (needs.plan.outputs.darling_scope != 'none' || needs.plan.outputs.areas == 'lite') && 'true' || '' }}
+          START_PG: ${{ (needs.plan.outputs.darling_scope != 'none' || needs.plan.outputs.leg_areas == 'lite') && 'true' || '' }}
           # #10674: Darling.Tests starts its collections longest first by this table, so a long class does not start late and run alone.
           DARLING_TEST_COLLECTION_WEIGHTS: ${{ github.workspace }}/.github/scripts/darling-shard-weights.json
         run: |
@@ -1180,7 +1184,7 @@ jobs:
           ./.github/scripts/run-ci-leg.ps1 -Leg $env:LEG -LegCount $env:LEG_COUNT -Areas $env:AREAS @listArgs -CollectionScanDir . -NoTreeGuards
 
       - name: Stop PostgreSQL
-        if: always() && (needs.plan.outputs.darling_scope != 'none' || needs.plan.outputs.areas == 'lite')
+        if: always() && (needs.plan.outputs.darling_scope != 'none' || needs.plan.outputs.leg_areas == 'lite')
         # #10970: the leg's result is decided before this cleanup runs, on a throwaway runner that can fail to start pwsh.
         continue-on-error: true
         shell: pwsh
