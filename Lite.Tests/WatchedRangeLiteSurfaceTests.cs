@@ -180,6 +180,28 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)", _nextId++, _serverId, ServerName
         });
     }
 
+    /// <summary>#13074: the metric box's first selection, raised while the tab is built, starts no chart update. A change the user makes draws the chart.</summary>
+    [Fact]
+    public async Task WaitStatsMetricBox_StartsAChartUpdate_OnlyOnceTheChartExists()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        WithTab(tab =>
+        {
+            var chart = (ScottPlot.WPF.WpfPlot)tab.FindName("WaitStatsChart");
+            var runs = typeof(ServerTab).GetField("_waitStatsPickerGen", Private)!;
+            Assert.Equal(0, (int)runs.GetValue(tab)!);
+            var plotWhenBuilt = chart.Plot;
+
+            ((System.Windows.Controls.ComboBox)tab.FindName("WaitStatsMetricCombo")).SelectedIndex = 1;
+
+            Assert.Equal(1, (int)runs.GetValue(tab)!);
+            /* An update starts the chart over on a new plot. */
+            Assert.NotSame(plotWhenBuilt, chart.Plot);
+            Assert.NotEmpty(chart.Plot.GetPlottables());
+            return Task.CompletedTask;
+        });
+    }
+
     /// <summary>#13021: the Overview lanes and the Wait Stats chart, both with no type to pick and with a picked type that has no row.</summary>
     [Theory]
     [InlineData(Held)]
