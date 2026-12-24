@@ -153,7 +153,8 @@ public sealed class QueryStoreShortOldWindowLiveTests
     {
         var ct = TestContext.Current.CancellationToken;
         await using var rig = await StartAsync(ct);
-        var at = S.AddDays(5).AddHours(2);
+        /* Two days back: a pinned test clock can run a day ahead, and the tool refuses an as_of after the real time. */
+        var at = S.AddDays(4).AddHours(2);
         await WriteAsync(rig, 8, at, ct);
         await DropDaySFromRawAsync(rig, ct);
 
