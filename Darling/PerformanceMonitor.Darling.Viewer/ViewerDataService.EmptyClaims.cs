@@ -102,9 +102,15 @@ public sealed partial class ViewerDataService
     /// <summary>The time one analysis pass looks back.</summary>
     private static readonly TimeSpan s_analysisWindow = TimeSpan.FromHours(4);
 
+    /// <summary>How long after its interval a pass may still finish.</summary>
+    private static readonly TimeSpan s_analysisSlack = TimeSpan.FromMinutes(30);
+
+    private const string AnalysisIntervalSql = "SELECT analysis_interval_minutes FROM config_alert_settings WHERE id = 1";
+
     /// <summary>
     /// #13021: why an analysis with no findings is not "All clear", or null when it is: the collector that measures a pass's coverage
-    /// did not watch the last <see cref="s_analysisWindow"/>, or no pass has finished in it.
+    /// did not watch the last <see cref="s_analysisWindow"/>, or no pass has finished in it. An interval longer than that window gives a pass
+    /// until its interval and <see cref="s_analysisSlack"/> are over (#13040).
     /// </summary>
     internal async Task<string?> UnwatchedAnalysisNoteAsync(
         int serverId, bool isPostgres, AnalysisStateMarker state, Func<DateTime, string> formatTime, CancellationToken cancellationToken = default)
@@ -114,10 +120,30 @@ public sealed partial class ViewerDataService
         var verdict = await CollectorWatchReader.JudgeAsync(
             _dataSource, serverId, null, isPostgres ? "pg_database_stats" : "wait_stats", start, now, formatTime, overRows: true,
             onFailure: ex => ViewerLogger.Warn("Recommendations", $"watched range read failed: {ex.Message}"), cancellationToken: cancellationToken);
-        return verdict.Sentence
-            ?? (state.AnalysisTimeUtc < start
-                ? $"The last analysis finished on {formatTime(state.AnalysisTimeUtc)}, so newer data has not been analyzed."
-                : null);
+        if (verdict.Sentence is not null || state.AnalysisTimeUtc >= start)
+        {
+            return verdict.Sentence;
+        }
+
+        return state.AnalysisTimeUtc < now - await ReadAnalysisIntervalAsync(cancellationToken) - s_analysisSlack
+            ? $"The last analysis finished on {formatTime(state.AnalysisTimeUtc)}, so newer data has not been analyzed."
+            : null;
+    }
+
+    /// <summary>The store's analysis interval, or zero when it cannot be read, which leaves the look back above to decide.</summary>
+    private async Task<TimeSpan> ReadAnalysisIntervalAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var command = _dataSource.CreateCommand(AnalysisIntervalSql);
+            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            return await command.ExecuteScalarAsync(cancellationToken) is int minutes ? TimeSpan.FromMinutes(minutes) : TimeSpan.Zero;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("Recommendations", $"analysis interval read failed: {ex.Message}");
+            return TimeSpan.Zero;
+        }
     }
 
     private const string TraceFlagRunFactsSql = """

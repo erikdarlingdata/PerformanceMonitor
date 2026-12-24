@@ -117,6 +117,19 @@ public sealed class ViewerEmptyClaimsLiveTests
                 {
                     Assert.Null(fresh);
                     Assert.Equal($"The last analysis finished on {Minute(end.AddDays(-2))}, so newer data has not been analyzed.", stale);
+
+                    /* #13040: a pass five hours old is late at the default interval and on time at six hours. */
+                    async Task<string?> FiveHoursOldAsync(int minutes)
+                    {
+                        await using var set = new NpgsqlCommand(
+                            "INSERT INTO config.config_alert_settings (id, analysis_interval_minutes) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET analysis_interval_minutes = EXCLUDED.analysis_interval_minutes", connection);
+                        set.Parameters.AddWithValue(minutes);
+                        await set.ExecuteNonQueryAsync(ct);
+                        return await viewer.UnwatchedAnalysisNoteAsync(id, isPostgres: false, new(false, null, end.AddHours(-5)), Minute, ct);
+                    }
+
+                    Assert.StartsWith("The last analysis finished on", await FiveHoursOldAsync(30), StringComparison.Ordinal);
+                    Assert.Null(await FiveHoursOldAsync(360));
                     /* A PostgreSQL server is judged on pg_database_stats, which ran in the last hour only. */
                     Assert.StartsWith("Only ", await viewer.UnwatchedAnalysisNoteAsync(id, isPostgres: true, new(false, null, end), Minute, ct), StringComparison.Ordinal);
                 }
