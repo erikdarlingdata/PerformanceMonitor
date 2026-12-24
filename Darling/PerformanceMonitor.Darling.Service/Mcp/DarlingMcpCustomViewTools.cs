@@ -99,7 +99,8 @@ public sealed class DarlingMcpCustomViewTools
         "The definition is a dashboard {\"panels\":[...]} or a notebook {\"kind\":\"notebook\",\"cells\":[...]}; " +
         "a composed panel names a catalog 'source' + 'measure'|'ratio', an 'aggregate', an optional 'timeBucket' " +
         "(time series), 'topN' (ranked), or both together (the bucketed trend of the top-N groups by window " +
-        "total; optional 'includeOther' folds the remainder into one '(other)' series), 'filters', 'groupBy', " +
+        "total; optional 'includeOther' folds the remainder into one '(other)' series), 'filters', 'groupBy' " +
+        "(a grouped 'table' with neither 'timeBucket' nor 'topN' ranks its groups, up to 1,000), " +
         "'unit', 'viz', and optionally an 'overlay' second measure (scatter's y axis, or a dual-axis line/area). " +
         "Unknown keys are ERRORS at every level (root, panel, cell, filter, overlay), with a did-you-mean for a " +
         "near-miss: a typo'd key can never silently validate as a different panel. Note a notebook panel cell is " +
@@ -453,7 +454,7 @@ public sealed class DarlingMcpCustomViewTools
         "'groupBy'/'filters' from its " +
         "allowedDimensions (plus the universal 'server' axis), and a 'viz' coherent with the mode (line/area/" +
         "stacked/stacked-bar for time series, including top-N time series; bar/pie/scatter for ranked; stat for a " +
-        "single value; table for any). " +
+        "single value; table for any; a grouped table with neither 'timeBucket' nor 'topN' is ranked, up to 1,000 groups). " +
         "An optional 'overlay' {measure, aggregate?, unit?} adds a SECOND same-source measure: REQUIRED on scatter " +
         "(the y axis; the primary ranks the points), or a dual right-hand axis on an UNGROUPED line/area. " +
         "On query_stats, 'object_name' is stitched from procedure_stats, so ad-hoc SQL has no module: those rows " +

@@ -32,8 +32,14 @@ public partial class ServerTab : UserControl
             var start = new DateTime(month.Year, month.Month, 1);
             var end = start.AddMonths(1);
 
-            var rows = await Task.Run(() => _dataService.GetDailySummaryRangeAsync(_serverId, start, end));
+            var zone = GetPickerZone();
+            var rows = await Task.Run(() => _dataService.GetDailySummaryRangeAsync(_serverId, start, end,
+                formatTime: t => DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss")));
 
+            /* #12805: a day with no row before this horizon reads as purged in the day detail. */
+            DailyCalendar.RetentionHorizon = _dataService.GetDailySummaryHorizon();
+            DailyCalendar.ServerName = _server.DisplayName;
+            DailyCalendar.CsvSeparator = App.CsvSeparator;
             DailyCalendar.Days = rows.Select(r => new PerformanceCalendarDay
             {
                 Date = r.SummaryDate.Date,
@@ -44,6 +50,10 @@ public partial class ServerTab : UserControl
                 TotalWaitSeconds = r.TotalWaitTimeSec,
                 UniqueQueries = r.UniqueQueries,
                 PeakBlockMs = r.MaxBlockDurationMs,
+                Purged = r.DataState == DailySummaryDataState.Purged,
+                DataNote = r.RetentionHorizon is { } horizon ? DailySummaryRetention.Note(r.DataState, horizon, r.SignalSourcesPresent, r.Watch) : null,
+                ShortDataNote = DailySummaryRetention.ShortNote(r.DataState, r.Watch),
+                WatchSentence = r.Watch?.Sentence,
             }).ToList();
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)

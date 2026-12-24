@@ -111,6 +111,6 @@ public partial class ServerTab
         var servers = new ServerManager(App.SharedConfigDirectory).GetEnabledServers()
             .Select(s => (RemoteCollectorService.GetServerId(s), RemoteCollectorService.GetServerNameForStorage(s))).ToList();
         var here = (_serverId, RemoteCollectorService.GetServerNameForStorage(_server));
-        new QueryTagUsageWindow(_dataService, here, servers) { Owner = Window.GetWindow(this) }.Show();
+        new QueryTagUsageWindow(_dataService, here, servers, _serverClock) { Owner = Window.GetWindow(this) }.Show();
     }
 }

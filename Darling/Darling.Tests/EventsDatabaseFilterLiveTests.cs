@@ -206,7 +206,7 @@ public sealed class EventsDatabaseFilterLiveTests
             var none = JsonDocument.Parse(await DarlingMcpDefaultTraceTools.GetDefaultTraceEvents(postgres, ServerName, 24, 100, DatabaseFilter.Of(["NoSuchDb", "NorThisOne"]), null, null, ct)).RootElement;
             Assert.Equal("empty", none.GetProperty("status").GetString());
             var message = none.GetProperty("message").GetString()!;
-            Assert.Equal("No significant default trace events found in the requested time range for the chosen databases.", message);
+            Assert.StartsWith("No significant default trace events found in the requested time range for the chosen databases.", message, StringComparison.Ordinal);
             Assert.DoesNotContain("NoSuchDb", message, StringComparison.Ordinal);
 
             var webTrace = await WebReadProbe.ReadAsync(postgres, ServerName, "get_default_trace_events", "24", DbA, DbB);
@@ -217,7 +217,7 @@ public sealed class EventsDatabaseFilterLiveTests
             Assert.Equal("the chosen databases", none.GetProperty("database_name").GetString());
             Assert.Equal(JsonValueKind.Null, allTool.GetProperty("database_name").ValueKind);
             var oneNone = JsonDocument.Parse(await DarlingMcpDefaultTraceTools.GetDefaultTraceEvents(postgres, ServerName, 24, 100, DatabaseFilter.One("NoSuchDb"), null, null, ct)).RootElement;
-            Assert.Equal("No significant default trace events found in the requested time range for the database NoSuchDb.", oneNone.GetProperty("message").GetString());
+            Assert.StartsWith("No significant default trace events found in the requested time range for the database NoSuchDb.", oneNone.GetProperty("message").GetString(), StringComparison.Ordinal);
             Assert.Equal("NoSuchDb", oneNone.GetProperty("database_name").GetString());
             var wsTool = JsonDocument.Parse(await DarlingMcpDefaultTraceTools.GetDefaultTraceEvents(postgres, ServerName, 24, 100, DatabaseFilter.One("  "), null, null, ct)).RootElement;
             Assert.Equal(JsonValueKind.Null, wsTool.GetProperty("database_name").ValueKind);

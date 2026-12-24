@@ -201,12 +201,45 @@ public sealed record CustomAlertRuleDefinition(
         return (string.Create(CultureInfo.InvariantCulture, $"{OpSymbol} {bar:0.###}"), bar);
     }
 
+    /// <summary>The refusal for a written rule whose metric has a <c>groupBy</c> (#12845).</summary>
+    public const string OneValueRefusal = "A rule checks one value. Remove groupBy, and use a filter for the group to watch.";
+
+    /// <summary>
+    /// The SQL <c>ORDER BY</c> list that puts first the group a saved grouped rule checks (#12845), over a numeric <c>value</c> column.
+    /// An above operator takes the highest and a below operator the lowest. A range operator takes a group in the critical band,
+    /// then one in the warning band, then the highest. NULL values go last.
+    /// </summary>
+    public string GroupOrderSql()
+    {
+        if (Op is CustomAlertOp.LessThan or CustomAlertOp.LessOrEqual)
+        {
+            return "value ASC NULLS LAST";
+        }
+
+        if (!IsRangeOp(Op))
+        {
+            return "value DESC NULLS LAST";
+        }
+
+        string Breaches(double lower, double upper)
+        {
+            var (low, high) = (lower.ToString("R", CultureInfo.InvariantCulture), upper.ToString("R", CultureInfo.InvariantCulture));
+            return Op == CustomAlertOp.Between
+                ? $"value::double precision >= '{low}'::double precision AND value::double precision <= '{high}'::double precision"
+                : $"value::double precision < '{low}'::double precision OR value::double precision > '{high}'::double precision";
+        }
+
+        var critical = CriticalLowerBound is double cl && CriticalUpperBound is double cu ? $"WHEN {Breaches(cl, cu)} THEN 0 " : string.Empty;
+        return $"CASE {critical}WHEN {Breaches(LowerBound!.Value, UpperBound!.Value)} THEN 1 ELSE 2 END, value DESC NULLS LAST";
+    }
+
     /// <summary>
     /// Parses and validates a rule definition JSON. Returns the definition, or a readable error.
-    /// <para><paramref name="enforcePerfmonRate"/> (#7565): write paths leave it true (see <see cref="PerfmonRate"/>). A load of a saved
-    /// rule passes false, so an older rule keeps evaluating until it is saved again.</para>
+    /// <para><paramref name="enforceWriteRules"/>: write paths leave it true. It refuses a raw perfmon counter (#7565, see
+    /// <see cref="PerfmonRate"/>) and a metric with a <c>groupBy</c> (#12845). A load of a saved rule passes false, so an older
+    /// rule keeps evaluating until it is saved again.</para>
     /// </summary>
-    public static (CustomAlertRuleDefinition? Definition, string? Error) TryParse(string definitionJson, bool enforcePerfmonRate = true)
+    public static (CustomAlertRuleDefinition? Definition, string? Error) TryParse(string definitionJson, bool enforceWriteRules = true)
     {
         JsonObject? root;
         try
@@ -277,7 +310,8 @@ public sealed record CustomAlertRuleDefinition(
             panel["viz"] = "stat";
         }
 
-        var (plan, planError) = ComposeSpec.TryParsePanel(panel, Array.Empty<string>());
+        /* #12833: a metric is one value whatever its viz says, so a grouped table is not ranked here. */
+        var (plan, planError) = ComposeSpec.TryParsePanel(panel, Array.Empty<string>(), rankGroupedTable: false);
         if (planError is not null || plan is null)
         {
             return (null, $"invalid metric: {planError}");
@@ -286,6 +320,11 @@ public sealed record CustomAlertRuleDefinition(
         if (plan.Mode != PanelMode.Scalar)
         {
             return (null, "an alert metric must be a single value — remove 'timeBucket' and 'topN' from the metric.");
+        }
+
+        if (enforceWriteRules && plan.GroupBy.Count > 0)
+        {
+            return (null, OneValueRefusal);
         }
 
         ComposeDimension? labelBy = null;
@@ -300,7 +339,7 @@ public sealed record CustomAlertRuleDefinition(
             labelBy = labelDimension;
         }
 
-        if (enforcePerfmonRate && PerfmonRate.Error(plan, Array.Empty<ComposeVariable>(), "metric", forAlert: true) is string rateError)
+        if (enforceWriteRules && PerfmonRate.Error(plan, Array.Empty<ComposeVariable>(), "metric", forAlert: true) is string rateError)
         {
             return (null, $"invalid metric: {rateError}");
         }

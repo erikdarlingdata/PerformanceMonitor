@@ -10,6 +10,8 @@ using System;
 using System.ComponentModel;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -156,14 +158,14 @@ public sealed class DarlingMcpMemoryGrantTools
         [Description("true: return the window as a series (one point per bucket per pool: granted/available/used/target MB, grantees, waiters, timeout and forced-grant deltas) instead of grants[]/window[]. Default false.")] bool chart = false,
         [Description(TrendBuckets.BucketMinutesDescription + " Only with chart=true.")] int? bucket_minutes = null,
         CancellationToken cancellationToken = default) =>
-        GetMemoryGrants(postgres, server_name, hours_back, as_of, chart, bucket_minutes, TrendBudget.Mcp(TrendBuckets.MemoryGrantChartMaxPoints), cancellationToken);
+        GetMemoryGrants(postgres, server_name, hours_back, as_of, chart, bucket_minutes, TrendBudget.Mcp(TrendBuckets.MemoryGrantChartMaxPoints), McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>get_memory_grants under an explicit <paramref name="budget"/> for its <c>chart: true</c> series (#6299): the MCP tool passes its own,
     /// the web viewer's <c>/api/read</c> mirror passes <see cref="TrendBudget.Chart"/>. Without <paramref name="chart"/> the answer is the
     /// original grants[]/window[] one, unchanged.</summary>
     internal static async Task<string> GetMemoryGrants(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? as_of, bool chart, int? bucket_minutes, TrendBudget budget,
-        CancellationToken cancellationToken = default)
+        int? responseByteBudget, CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -189,6 +191,18 @@ public sealed class DarlingMcpMemoryGrantTools
             McpWindowNotice notice;
             if (chart)
             {
+                /* #12829: a chart point is one pool over one bucket, so the MCP answer's automatic width covers every pool in the window. */
+                if (responseByteBudget is not null && bucket_minutes is null)
+                {
+                    var pools = await DarlingMemoryGrantReader.GetMemoryGrantPoolCountAsync(postgres, resolved.ServerId, windowStart, now, cancellationToken);
+                    if (pools > 1)
+                    {
+                        var poolError = TrendBuckets.Resolve(hours_back, null, pools,
+                            TrendBudget.Mcp(TrendBuckets.MemoryGrantMcpMultiPoolAutoPoints, TrendBuckets.MemoryGrantChartMaxPoints), out bucketMinutes);
+                        if (poolError != null) return poolError;
+                    }
+                }
+
                 var points = await DarlingMemoryGrantReader.GetMemoryGrantChartAsync(
                     postgres, resolved.ServerId, windowStart, now, bucketMinutes, cancellationToken);
                 /* A window with no collected snapshot is no data, never a line of zeros; a collected snapshot with no grants is a
@@ -202,7 +216,7 @@ public sealed class DarlingMcpMemoryGrantTools
 
                 notice = await NoticeAsync(postgres, resolved.ServerName, windowStart, now, emptyAnswer: false, cancellationToken);
 
-                return DarlingMcpWindowNotice.Finish(JsonSerializer.Serialize(new
+                string ChartReply(IReadOnlyList<DarlingMemoryGrantReader.MemoryGrantChartRow> kept) => JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,
                     hours_back,
@@ -213,7 +227,7 @@ public sealed class DarlingMcpMemoryGrantTools
                     window_end = McpHelpers.FormatUtcInstant(now),
                     bucket_minutes = bucketMinutes,
                     aggregate_note = ChartNote,
-                    entries = points.Select(p => new
+                    entries = kept.Select(p => new
                     {
                         collection_time = McpHelpers.FormatUtcInstant(p.CollectionTime),
                         pool_id = p.PoolId,
@@ -228,7 +242,10 @@ public sealed class DarlingMcpMemoryGrantTools
                         forced_grant_count_delta = p.ForcedGrantCountDelta,
                         snapshots = p.Snapshots
                     })
-                }, McpHelpers.JsonOptions), notice);
+                }, McpHelpers.JsonOptions);
+
+                return DarlingMcpWindowNotice.Finish(
+                    responseByteBudget is int byteBudget ? FitChart(points, ChartReply, hours_back, byteBudget) : ChartReply(points), notice);
             }
 
             var rows = await DarlingMemoryGrantReader.GetMemoryGrantsLatestAsync(
@@ -277,6 +294,31 @@ public sealed class DarlingMcpMemoryGrantTools
         {
             return McpHelpers.FormatError("get_memory_grants", ex);
         }
+    }
+
+    /// <summary>
+    /// #12829: keeps the newest whole buckets of a chart that does not fit <paramref name="budgetBytes"/> (a bucket with some pools missing
+    /// reads as a pool that was not there) and says so, as the other trend reads do.
+    /// </summary>
+    private static string FitChart(
+        List<DarlingMemoryGrantReader.MemoryGrantChartRow> points, Func<IReadOnlyList<DarlingMemoryGrantReader.MemoryGrantChartRow>, string> serialize, int hoursBack, int budgetBytes)
+    {
+        var buckets = points.Select(p => p.CollectionTime).Distinct().OrderBy(t => t).ToList();
+
+        string Reply(int newest)
+        {
+            if (newest >= buckets.Count) return serialize(points);
+
+            var first = buckets[buckets.Count - newest];
+            var kept = points.Where(p => p.CollectionTime >= first).ToList();
+            var node = JsonNode.Parse(serialize(kept))!.AsObject();
+            node["budget_truncated"] = true;
+            node["budget_note"] = McpResponseBudget.PageCutNote(points.Count, kept.Count, "newest points kept, oldest first", "points",
+                TrendBuckets.BudgetCutRemedy(hoursBack, newest, 1, first));
+            return node.ToJsonString(McpHelpers.JsonOptions);
+        }
+
+        return McpResponseBudget.FitPrefix(buckets.Count, Reply, budgetBytes).Json;
     }
 
     /// <summary>What a chart point is (#6299): the sizing MB and the grantee and waiter counts are the mean of the bucket's snapshots (readings at
@@ -381,13 +423,14 @@ public sealed class DarlingMcpMemoryGrantTools
 
             var notice = await DarlingMcpWindowNotice.ReadAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, DataWindowFloor.Source.ForMemoryPressureEvents(), resolved.ServerName, windowStart, now, cancellationToken),
-                windowStart, now, "memory_pressure_events", emptyAnswer: rows.Count == 0, logger: logger, cancellationToken: cancellationToken);
+                windowStart, now, "memory_pressure_events", emptyAnswer: rows.Count == 0, logger: logger, cancellationToken: cancellationToken,
+                watched: DarlingMcpWindowNotice.WatchedBySource(postgres, DataWindowFloor.Source.ForMemoryPressureEvents(), resolved.ServerName, windowStart, now, logger, cancellationToken));
 
             if (rows.Count == 0)
                 /* #7167: an offline server's empty window answers unavailable, as Lite's twin does. */
                 return await DarlingServerOfflineNote.EmptyAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, now,
-                    McpHelpers.Status("empty", "No memory pressure events found in the requested time range.", notice.AsHints()), cancellationToken, windowStart);
+                    McpHelpers.Status("empty", notice.QuietUnlessCut(factual: "No memory pressure events found in the requested time range", coveredClaim: "."), notice.AsHints()), cancellationToken, windowStart);
 
             string? rowCapNote = page.Truncated
                 ? McpEventListBudget.RowCapLimitNote(page.ShownEvents, page.TotalEvents, limit, McpHelpers.MaxTop)
@@ -433,6 +476,18 @@ public sealed class DarlingMcpMemoryGrantTools
             };
             var json = JsonSerializer.Serialize(payload, McpHelpers.JsonOptions);
             var reply = notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+
+            /* #13021: rows with no event at medium or worse read as "no pressure", so the reply says how much of the range was watched. Lite's twin does the same. */
+            if (page.MediumOrWorseEvents == 0)
+            {
+                reply = McpHelpers.WithWatchVerdict(
+                    reply,
+                    await CollectorWatchReader.JudgeAsync(
+                        postgres, resolved.ServerId, null, "memory_pressure_events", windowStart, now, overRows: true,
+                        onFailure: ex => logger?.LogWarning(ex, "The watched range of {Collector} could not be read.", "memory_pressure_events"),
+                        cancellationToken: cancellationToken),
+                    now);
+            }
 
             /* #11243: the page is capped by rows (limit), not by bytes, so the default 200 rows of a busy week still ran past the 32,768-byte
                response budget with no word of it. The MCP tool keeps the newest events that fit, whole events only, still oldest first (the

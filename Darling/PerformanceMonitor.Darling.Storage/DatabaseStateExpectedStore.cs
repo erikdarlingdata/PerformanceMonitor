@@ -84,6 +84,17 @@ VALUES ($1, $2, $3, true, (now() AT TIME ZONE 'UTC'))
 ON CONFLICT (server_id, database_name)
 DO UPDATE SET expected_state = EXCLUDED.expected_state, is_user_override = true, updated_at = (now() AT TIME ZONE 'UTC')";
 
+    /// <summary><see cref="SetSql"/> for an editor that read the row first (#12970): $4 is the expectation it read, or NULL for none.
+    /// Writes no row when the stored expectation is another one, or is gone.</summary>
+    public const string SetIfUnchangedSql = @"
+INSERT INTO config.database_state_expected AS e (server_id, database_name, expected_state, is_user_override, updated_at)
+SELECT $1, $2, $3, true, (now() AT TIME ZONE 'UTC')
+WHERE $4::text IS NULL
+OR    EXISTS (SELECT 1 FROM config.database_state_expected s WHERE s.server_id = $1 AND s.database_name = $2)
+ON CONFLICT (server_id, database_name)
+DO UPDATE SET expected_state = EXCLUDED.expected_state, is_user_override = true, updated_at = (now() AT TIME ZONE 'UTC')
+WHERE e.expected_state = $4::text";
+
     public const string ResetToCurrentSql = @"
 INSERT INTO config.database_state_expected (server_id, database_name, expected_state, is_user_override, updated_at)
 SELECT $1, $2, CASE WHEN ds.is_in_standby THEN 'STANDBY' ELSE ds.state_desc END, false, (now() AT TIME ZONE 'UTC')
@@ -134,6 +145,15 @@ RETURNING expected_state, is_user_override";
     public static NpgsqlCommand CreateSetCommand(
         NpgsqlDataSource dataSource, int serverId, string databaseName, string expectedState, int timeoutSeconds) =>
         Create(dataSource, SetSql, timeoutSeconds, serverId, databaseName, expectedState);
+
+    /// <summary>The <see cref="SetIfUnchangedSql"/> write. Zero rows affected means the expectation changed since it was read.</summary>
+    public static NpgsqlCommand CreateSetIfUnchangedCommand(
+        NpgsqlDataSource dataSource, int serverId, string databaseName, string expectedState, string? readState, int timeoutSeconds)
+    {
+        var command = Create(dataSource, SetIfUnchangedSql, timeoutSeconds, serverId, databaseName, expectedState);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Text, Value = (object?)readState ?? DBNull.Value });
+        return command;
+    }
 
     public static NpgsqlCommand CreateResetToCurrentCommand(
         NpgsqlDataSource dataSource, int serverId, string databaseName, int timeoutSeconds) =>

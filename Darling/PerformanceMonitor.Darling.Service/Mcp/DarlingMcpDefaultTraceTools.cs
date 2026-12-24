@@ -122,7 +122,8 @@ public sealed class DarlingMcpDefaultTraceTools
                     var floor = await DarlingMcpWindowNotice.Probe(postgres, "default_trace_events", resolved.ServerName, windowStart, now, cancellationToken);
                     return floor is DateTime covered && earliestShown is DateTime shown && shown < covered ? shown : floor ?? earliestShown;
                 },
-                windowStart, now, "default_trace_events", emptyAnswer: significant.Count == 0, logger: logger, cancellationToken: cancellationToken);
+                windowStart, now, "default_trace_events", emptyAnswer: significant.Count == 0, logger: logger, cancellationToken: cancellationToken,
+                watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "default_trace_events", resolved.ServerName, windowStart, now, logger, cancellationToken));
 
             if (significant.Count == 0)
                 /* #7167: an offline server's empty window answers unavailable, as Lite's twin does. */
@@ -130,7 +131,9 @@ public sealed class DarlingMcpDefaultTraceTools
                 return await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "default_trace_events",
                     await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.StatusForDatabase(
                         "empty",
-                        $"No significant default trace events found in the requested time range{DarlingMcpBlockingTools.ForChosenDatabases(databases)}.",
+                        notice.QuietUnlessCut(
+                            factual: $"No significant default trace events found in the requested time range{DarlingMcpBlockingTools.ForChosenDatabases(databases)}",
+                            coveredClaim: "."),
                         databases.Describe(),
                         notice.AsHints()), cancellationToken, windowStart), cancellationToken);
 

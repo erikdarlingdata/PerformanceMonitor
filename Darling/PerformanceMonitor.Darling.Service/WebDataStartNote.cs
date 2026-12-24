@@ -26,7 +26,7 @@ namespace PerformanceMonitor.Darling.Service;
 /// starts covering the server and, if after the window start, adds <c>window_truncated</c>, <c>effective_start</c> and
 /// <c>truncation_note</c> to the response. It wraps the web mirror <c>/api/read/{tool}</c> only, so no MCP payload
 /// changes, and leaves alone a read that already answers <c>window_truncated</c>.
-/// <para>Listed reads are in <see cref="TableByRead"/>. Charts spanning the asked range, newest-snapshot reads and event
+/// <para>Listed reads are in <see cref="TableByRead"/>. Newest-snapshot reads and event
 /// surfaces are not listed: an event's own time can reach before the first collection.</para>
 /// <para>Lists under a row cap (<see cref="CappedByRead"/>): at the cap the note names the oldest row returned and needs
 /// no store read, shown only when that row is later than the window start. Ranked pages keep the coverage rule.</para>
@@ -34,7 +34,8 @@ namespace PerformanceMonitor.Darling.Service;
 /// <see cref="WindowStartField"/>, <see cref="WindowEndField"/>) so the page can compose the note in browser time.</para>
 /// <para>Says nothing when the window is covered, nothing in scope holds a row or logged a run, the answer is an error or
 /// a status other than the read's nothing-found word (<see cref="NothingFoundStatusByRead"/>, #6130), the window is at
-/// most the 90-minute slack, or the probe fails. A failed probe costs the notice, never the rows.</para>
+/// most the 90-minute slack, or the probe fails. A failed probe costs the notice, never the rows. The
+/// <see cref="NotStartedReads"/> and the sparse reads over a past window are the exception when it ends before their data starts.</para>
 /// </summary>
 internal static class WebDataStartNote
 {
@@ -99,6 +100,7 @@ internal static class WebDataStartNote
         ["get_pg_wait_trend"] = "pg_wait_sampling",
         ["get_pg_wait_load_trend"] = "pg_wait_sampling",
         ["get_pg_io_trend"] = "pg_io_stats",
+        ["get_pg_cpu_utilization"] = "pg_cpu_utilization",
         ["get_pg_plans"] = "pg_plan_capture",
 
         /* The nine system_health reads (#4966): each parses events out of the one system_health_events table, so each follows the
@@ -181,8 +183,9 @@ internal static class WebDataStartNote
 
     /// <summary>
     /// Listed reads whose rows are sparse (a row only while the thing exists), probed on the collector's logged runs, not
-    /// the table (#4966). Each name must be one <see cref="DataWindowFloor.Source.ForCollectorRuns"/> accepts (it throws
-    /// otherwise). The read stays in <see cref="TableByRead"/> too, and this map is consulted first.
+    /// the table (#4966), with the table's own purge edge (#12880). Each name must be one
+    /// <see cref="DataWindowFloor.Source.ForSparseCollectorRuns"/> accepts. The read stays in <see cref="TableByRead"/> too, and this
+    /// map is consulted first.
     /// </summary>
     internal static readonly IReadOnlyDictionary<string, string> CollectorRunsByRead = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -216,6 +219,16 @@ internal static class WebDataStartNote
     internal static readonly IReadOnlyDictionary<string, string[]> CompositeSourcesByRead = new Dictionary<string, string[]>(StringComparer.Ordinal)
     {
         ["get_blocking"] = ["blocked_process_reports", "dmv_blocking_snapshots"],
+    };
+
+    /// <summary>
+    /// #13022: the reads whose tool serves an Aurora target from another table than <see cref="TableByRead"/> names: the engine's cumulative
+    /// wait counters in place of the sampler (<c>DarlingPgTrendReader.GetWaitTrendArmAsync</c>).
+    /// </summary>
+    internal static readonly IReadOnlyDictionary<string, string> EngineCounterTableByRead = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["get_pg_wait_trend"] = "pg_wait_stats",
+        ["get_pg_wait_load_trend"] = "pg_wait_stats",
     };
 
     /// <summary>
@@ -260,7 +273,7 @@ internal static class WebDataStartNote
     {
         if (CollectorRunsByRead.TryGetValue(read, out var collector))
         {
-            source = DataWindowFloor.Source.ForCollectorRuns(collector);
+            source = DataWindowFloor.Source.ForSparseCollectorRuns(collector, DarlingRetention.EffectivePurgeRetentionDays(collector, 1));
             return true;
         }
 
@@ -295,26 +308,55 @@ internal static class WebDataStartNote
     }
 
     /// <summary>
-    /// The <c>status</c> words a listed read answers its ROWS with. Any other <c>status</c> is an envelope
-    /// (<c>empty</c>, <c>unavailable</c>, <c>invalid</c>) and is left alone. <c>get_pg_server_config_changes</c> names its page
-    /// <c>config_changes</c>, and the page reads an answer as an envelope only when it carries a <c>message</c> too.
+    /// The <c>status</c> word each PostgreSQL read answers its ROWS with (null: its rows carry no <c>status</c>). Any other
+    /// word is an envelope and is left alone. Per read, because one read's row word (<c>ok</c>) can be another's envelope.
+    /// Every listed <c>get_pg_*</c> read has an entry, and the live test builds its row answers from it (#12897).
     /// </summary>
-    private static readonly HashSet<string> RowStatuses = new(StringComparer.Ordinal)
+    internal static readonly IReadOnlyDictionary<string, string?> RowStatusByRead = new Dictionary<string, string?>(StringComparer.Ordinal)
     {
-        "config_changes",
-        "blocking_sampled", "cycles_only", "database_activity", "session_states", "io_activity",
-        "database_trend", "query_duration_trend", "wait_trend", "io_trend",
-        "holder_present", "tables_with_pending_maintenance", "slots_present", "index_usage", "table_bloat",
-    };
-
-    /// <summary>
-    /// The <c>status</c> word a listed read answers its ROWS with when the word is that read's alone (#4966). <c>events</c> and
-    /// <c>deadlocks</c> are not in <see cref="RowStatuses"/>: another read may use the word for an envelope.
-    /// </summary>
-    internal static readonly IReadOnlyDictionary<string, string> RowStatusByRead = new Dictionary<string, string>(StringComparer.Ordinal)
-    {
+        ["get_pg_autovacuum_health"] = "tables_with_pending_maintenance",
+        ["get_pg_autovacuum_workers"] = null,
+        ["get_pg_blocking"] = "blocking_sampled",
+        ["get_pg_checkpoint_trend"] = "ok",
+        ["get_pg_connection_trend"] = "ok",
+        ["get_pg_connections"] = "ok",
+        ["get_pg_cpu_utilization"] = null,
+        ["get_pg_cron_jobs"] = null,
+        ["get_pg_database_stats"] = "database_activity",
+        ["get_pg_database_trend"] = "database_trend",
         ["get_pg_deadlocks"] = "deadlocks",
+        ["get_pg_disk_usage"] = null,
+        ["get_pg_host_stats"] = null,
+        ["get_pg_index_usage"] = "index_usage",
+        ["get_pg_instance_events"] = null,
+        ["get_pg_io_stats"] = "io_activity",
+        ["get_pg_io_trend"] = "io_trend",
+        ["get_pg_kernel_stats"] = null,
+        ["get_pg_lock_stats"] = null,
         ["get_pg_log_events"] = "events",
+        ["get_pg_plans"] = null,
+        ["get_pg_predicate_stats"] = null,
+        ["get_pg_progress"] = null,
+        ["get_pg_query_detail"] = "ok",
+        ["get_pg_query_duration_trend"] = "query_duration_trend",
+        ["get_pg_replication_slots"] = "slots_present",
+        ["get_pg_replication_stats"] = null,
+        ["get_pg_sequence_capacity"] = null,
+        ["get_pg_server_config_changes"] = "config_changes",
+        ["get_pg_server_trend"] = "ok",
+        ["get_pg_session_states"] = "session_states",
+        ["get_pg_standby_stats"] = null,
+        ["get_pg_subscriptions"] = null,
+        ["get_pg_table_bloat"] = "table_bloat",
+        ["get_pg_top_functions"] = null,
+        ["get_pg_top_queries"] = null,
+        ["get_pg_wait_load_trend"] = "ok",
+        ["get_pg_wait_sampling"] = null,
+        ["get_pg_wait_stats"] = null,
+        ["get_pg_wait_trend"] = "wait_trend",
+        ["get_pg_wraparound_risk"] = null,
+        ["get_pg_write_stats"] = null,
+        ["get_pg_xmin_horizon"] = "holder_present",
     };
 
     /// <summary>
@@ -357,6 +399,7 @@ internal static class WebDataStartNote
         ["get_pg_wait_trend"] = "empty",
         ["get_pg_wait_load_trend"] = "empty",
         ["get_pg_io_trend"] = "empty",
+        ["get_pg_cpu_utilization"] = "empty",
         ["get_pg_plans"] = "empty",
 
         /* The SQL Server event reads (#4966) answer empty when the window held no event; unavailable-style words do not exist
@@ -386,11 +429,9 @@ internal static class WebDataStartNote
         ["get_deadlocks"] = "empty",
         ["get_deadlock_detail"] = "empty",
 
-        /* The horizon read answers empty only when the collector captured in the window and recorded none (it answers
-           unavailable when no capture is logged), so it is the one of the vacuum, horizon, slot and write reads that says "looked
-           and found nothing". Wraparound answers unavailable, autovacuum and slots empty, and write stats empty for a window too short
-           to difference: none of them is admitted, so the web does not use those words for them. (The MCP all-clear for
-           autovacuum and slots does probe the collector's logged runs before it claims a quiet window; the web answer does not.) */
+        /* The horizon read answers empty only when the collector captured in the window and recorded none, so it says "looked and
+           found nothing". Wraparound, autovacuum, slots and write stats are not admitted: a partly covered window gets no note on
+           their empty or unavailable answer (autovacuum and slots probe only a past window that ends before their data starts). */
         ["get_pg_xmin_horizon"] = "empty",
 
         /* Index usage (#4966): empty means collection ran and every index is under the size floor, a looked-and-found-nothing answer.
@@ -439,15 +480,12 @@ internal static class WebDataStartNote
     };
 
     /// <summary>
-    /// Reads whose tool writes the window-floor keys and whose page panel is a chart over the asked range: the page strips the
-    /// keys and draws no note, because a chart shows its own empty span. They are not in <see cref="TableByRead"/>, so nothing
+    /// Reads whose tool writes the window-floor keys and whose page panel shows only the newest capture in the window (#11400): the
+    /// page strips the keys and draws no note. They are not in <see cref="TableByRead"/>, so nothing
     /// else would remove the tool's UTC sentence.
     /// </summary>
     internal static readonly IReadOnlySet<string> StripOnlyReads = new HashSet<string>(StringComparer.Ordinal)
     {
-        "get_pg_cpu_utilization",
-
-        /* Panels that show only the newest capture in the window (#11400). */
         "get_pg_extensions",
         "get_pg_index_candidates",
         "get_pg_index_gaps",
@@ -547,6 +585,13 @@ internal static class WebDataStartNote
     private static readonly string[] ToolWindowFloorKeys = ["effective_start", "window_truncated", "truncation_note"];
 
     /// <summary>
+    /// #13021: whether a data answer says that its range was not watched to the end. Its keys name the part that was, which the page
+    /// shows in place of its own all-clear, so they stay.
+    /// </summary>
+    private static bool SaysRangeWasNotWatched(JsonObject payload) =>
+        payload["window_state"] is JsonValue word && word.TryGetValue<string>(out var state) && state != "all_clear";
+
+    /// <summary>
     /// Removes the tool's own window-floor keys from a data answer (an <c>empty</c> status keeps its copy under <c>hints</c>,
     /// which the page does not read), so a tool's <c>window_truncated: false</c> can neither hide the web's capped note nor
     /// stand in for it.
@@ -588,6 +633,11 @@ internal static class WebDataStartNote
         {
             if (JsonNode.Parse(result) is JsonObject own && ToolWindowFloorKeys.Any(own.ContainsKey))
             {
+                if (SaysRangeWasNotWatched(own))
+                {
+                    return result;
+                }
+
                 StripToolWindowFloor(own);
                 return own.ToJsonString(McpHelpers.JsonOptions);
             }
@@ -621,6 +671,25 @@ internal static class WebDataStartNote
             return result;
         }
 
+        /* #12836, #12880: a window ending before the data starts says so ("empty" only with its own end), else the note below
+           applies. The other sparse reads probe only a past window: one ending now cannot lie before their table edge. */
+        if (payload is not null && (NotStartedReads.Contains(tool) || (asOf is not null && CollectorRunsByRead.ContainsKey(tool)))
+            && payload["status"] is JsonValue word && word.TryGetValue<string>(out var said)
+            && (said == "unavailable" || (said == "empty" && asOf is not null)))
+        {
+            var answered = await AddNotStartedAsync(postgres, tool, server, hours, asOf, sources[0], payload, result, logger, cancellationToken);
+            if (!ReferenceEquals(answered, result))
+            {
+                return answered;
+            }
+        }
+
+        /* A list at its row cap still gets the capped note below, which names the oldest row on the page. */
+        if (payload is not null && !CappedByRead.ContainsKey(tool) && SaysRangeWasNotWatched(payload))
+        {
+            return result;
+        }
+
         /* Strips the parsed copy: a note goes out on it. The early returns below send `result` itself, and AddAsync strips the
            tool's keys from that. */
         StripToolWindowFloor(payload);
@@ -628,8 +697,8 @@ internal static class WebDataStartNote
         /* Rows, or the answer that says the read looked and found nothing (#4966, NothingFoundStatusByRead): an empty span
            over a short history reads as "nothing happened" when it is only short, so that answer gets the note too. The
            probe counts a server only when it holds a row or logged a run in the window, so a server that did neither is
-           left without one, as before. Any other envelope (unavailable, not_collected, invalid), an error, or a tool that
-           already reports its own window floor is left as it is. */
+           left without one, as before. Any other envelope (unavailable, not_collected, invalid; NotStartedReads are handled
+           above), an error, or a tool that already reports its own window floor is left as it is. */
         if (payload is null
             || (payload.ContainsKey("status") && !IsRowStatus(tool, payload) && !IsNothingFoundStatus(tool, payload))
             || payload.ContainsKey("error")
@@ -683,6 +752,13 @@ internal static class WebDataStartNote
                 return result;
             }
 
+            if (EngineCounterTableByRead.TryGetValue(tool, out var counterTable)
+                && await DarlingPgTrendReader.GetWaitTrendArmAsync(postgres, resolved.ServerId, cancellationToken) == DarlingPgTrendReader.PgWaitTrendArm.EngineCumulative
+                && TryGetSource(counterTable, out var counters))
+            {
+                sources = [counters];
+            }
+
             var windowStart = windowEnd.AddHours(-hours);
             var dataStart = await DataWindowFloor.GetAsync(
                 postgres, sources, [resolved.ServerName], windowStart, windowEnd, StorageCommandDeadlines.McpReadSeconds, cancellationToken);
@@ -711,6 +787,50 @@ internal static class WebDataStartNote
             payload["truncation_note"] = ComposeStoreAvailability.BuildDataStartNotice(start.Value, windowStart, windowEnd);
             AddInstants(payload, DataStartField, start.Value, windowStart, windowEnd);
             return payload.ToJsonString();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return ProbeFailed(result, ex, tool, logger, cancellationToken);
+        }
+    }
+
+    /// <summary>The reads whose answer for a window with nothing in it says where the store's data starts, if that is after the window (#12836).</summary>
+    internal static readonly string[] NotStartedReads =
+        ["get_pg_autovacuum_workers", "get_pg_connection_trend", "get_pg_connections", "get_pg_disk_usage", "get_pg_progress"];
+
+    /* Probes from the window's start to now, so it runs only for an answer that holds nothing. */
+    private static async Task<string> AddNotStartedAsync(
+        NpgsqlDataSource postgres, string tool, string server, int hours, string? asOf, DataWindowFloor.Source source,
+        JsonObject payload, string result, ILogger? logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server, cancellationToken);
+            if (error is not null || ValidateWindowFor(tool, hours, asOf, out var windowEnd) is not null)
+            {
+                return result;
+            }
+
+            var windowStart = windowEnd.AddHours(-hours);
+            var first = await DataWindowFloor.GetAsync(
+                postgres, [source], [resolved.ServerName], windowStart, DateTime.UtcNow,
+                StorageCommandDeadlines.McpReadSeconds, cancellationToken);
+            if (first is not { } start || start <= windowEnd)
+            {
+                return result;
+            }
+
+            /* Data on both sides of the window is a gap in the collector's history, so the read's own sentence stands. */
+            if (await DataWindowFloor.HoldsRowAtOrBeforeAsync(postgres, source, resolved.ServerId, windowStart, StorageCommandDeadlines.McpReadSeconds, cancellationToken))
+            {
+                return result;
+            }
+
+            /* The page puts the hinted instant, in the browser's zone, where the sentence names effective_start (emptyMessageText). */
+            /* True for a window before collection started and for one whose rows are purged. */
+            payload["message"] = "The store holds no data for this window: this panel's data starts at effective_start (see hints), after the window ends.";
+            payload["hints"] = new JsonObject { ["effective_start"] = Instant(start) };
+            return payload.ToJsonString(McpHelpers.JsonOptions);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -871,15 +991,19 @@ internal static class WebDataStartNote
     /// says it was cut (<c>truncated</c>) but carries its rows' times only on the rows (<c>changes[].changed_at</c>).</summary>
     internal const string PgConfigChangesRead = "get_pg_server_config_changes";
 
-    /* Whether the answer's status word is one a listed read puts on its ROWS (RowStatuses) rather than an envelope. */
+    /* Whether the answer's status word is one this read puts on its ROWS (RowStatusByRead) rather than an envelope.
+       get_pg_blocking has a second row word, for a window whose only chains are cycles. */
     private static bool IsRowStatus(string tool, JsonObject payload) =>
         payload["status"] is JsonValue word && word.TryGetValue<string>(out var status)
-        && (RowStatuses.Contains(status) || (RowStatusByRead.TryGetValue(tool, out var own) && string.Equals(own, status, StringComparison.Ordinal)));
+        && ((RowStatusByRead.TryGetValue(tool, out var own) && string.Equals(own, status, StringComparison.Ordinal))
+            || (tool == "get_pg_blocking" && status == "cycles_only"));
 
     /* Whether the answer's status word is this read's own "looked and found nothing" one (NothingFoundStatusByRead). */
     private static bool IsNothingFoundStatus(string tool, JsonObject payload) =>
         NothingFoundStatusByRead.TryGetValue(tool, out var expected)
         && payload["status"] is JsonValue word
         && word.TryGetValue<string>(out var status)
-        && string.Equals(status, expected, StringComparison.Ordinal);
+        && (string.Equals(status, expected, StringComparison.Ordinal)
+            /* #12948: an empty range nobody watched says "unavailable", and where the data starts is still worth a note. */
+            || (expected == "empty" && McpHelpers.IsEmptyEnvelope(payload.ToJsonString())));
 }

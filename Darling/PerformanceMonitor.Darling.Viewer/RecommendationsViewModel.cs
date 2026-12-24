@@ -77,6 +77,9 @@ public sealed class RecommendationItem
     /// <summary>The one-line card heading.</summary>
     public string Title { get; init; } = string.Empty;
 
+    /// <summary>The name other cards give this finding (<see cref="RecommendationCardCore.CoFiredTitleFor"/>).</summary>
+    public string CoFiredTitle { get; init; } = string.Empty;
+
     /// <summary>
     /// Operator-facing advice prose from <see cref="FactAdvice.GetComposedForFinding"/> (remediation plus investigation line).
     /// Settable so the co-fired cross-reference can be appended after mapping.
@@ -190,8 +193,8 @@ public sealed class RecommendationCardViewModel
     /// <summary>Whether a database line should be shown at all.</summary>
     public bool HasDatabase => Core.HasDatabase;
 
-    /// <summary>The operator-facing advice prose.</summary>
-    public string? AdviceText => Core.AdviceText;
+    /// <summary>The operator-facing advice prose, shown without the markdown backticks that the stored text keeps (#12805).</summary>
+    public string? AdviceText => Core.AdviceText?.Replace("`", "", StringComparison.Ordinal);
 
     /// <summary>Whether there is advice prose to render.</summary>
     public bool HasAdvice => Core.HasAdvice;
@@ -360,6 +363,15 @@ public sealed class RecommendationsViewModel
     /// </summary>
     public string WindowEmptyMessage { get; }
 
+    /// <summary>The words of the <see cref="RecommendationsState.Empty"/> state: all clear only for a finished pass over a watched, recent window (#12948, #13021).</summary>
+    public string EmptyMessage { get; private init; } = AllClearMessage;
+
+    internal const string AllClearMessage = "All clear. No current recommendations.";
+
+    internal const string NoAnalysisYetMessage = "No analysis has finished yet.";
+
+    internal const string StateUnreadMessage = "The analysis state could not be read.";
+
     /// <summary>
     /// #5558: the one-sentence note shown above a Loaded or Empty list when the monitored node holds a secondary copy
     /// of some databases in an availability group (their per-database findings are the primary's), or null for none.
@@ -432,16 +444,18 @@ public sealed class RecommendationsViewModel
     /// <paramref name="serverClock"/> (#4766) sets the Ask-AI window on each card, null meaning UTC.
     /// <paramref name="forcePlanStates"/> and <paramref name="forcePlanStateUnavailableReason"/> render each card's
     /// command (<see cref="BuildCopyPasteSql"/>). <paramref name="routingLens"/> (#10486) judges "Not paged", null none.
+    /// <paramref name="unwatchedNote"/> (#13021) replaces the all-clear, null meaning the last hours were watched and analyzed.
     /// </summary>
     public static RecommendationsViewModel FromFindings(
         IReadOnlyList<ViewerFindingRow> rows, string serverName, ServerClock? serverClock = null,
         bool insufficientData = false, string? insufficientDataMessage = null,
         bool windowEmpty = false, string? windowEmptyMessage = null, bool isPostgres = false,
         IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? forcePlanStates = null,
-        string? forcePlanStateUnavailableReason = null, PerformanceMonitor.Notifications.FindingRoutingLens? routingLens = null)
+        string? forcePlanStateUnavailableReason = null, PerformanceMonitor.Notifications.FindingRoutingLens? routingLens = null,
+        bool noPassYet = false, bool stateReadFailed = false, string? unwatchedNote = null)
     {
         if (rows is null || rows.Count == 0)
-            return ZeroFindingState(insufficientData, insufficientDataMessage, windowEmpty, windowEmptyMessage);
+            return ZeroFindingState(insufficientData, insufficientDataMessage, windowEmpty, windowEmptyMessage, noPassYet, stateReadFailed, unwatchedNote);
 
         var items = new List<RecommendationItem>(rows.Count);
         foreach (var row in rows)
@@ -452,7 +466,7 @@ public sealed class RecommendationsViewModel
         }
 
         if (items.Count == 0)
-            return ZeroFindingState(insufficientData, insufficientDataMessage, windowEmpty, windowEmptyMessage);
+            return ZeroFindingState(insufficientData, insufficientDataMessage, windowEmpty, windowEmptyMessage, noPassYet, stateReadFailed, unwatchedNote);
 
         AppendCoFired(items);
         return new(GroupByIncident(items, serverClock ?? ServerClock.Utc), RecommendationsState.Loaded, string.Empty);
@@ -465,13 +479,17 @@ public sealed class RecommendationsViewModel
     /// and insufficient-data is checked first defensively.
     /// </summary>
     private static RecommendationsViewModel ZeroFindingState(
-        bool insufficientData, string? insufficientMessage, bool windowEmpty, string? windowEmptyMessage)
+        bool insufficientData, string? insufficientMessage, bool windowEmpty, string? windowEmptyMessage, bool noPassYet, bool stateReadFailed,
+        string? unwatchedNote)
     {
         if (insufficientData)
             return InsufficientData(insufficientMessage);
         if (windowEmpty)
             return WindowEmpty(windowEmptyMessage);
-        return new(Array.Empty<RecommendationSectionViewModel>(), RecommendationsState.Empty, string.Empty);
+        return new(Array.Empty<RecommendationSectionViewModel>(), RecommendationsState.Empty, string.Empty)
+        {
+            EmptyMessage = stateReadFailed ? StateUnreadMessage : noPassYet ? NoAnalysisYetMessage : unwatchedNote ?? AllClearMessage
+        };
     }
 
     /// <summary>
@@ -492,6 +510,7 @@ public sealed class RecommendationsViewModel
             RawSeverity = row.RawSeverity,
             Database = string.IsNullOrEmpty(row.DatabaseName) ? null : row.DatabaseName,
             Title = row.Title,
+            CoFiredTitle = RecommendationCardCore.CoFiredTitleFor(finding, row.Title),
             // #6135: the PostgreSQL blocks are written for agents too (tool names, how the engine judged it).
             // The card keeps what happened and what to do; MCP readers still get the whole block.
             AdviceText = PgTargetAdvice.IsPgKey(finding.RootFactKey)
@@ -606,7 +625,7 @@ public sealed class RecommendationsViewModel
     /// Render-time, and a no-op for a single card. Mirrors Lite's and the Dashboard's reader.
     /// </summary>
     internal static void AppendCoFired(List<RecommendationItem> items) =>
-        RecommendationCardCore.AppendCoFired(items, it => it.Title, it => it.RawSeverity, it => it.AdviceText, (it, text) => it.AdviceText = text);
+        RecommendationCardCore.AppendCoFired(items, it => it.CoFiredTitle, it => it.RawSeverity, it => it.AdviceText, (it, text) => it.AdviceText = text);
 
     /// <summary>
     /// Groups the severity-sorted items into one collapsible section per INCIDENT: cards sharing an

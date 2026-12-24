@@ -54,17 +54,23 @@ public sealed class ViewerFindingRow
 /// <summary>
 /// The per-server analysis-state marker (V19) the Darling service writes after each analysis pass: whether the pass hit the 24h
 /// data-span gate (<see cref="InsufficientData"/> true, with the engine's <see cref="Message"/>) or completed (false). A zero-finding
-/// young deployment shows "still collecting" from it instead of a false all-clear. A read yields <c>null</c> when no pass has run,
-/// which the tab treats as "not insufficient".
+/// young deployment shows "still collecting" from it instead of a false all-clear. A read yields <c>null</c> when no pass has run
+/// and <see cref="Unread"/> when the read fails (#12948).
 /// </summary>
 public sealed record AnalysisStateMarker(bool InsufficientData, string? Message, DateTime AnalysisTimeUtc)
 {
     /// <summary>
     /// True when the marker records a WINDOW-EMPTY pass (#3524, #3551): the pass cleared the 24h gate (<see cref="InsufficientData"/> false)
-    /// but collected zero facts, so a collector is dead or a target unreachable. Encoded as false-with-a-message, a shape only the worker's
-    /// window-empty arm writes. The Recommendations tab then shows the "collection appears broken" notice instead of the all-clear.
+    /// but collected zero facts, so a collector is dead or a target unreachable, or found nothing over a window it saw only part of or
+    /// could not fully read (#12948). Encoded as false-with-a-message. The Recommendations tab then shows the message instead of the all-clear.
     /// </summary>
     public bool WindowEmpty => !InsufficientData && !string.IsNullOrEmpty(Message);
+
+    /// <summary>True when the marker could not be read, so nothing is known about the last pass (#12948).</summary>
+    public bool ReadFailed { get; private init; }
+
+    /// <summary>The marker of a failed read.</summary>
+    public static AnalysisStateMarker Unread { get; } = new(false, null, default) { ReadFailed = true };
 }
 
 public sealed partial class ViewerDataService
@@ -83,8 +89,8 @@ WHERE server_id = $1";
 
     /// <summary>
     /// Reads the per-server analysis-state marker written after each analysis pass (<c>DarlingObservability.WriteAnalysisStateAsync</c>).
-    /// Returns <c>null</c> when no pass has run (the tab then treats a zero-finding read as an all-clear) and on any read error,
-    /// such as a store not yet migrated to V19, so the tab never crashes on it.
+    /// Returns <c>null</c> when no pass has run and <see cref="AnalysisStateMarker.Unread"/> on any read error, such as a store not yet
+    /// migrated to V19. Neither is an all-clear (#12948).
     /// </summary>
     public async Task<AnalysisStateMarker?> GetAnalysisStateAsync(int serverId)
     {
@@ -106,9 +112,10 @@ WHERE server_id = $1";
             var analysisTime = DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc);
             return new AnalysisStateMarker(insufficient, message, analysisTime);
         }
-        catch
+        catch (Exception ex)
         {
-            return null;
+            ViewerLogger.Warn("Recommendations", $"analysis state read failed for server {serverId}: {ex.Message}");
+            return AnalysisStateMarker.Unread;
         }
     }
 

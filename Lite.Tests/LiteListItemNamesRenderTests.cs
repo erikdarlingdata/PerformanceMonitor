@@ -374,8 +374,8 @@ public sealed class LiteListItemNamesRenderTests
         AssertReadAsText(
             new[]
             {
-                "Agent agent-a reported 2026-12-01 10:00 | verdict blocking | root cause found: True",
-                "Agent agent-b reported 2026-12-01 11:30 | verdict inconclusive | root cause found: False",
+                "Agent agent-a reported 2026-12-01 10:00, verdict blocking, root cause found: True",
+                "Agent agent-b reported 2026-12-01 11:30, verdict inconclusive, root cause found: False",
             },
             names, "the investigation reports");
     }

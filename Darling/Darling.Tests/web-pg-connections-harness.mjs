@@ -117,7 +117,7 @@ try {
     databases: [{ database: "appdb", sessions: 40, sessions_abandoned: 3, sessions_fatal: 1, sessions_killed: 2 }],
   };
 
-  const normal = await draw({ get_pg_connection_trend: trend(97, 1.5), get_pg_connections: breakdown(false), get_pg_database_stats: databases });
+  const normal = await draw({ get_pg_connection_trend: trend(12, 1.5), get_pg_connections: breakdown(false), get_pg_database_stats: databases });
   const redacted = await draw({ get_pg_connection_trend: trend(97, 1.5), get_pg_connections: breakdown(true), get_pg_database_stats: databases });
   const noCeiling = await draw({ get_pg_connection_trend: trend(null, 1.5), get_pg_connections: breakdown(false), get_pg_database_stats: databases });
   const noRates = await draw({ get_pg_connection_trend: trend(97, null), get_pg_connections: breakdown(false), get_pg_database_stats: databases });

@@ -630,6 +630,7 @@ a:hover { text-decoration: underline; }
    overflow-wrap: anywhere breaks it only when it does not fit, so the tile grows taller and a wide tile looks as before. */
 .stat .value { font-size: 1.4rem; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .stat .value.small { font-size: 1rem; font-weight: 600; }
+.stat .value.small.cut { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* A stat whose descriptor carries a pre-computed severity hint colors its value (coloring only, never a re-band). */
 .stat .value.sev-Healthy { color: var(--ok); }
 .stat .value.sev-Warning { color: var(--warn); }
@@ -860,6 +861,8 @@ td.cell-picked { outline: 1px solid var(--accent); outline-offset: -1px; }
 .chart .overview-strips { display: block; max-width: 100%; max-height: none; user-select: none; }
 .chart .overview-strips .strip-title { fill: var(--fg); font-size: 12px; font-weight: 600; }
 .chart .overview-strips .strip-readout { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+/* No fill here: a CSS fill would override the line color that the name carries as its fill attribute. */
+.chart .overview-strips .strip-key { font-size: 11px; }
 .chart .overview-strips .strip-none { fill: var(--dim); font-size: 11px; }
 .chart .overview-strips .strip-band { fill: rgba(46, 174, 241, 0.14); }
 /* #7678: one small dot for a point alone above the band (no outline), one thicker segment in the marker colour over a run of neighbours. */

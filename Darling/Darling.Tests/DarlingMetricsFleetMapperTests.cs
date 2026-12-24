@@ -133,7 +133,7 @@ public sealed class DarlingMetricsFleetMapperTests
     {
         var card = new FleetServerCard
         {
-            ServerId = 1, DisplayName = "a", DeadlockCount = 5, DeadlockMeasured = false, LastCollectionTime = DateTime.UtcNow,
+            ServerId = 1, DisplayName = "a", DeadlockCount = 5, DeadlockMeasured = false, BlockingWatched = true, LastCollectionTime = DateTime.UtcNow,
         };
 
         var (samples, _) = DarlingMetricsFleetMapper.Map(new[] { card }, Labels((1, "a")));
@@ -141,6 +141,10 @@ public sealed class DarlingMetricsFleetMapperTests
         /* The card has a collection, so its counts are written: the deadlock series alone is held back. */
         Assert.Contains(samples, s => s.Name == "darling_server_blocking_events");
         Assert.DoesNotContain(samples, s => s.Name == "darling_server_deadlocks");
+
+        /* #12948: a blocking zero nothing watched is held back too. */
+        var unwatched = new FleetServerCard { ServerId = 1, DisplayName = "a", LastCollectionTime = DateTime.UtcNow };
+        Assert.DoesNotContain(DarlingMetricsFleetMapper.Map(new[] { unwatched }, Labels((1, "a"))).Item1, s => s.Name == "darling_server_blocking_events");
     }
 
     [Fact]

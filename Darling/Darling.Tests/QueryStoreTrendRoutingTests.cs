@@ -183,7 +183,7 @@ public sealed class QueryStoreTrendRoutingTests
 
         /* The partition seam: rollup buckets strictly BELOW $4 (load-bearing against a refresh landing
            between the probe and the read), raw points at or above it. */
-        Assert.Contains("bucket >= $2", sql, StringComparison.Ordinal);
+        Assert.Contains("bucket > $2 - interval '1 hour'", sql, StringComparison.Ordinal);
         /* The window end is exclusive too: a bucket is stamped at its START, so `bucket <= $3` would take the
            whole hour that begins at an end falling on the hour. */
         Assert.Contains("bucket < $3", sql, StringComparison.Ordinal);
@@ -249,13 +249,13 @@ public sealed class QueryStoreTrendRoutingTests
         var sql = QueryStoreTrendRouting.BuildRollupTrendSql(withDatabaseFilter);
 
         Assert.DoesNotContain("interval '30 days'", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("$2 - interval '1 day'", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("collection_time >= $2 - interval '1 day'", sql, StringComparison.Ordinal);
 
-        /* GREATEST($2, $4): the raw region starts at the later of the window start and the rollup
-           boundary, so a stalled refresh widens the scan only to the stall — never to the window's full
+        /* GREATEST($2 - 1 day, $4): the raw region starts at the later of the rollup boundary and a day before the window start
+           (the longest interval that can overlap it, #13035), so a stalled refresh widens the scan only to the stall — never to the window's full
            depth plus a day. The +1 day ceiling is the engine's INTERVAL_LENGTH_MINUTES maximum of closing-
            fetch margin, affordable because the tail sits at the recent edge by construction. */
-        Assert.Contains("collection_time >= GREATEST($2, $4) - interval '1 hour'", sql, StringComparison.Ordinal);
+        Assert.Contains("collection_time >= GREATEST($2 - interval '1 day', $4) - interval '1 hour'", sql, StringComparison.Ordinal);
         Assert.Contains("collection_time <= $3 + interval '1 day'", sql, StringComparison.Ordinal);
     }
 

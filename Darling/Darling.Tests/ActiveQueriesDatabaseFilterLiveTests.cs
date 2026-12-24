@@ -249,6 +249,7 @@ public sealed class ActiveQueriesDatabaseFilterLiveTests
         await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
 
         var end = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
+        await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_snapshots", end.AddHours(-2), end, ct);
         var capture = DarlingMcpTestData.Naive(end.AddMinutes(-10));
         var sessions = new (int Session, string Db, int Blocker, long Cpu)[]
         {
@@ -271,7 +272,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         using var cleanup = new NpgsqlCommand(
-            $"DELETE FROM query_snapshots WHERE server_id = {ServerId}; DELETE FROM servers WHERE server_id = {ServerId};",
+            $"DELETE FROM query_snapshots WHERE server_id = {ServerId}; DELETE FROM collection_log WHERE server_id = {ServerId}; DELETE FROM servers WHERE server_id = {ServerId};",
             connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }

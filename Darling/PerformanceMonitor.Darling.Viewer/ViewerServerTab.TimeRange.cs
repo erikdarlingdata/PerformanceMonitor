@@ -86,6 +86,12 @@ public partial class ViewerServerTab
         /* #8549: the picker already names the new range, but the grid and the slicer keep the old range's rows until the read returns
            (half a minute on Query Store by Duration over 30 days), and a pick made while a refresh is reading is only queued. Say so. */
         StatusChanged?.Invoke(ViewerRangeRefreshStatus.Loading(_server.DisplayName, e.Spec));
+        /* A PostgreSQL tab draws section by section, so a load for the old range is cancelled and draws nothing more. */
+        if (_server.IsPostgres)
+        {
+            _loadPass?.Cancel();
+        }
+
         await RefreshActiveInnerTabAsync();
     }
 
@@ -246,6 +252,7 @@ public partial class ViewerServerTab
     private async void RefreshDataButton_Click(object sender, RoutedEventArgs e)
     {
         RefreshDataButton.IsEnabled = false;
+        _alertReadsAsked = false; // #12805: the automatic refresh leaves it set
         try
         {
             await RefreshActiveInnerTabAsync();

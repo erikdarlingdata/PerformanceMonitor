@@ -69,7 +69,7 @@ public sealed class ViewerKnownPatternEditorTests
     public void AGoodForm_BuildsTheInput_WithBlanksMeaningAny()
     {
         var refusal = KnownPatternsEditorModel.TryBuild(
-            7, "High CPU", "02:10", "America/New_York", "15", "  nightly index job ", "2030-01-02 03:04", out var input);
+            7, "High CPU", "02:10", "America/New_York", "15", "  nightly index job ", "2030-01-02 03:04", out var input, TimeZoneInfo.Utc);
 
         Assert.Null(refusal);
         Assert.NotNull(input);
@@ -119,6 +119,17 @@ public sealed class ViewerKnownPatternEditorTests
         Assert.Equal("(any)", fleet.ServerDisplay);
         Assert.Equal("(any)", fleet.TimeDisplay);
         Assert.Contains("#99", gone.ServerDisplay, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheExpiry_IsTypedInTheDisplayZone_AndStoredAsUtc()
+    {
+        var zone = TimeZoneInfo.CreateCustomTimeZone("plus2", TimeSpan.FromHours(2), "plus2", "plus2");
+
+        var refusal = KnownPatternsEditorModel.TryBuild(null, null, "", "", "", "note", "2030-01-02 03:04", out var input, zone);
+
+        Assert.Null(refusal);
+        Assert.Equal(new DateTime(2030, 1, 2, 1, 4, 0, DateTimeKind.Utc), input!.ExpiresAtUtc);
     }
 }
 

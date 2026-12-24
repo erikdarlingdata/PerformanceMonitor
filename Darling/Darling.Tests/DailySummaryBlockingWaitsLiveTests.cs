@@ -193,6 +193,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE", ct, ServerId, ServerNa
             var day = DateTime.SpecifyKind(LiveClock.Now().Date.AddDays(-3), DateTimeKind.Unspecified);
             await ExecAsync(connection, "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status) VALUES ($1,$2,$3,'wait_stats',$4,'SUCCESS')",
                 ct, CollectionIdGenerator.Next(), ServerId, ServerName, day.AddHours(1));
+            await WindowFloorLiveHarness.SeedDaysWatchedAsync(connection, ServerName, day, day.AddDays(1).AddMinutes(-1), ct);
             await PlantWaitAsync(connection, day.AddHours(2), blocked: 52, blocker: 51, reports: 130, "master", dmv: false, ct, spacingMs: 50);
 
             DarlingHealthReader.ResetRangeCacheForTests();

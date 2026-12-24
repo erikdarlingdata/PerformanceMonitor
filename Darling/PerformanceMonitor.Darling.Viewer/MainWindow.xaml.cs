@@ -245,7 +245,12 @@ public partial class MainWindow : Window
            deliberately NO XAML default selection, so this is the only pre-load SelectedIndex assignment; the
            handler's IsLoaded guard suppresses the SelectionChanged it raises here. */
         _overviewSortMode = ServerOverviewSort.ParseMode(appSettings.OverviewSortMode);
-        OverviewSortSelector.SelectedIndex = _overviewSortMode == ServerOverviewSortMode.Name ? 1 : 0;
+        OverviewSortSelector.SelectedIndex = _overviewSortMode switch
+        {
+            ServerOverviewSortMode.Cpu => 1,
+            ServerOverviewSortMode.Name => 2,
+            _ => 0,
+        };
         Loaded += OnLoaded;
         Closed += OnClosed;
     }
@@ -1572,7 +1577,7 @@ public partial class MainWindow : Window
 
     /// <summary>Re-sorts the Overview tiles when the header selector changes and persists the choice to
     /// ViewerAppSettings (mirroring <see cref="OnDisplayModeChanged"/>'s load/set/save). Maps the two fixed
-    /// selector positions EXPLICITLY (index 1 = Name, else CPU%) so a transient -1 during seeding is never
+    /// selector positions EXPLICITLY (1 = CPU%, 2 = Name, else Severity) so a transient -1 during seeding is never
     /// treated as an undefined enum. Re-sorts the already-bound list directly — no store round-trip.</summary>
     private void OverviewSortSelector_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -1581,9 +1586,12 @@ public partial class MainWindow : Window
             return;
         }
 
-        _overviewSortMode = OverviewSortSelector.SelectedIndex == 1
-            ? ServerOverviewSortMode.Name
-            : ServerOverviewSortMode.Cpu;
+        _overviewSortMode = OverviewSortSelector.SelectedIndex switch
+        {
+            1 => ServerOverviewSortMode.Cpu,
+            2 => ServerOverviewSortMode.Name,
+            _ => ServerOverviewSortMode.Severity,
+        };
 
         var settings = _appSettingsStore.Load();
         settings.OverviewSortMode = ServerOverviewSort.ToToken(_overviewSortMode);
@@ -1596,9 +1604,12 @@ public partial class MainWindow : Window
            a subset, and sorting that would quietly discard every card the filter is hiding. */
         _overviewCards = ServerOverviewSort.Order(
             _overviewCards, _overviewSortMode,
-            s => s.CpuPercentForAlert, s => s.DisplayName, s => s.ServerId);
+            s => s.CpuPercentForAlert, s => s.DisplayName, s => s.ServerId, OverviewSeverityRank, s => s.HasAdvisoryTile);
         ApplyOverviewCardFilter();
     }
+
+    /// <summary>Severity sort rank, 0 = worst: the band the Needs attention list uses (offline, critical, warning, healthy).</summary>
+    private static int OverviewSeverityRank(ServerSummaryItem s) => (int)FleetHealthBand.Offline - (int)FleetRollup.ClassifyBand(s);
 
     /// <summary>Attaches each server's tags as coloured pills to its Overview summary, joining the loaded tag
     /// list (<c>_tags</c> / <c>_serverTagIds</c>) — the summary carries no tag query of its own. The pills come
@@ -1713,6 +1724,9 @@ public partial class MainWindow : Window
             summary.ApplyFreshness(nowUtc);
         }
 
+        /* #12948: one read for the page. It never throws but for a cancel, and every path that builds a card stamps from it. */
+        var cardsWatched = service.ReadCardsWatchedAsync(
+            list.Select(s => s.ServerId).ToList(), list.Where(s => s.IsPostgres).Select(s => s.ServerId).ToHashSet(), nowUtc);
         var reads = new FleetOverviewLoad.Reads(
             () => service.GetDeadlockRateThresholdsAsync(),
             () => service.GetBlockingBandThresholdsAsync(),
@@ -1720,11 +1734,13 @@ public partial class MainWindow : Window
             async (fleetServers, deadlockTiers, blockingTiers) =>
             {
                 var read = await service.GetServerSummariesAsync(fleetServers, nowUtc, deadlockTiers);
+                var stampWatched = await cardsWatched;
                 foreach (var server in fleetServers)
                 {
                     if (read.Cards.TryGetValue(server.ServerId, out var card))
                     {
                         StampCard(card, server, blockingTiers);
+                        stampWatched(card);
                     }
                 }
 
@@ -1742,6 +1758,7 @@ public partial class MainWindow : Window
             {
                 var summary = await service.GetServerSummaryAsync(server.ServerId, server.DisplayName, deadlockTiers);
                 StampCard(summary, server, blockingTiers);
+                (await cardsWatched)(summary);
                 return summary;
             },
             () => service.GetFleetTotalsAsync(nowUtc.AddHours(-1), nowUtc));
@@ -1759,7 +1776,7 @@ public partial class MainWindow : Window
                 var cards = ServerOverviewSort.Order(
                     built,
                     _overviewSortMode,
-                    s => s.CpuPercentForAlert, s => s.DisplayName, s => s.ServerId);
+                    s => s.CpuPercentForAlert, s => s.DisplayName, s => s.ServerId, OverviewSeverityRank, s => s.HasAdvisoryTile);
 
                 /* The full set is the authority; the grid shows whatever the needs-attention filter leaves of it. A
                    refresh must not silently drop the filter, so this re-applies it rather than binding `cards` directly. */
@@ -2041,8 +2058,8 @@ public partial class MainWindow : Window
            a zero-finding read on a young deployment renders "still collecting" (the engine skipped for its
            24h data-span gate) instead of a false all-clear, and a window-empty pass (#3524/#3551 — the
            marker's false-with-a-message shape) renders "collection appears broken". The marker only decides
-           the ZERO-finding case; a server with findings shows them regardless. Null (no pass yet / pre-V19
-           store) = neither. */
+           the ZERO-finding case; a server with findings shows them regardless. Null (no pass
+           has finished), a failed read (#12948) and a pass over hours nothing watched (#13021) are no all-clear. */
         var analysisState = await _dataService.GetAnalysisStateAsync(server.ServerId);
 
         /* #4766: the Ask-AI prompt names each finding's window in the SELECTED server's local time, so the cards
@@ -2054,6 +2071,11 @@ public partial class MainWindow : Window
         var serverClock = ViewerTimeHelper.ClockForServerOrMachine(
             await _dataService.GetServerClocksAsync(server.ServerId, System.Threading.CancellationToken.None),
             server.ServerId, TimeZoneInfo.Local, DateTime.UtcNow);
+
+        var unwatchedNote = rows.Count == 0 && analysisState is { ReadFailed: false, InsufficientData: false, WindowEmpty: false }
+            ? await _dataService.UnwatchedAnalysisNoteAsync(server.ServerId, server.IsPostgres, analysisState,
+                at => ViewerTimeHelper.FormatForDisplay(at, ViewerTimeHelper.DisplayZoneFor(ViewerTimeHelper.CurrentDisplayMode, serverClock), "yyyy-MM-dd HH:mm"))
+            : null;
 
         /* #5558: the shared note when this server's node holds a secondary availability group copy of any database. */
         var replicaNote = await _dataService.GetSecondaryReplicaNoteAsync(server.ServerId);
@@ -2074,7 +2096,10 @@ public partial class MainWindow : Window
                 isPostgres: server.IsPostgres,
                 forcePlanStates: forcePlanStates,
                 forcePlanStateUnavailableReason: forcePlanStateUnavailableReason,
-                routingLens: _recommendationsRoutingLens).WithReplicaNote(replicaNote));
+                routingLens: _recommendationsRoutingLens,
+                noPassYet: analysisState is null,
+                stateReadFailed: analysisState?.ReadFailed == true,
+                unwatchedNote: unwatchedNote).WithReplicaNote(replicaNote));
 
         /* #4766: the status line's time and the zone named after it both come from the selected server's clock in
            the display mode now in force. It used to end in a fixed "(local)" on a time that follows the display
@@ -2124,7 +2149,7 @@ public partial class MainWindow : Window
                 RecommendationsScroll.Visibility = Visibility.Collapsed;
                 RecommendationsEmptyText.Visibility = Visibility.Collapsed;
                 RecommendationsInsufficientText.Visibility = Visibility.Collapsed;
-                RecommendationsWindowEmptyText.Text = vm.WindowEmptyMessage;
+                PerformanceMonitor.Ui.EmptyState.SetMessage(RecommendationsWindowEmptyText, vm.WindowEmptyMessage);
                 RecommendationsWindowEmptyText.Visibility = Visibility.Visible;
                 break;
 
@@ -2134,6 +2159,7 @@ public partial class MainWindow : Window
                 RecommendationsScroll.Visibility = Visibility.Collapsed;
                 RecommendationsInsufficientText.Visibility = Visibility.Collapsed;
                 RecommendationsWindowEmptyText.Visibility = Visibility.Collapsed;
+                RecommendationsEmptyText.Text = vm.EmptyMessage;
                 RecommendationsEmptyText.Visibility = Visibility.Visible;
                 break;
 
@@ -2549,7 +2575,7 @@ public partial class MainWindow : Window
         foreach (UIElement entry in new UIElement[]
                  {
                      AddServerSidebarButton, AddMultipleServersSidebarButton, ManageServersSidebarButton,
-                     ManageTagsSidebarButton, WebAccessGroupsSidebarButton, AdvancedWebAccessCheckBox, ImportSettingsSidebarButton, SettingsSidebarButton,
+                     ManageTagsSidebarButton, ManageQueryTagsSidebarButton, WebAccessGroupsSidebarButton, McpTokensSidebarButton, AdvancedWebAccessCheckBox, ImportSettingsSidebarButton, SettingsSidebarButton,
                      ServerSearchRow, ServerList,
                  })
         {

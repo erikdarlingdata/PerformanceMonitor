@@ -128,7 +128,9 @@ export const PG_CONNECTION_NO_RATE =
 export function pgConnectionStatePoints(data) {
   const points = (data && data.points) || [];
   const ceiling = data ? data.usable_ceiling : null;
-  return ceiling == null ? points : points.map((p) => ({ ...p, usable_ceiling: ceiling }));
+  /* #12836: the ceiling shares the states' axis, so its line is drawn only when use reaches half of it. */
+  const inUse = (p) => ["active", "idle", "idle_in_transaction", "hidden", "other"].reduce((sum, k) => sum + (Number(p[k]) || 0), 0);
+  return ceiling == null || !points.some((p) => inUse(p) >= ceiling / 2) ? points : points.map((p) => ({ ...p, usable_ceiling: ceiling }));
 }
 
 export function pgConnectionTrendSpecs(ctx) {
@@ -139,6 +141,11 @@ export function pgConnectionTrendSpecs(ctx) {
       ...common,
       title: "Connections by State",
       subtitle: ctx.label + ", one capture a minute; the ceiling is max_connections less the reserved slots",
+      subtitleFrom: (data) =>
+        data && data.usable_ceiling != null
+          ? ctx.label + ", one capture a minute; the usable ceiling is " + fmtInt(data.usable_ceiling) + " (max_connections less the reserved slots)"
+          : null,
+      dataStartNote: true,
       pointsFrom: pgConnectionStatePoints,
       series: [
         { key: "active", label: "Active" },
@@ -155,6 +162,7 @@ export function pgConnectionTrendSpecs(ctx) {
     {
       ...common,
       title: "New Sessions per Minute",
+      dataStartNote: true,
       subtitle: ctx.label + ", from the server's session counter",
       series: [{ key: "new_sessions_per_minute", label: "New sessions/min" }],
       format: "num2",
@@ -173,7 +181,7 @@ export function pgConnectionColumns(groupBy) {
     { key: "connections", label: "Connections", format: "int" },
     { key: "new_connections", label: "New", format: "int" },
     { key: "long_idle_connections", label: "Idle 10 min+", format: "int" },
-    { key: "max_state_seconds", label: "Longest in State (s)", format: "int" },
+    { key: "max_state_seconds", label: "Longest in State", align: "right", hint: "A filter on this column compares seconds.", display: (row) => (row.max_state_seconds == null ? "—" : fmtMs(row.max_state_seconds * 1000)), sortValue: (row) => row.max_state_seconds },
     { key: "peak_connections", label: "Peak", format: "int" },
     { key: "peak_time", label: "Peak Time", format: "time" },
   ];
@@ -237,6 +245,15 @@ export const PG_SESSION_ENDING_COLUMNS = [
   { key: "sessions_fatal", label: "Fatal", format: "int" },
   { key: "sessions_killed", label: "Killed", format: "int" },
 ];
+
+/* #12898: why the grid above is all dashes. tup_returned is filled on every version once two counter samples are in the window, so
+   it tells a missing sample apart from a server with no session counters. */
+export function pgSessionEndingNote(data) {
+  const rows = data && Array.isArray(data.databases) ? data.databases : [];
+  if (!rows.length || rows.some((r) => PG_SESSION_ENDING_COLUMNS.slice(1).some((c) => r[c.key] != null))) return null;
+  if (rows.some((r) => r.tup_returned != null)) return "No session figures: PostgreSQL 14 and later count them.";
+  return "No session figures: this range does not hold two counter samples (one is stored every 15 minutes).";
+}
 
 /* Temp FILES beside temp BYTES, because the split is the finding: many small spill files is a work_mem
    slightly under what a constant plan needs, a few enormous ones is a plan or index problem no work_mem

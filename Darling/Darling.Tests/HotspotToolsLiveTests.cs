@@ -268,10 +268,7 @@ public sealed class HotspotToolsLiveTests
         var anchor = End;
         await using (var conn = await postgres.OpenConnectionAsync(ct))
         {
-            await DarlingMcpTestData.ExecAsync(conn, ct,
-                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
-                  VALUES ($1, $2, $3, 'tempdb_stats', $4, 12, 'SUCCESS', 0)",
-                CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(anchor.AddMinutes(-1)));
+            await WindowFloorLiveHarness.SeedWatchedAsync(conn, ServerName, "tempdb_stats", anchor.AddMinutes(-30), anchor, ct);
         }
 
         var json = await DarlingMcpHotspotTools.AnalyzeWindow(

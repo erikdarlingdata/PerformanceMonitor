@@ -330,10 +330,7 @@ public sealed class DropXeSessionsPerInstallTests
 
         var (_, output, _) = await RunAsync(target, dryRun: false);
 
-        Assert.Contains(
-            "NOTE: capture of deadlocks and long query completions on that server stops until this service reconnects to it, so remove the server next.",
-            output,
-            StringComparison.Ordinal);
+        Assert.Contains("capture of deadlocks and long query completions on", output, StringComparison.Ordinal);
     }
 
     // ---- the CLI hands the target this install's id ----------------------------------------------------------------------

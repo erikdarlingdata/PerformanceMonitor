@@ -170,6 +170,7 @@ public sealed class McpTopReadsCollectorRanEmptyTests : IClassFixture<SharedDuck
             new LocalDataService(_duckDb), _serverManager, "TestServer", hours_back: 3, as_of: asOf.ToString("o"))).RootElement;
 
         AssertWindowStartsAtFirstRun(root, firstRun);
+        AssertNamesTheWindowsEnd(root, asOf);
     }
 
     /// <summary>#7442: the same as_of window on get_query_store_top, which reads the query_store collector's runs.</summary>
@@ -187,7 +188,84 @@ public sealed class McpTopReadsCollectorRanEmptyTests : IClassFixture<SharedDuck
             new LocalDataService(_duckDb), _serverManager, "TestServer", hours_back: 3, as_of: asOf.ToString("o"))).RootElement;
 
         AssertWindowStartsAtFirstRun(root, firstRun);
+        AssertNamesTheWindowsEnd(root, asOf);
     }
+
+    /// <summary>#12948: runs that stop partway through the window are named, and the answer drops its "not a collection gap" claim.</summary>
+    [Fact]
+    public async Task QueryStats_RunsThatStopPartway_SayWhichPartWasWatched()
+    {
+        var now = DateTime.UtcNow;
+        await SeedRunAsync("wait_stats", now.AddMinutes(-1), "SUCCESS", 0);
+        for (var minutes = 60; minutes >= 35; minutes -= 5)
+        {
+            await SeedRunAsync("query_stats", now.AddMinutes(-minutes), "SUCCESS", 0);
+        }
+
+        var root = await TopQueriesAsync(hoursBack: 1);
+
+        Assert.Equal("empty", root.GetProperty("status").GetString());
+        var message = root.GetProperty("message").GetString()!;
+        Assert.Contains(" was watched, and nothing was found in it.", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("This is not a collection gap", message, StringComparison.Ordinal);
+        var hints = root.GetProperty("hints");
+        Assert.Equal("partly_watched", hints.GetProperty("window_state").GetString());
+        Assert.NotNull(hints.GetProperty("effective_end").GetString());
+    }
+
+    /// <summary>#12948: the empty procedure page claims the whole range only when the runs reach its end. Darling's twin.</summary>
+    [Theory]
+    [InlineData("SUCCESS", 0, "all_clear")]
+    [InlineData("SUCCESS", 35, "partly_watched")]
+    [InlineData("ERROR", 0, "every_run_failed")]
+    public async Task TopProcedures_EmptyPage_IsAnAllClearOnlyWhenWatchedToItsEnd(string status, int newestMinutesAgo, string state)
+    {
+        var now = DateTime.UtcNow;
+        await SeedRunAsync("wait_stats", now.AddMinutes(-1), "SUCCESS", 0);
+        await SeedRunAsync("procedure_stats", now.AddHours(-5), "SUCCESS", 0);
+        await SeedRunAsync("procedure_stats", now.AddHours(-4), "SUCCESS", 0);
+        for (var minutes = 55; minutes >= newestMinutesAgo; minutes -= 5)
+        {
+            await SeedRunAsync("procedure_stats", now.AddMinutes(-minutes), status, 0);
+        }
+
+        var root = JsonDocument.Parse(await McpQueryTools.GetTopProceduresByCpu(
+            new LocalDataService(_duckDb), _serverManager, "TestServer", hours_back: 1)).RootElement;
+
+        Assert.Equal(state == "every_run_failed" ? "unavailable" : "empty", root.GetProperty("status").GetString());
+        var message = root.GetProperty("message").GetString()!;
+        Assert.Equal(state == "all_clear", message.EndsWith("in the window and recorded nothing for it.", StringComparison.Ordinal));
+        Assert.Equal(state == "partly_watched", message.Contains(" was watched, and nothing was found in it.", StringComparison.Ordinal));
+    }
+
+    /// <summary>#12948: the trend's quiet-window sentence needs a range watched to its end.</summary>
+    [Theory]
+    [InlineData("SUCCESS", 0, "all_clear", "this window is genuinely quiet rather than broken")]
+    [InlineData("SUCCESS", 35, "partly_watched", " was watched, and nothing was found in it.")]
+    [InlineData("ERROR", 0, "every_run_failed", "no run succeeded")]
+    public async Task QueryDurationTrend_EmptyWindow_IsQuietOnlyWhenWatchedToItsEnd(string status, int newestMinutesAgo, string state, string expected)
+    {
+        var now = DateTime.UtcNow;
+        await SeedSnapshotAsync(now.AddHours(-10), "0xOLD");
+        await SeedRunAsync("wait_stats", now.AddMinutes(-1), "SUCCESS", 0);
+        for (var minutes = 60; minutes >= newestMinutesAgo; minutes -= 5)
+        {
+            await SeedRunAsync("query_stats", now.AddMinutes(-minutes), status, 0);
+        }
+
+        var root = JsonDocument.Parse(await McpQueryTools.GetQueryDurationTrend(
+            new LocalDataService(_duckDb), _serverManager, "TestServer", 1)).RootElement;
+
+        Assert.Equal(state is "all_clear" or "partly_watched" ? "empty" : "unavailable", root.GetProperty("status").GetString());
+        var message = root.GetProperty("message").GetString()!;
+        Assert.Contains(expected, message, StringComparison.Ordinal);
+        Assert.Equal(state == "all_clear", message.Contains("genuinely quiet", StringComparison.Ordinal));
+        Assert.Equal(state, root.GetProperty("window_state").GetString());
+    }
+
+    /// <summary>#12963: the sentence names the past window it is about.</summary>
+    private static void AssertNamesTheWindowsEnd(JsonElement root, DateTime asOf) =>
+        Assert.Contains(asOf.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture), root.GetProperty("message").GetString(), StringComparison.Ordinal);
 
     private static DateTime RoundedUtcNow()
     {

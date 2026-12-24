@@ -24,9 +24,8 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ReadScopeTests
 {
-    /// <summary>A port nothing listens on, so the open is refused at once. Never <c>localhost</c>: a shard may
-    /// have a live Postgres there.</summary>
-    private const string RefusedConnectionString = "Host=127.0.0.1;Port=1;Username=u;Password=p;Database=d;Timeout=2;Command Timeout=2;Pooling=false";
+    /// <summary>A store that closes every connection, so the open fails at once.</summary>
+    private static readonly string ClosedConnectionString = FastFailingStore.Endpoint + ";Username=u;Password=p;Database=d;Timeout=2;Command Timeout=2;Pooling=false";
 
     private static async Task NoteInChildAsync(ReadFallback kind)
     {
@@ -185,7 +184,7 @@ public sealed class ReadScopeTests
     public async Task TheGateFaulting_ReturnsAPlanThatSaysTheDecisionFailed_AndWarnsOnce()
     {
         var logger = new CapturingTestLogger();
-        await using var connection = new NpgsqlConnection(RefusedConnectionString);
+        await using var connection = new NpgsqlConnection(ClosedConnectionString);
         var end = new DateTime(2026, 9, 15, 0, 0, 0, DateTimeKind.Utc);
 
         var plan = await QueryStoreIntervalWide.ResolveReadAsync(
@@ -200,8 +199,9 @@ public sealed class ReadScopeTests
     public async Task TheMcpTopQueriesRead_OverAnUnreachableStore_NotesGateFailed_AndLogsThroughTheScope()
     {
         var logger = new CapturingTestLogger();
-        await using var postgres = NpgsqlDataSource.Create(RefusedConnectionString);
-        var end = new DateTime(2026, 9, 15, 0, 0, 0, DateTimeKind.Utc);
+        await using var postgres = NpgsqlDataSource.Create(ClosedConnectionString);
+        /* A window raw still holds: an older one throws instead (#13010). */
+        var end = LiveClock.Now();
 
         using var scope = ReadScope.Open(logger);
         await Assert.ThrowsAnyAsync<Exception>(() => DarlingDataReader.GetQueryStoreTopWithReachAsync(
@@ -214,8 +214,9 @@ public sealed class ReadScopeTests
     [Fact]
     public async Task TheComposeWideGate_OverAnUnreachableStore_NotesGateFailed()
     {
-        await using var postgres = NpgsqlDataSource.Create(RefusedConnectionString);
-        var end = new DateTime(2026, 9, 15, 0, 0, 0, DateTimeKind.Utc);
+        await using var postgres = NpgsqlDataSource.Create(ClosedConnectionString);
+        /* A window raw still holds: an older one throws instead (#13010). */
+        var end = LiveClock.Now();
 
         using var scope = ReadScope.Open(new CapturingTestLogger());
         var resolution = await ComposePanelRunner.ResolveQueryStoreWideEligibleAsync(
@@ -228,7 +229,7 @@ public sealed class ReadScopeTests
     [Fact]
     public async Task TheHourlyEdgesGuard_OnAConnectionThatCannotRun_NotesGateFailed_AndRethrowsTheRollbackFault()
     {
-        await using var connection = new NpgsqlConnection(RefusedConnectionString);
+        await using var connection = new NpgsqlConnection(ClosedConnectionString);
         var hour = new DateTime(2026, 9, 15, 3, 0, 0, DateTimeKind.Utc);
         var candidate = new ComposeHourlyEdgesCandidate("query_store_stats", "query_store_stats_hourly", hour, hour.AddHours(1));
 
@@ -243,7 +244,7 @@ public sealed class ReadScopeTests
     public async Task AGuardFaultPlusARollbackFault_LogsTwoWarnings_AndTheSnapshotStartAddsNoThird()
     {
         var logger = new CapturingTestLogger();
-        await using var connection = new NpgsqlConnection(RefusedConnectionString);
+        await using var connection = new NpgsqlConnection(ClosedConnectionString);
         var hour = new DateTime(2026, 9, 15, 3, 0, 0, DateTimeKind.Utc);
         var candidate = new ComposeHourlyEdgesCandidate("query_store_stats", "query_store_stats_hourly", hour, hour.AddHours(1));
 

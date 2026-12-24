@@ -17,7 +17,7 @@ using Npgsql;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// Query Store read indexes built in the background after startup. <c>CREATE INDEX CONCURRENTLY</c> cannot run in a
+/// Read indexes, mostly Query Store ones, built in the background after startup. <c>CREATE INDEX CONCURRENTLY</c> cannot run in a
 /// migration's transaction (25001), and a plain build blocks writes (#6043).
 /// <para><see cref="RunDelayedAsync"/> waits <see cref="StartDelay"/>, then builds one at a time, because a store's
 /// volume is at its IOPS cap just after a restart. A failure is retried at the next start.</para>
@@ -274,6 +274,33 @@ public static class QueryStoreBackgroundIndexes
             "ALTER INDEX collect.ux_query_stats_host_hourly_wide RENAME TO ux_query_stats_host_hourly;",
             HostHourlyUniqueIncludeColumns));
 
+    /// <summary>Name of the partial btree over each Query Store hint's identity, with no hint text (#12859).</summary>
+    public const string QueryStoreHintIdentityIndexName = "collect.idx_query_store_hints_identity";
+
+    /// <summary>Name of the btree that lets the tag sightings read take a key's sightings inside its window (#12859).</summary>
+    public const string QueryTagSightingsKeySeenIndexName = "collect.idx_query_tag_sightings_key_seen";
+
+    /// <summary>
+    /// Partial btree for the hint history of <c>get_query_store_hints</c> (#12859,
+    /// <c>DarlingQueryStoreHintReader.Ctes</c>).
+    /// </summary>
+    public static readonly IndexSpec QueryStoreHintIdentity = new(
+        QueryStoreHintIdentityIndexName,
+        "collect.query_store_hints",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_query_store_hints_identity "
+        + "ON collect.query_store_hints (server_id, database_name, query_id, query_hint_id, collection_time) WHERE query_hint_id IS NOT NULL;",
+        "DROP INDEX CONCURRENTLY IF EXISTS collect.idx_query_store_hints_identity;",
+        IndexDefinition: "(server_id, database_name, query_id, query_hint_id, collection_time) WHERE query_hint_id IS NOT NULL");
+
+    /// <summary>Btree for the tag sightings read (#12859, <c>QueryTagSightingStamps.ReadSightingsSql</c>).</summary>
+    public static readonly IndexSpec QueryTagSightingsKeySeen = new(
+        QueryTagSightingsKeySeenIndexName,
+        "collect.query_tag_sightings",
+        "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_query_tag_sightings_key_seen "
+        + "ON collect.query_tag_sightings (server_id, key_kind, key, last_seen);",
+        "DROP INDEX CONCURRENTLY IF EXISTS collect.idx_query_tag_sightings_key_seen;",
+        IndexDefinition: "(server_id, key_kind, key, last_seen)");
+
     /// <summary>Every background index, in the order the one delayed task ensures them.</summary>
     public static readonly IReadOnlyList<IndexSpec> All = new[]
     {
@@ -288,6 +315,8 @@ public static class QueryStoreBackgroundIndexes
         StatementTextOwnEntries,
         GridDailyRanking,
         HostHourlyUnique,
+        QueryStoreHintIdentity,
+        QueryTagSightingsKeySeen,
     };
 
     /* One read of everything the decision needs. The names are bound, never interpolated. */

@@ -182,7 +182,7 @@ public static class StageTimeBudget
             MuteFilter =>
                 $"This call ended before it could read the mute rules: it gives that read {seconds} s from its start, and a finding cannot be shown without knowing whether it is muted. No finding is in this answer and that is not an all-clear. The same call again often finishes, and the scheduled pass has no time limit.",
             ForcePlanState =>
-                $"The forcing and automatic-plan-correction state read was left out for time: this call stops it {seconds} s from its start, so each force-plan target's state_note says the state was not read and eligible rests only on the finding's own evidence. The findings in this answer are whole.",
+                $"The forcing and automatic-plan-correction state read was left out for time: this call stops it {seconds} s from its start, so each force-plan target's state_note says what was not read and eligible can miss a blocker. The findings in this answer are whole.",
             _ => null
         };
     }

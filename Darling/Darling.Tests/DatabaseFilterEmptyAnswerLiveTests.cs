@@ -56,6 +56,8 @@ public sealed class DatabaseFilterEmptyAnswerLiveTests
                   VALUES ($1, $2, $3, $4, $2, 'rpc_completed', 'DbOther', 5000000, 'EXEC p')",
                 CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now.AddMinutes(-30)), serverId, serverName);
 
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, serverName, "long_query_completions", now.AddHours(-25), now, ct);
+
             var withRows = await DarlingMcpLongQueryTools.GetLongQueryCompletions(
                 postgres, serverName, 24, 10, null, DatabaseFilter.One("DbChosen"), null, ct);
             Assert.Equal("empty", DarlingMcpTestData.StatusOf(withRows));

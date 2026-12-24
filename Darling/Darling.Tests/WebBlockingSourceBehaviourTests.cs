@@ -144,6 +144,20 @@ public sealed class WebBlockingSourceBehaviourTests
         Assert.Equal(new[] { One }, Assert.Single(Empties(r, "blocking", "Deadlock Severity")));
     }
 
+    /// <summary>#13034: a deadlock read that left a span uncounted shows its own message, once, in the grid and in the trend beside it.</summary>
+    [Fact]
+    public void ADeadlockReadWithAnUncountedSpan_ShowsItsOwnMessage_Once()
+    {
+        var watched = Run("deadlockLoss");
+        Assert.Equal(new[] { "No deadlocks found in this window, but a span was not counted." }, Assert.Single(Empties(watched, "blocking", "Deadlocks")));
+        Assert.Equal(new[] { "No deadlock was recorded, but a span was not counted." }, Assert.Single(Empties(watched, "blocking", "Deadlock trend")));
+
+        var cut = Run("deadlockLossCut");
+        Assert.Equal(
+            new[] { "No deadlocks found in this window. Nothing was collected after the first hour. Also, a span was not counted." },
+            Assert.Single(Empties(cut, "blocking", "Deadlocks")));
+    }
+
     /// <summary>#5644 W16: the panels that are NOT deadlock states keep the read's own message (the sentence is a per-panel opt-in).</summary>
     [Fact]
     public void ABlockingEmptyState_StillShowsTheReadsOwnMessage()

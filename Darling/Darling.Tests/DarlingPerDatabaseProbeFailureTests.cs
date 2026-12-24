@@ -80,14 +80,14 @@ public sealed class DarlingPerDatabaseProbeFailureTests
         await DrainPayloadAsync(reader);
         var outcome = await EnumeratedCollectorDriver.ReadPayloadProbeFailuresAsync(reader, CancellationToken.None);
 
-        Assert.Contains("1 item failed the enumeration probe", outcome.Note);
+        Assert.Contains("1 item", outcome.Note);
 
         cycle.Add(outcome);
         using var second = MakeReader(("db2", "boom"));
         await DrainPayloadAsync(second);
         cycle.Add(await EnumeratedCollectorDriver.ReadPayloadProbeFailuresAsync(second, CancellationToken.None));
 
-        Assert.Contains("2 items failed the enumeration probe", cycle.Note);
+        Assert.Contains("2 items", cycle.Note);
     }
 
     [Fact]

@@ -44,7 +44,7 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
             var answer = JsonDocument.Parse(await DarlingMcpDataTools.GetTopQueriesByCpu(postgres, ServerName, 1, as_of: now.ToString("o"))).RootElement;
 
             Assert.Equal("empty", answer.GetProperty("status").GetString());
-            Assert.Equal("query_stats ran 6 times in the last 1 hour and found no executed statements to store. This is not a collection gap: collection health showing successful runs that stored no rows is consistent with it.",
+            Assert.Equal($"query_stats ran 6 times in the 1 hour ending at {now:yyyy-MM-dd HH:mm} UTC and found no executed statements to store. This is not a collection gap: collection health showing successful runs that stored no rows is consistent with it.",
                 answer.GetProperty("message").GetString());
             Assert.Equal(6, answer.GetProperty("hints").GetProperty("successful_runs_in_window").GetInt64());
         });
@@ -115,12 +115,12 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
             var second = JsonDocument.Parse(await DarlingMcpPgStatementTools.GetPgTopQueries(postgres, ServerName, 1, as_of: now.ToString("o"))).RootElement;
             Assert.Equal("empty", second.GetProperty("status").GetString());
             Assert.Equal(2, second.GetProperty("hints").GetProperty("successful_runs_in_window").GetInt64());
-            Assert.StartsWith("pg_statement_stats ran 2 times in the last 1 hour", second.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.StartsWith($"pg_statement_stats ran 2 times in the 1 hour ending at {now:yyyy-MM-dd HH:mm} UTC", second.GetProperty("message").GetString(), StringComparison.Ordinal);
         });
     }
 
     [Fact]
-    public async Task QueryStoreTop_RanSuccessfullyAndStoredNothing_IsEmpty_AndOnlyInsideTheRawTier()
+    public async Task QueryStoreTop_RanSuccessfullyAndStoredNothing_IsEmpty_UnlessItsRowsWerePurged()
     {
         await RunAsync(async (connection, postgres, now, ct) =>
         {
@@ -133,13 +133,21 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
             await PlantRunAsync(connection, ct, "query_store", now.AddMinutes(-15), "SUCCESS", rows: 0);
             var ran = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(postgres, ServerName, 1, as_of: now.ToString("o"))).RootElement;
             Assert.Equal("empty", ran.GetProperty("status").GetString());
-            Assert.StartsWith("query_store ran 2 times in the last 1 hour and found no Query Store intervals to store.", ran.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.StartsWith($"query_store ran 2 times in the 1 hour ending at {now:yyyy-MM-dd HH:mm} UTC and found no Query Store intervals to store.", ran.GetProperty("message").GetString(), StringComparison.Ordinal);
             Assert.Equal(2, ran.GetProperty("hints").GetProperty("successful_runs_in_window").GetInt64());
 
-            /* Past the raw tier's retention the collection log outlives the rows, so its runs prove nothing about the window. */
+            /* #13018: past the raw tier's retention, runs that stored no row left nothing to purge, so they still show the part they watched. */
             var longWindow = (int)TimescaleSupport.RawRetentionSpan.TotalHours + 24;
             var beyond = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(postgres, ServerName, longWindow, as_of: now.ToString("o"))).RootElement;
-            Assert.Equal("unavailable", beyond.GetProperty("status").GetString());
+            var beyondMessage = beyond.GetProperty("message").GetString()!;
+            Assert.Equal(("empty", beyondMessage), (beyond.GetProperty("status").GetString(), beyondMessage));
+            Assert.Matches("Only .+ was watched", beyondMessage);
+
+            /* The collection log outlives the raw rows: a run that stored rows, with none left, means they were purged. */
+            await PlantRunAsync(connection, ct, "query_store", now.AddHours(-(longWindow - 5)), "SUCCESS", rows: 40);
+            var purged = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(postgres, ServerName, longWindow, as_of: now.ToString("o"))).RootElement;
+            var purgedMessage = purged.GetProperty("message").GetString();
+            Assert.Equal(("unavailable", purgedMessage), (purged.GetProperty("status").GetString(), purgedMessage));
         });
     }
 
@@ -223,12 +231,12 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
         Assert.Equal(JsonValueKind.Null, hints.GetProperty("truncation_note").ValueKind);
     }
 
-    private static void AssertNotCovered(JsonElement answer)
+    private static void AssertNotCovered(JsonElement answer, string note = "The store holds no collection of ")
     {
         var hints = answer.GetProperty("hints");
         Assert.Equal(JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
         Assert.True(hints.GetProperty("window_truncated").GetBoolean());
-        Assert.StartsWith("The store holds no collection of ", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+        Assert.StartsWith(note, hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -241,11 +249,11 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
             Assert.Equal("unavailable", none.GetProperty("status").GetString());
             AssertNotCovered(none);
 
-            await PlantRunAsync(connection, ct, "query_stats", now.AddMinutes(-30), "SUCCESS", rows: 0);
+            await PlantRunsAsync(connection, ct, "query_stats", now, 55, 0, 5);
             var ran = JsonDocument.Parse(await DarlingMcpDataTools.GetTopQueriesByCpu(postgres, ServerName, 1, as_of: now.ToString("o"))).RootElement;
             Assert.Equal("empty", ran.GetProperty("status").GetString());
-            Assert.Equal(1, ran.GetProperty("hints").GetProperty("successful_runs_in_window").GetInt64());
-            AssertCovered(ran, now.AddMinutes(-30));
+            Assert.Equal(12, ran.GetProperty("hints").GetProperty("successful_runs_in_window").GetInt64());
+            AssertCovered(ran, now.AddMinutes(-55));
         });
     }
 
@@ -254,11 +262,11 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
     {
         await RunAsync(async (connection, postgres, now, ct) =>
         {
-            await PlantRunAsync(connection, ct, "query_store", now.AddMinutes(-30), "SUCCESS", rows: 0);
+            await PlantRunsAsync(connection, ct, "query_store", now, 55, 0, 5);
             var ran = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(postgres, ServerName, 1, as_of: now.ToString("o"))).RootElement;
             Assert.Equal("empty", ran.GetProperty("status").GetString());
-            Assert.Equal(1, ran.GetProperty("hints").GetProperty("successful_runs_in_window").GetInt64());
-            AssertCovered(ran, now.AddMinutes(-30));
+            Assert.Equal(12, ran.GetProperty("hints").GetProperty("successful_runs_in_window").GetInt64());
+            AssertCovered(ran, now.AddMinutes(-55));
         });
     }
 
@@ -272,9 +280,9 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
             await PlantRunAsync(connection, ct, "procedure_stats", now.AddHours(-4), "SUCCESS", rows: 0);
             var none = JsonDocument.Parse(await DarlingMcpDataTools.GetTopProceduresByCpu(postgres, ServerName, 1, as_of: now.ToString("o"))).RootElement;
             Assert.Equal("unavailable", none.GetProperty("status").GetString());
-            AssertNotCovered(none);
+            AssertNotCovered(none, "The procedure_stats collector did not run in this range");
 
-            await PlantRunAsync(connection, ct, "procedure_stats", now.AddMinutes(-30), "SUCCESS", rows: 0);
+            await PlantRunsAsync(connection, ct, "procedure_stats", now, 55, 0, 5);
             var ran = JsonDocument.Parse(await DarlingMcpDataTools.GetTopProceduresByCpu(postgres, ServerName, 1, as_of: now.ToString("o"))).RootElement;
             Assert.Equal("empty", ran.GetProperty("status").GetString());
             AssertCovered(ran, now.AddHours(-1));
@@ -290,7 +298,8 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
         Assert.Equal(McpHelpers.FormatEffectiveStart(firstRun), hints.GetProperty("effective_start").GetString());
         Assert.True(hints.GetProperty("window_truncated").GetBoolean());
         var note = hints.GetProperty("truncation_note").GetString();
-        Assert.StartsWith("The window reaches further back than", note, StringComparison.Ordinal);
+        Assert.StartsWith("Only ", note, StringComparison.Ordinal);
+        Assert.Contains(" was watched, and nothing was found in it.", note, StringComparison.Ordinal);
         Assert.DoesNotContain("holds no collection", note, StringComparison.Ordinal);
     }
 
@@ -328,8 +337,8 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
         await RunAsync(async (connection, postgres, now, ct) =>
         {
             var start = now.AddHours(-24);
-            await PlantRunAsync(connection, ct, "query_stats", start.AddMinutes(60), "SUCCESS", rows: 0);
-            await PlantRunAsync(connection, ct, "query_store", start.AddMinutes(60), "SUCCESS", rows: 0);
+            await PlantRunsAsync(connection, ct, "query_stats", now, 23 * 60, 0, 30);
+            await PlantRunsAsync(connection, ct, "query_store", now, 23 * 60, 0, 30);
             /* A server with no recent collection at all answers offline; an unrelated collector's recent run keeps it online. */
             await PlantRunAsync(connection, ct, "wait_stats", now.AddMinutes(-3), "SUCCESS", rows: 5);
 
@@ -340,6 +349,81 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
             var store = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(postgres, ServerName, 24, as_of: now.ToString("o"))).RootElement;
             Assert.True(store.GetProperty("status").GetString() == "empty", store.ToString());
             AssertCovered(store, start.AddMinutes(60));
+        });
+    }
+
+    /// <summary>#12948: a "ran and found nothing" answer keeps its all-clear words only when the runs reach both ends of the range.</summary>
+    [Theory]
+    [InlineData("query_stats", "SUCCESS", 0, "all_clear")]
+    [InlineData("query_stats", "SUCCESS", 35, "partly_watched")]
+    [InlineData("query_stats", "ERROR", 0, "every_run_failed")]
+    [InlineData("query_store", "SUCCESS", 0, "all_clear")]
+    [InlineData("query_store", "SUCCESS", 35, "partly_watched")]
+    [InlineData("query_store", "ERROR", 0, "every_run_failed")]
+    [InlineData("pg_statement_stats", "SUCCESS", 0, "all_clear")]
+    [InlineData("pg_statement_stats", "SUCCESS", 35, "partly_watched")]
+    [InlineData("pg_statement_stats", "ERROR", 0, "every_run_failed")]
+    [InlineData("procedure_stats", "SUCCESS", 0, "all_clear")]
+    [InlineData("procedure_stats", "SUCCESS", 35, "partly_watched")]
+    [InlineData("procedure_stats", "ERROR", 0, "every_run_failed")]
+    [InlineData("statement detail", "SUCCESS", 0, "all_clear")]
+    [InlineData("statement detail", "SUCCESS", 35, "partly_watched")]
+    [InlineData("statement detail", "ERROR", 0, "every_run_failed")]
+    public async Task AnEmptyAnswer_IsAnAllClearOnlyWhenTheRangeWasWatchedToItsEnd(string place, string runStatus, int newestMinutesAgo, string state)
+    {
+        await RunAsync(async (connection, postgres, now, ct) =>
+        {
+            var detail = place == "statement detail";
+            var collector = detail ? "pg_statement_stats" : place;
+            if (collector == "pg_statement_stats")
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", ServerId, MonitoredEngineKind.Postgres);
+            }
+
+            /* Another collector's recent run keeps the server online, and two old runs give the delta collectors their baseline. */
+            await PlantRunAsync(connection, ct, "wait_stats", now.AddMinutes(-1), "SUCCESS", rows: 5);
+            await PlantRunsAsync(connection, ct, collector, now, 300, 240, 60);
+            await PlantRunsAsync(connection, ct, collector, now, 55, newestMinutesAgo, 5, runStatus);
+
+            var asOf = now.ToString("o");
+            string status, message;
+            JsonElement hints = default;
+            if (detail)
+            {
+                (status, message) = (await DarlingMcpPgStatementTools.QueryDetailGateAsync(postgres, ServerId, ServerName, collector, now.AddHours(-1), now, 1, ct))!.Value;
+            }
+            else
+            {
+                var answer = JsonDocument.Parse(collector switch
+                {
+                    "query_stats" => await DarlingMcpDataTools.GetTopQueriesByCpu(postgres, ServerName, 1, as_of: asOf),
+                    "query_store" => await DarlingMcpDataTools.GetQueryStoreTop(postgres, ServerName, 1, as_of: asOf),
+                    "procedure_stats" => await DarlingMcpDataTools.GetTopProceduresByCpu(postgres, ServerName, 1, as_of: asOf),
+                    _ => await DarlingMcpPgStatementTools.GetPgTopQueries(postgres, ServerName, 1, as_of: asOf),
+                }).RootElement;
+                status = answer.GetProperty("status").GetString()!;
+                message = answer.GetProperty("message").GetString()!;
+                answer.TryGetProperty("hints", out hints);
+            }
+
+            Assert.Equal(state == "every_run_failed" ? "unavailable" : "empty", status);
+            Assert.Equal(state == "partly_watched", message.Contains(" was watched, and nothing was found in it.", StringComparison.Ordinal));
+            if (collector == "procedure_stats")
+            {
+                Assert.Equal(state == "all_clear", message.EndsWith("in the window and recorded nothing for it.", StringComparison.Ordinal));
+            }
+            else
+            {
+                Assert.Equal(state == "all_clear", message.Contains("This is not a collection gap", StringComparison.Ordinal));
+            }
+
+            /* The hints of the pages that carry the window floor name the same state. */
+            if (collector == "procedure_stats" || (state != "every_run_failed" && collector is "query_stats" or "query_store"))
+            {
+                Assert.Equal(state, hints.GetProperty("window_state").GetString());
+                Assert.Equal(state == "partly_watched", hints.GetProperty("effective_end").ValueKind == JsonValueKind.String);
+                Assert.Equal(state != "all_clear", hints.GetProperty("window_truncated").GetBoolean());
+            }
         });
     }
 
@@ -359,6 +443,7 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
         try
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-60)));
             var now = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-2);
             await body(connection, postgres, now, ct);
             bodySucceeded = true;
@@ -367,6 +452,14 @@ public sealed class TopReadsCollectorRanEmptyLiveTests
         {
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
                 await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    private static async Task PlantRunsAsync(NpgsqlConnection connection, CancellationToken ct, string collector, DateTime end, int oldestMinutes, int newestMinutes, int everyMinutes, string status = "SUCCESS")
+    {
+        for (var minutes = oldestMinutes; minutes >= newestMinutes; minutes -= everyMinutes)
+        {
+            await PlantRunAsync(connection, ct, collector, end.AddMinutes(-minutes), status, rows: 0);
         }
     }
 

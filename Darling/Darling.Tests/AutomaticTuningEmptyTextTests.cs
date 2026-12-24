@@ -49,7 +49,7 @@ public sealed class AutomaticTuningEmptyTextTests
         }
         else
         {
-            Assert.StartsWith("No plan correction data collected for this server yet", message, StringComparison.Ordinal);
+            Assert.StartsWith("No plan correction data has been collected for this server yet", message, StringComparison.Ordinal);
             Assert.Contains("has not stored a cycle", message, StringComparison.Ordinal);
             Assert.DoesNotContain("has no automatic tuning", message, StringComparison.Ordinal);
         }
@@ -63,7 +63,9 @@ public sealed class AutomaticTuningEmptyTextTests
     {
         var target = new CollectorTargetInfo { IsAzureSqlDb = azureSqlDb, IsAzureManagedInstance = managedInstance, SqlMajorVersion = 12 };
 
-        Assert.StartsWith("No plan correction data collected for this server yet", PlanCorrectionCollector.NoRowsMessage(target), StringComparison.Ordinal);
+        var message = PlanCorrectionCollector.NoRowsMessage(target);
+        Assert.Contains("not stored a cycle", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("SQL Server 2017", message, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -119,6 +121,7 @@ public sealed class AutomaticTuningEmptyTextTests
         DurationTrendDatabaseFilterLiveTests.WithSharedStoreAsync("a7813-no-cycle", async (connection, postgres, serverId, serverName, now, ct) =>
         {
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET sql_major_version = 15 WHERE server_id = $1", serverId);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, serverName, "plan_correction", now.AddHours(-25), now, ct);
 
             var json = await DarlingMcpPlanCorrectionTools.GetPlanCorrections(postgres, serverName, 24, 25, null, false, DatabaseFilter.All, null, ct);
 

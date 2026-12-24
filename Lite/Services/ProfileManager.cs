@@ -107,11 +107,24 @@ public class ProfileManager : IProfileLookup
                 throw new InvalidOperationException($"A profile named '{profile.Name}' already exists");
             }
 
+            var undoSecret = _credentialService.UndoFor(ProfileCredentialId(profile.Id));
+            var fileWritten = false;
             _profiles.Add(profile);
-            SaveProfiles();
+            try
+            {
+                SaveProfiles();
+                fileWritten = true;
+                StoreSecretIfNeeded(profile, username, secret);
+            }
+            catch
+            {
+                /* A failed add leaves nothing behind, so a second Save is not refused as a duplicate (#12972). */
+                _profiles.Remove(profile);
+                if (fileWritten)
+                    PutBack(undoSecret);
+                throw;
+            }
         }
-
-        StoreSecretIfNeeded(profile, username, secret);
 
         _logger?.LogInformation("Added credential profile '{Name}' ({AuthType})", profile.Name, profile.AuthType);
     }
@@ -139,22 +152,22 @@ public class ProfileManager : IProfileLookup
             }
 
             var index = _profiles.IndexOf(existing);
+            var undoSecret = _credentialService.UndoFor(ProfileCredentialId(profile.Id));
+            var fileWritten = false;
             _profiles[index] = profile;
-            SaveProfiles();
-        }
-
-        if (profile.AuthType == AuthenticationTypes.ManagedIdentity)
-        {
-            // MI never has a secret; clear any stale one (e.g. profile retyped from SP -> MI).
-            _credentialService.DeleteCredential(ProfileCredentialId(profile.Id));
-        }
-        else if (!string.IsNullOrEmpty(username) && secret != null)
-        {
-            // Only re-store when a fresh secret was supplied (edit-load uses pre-fill-on-edit;
-            // a blank PasswordBox means "leave the stored secret unchanged").
-            if (!_credentialService.UpdateCredential(ProfileCredentialId(profile.Id), username, secret))
+            try
             {
-                throw new InvalidOperationException("Failed to update profile secret in Windows Credential Manager");
+                SaveProfiles();
+                fileWritten = true;
+                UpdateSecretIfNeeded(profile, username, secret);
+            }
+            catch
+            {
+                /* The file and the secret stay from the same save (#12972). */
+                _profiles[index] = existing;
+                if (fileWritten)
+                    PutBack(undoSecret);
+                throw;
             }
         }
 
@@ -183,8 +196,18 @@ public class ProfileManager : IProfileLookup
             profile = _profiles.FirstOrDefault(p => p.Id == id);
             if (profile != null)
             {
-                _profiles.Remove(profile);
-                SaveProfiles();
+                var index = _profiles.IndexOf(profile);
+                _profiles.RemoveAt(index);
+                try
+                {
+                    SaveProfiles();
+                }
+                catch
+                {
+                    /* Still in profiles.json, so still in the list (#12972). */
+                    _profiles.Insert(index, profile);
+                    throw;
+                }
             }
         }
 
@@ -216,6 +239,32 @@ public class ProfileManager : IProfileLookup
         return _credentialService.CredentialExists(ProfileCredentialId(profile.Id));
     }
 
+    /// <summary>Writes the earlier list and secret again after a save that failed once the file was written.</summary>
+    private void PutBack(Action undoSecret)
+    {
+        undoSecret();
+        try { SaveProfiles(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* SaveProfiles logged it; the save's own error is shown */ }
+    }
+
+    private void UpdateSecretIfNeeded(CredentialProfile profile, string? username, string? secret)
+    {
+        if (profile.AuthType == AuthenticationTypes.ManagedIdentity)
+        {
+            // MI never has a secret; clear any stale one (e.g. profile retyped from SP -> MI).
+            _credentialService.DeleteCredential(ProfileCredentialId(profile.Id));
+        }
+        else if (!string.IsNullOrEmpty(username) && secret != null)
+        {
+            // Only re-store when a fresh secret was supplied (edit-load uses pre-fill-on-edit;
+            // a blank PasswordBox means "leave the stored secret unchanged").
+            if (!_credentialService.UpdateCredential(ProfileCredentialId(profile.Id), username, secret))
+            {
+                throw new InvalidOperationException("Failed to update profile secret in Windows Credential Manager");
+            }
+        }
+    }
+
     private void StoreSecretIfNeeded(CredentialProfile profile, string? username, string? secret)
     {
         if (profile.AuthType == AuthenticationTypes.ManagedIdentity)
@@ -233,9 +282,10 @@ public class ProfileManager : IProfileLookup
     /// <summary>
     /// Imports credential profiles from an external profiles.json file (mirrors <see cref="ServerManager.ImportServersFromFile"/>).
     /// Existing ids are skipped. Secrets are not importable (Credential Manager is per-user/machine), so an imported profile needs its
-    /// secret entered once in the profile editor. Returns (imported, skipped).
+    /// secret entered once in the profile editor. An empty entry, or one whose sign-in type a profile cannot have, is refused. When the
+    /// save fails, the list is what it was before (#12973). Returns (imported, skipped, refused).
     /// </summary>
-    public (int Imported, int Skipped) ImportProfilesFromFile(string profilesJsonPath)
+    public (int Imported, int Skipped, int Refused) ImportProfilesFromFile(string profilesJsonPath)
     {
         if (!File.Exists(profilesJsonPath))
             throw new FileNotFoundException("profiles.json not found", profilesJsonPath);
@@ -246,15 +296,18 @@ public class ProfileManager : IProfileLookup
 
         int imported = 0;
         int skipped = 0;
+        int refused = 0;
 
         lock (_profilesLock)
         {
+            var before = _profiles.Count;
             foreach (var profile in importedProfiles)
             {
                 // Skip a sign-in type a profile cannot have, as loading profiles.json does.
-                if (profile == null || !IsProfileAuthType(profile.AuthType))
+                if (profile == null || string.IsNullOrEmpty(profile.Id) || !IsProfileAuthType(profile.AuthType))
                 {
-                    skipped++;
+                    refused++;
+                    _logger?.LogWarning("Import Settings did not import credential profile '{Name}': it is empty, or its sign-in type is not one a profile can have", profile?.Name);
                     continue;
                 }
                 // Skip if the same id already exists (keep our local secret association intact).
@@ -275,11 +328,21 @@ public class ProfileManager : IProfileLookup
             }
 
             if (imported > 0)
-                SaveProfiles();
+            {
+                try
+                {
+                    SaveProfiles();
+                }
+                catch
+                {
+                    _profiles.RemoveRange(before, _profiles.Count - before);
+                    throw;
+                }
+            }
         }
 
-        _logger?.LogInformation("Imported {Imported} credential profiles, skipped {Skipped}", imported, skipped);
-        return (imported, skipped);
+        _logger?.LogInformation("Imported {Imported} credential profiles, skipped {Skipped}, refused {Refused}", imported, skipped, refused);
+        return (imported, skipped, refused);
     }
 
     private void LoadProfiles()

@@ -545,7 +545,8 @@ public sealed class DarlingMcpQueryFleetSummaryTools
     /// collection) and interval-deduped raw rows from it. With <paramref name="useRollup"/> false the whole window is raw.
     /// $1 query_hash, $2/$3 window (naive UTC), $4 the instant raw takes over, $5 the row cap.
     /// <para>The raw arm copies <c>placed</c> from <see cref="QueryStoreTrendRouting.BuildRollupTrendSql"/> with <c>server_id</c> in
-    /// the dedup partition, because sharing it would reshape <c>get_query_store_duration_trend</c> (#7667).</para>
+    /// the dedup partition, because sharing it would reshape <c>get_query_store_duration_trend</c> (#7667). It leaves out an interval
+    /// that began before $2, which the trend returns (#13035).</para>
     /// </summary>
     public static string BuildQueryStoreSql(bool useRollup, bool byServerIndex = false) => QueryStoreSqlWith(useRollup, QueryStoreTailCtes(byServerIndex));
 

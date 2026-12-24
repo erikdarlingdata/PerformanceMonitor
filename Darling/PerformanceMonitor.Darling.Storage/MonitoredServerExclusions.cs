@@ -28,6 +28,10 @@ public static class MonitoredServerExclusions
     public const string SetSql =
         "UPDATE config.config_monitored_servers SET excluded_databases = $2, modified_at = (now() AT TIME ZONE 'UTC') WHERE server_id = $1";
 
+    /// <summary><see cref="SetSql"/> for an editor that read the list first (#12970): $3 is the list it read. Writes no row when the
+    /// stored list is another one.</summary>
+    public const string SetIfUnchangedSql = SetSql + " AND excluded_databases = $3";
+
     /// <summary>The refusal text for a list that breaks the bounds, or null when it is acceptable.</summary>
     public static string? Refusal(IEnumerable<string>? names) => ExcludedDatabaseNames.Refusal(names, "excluded_databases");
 
@@ -49,6 +53,16 @@ public static class MonitoredServerExclusions
             NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text,
             Value = (names ?? Enumerable.Empty<string>()).ToArray(),
         });
+        return command;
+    }
+
+    /// <summary>The <see cref="SetIfUnchangedSql"/> write. Zero rows affected means the list changed, or the server is gone.</summary>
+    public static NpgsqlCommand CreateSetIfUnchangedCommand(
+        NpgsqlDataSource dataSource, int serverId, IEnumerable<string> names, IEnumerable<string> readNames, int commandTimeoutSeconds)
+    {
+        var command = CreateSetCommand(dataSource, serverId, names, commandTimeoutSeconds);
+        command.CommandText = SetIfUnchangedSql;
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = readNames.ToArray() });
         return command;
     }
 

@@ -215,6 +215,48 @@ public sealed class LivePlanXmlReadTests
         Assert.Equal(0, command.CancelCalls);
     }
 
+    [Fact]
+    public async Task Rows_ComeBackWhole_UnderSequentialAccess_AndANullTextAddsNothing()
+    {
+        var large = new string('p', LivePlanXmlRead.ChunkChars * 2 + 17);
+        var command = new FakeRowsCommand((1, large), (2, null), (3, "<ShowPlanXML />"));
+        var rows = new Dictionary<long, string>();
+
+        await LivePlanXmlRead.ReadRowsAsync(command, rows, CancellationToken.None);
+
+        Assert.Equal(new[] { CommandBehavior.SequentialAccess }, command.ReaderBehaviors);
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(large, rows[1]);
+        Assert.Equal("<ShowPlanXML />", rows[3]);
+        Assert.Equal(0, command.CancelCalls);
+        Assert.True(command.Reader.IsClosed);
+    }
+
+    [Fact]
+    public async Task ARowReadCutInTheSecondRow_CancelsTheCommand_AndKeepsOnlyTheFirstRow()
+    {
+        using var source = new CancellationTokenSource();
+        var command = new FakeRowsCommand((1, "<ShowPlanXML />"), (2, new string('p', LivePlanXmlRead.ChunkChars * 3)));
+        var providerFailure = new InvalidOperationException("Operation cancelled by user.");
+        command.Reader.DuringChunkRead = (row, call) =>
+        {
+            if (row == 2 && call == 2)
+            {
+                source.Cancel();
+                throw providerFailure;
+            }
+        };
+        var rows = new Dictionary<long, string>();
+
+        var cancelled = await Assert.ThrowsAsync<OperationCanceledException>(
+            () => LivePlanXmlRead.ReadRowsAsync(command, rows, source.Token));
+
+        Assert.Same(providerFailure, cancelled.InnerException);
+        Assert.Equal(new long[] { 1 }, rows.Keys);
+        Assert.Equal(1, command.CancelCalls);
+        Assert.True(command.Reader.IsClosed);
+    }
+
     /// <summary>A command that records how it was executed and hands back the reader it was built with.</summary>
     private sealed class FakePlanCommand : DbCommand
     {
@@ -385,4 +427,107 @@ public sealed class LivePlanXmlReadTests
         public override string GetString(int ordinal) => throw new NotSupportedException();
         public override int GetValues(object[] values) => throw new NotSupportedException();
     }
+}
+
+/// <summary>A command over <see cref="FakeRowsReader"/> (#12908).</summary>
+internal sealed class FakeRowsCommand : DbCommand
+{
+    public FakeRowsCommand(params (long Id, string? Text)[] rows) => Reader = new FakeRowsReader(rows);
+
+    public FakeRowsReader Reader { get; }
+    public List<CommandBehavior> ReaderBehaviors { get; } = new();
+    public int CancelCalls { get; private set; }
+
+    [AllowNull]
+    public override string CommandText { get; set; } = string.Empty;
+    public override int CommandTimeout { get; set; }
+    public override CommandType CommandType { get; set; }
+    public override UpdateRowSource UpdatedRowSource { get; set; }
+    protected override DbConnection? DbConnection { get; set; }
+    protected override DbParameterCollection DbParameterCollection => throw new NotSupportedException();
+    protected override DbTransaction? DbTransaction { get; set; }
+    public override bool DesignTimeVisible { get; set; }
+    public override void Cancel() => CancelCalls++;
+    public override int ExecuteNonQuery() => throw new NotSupportedException();
+    public override object? ExecuteScalar() => throw new NotSupportedException();
+    public override void Prepare() { }
+    protected override DbParameter CreateDbParameter() => throw new NotSupportedException();
+
+    protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior)
+    {
+        ReaderBehaviors.Add(behavior);
+        return Reader;
+    }
+}
+
+/// <summary>Rows of (id, text) read the way a sequential reader allows: column 0, then column 1 in chunks that follow on.</summary>
+internal sealed class FakeRowsReader : DbDataReader
+{
+    private readonly (long Id, string? Text)[] _rows;
+    private int _row;
+    private int _calls;
+    private int _handedOut;
+    private bool _closed;
+
+    public FakeRowsReader((long Id, string? Text)[] rows) => _rows = rows;
+
+    /// <summary>Runs inside each chunk read with the row number and that row's read number, both from 1.</summary>
+    public Action<int, int>? DuringChunkRead { get; set; }
+
+    public override bool Read()
+    {
+        _calls = 0;
+        _handedOut = 0;
+        return ++_row <= _rows.Length;
+    }
+
+    public override long GetInt64(int ordinal) => ordinal == 0 ? _rows[_row - 1].Id : throw new InvalidOperationException("not the id column");
+
+    public override bool IsDBNull(int ordinal) => _rows[_row - 1].Text is null;
+
+    public override long GetChars(int ordinal, long dataOffset, char[]? buffer, int bufferOffset, int length)
+    {
+        Assert.Equal(1, ordinal);
+        if (buffer is null)
+            return -1;
+
+        DuringChunkRead?.Invoke(_row, ++_calls);
+        if (dataOffset != _handedOut)
+            throw new InvalidOperationException($"Invalid attempt to read at {dataOffset}: a sequential read continues at {_handedOut}.");
+
+        var text = _rows[_row - 1].Text!;
+        var count = Math.Min(length, text.Length - _handedOut);
+        text.CopyTo(_handedOut, buffer, bufferOffset, count);
+        _handedOut += count;
+        return count;
+    }
+
+    public override void Close() => _closed = true;
+    public override bool IsClosed => _closed;
+    public override bool NextResult() => false;
+    public override int FieldCount => 2;
+    public override bool HasRows => _rows.Length > 0;
+    public override int Depth => 0;
+    public override int RecordsAffected => -1;
+    public override object this[int ordinal] => throw new NotSupportedException();
+    public override object this[string name] => throw new NotSupportedException();
+    public override bool GetBoolean(int ordinal) => throw new NotSupportedException();
+    public override byte GetByte(int ordinal) => throw new NotSupportedException();
+    public override long GetBytes(int ordinal, long dataOffset, byte[]? buffer, int bufferOffset, int length) => throw new NotSupportedException();
+    public override char GetChar(int ordinal) => throw new NotSupportedException();
+    public override string GetDataTypeName(int ordinal) => throw new NotSupportedException();
+    public override DateTime GetDateTime(int ordinal) => throw new NotSupportedException();
+    public override decimal GetDecimal(int ordinal) => throw new NotSupportedException();
+    public override double GetDouble(int ordinal) => throw new NotSupportedException();
+    public override IEnumerator GetEnumerator() => throw new NotSupportedException();
+    public override Type GetFieldType(int ordinal) => throw new NotSupportedException();
+    public override float GetFloat(int ordinal) => throw new NotSupportedException();
+    public override Guid GetGuid(int ordinal) => throw new NotSupportedException();
+    public override short GetInt16(int ordinal) => throw new NotSupportedException();
+    public override int GetInt32(int ordinal) => throw new NotSupportedException();
+    public override string GetName(int ordinal) => throw new NotSupportedException();
+    public override int GetOrdinal(string name) => throw new NotSupportedException();
+    public override string GetString(int ordinal) => throw new NotSupportedException();
+    public override object GetValue(int ordinal) => throw new NotSupportedException();
+    public override int GetValues(object[] values) => throw new NotSupportedException();
 }

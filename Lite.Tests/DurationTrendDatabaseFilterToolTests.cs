@@ -12,6 +12,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
+using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
@@ -126,6 +127,7 @@ public sealed class DurationTrendDatabaseFilterToolTests : IClassFixture<SharedD
     public async Task QueryDurationTrend_FilteredEmpty_NamesTheDatabase_AndStaysEmpty()
     {
         await SeedThreeDatabaseQueryStatsAsync();
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_stats", 5);
 
         var root = Parse(await McpQueryTools.GetQueryDurationTrend(
             _service, _serverManager, ServerName, 4, database_name: "NoSuchDb"));
@@ -200,6 +202,7 @@ public sealed class DurationTrendDatabaseFilterToolTests : IClassFixture<SharedD
     public async Task ProcedureDurationTrend_FilteredEmpty_NamesTheDatabase_AndStaysEmpty()
     {
         await SeedThreeDatabaseProcedureStatsAsync();
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "procedure_stats", 5);
 
         var root = Parse(await McpQueryTools.GetProcedureDurationTrend(
             _service, _serverManager, ServerName, 4, database_name: "NoSuchDb"));
@@ -245,6 +248,23 @@ public sealed class DurationTrendDatabaseFilterToolTests : IClassFixture<SharedD
         Assert.Equal("DbB", root.GetProperty("database_name").GetString());
     }
 
+    /// <summary>#13035: a first interval that began before the range covers its start, so the served range is the asked one.</summary>
+    [Fact]
+    public async Task QueryStoreDurationTrend_AFirstIntervalFromBeforeTheRange_CoversTheRangeFromItsStart()
+    {
+        await SeedThreeDatabaseQueryStoreAsync();
+        var start = Minute(180);
+        var from = new DateTime(start.Year, start.Month, start.Day, start.Hour, 20, 0, DateTimeKind.Utc);
+
+        var root = Parse(await McpQueryTools.GetQueryStoreDurationTrend(
+            _service, _serverManager, ServerName, 1, as_of: McpHelpers.FormatEffectiveStart(from.AddHours(1))));
+
+        Assert.Equal(7.0, ExecutionsPerSecond(root), 3);
+        Assert.Equal(McpHelpers.FormatEffectiveStart(from), root.GetProperty("effective_start").GetString());
+        Assert.Equal(1.0, root.GetProperty("effective_hours_back").GetDouble());
+        Assert.False(root.GetProperty("window_truncated").GetBoolean());
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -264,6 +284,7 @@ public sealed class DurationTrendDatabaseFilterToolTests : IClassFixture<SharedD
     public async Task QueryStoreDurationTrend_FilteredEmpty_NamesTheDatabase_AndStaysEmpty()
     {
         await SeedThreeDatabaseQueryStoreAsync();
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_store", 7);
 
         var root = Parse(await McpQueryTools.GetQueryStoreDurationTrend(
             _service, _serverManager, ServerName, 6, database_name: "NoSuchDb"));

@@ -60,6 +60,39 @@ public sealed class OfflineEmptyAnswerBoundaryTests
         Assert.Equal(Lead + " " + sentence, root.GetProperty("message").GetString());
     }
 
+    private const string DidNotRun = "The deadlocks collector did not run in this range, so nothing was watched.";
+
+    /// <summary>#13030: the newest collection can be another collector's, so the claim is the answer's own collector's.</summary>
+    [Theory]
+    [InlineData("hints", "not_watched", null, DidNotRun, null)]
+    [InlineData("root", "every_run_failed", null, DidNotRun, null)]
+    [InlineData("hints", "partly_watched", "2026-11-01T07:00:00.0000000Z", null, "2026-11-01T07:00:00Z")]
+    [InlineData("hints", "partly_watched", "2026-10-20T07:00:00.0000000Z", null, "2026-11-01T10:00:00Z")]
+    [InlineData("hints", "partly_watched", "2026-11-01T11:00:00.0000000Z", null, "2026-11-01T10:00:00Z")]
+    [InlineData("hints", "partly_watched", null, null, "2026-11-01T10:00:00Z")]
+    [InlineData("hints", "all_clear", null, null, "2026-11-01T10:00:00Z")]
+    [InlineData("none", null, null, null, "2026-11-01T10:00:00Z")]
+    public void TheAnswersOwnCollector_DecidesWhatIsClaimed(string place, string? state, string? effectiveEnd, string? sentence, string? through)
+    {
+        var keys = new { window_state = state, effective_end = effectiveEnd, truncation_note = DidNotRun };
+        var replaced = place switch
+        {
+            "hints" => McpHelpers.Status("empty", "No deadlocks found.", keys),
+            "root" => JsonSerializer.Serialize(new { status = "empty", keys.window_state, keys.effective_end, keys.truncation_note }),
+            _ => "no envelope",
+        };
+        var (unwatched, watchedTo) = McpHelpers.WatchOfAnswer(replaced);
+
+        var root = JsonDocument.Parse(McpHelpers.OfflineEmptyAnswer(
+            Lead, Newest, WindowEnd, Newest.AddDays(-3), OfflineAnswer, unwatched, watchedTo)!).RootElement;
+
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
+        var expected = sentence ?? "Nothing was recorded through the last collection at " + through + ". Nothing after that is known.";
+        Assert.Equal(expected, root.GetProperty("collected_through_note").GetString());
+        Assert.Equal(Lead + " " + expected, root.GetProperty("message").GetString());
+        Assert.Equal(sentence is null, root.TryGetProperty("collected_through", out _));
+    }
+
     /// <summary>An as_of window that ends before the newest collection (or at it) lies inside collected history: no offline answer, so the read's own answer stands.</summary>
     [Theory]
     [InlineData(-1)]

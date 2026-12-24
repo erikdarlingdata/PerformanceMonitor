@@ -131,7 +131,23 @@ public sealed class DarlingMcpQueryStoreHistoryTools
     /// slack is far smaller than the wide gate's. After <see cref="HistoryTableSql"/>'s columns come the interval id,
     /// the outcome and the flag.
     /// </summary>
-    internal static readonly string HistoryTableAsOfSql = $$"""
+    internal static readonly string HistoryTableAsOfSql = HistoryTableAsOfSqlFor("""
+        plan_id, collection_time, execution_count,
+               CAST(avg_duration_us AS double precision) / 1000.0,
+               CAST(avg_cpu_time_us AS double precision) / 1000.0,
+               first_execution_time, last_execution_time, is_forced_plan, runtime_stats_interval_id, from_after_end
+        """);
+
+    /// <summary>
+    /// <see cref="HistoryTableAsOfSql"/> with the select list left to the caller (#13005), as <see cref="HistoryTableFromWhere"/> leaves it for
+    /// the plain table read. <paramref name="moreColumns"/> are the snapshot columns the list names beyond the history's own.
+    /// </summary>
+    internal static string HistoryTableAsOfSqlFor(string selectList, params string[] moreColumns)
+    {
+        var late = string.Concat(moreColumns.Select(c => $"\n                   CASE WHEN r.found THEN r.{c} ELSE w.{c} END AS {c},"));
+        var probe = string.Concat(moreColumns.Select(c => $", s.{c}"));
+        var more = string.Concat(moreColumns.Select(c => $", {c}"));
+        return $$"""
         WITH asof_late AS MATERIALIZED (
             SELECT w.plan_id,
                    CASE WHEN r.found THEN r.collection_time ELSE w.collection_time END AS collection_time,
@@ -140,7 +156,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                    CASE WHEN r.found THEN r.avg_cpu_time_us ELSE w.avg_cpu_time_us END AS avg_cpu_time_us,
                    w.first_execution_time,
                    CASE WHEN r.found THEN r.last_execution_time ELSE w.last_execution_time END AS last_execution_time,
-                   CASE WHEN r.found THEN r.is_forced_plan ELSE w.is_forced_plan END AS is_forced_plan,
+                   CASE WHEN r.found THEN r.is_forced_plan ELSE w.is_forced_plan END AS is_forced_plan,{{late}}
                    w.runtime_stats_interval_id, w.execution_type_desc, w.replica_role,
                    NOT COALESCE(r.found, FALSE) AS from_after_end
             FROM query_store_interval_wide AS w
@@ -154,7 +170,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                 ) AS covers
             ) AS c
             LEFT JOIN LATERAL (
-                SELECT TRUE AS found, s.collection_time, s.execution_count, s.avg_duration_us, s.avg_cpu_time_us, s.last_execution_time, s.is_forced_plan
+                SELECT TRUE AS found, s.collection_time, s.execution_count, s.avg_duration_us, s.avg_cpu_time_us, s.last_execution_time, s.is_forced_plan{{probe}}
                 FROM query_store_stats AS s
                 WHERE s.server_id = w.server_id
                 AND   s.database_name = w.database_name
@@ -177,21 +193,19 @@ public sealed class DarlingMcpQueryStoreHistoryTools
             AND   w.first_execution_time <= $5 + {{QueryStoreIntervalWide.AsOfProbeClockSlackSql}}
             AND   (r.found OR (NOT c.covers AND w.first_execution_time <= $5))
         )
-        SELECT plan_id, collection_time, execution_count,
-               CAST(avg_duration_us AS double precision) / 1000.0,
-               CAST(avg_cpu_time_us AS double precision) / 1000.0,
-               first_execution_time, last_execution_time, is_forced_plan, runtime_stats_interval_id, from_after_end
+        SELECT {{selectList}}
         FROM (
             SELECT plan_id, collection_time, execution_count, avg_duration_us, avg_cpu_time_us, first_execution_time, last_execution_time,
-                   is_forced_plan, runtime_stats_interval_id, execution_type_desc, replica_role, FALSE AS from_after_end
+                   is_forced_plan, runtime_stats_interval_id, execution_type_desc, replica_role{{more}}, FALSE AS from_after_end
         """ + "\n" + HistoryTableFromWhere + $$"""
 
             UNION ALL
             SELECT plan_id, collection_time, execution_count, avg_duration_us, avg_cpu_time_us, first_execution_time, last_execution_time,
-                   is_forced_plan, runtime_stats_interval_id, execution_type_desc, replica_role, from_after_end
+                   is_forced_plan, runtime_stats_interval_id, execution_type_desc, replica_role{{more}}, from_after_end
             FROM asof_late
         ) AS served
         """ + " " + HistoryOrder;
+    }
 
     internal readonly record struct HistoryRow(
         long PlanId, DateTime CollectionTime, long ExecutionCount, double? AvgDurationMs, double? AvgCpuMs,
@@ -285,7 +299,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
     /// The grid's tier choice (#5300): the pre-check and gate of <c>DarlingDataReader.TryGetQueryStoreTopFromTableAsync</c> in one
     /// read-only REPEATABLE READ transaction, so decision and read see one snapshot. The window's end is the gate's
     /// literal end, because before <c>applied_through</c> the table's newest snapshot can sit past it. Null when the
-    /// gate says raw or anything before the table read fails.
+    /// gate says raw or the read fails, and the failure is thrown when raw holds none of the window (#13010).
     /// Cancellation propagates.
     /// </summary>
     internal static Task<(List<HistoryRow> Rows, QueryStoreIntervalWide.WideReadPlan Plan)?> TryReadFromTableAsync(
@@ -320,7 +334,12 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                 splitAtLiteralEnd: asOfTableSql is not null, inTransaction: true);
             if (!plan.UseTable)
             {
-                if (plan.DecisionFailed) ReadScope.Note(ReadFallback.GateFailed);
+                if (plan.DecisionError is { } decisionError)
+                {
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, postgres, [serverId], end, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                    ReadScope.Note(ReadFallback.GateFailed);
+                }
+
                 return null;
             }
 
@@ -339,6 +358,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, postgres, [serverId], end, McpCommandDeadlines.ReadSeconds, cancellationToken);
             ReadScope.NoteFallback(gateDecided ? ReadFallback.FallbackRaw : ReadFallback.GateFailed, "#5300 Query Store history table read", ex);
             return null;
         }
@@ -457,21 +477,21 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                probe is not asked: raw's floor describes a tier that did not answer (the grid does the same). */
             DateTime effectiveStart;
             bool truncated;
-            object? emptyHints;
+            McpWindowNotice emptyNotice;
             if (table is { } tableServed)
             {
                 effectiveStart = tableServed.Plan.ReadStart;
                 truncated = RawWindowFloor.IsTruncated(effectiveStart, start);
-                emptyHints = new McpWindowNotice(
+                emptyNotice = new McpWindowNotice(
                     McpHelpers.FormatEffectiveStart(effectiveStart), truncated,
-                    truncated ? DarlingMcpDataTools.QueryStoreTableNote(effectiveStart, tableServed.Plan.StartBound) : null).AsHints();
+                    truncated ? DarlingMcpDataTools.QueryStoreTableNote(effectiveStart, tableServed.Plan.StartBound) : null);
             }
             else
             {
                 var floor = await DarlingDataReader.GetQueryStoreWindowFloorAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken);
                 effectiveStart = RawWindowFloor.EffectiveStart(floor, start);
                 truncated = RawWindowFloor.IsTruncated(floor, start);
-                emptyHints = DarlingMcpWindowNotice.Build(floor, start, "query_store_stats", emptyAnswer: true).AsHints();
+                emptyNotice = DarlingMcpWindowNotice.Build(floor, start, "query_store_stats", emptyAnswer: true);
             }
 
             /* #5632: the forced plans of this query, read apart from the history rows (HistorySql and HistoryTableSql are unchanged), so a forced
@@ -479,12 +499,20 @@ public sealed class DarlingMcpQueryStoreHistoryTools
             var forced = await TryReadForcedPlansAsync(postgres, resolved.ServerId, database_name, query_id, start, windowEnd, cancellationToken);
 
             if (rows.Count == 0 && forced.Facts.Count == 0)
+            {
+                /* #12948: "no history" is a claim about the whole range, so the collector's runs over it are asked. */
+                var watched = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(
+                    postgres, resolved.ServerId, start, windowEnd, heldElsewhere: table is not null, cancellationToken, table?.Plan.ReadStart);
+                /* An all-clear covers what the store holds too, also when the runs stored nothing and left no row to start from. */
+                emptyNotice = (watched.IsAllClear ? DarlingMcpWindowNotice.Build(start, start, "query_store_stats", emptyAnswer: true) : emptyNotice).Judged(watched, windowEnd);
                 /* #7167: an offline server's empty window answers unavailable, as the get_pg_* reads do. */
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd,
                     await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken)
                     ?? McpHelpers.Status("empty",
-                        $"No Query Store history for query_id {query_id} in database '{database_name}' in the {hours_back}-hour window searched.",
-                        emptyHints), cancellationToken, start);
+                        $"No Query Store history for query_id {query_id} in database '{database_name}' in the {hours_back}-hour window searched."
+                        + (emptyNotice.WatchSentence is { } unwatched ? " " + unwatched : ""),
+                        emptyNotice.AsHints()), cancellationToken, start);
+            }
 
             var allPlans = FoldPlans(rows);
             var plansTruncated = allPlans.Count > MaxPlans;

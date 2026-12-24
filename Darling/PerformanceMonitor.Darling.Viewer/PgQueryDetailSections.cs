@@ -10,7 +10,10 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Darling.Analysis;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -105,16 +108,33 @@ internal static class PgQueryDetailSections
 
     private static string Text(string? value) => string.IsNullOrEmpty(value) ? PgDisplay.NotApplicableText : value;
 
+    /// <summary>The two stored plans of each plan change (#12805). A change with a plan that is not stored, or a hash it lacks, is left out.</summary>
+    internal static IReadOnlyList<(PgDisplay.CapturedPlanRow From, PgDisplay.CapturedPlanRow To)> ComparablePlans(
+        IReadOnlyList<PgQueryDetailPlanChange> changes, IReadOnlyList<PgDisplay.CapturedPlanRow> plans)
+    {
+        var pairs = new List<(PgDisplay.CapturedPlanRow, PgDisplay.CapturedPlanRow)>();
+        foreach (var change in changes)
+        {
+            var from = plans.FirstOrDefault(p => p.PlanHash == change.FromPlanHash && p.PlanJson.Length > 0);
+            var to = plans.FirstOrDefault(p => p.PlanHash == change.ToPlanHash && p.PlanJson.Length > 0);
+            if (from is not null && to is not null)
+                pairs.Add((from, to));
+        }
+
+        return pairs;
+    }
+
     /// <summary>Every part of the answer in the order the window lists them.</summary>
     internal static IReadOnlyList<PgQueryDetailSection> Build(PgQueryDetail d)
     {
         var sections = new List<PgQueryDetailSection>
         {
             Make("databases", "Databases", d.Status, d.Message, d.Databases,
-                ["Database", "Calls", "Total", "Rows returned", "Shared hit", "Shared read", "Temp read", "Temp written", "WAL"],
+                ["Database", "Calls", "Total", "Mean", "Max", "Rows returned", "Shared hit", "Shared read", "Temp read", "Temp written", "WAL"],
                 r => [
                     r.DatabaseName ?? string.Create(CultureInfo.InvariantCulture, $"database {r.DatabaseId}"),
-                    PgDisplay.Count(r.Calls), PgDisplay.Milliseconds(r.TotalExecTimeMs), PgDisplay.Count(r.RowsReturned),
+                    PgDisplay.Count(r.Calls), PgDisplay.Milliseconds(r.TotalExecTimeMs),
+                    Two(r.MeanExecTimeMs ?? (r.Calls > 0 ? (double)r.TotalExecTimeMs / r.Calls : null)), Two(r.MaxExecTimeMs), PgDisplay.Count(r.RowsReturned),
                     PgDisplay.Blocks(r.SharedBlocksHit), PgDisplay.Blocks(r.SharedBlocksRead), PgDisplay.Blocks(r.TempBlocksRead),
                     PgDisplay.Blocks(r.TempBlocksWritten), r.WalBytes is { } wal ? PgDisplay.Bytes(wal) : PgDisplay.NotApplicableText],
                 d.DatabasesTruncated ? $"Showing {d.Databases.Count.ToString(CultureInfo.CurrentCulture)} of {d.DatabasesTotal.ToString(CultureInfo.CurrentCulture)} databases. The totals above cover all of them." : null),
@@ -151,8 +171,8 @@ internal static class PgQueryDetailSections
             r => [One(r.UserMs), One(r.SystemMs), PgDisplay.Bytes(r.ReadBytes), PgDisplay.Bytes(r.WriteBytes), r.Databases.ToString(CultureInfo.CurrentCulture)]));
 
         sections.Add(Make("plans", "Plans", d.Plans.Status, d.Plans.Message, d.Plans.Value,
-            ["Plan hash", "Top node", "Nodes", "Captures", "Total (ms)", "Max (ms)", "Avg (ms)", "First seen", "Last seen"],
-            p => [Text(p.PlanHash), Text(p.TopNodeType), p.NodeCount.ToString(CultureInfo.CurrentCulture), PgDisplay.Count(p.Captures), One(p.TotalDurationMs),
+            ["Plan hash", "Top node", "Source", "Nodes", "Captures", "Total (ms)", "Max (ms)", "Avg (ms)", "First seen", "Last seen"],
+            p => [Text(p.PlanHash), Text(p.TopNodeType), p.PlanSource == PgPlanCaptureSource.Generic ? "Estimated" : "Actual", p.NodeCount.ToString(CultureInfo.CurrentCulture), PgDisplay.Count(p.Captures), One(p.TotalDurationMs),
                 One(p.MaxDurationMs), One(p.AvgDurationMs), PgDisplay.Timestamp(p.FirstSeen), PgDisplay.Timestamp(p.LastSeen)]));
 
         /* The plan changes carry no status of their own: they follow the plans part, and one shape is an empty answer rather than a gap. */
@@ -165,7 +185,7 @@ internal static class PgQueryDetailSections
             c => [PgDisplay.Timestamp(c.At), Text(c.FromPlanHash), Text(c.ToPlanHash)]));
 
         var regression = d.Regression.Value is { } g ? new[] { g } : Array.Empty<PgQueryDetailRegression>();
-        sections.Add(Make("regression", "Regression", d.Regression.Status, d.Regression.Message, regression,
+        sections.Add(Make("regression", "Plan change effect", d.Regression.Status, d.Regression.Message, regression,
             ["Flip time", "Calls before", "Calls after", "Mean before (ms)", "Mean after (ms)", "Ratio", "Plan hashes"],
             r => [PgDisplay.Timestamp(r.FlipTimeUtc), PgDisplay.Count(r.CallsBefore), PgDisplay.Count(r.CallsAfter), Two(r.MeanBeforeMs), Two(r.MeanAfterMs), Two(r.Ratio),
                 PgDisplay.Count(r.HashCount)]));
@@ -177,8 +197,8 @@ internal static class PgQueryDetailSections
             d.PredicatesTruncated ? $"Showing {d.Predicates.Value.Count.ToString(CultureInfo.CurrentCulture)} of {d.PredicatesTotal.ToString(CultureInfo.CurrentCulture)} predicates." : null));
 
         sections.Add(Make("findings", "Findings", d.Findings.Status, d.Findings.Message, d.Findings.Value,
-            ["Analysis time", "Severity", "Confidence", "Category", "Story"],
-            f => [PgDisplay.Timestamp(f.AnalysisTime), Two(f.Severity), Two(f.Confidence), Text(f.Category), Text(f.StoryText)]));
+            ["Analysed", "Severity", "Confidence", "Category", "Finding"],
+            f => [PgDisplay.Timestamp(f.AnalysisTime), Two(f.Severity), Two(f.Confidence), Text(f.Category), Text(FactAdvice.ReadableStoryText(f.StoryText))]));
 
         return sections;
     }
