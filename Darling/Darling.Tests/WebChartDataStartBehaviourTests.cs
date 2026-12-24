@@ -116,16 +116,33 @@ public sealed class WebChartDataStartBehaviourTests
     {
         var r = Run();
         var start = r.GetProperty("notes").GetProperty("start").GetString()!;
-        foreach (var name in new[] { "trimmed", "tool", "pair", "pairFirstZoomed" })
+        foreach (var name in new[] { "trimmed", "tool", "pair", "pairFirstZoomed", "noNote", "noNotePair", "laterStart" })
         {
             Assert.Contains(start, Assert.Single(Notes(r, name)), StringComparison.Ordinal);
         }
 
         Assert.True(r.GetProperty("notes").GetProperty("zoomHeld").GetBoolean());
-        foreach (var name in new[] { "whole", "olderServer", "optedOut", "pairWhole", "zoomed" })
+        foreach (var name in new[] { "whole", "olderServer", "optedOut", "pairWhole", "zoomed", "noStart", "startAtWindow" })
         {
             Assert.Empty(Notes(r, name));
         }
+    }
+
+    /// <summary>#13022: the note follows the chart between two loads: a brushed zoom hides it, a reset brings it back, and the charts of one
+    /// read still show one.</summary>
+    [Fact]
+    public void TheDataStartNote_FollowsAZoomAndItsReset()
+    {
+        var r = Run();
+        var start = r.GetProperty("notes").GetProperty("start").GetString()!;
+        foreach (var name in new[] { "reset", "resetAgain", "pairReset", "underReset" })
+        {
+            Assert.Contains(start, Assert.Single(Notes(r, name)), StringComparison.Ordinal);
+        }
+
+        Assert.True(r.GetProperty("notes").GetProperty("brushHeld").GetBoolean());
+        Assert.Empty(Notes(r, "brushed"));
+        Assert.Empty(Notes(r, "underZoomed"));
     }
 
     /// <summary>The twin of ChartAxisStart.XStart: the later of the picked start and the data start less a run-in, never before the

@@ -122,6 +122,10 @@ if (scenario === "rows") {
   await show("noSources", { status: "unavailable", message: "The read gave no detail." });
   out.withCandidates = await load("Index Candidates", { status: "ok", message, sources: [{ name: "qualstats", state: "not_collected", reason: engine }, { name: "fk", state: "used", reason: null }], warnings: [], candidates: [bare] });
   out.withCandidatesOtherGap = await load("Index Candidates", { status: "ok", message, sources: [{ name: "qualstats", state: "not_collected", reason: otherGap }, { name: "fk", state: "used", reason: null }], warnings: ["The collector needs a newer version."], candidates: [bare] });
+  const besides = (hours_back, reason) => load("Index Candidates", { status: "ok", message, hours_back, sources: [{ name: "qualstats", state: "used", reason: null }, { name: "fk", state: "unavailable", reason }], warnings: [], candidates: [bare] });
+  out.shortRangeBeside = await besides(4, noRun("pg_index_gaps"));
+  out.longRangeBeside = await besides(168, noRun("pg_index_gaps"));
+  out.readFailedBeside = await besides(4, "The stored read failed: 57014: timeout");
   out.other = await load("Checkpoints and WAL", { status: "empty", message: "Nothing was written.", sources: [{ name: "qualstats", state: "unavailable", reason: "Not for this panel." }] });
 } else {
   throw new Error("unknown scenario " + scenario);

@@ -39,6 +39,7 @@ import {
   captionStrip,
   keptWindowStrip,
   windowFloorStrip,
+  chartStartNotes,
   leftOutStrip,
   leftOutNoteText,
   LEFT_OUT_NOTE_KEY,
@@ -450,12 +451,13 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
     applySourceSubtitle(body.parentNode, res.data, desc);
     const rendered = render(res.data, desc);
     /* #4966, #13022: a grid says where its table's data starts when that is after the window's start, a chart when its axis was trimmed (windowFloorStrip). */
-    const floor = windowFloorStrip(res.data, desc, rendered);
+    const floorStrip = () => (saysClaim(rendered) ? null : windowFloorStrip(res.data, desc, rendered));
+    const floor = desc.viz === "line" ? chartStartNotes()(rendered, floorStrip) : floorStrip();
 
     mountLoaded(body, [
       kept,
       readPinStrip(desc, res),
-      saysClaim(rendered) ? null : floor,
+      floor,
       typeof note === "string" && note.trim() ? noteStrip(desc, note, res.data) : null,
       ...moreNotes.map((n) => (typeof n === "string" && n.trim() ? noteStrip(desc.noteQuiet === true ? { noteQuiet: true } : null, n) : null)),
       rendered,
@@ -1911,7 +1913,8 @@ function vizLine(data, desc) {
   if (widthNote) under.push(widthNote);
   if (!under.length) return chart;
   const withNotes = el("div", {}, [chart, ...under]);
-  withNotes.trimmedWindow = chart.trimmedWindow || null;
+  /* #13022: the window note reads the chart itself, which redraws on its own. */
+  withNotes.chartHost = chart;
   return withNotes;
 }
 

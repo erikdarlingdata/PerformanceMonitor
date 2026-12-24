@@ -786,6 +786,12 @@ export function windowFloorStrip(data, desc, drawn = null) {
     return armSpan ? noticeStrip(desc.armSpan.subject + " covers " + armSpan + ", not the whole time range.") : null;
   }
   if (source && source.window_truncated === true) {
+    /* #13022: the axis was trimmed, so the picture does not show that the range starts earlier. A duration trend's reply carries no note of its own. */
+    if (chart && desc.dataStartNote !== true && typeof source.oldest_shown_utc !== "string") {
+      const picked = drawn && (drawn.chartHost || drawn).trimmedWindow;
+      const said = picked ? chartStartText(source, picked) : null;
+      return said ? noticeStrip(said) : null;
+    }
     const note = source.truncation_note;
     if (typeof note !== "string" || !note.trim()) return null;
     /* #8929: a note written for an MCP caller says "covers effective_hours_back"; this page says the span the reply states. */
@@ -797,8 +803,6 @@ export function windowFloorStrip(data, desc, drawn = null) {
       const lead = floorSpanLead(source, desc);
       return noticeStrip(lead ? lead + " " + note : note);
     }
-    /* #13022: the axis was trimmed, so the picture does not show that the range starts earlier. */
-    if (typeof source.oldest_shown_utc !== "string") return drawn && drawn.trimmedWindow ? noticeStrip(chartStartText(source, drawn.trimmedWindow)) : null;
     /* The row-capped note (#5644 W12): a chart built from the newest N rows plots nothing before its oldest row while
        the axis and the title claim the whole window. That note names the oldest row shown (oldest_shown_utc). */
     return noticeStrip(note.replace("this grid shows", "this chart shows").replace("The grid covers", "The chart covers"));
@@ -808,19 +812,46 @@ export function windowFloorStrip(data, desc, drawn = null) {
 }
 
 /*
- * #13022: the data-start sentence over a trimmed chart. A SQL Server trend's own note is written for an MCP client and names no instant, so
- * it is composed from `effective_start` and the chart's picked window. An answer that carries `data_start_utc` has its sentence already.
+ * #13022: the data-start sentence over a trimmed chart, from the start the reply names and the chart's picked window, or null. A read of two
+ * tables names the later of their starts, so a point plotted before it wins. With no usable start the reply's own note stands, when it has one.
  */
 function chartStartText(source, picked) {
-  const start = typeof source.data_start_utc === "string" ? null : parseUtc(source.effective_start);
-  if (!start || start.getTime() <= picked.windowStart) return source.truncation_note;
-  return windowNoteText({
-    window_truncated: true,
-    truncation_note: source.truncation_note,
-    data_start_utc: source.effective_start,
-    window_start_utc: new Date(picked.windowStart).toISOString(),
-    window_end_utc: new Date(picked.windowEnd).toISOString(),
-  });
+  const named = parseUtc(source.data_start_utc) || parseUtc(source.effective_start);
+  const start = named ? Math.min(named.getTime(), picked.firstPoint) : NaN;
+  if (start > picked.windowStart) return dataStartText(...[start, picked.windowStart, picked.windowEnd].map((ms) => localTime(new Date(ms).toISOString())));
+  const note = source.truncation_note;
+  return typeof note === "string" && note.trim() ? note : null;
+}
+
+/** The sentence for data that starts inside the window, from three instants already in the page's clock. */
+function dataStartText(first, start, end) {
+  return "Partial window: this panel's data starts at " + first + ", after the window's start at " + start + ". It runs to " + end + ".";
+}
+
+/**
+ * #13022: the window note of the charts over one read, over the first chart that has one. Returns `(drawn, build)`, which gives the strip to mount
+ * above `drawn` or null. `build` runs again when a chart redraws, so a zoom hides the note and a reset brings it back.
+ */
+export function chartStartNotes() {
+  const charts = [];
+  const settle = () => {
+    let said = false;
+    for (const c of charts) {
+      const next = said ? null : c.build();
+      said = said || !!next;
+      if (c.strip) c.strip.style.display = next ? "" : "none";
+      else if (next && c.drawn.parentNode) {
+        c.strip = next;
+        c.drawn.parentNode.insertBefore(next, c.drawn);
+      }
+    }
+  };
+  return (drawn, build) => {
+    const strip = charts.some((c) => c.build()) ? null : build();
+    charts.push({ drawn, build, strip });
+    if (drawn) (drawn.chartHost || drawn).onRedraw = settle;
+    return strip;
+  };
 }
 
 /*
@@ -964,10 +995,7 @@ export function windowNoteText(data) {
     );
   }
   if (start && end && first) {
-    return (
-      "Partial window: this panel's data starts at " + first + ", after the window's start at " + start + ". " +
-      "It runs to " + end + "."
-    );
+    return dataStartText(first, start, end);
   }
 
   const effective = data.effective_start;

@@ -131,10 +131,17 @@ export function sourceNotesText(data) {
     const words = SOURCE_STATE_TEXT[s.state] || "answered " + String(s.state);
     /* #12934: each reason is put into words by itself, so an engine sentence in one cannot replace the whole note. */
     const reason = missReason(s);
-    lines.push(sourceLabel(s.name) + " " + words + "." + (reason ? " " + closed(reason) : ""));
+    lines.push(sourceLabel(s.name) + " " + words + "." + (reason ? " " + closed(reason) : ""), ...dailyCaptureLines(data, s));
   }
   lines.push(...newWarnings(data, lines));
   return lines.length ? lines.join(" ") : null;
+}
+
+/** Why a short range can hold no foreign key capture, as a list of one line, or of none when that does not explain the source's state. */
+function dailyCaptureLines(data, s) {
+  return s.name === "fk" && s.state === "unavailable" && data.hours_back <= 24 && !String(s.reason).startsWith("The stored read failed")
+    ? ["The foreign key capture runs once a day unless its schedule was changed, so a short range can hold none."]
+    : [];
 }
 
 /** The answer's warnings that the lines above do not say already. */
@@ -167,9 +174,7 @@ export function noCandidateText(data) {
     /* `unavailable` covers a range with no capture yet, a failed capture and a failed store read, so the words claim none of them. */
     const words = s.state === "unavailable" ? "gave no answer for this range" : SOURCE_STATE_TEXT[s.state] || "answered " + String(s.state);
     const reason = missReason(s);
-    lines.push(sourceLabel(s.name) + " " + words + "." + (reason ? " " + closed(reason) : ""));
-    if (s.name === "fk" && s.state === "unavailable" && data.hours_back <= 24 && !String(s.reason).startsWith("The stored read failed"))
-      lines.push("The foreign key capture runs once a day unless its schedule was changed, so a short range can hold none.");
+    lines.push(sourceLabel(s.name) + " " + words + "." + (reason ? " " + closed(reason) : ""), ...dailyCaptureLines(data, s));
   }
   lines.push(...newWarnings(data, lines));
   return lines.join(" ");

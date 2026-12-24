@@ -326,7 +326,7 @@ export function renderLineChart(spec) {
     : dataTMin;
   const tMax = hasWindow ? windowEnd : dataTMax;
   /* #13022: set when the axis starts after the picked start, so a caller can say the picture leaves the early part out. */
-  const trimmedWindow = hasWindow && tMin > windowStart ? { windowStart, windowEnd } : null;
+  const trimmedWindow = hasWindow && tMin > windowStart ? { windowStart, windowEnd, firstPoint: dataTMin } : null;
   const spanMs = tMax - tMin;
   const rowTimes = rows.map((p) => p.t.getTime());
   const gapMs = gapThresholdMs(rowTimes, gapSeamMs, bucketMs);
@@ -1954,6 +1954,8 @@ export function zoomableLineChart(spec, id, scope) {
       : null;
     host.trimmedWindow = chart.trimmedWindow || null;
     mount(host, [chip, chart]);
+    /* #13022: a panel whose note depends on the axis sets this, so a zoom and a reset reach the note too. */
+    if (host.onRedraw) host.onRedraw();
   };
   draw();
   return host;

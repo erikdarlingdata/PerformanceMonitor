@@ -182,9 +182,13 @@ public sealed class PgIndexCandidatesPageBehaviourTests
     {
         var r = Run("panels");
         Assert.DoesNotContain("could not be read", Str(r, "shortRange"), StringComparison.Ordinal);
-        Assert.Equal(1, Count(Str(r, "shortRange"), "once a day"));
-        Assert.DoesNotContain("once a day", Str(r, "longRange"), StringComparison.Ordinal);
-        Assert.DoesNotContain("once a day", Str(r, "readFailed"), StringComparison.Ordinal);
+        // The same with candidates from the other source in the list (#13022).
+        foreach (var beside in new[] { "", "Beside" })
+        {
+            Assert.Equal(1, Count(Str(r, "shortRange" + beside), "once a day"));
+            Assert.DoesNotContain("once a day", Str(r, "longRange" + beside), StringComparison.Ordinal);
+            Assert.DoesNotContain("once a day", Str(r, "readFailed" + beside), StringComparison.Ordinal);
+        }
     }
 
     /// <summary>#12989: an answer that names no source, one with candidates, and another panel that composes a note all draw what they drew.</summary>
