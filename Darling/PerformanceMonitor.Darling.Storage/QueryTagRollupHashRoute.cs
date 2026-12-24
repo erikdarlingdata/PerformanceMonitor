@@ -26,9 +26,6 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class QueryTagRollupHashRoute
 {
-    /// <summary>The store schema version that has <c>collect.query_store_hash_hourly</c> (V221).</summary>
-    public const int MinSchemaVersion = 221;
-
     /// <summary>How the section's source is named when the route read without a day: both tables.</summary>
     public const string RoutedSourceName = "collect.query_store_hash_hourly + collect.query_store_interval_wide";
 
@@ -228,19 +225,15 @@ AND   f.hour < $2";
         + $"{hoursWaiting} {(hoursWaiting == 1 ? "hour" : "hours")} in that part {(hoursWaiting == 1 ? "is" : "are")} still being built into the hourly Query Store table. "
         + "The full window answers once they are built.";
 
-    /// <summary>
-    /// The routed plan, or null for the wide statement. Runs in the read's own transaction, day validity included: a day
-    /// rebuild deletes invalid day rows, so another snapshot could return nothing (#6800). Do not move the day read out.
-    /// <para>#11774: one server is routed with its true start and no backlog cut.</para>
-    /// </summary>
-    public static async Task<Plan?> TryPlanAsync(
-        NpgsqlConnection connection, IReadOnlyDictionary<int, DateTime> allowed, DateTime windowStart, DateTime windowEnd, int readSeconds, CancellationToken cancellationToken)
-    {
-        if (allowed.Count < 1 || StorageVersion.SchemaVersion < MinSchemaVersion)
-        {
-            return null;
-        }
+    /// <summary>What the ledgers say about a span: built hours, stale (hour, server) pairs, the hours the backlog cut leaves alone, and valid whole days.</summary>
+    private sealed record Validity(
+        HashSet<DateTime> Built, HashSet<(DateTime Hour, int ServerId)> Stale, HashSet<DateTime> LateWriteHours, HashSet<DateTime> FailingHours,
+        HashSet<DateTime> BlockedHours, HashSet<(DateTime Day, int ServerId)>? ValidDays);
 
+    /// <summary>Reads <see cref="Validity"/> for the hours <c>[first, wholeEnd)</c>, or null on a store without the hash tables.</summary>
+    private static async Task<Validity?> ReadValidityAsync(
+        NpgsqlConnection connection, int[] servers, DateTime first, DateTime wholeEnd, int readSeconds, CancellationToken cancellationToken)
+    {
         await using (var probe = new NpgsqlCommand(ProbeSql, connection) { CommandTimeout = readSeconds })
         {
             if (!(bool)(await probe.ExecuteScalarAsync(cancellationToken))!)
@@ -249,8 +242,6 @@ AND   f.hour < $2";
             }
         }
 
-        var first = CeilHour(allowed.Values.Min());
-        var wholeEnd = FloorHour(windowEnd);
         var built = new HashSet<DateTime>();
         var stale = new HashSet<(DateTime Hour, int ServerId)>();
         var lateWriteHours = new HashSet<DateTime>();
@@ -260,7 +251,7 @@ AND   f.hour < $2";
         {
             ledger.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = first });
             ledger.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = wholeEnd });
-            ledger.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = allowed.Keys.ToArray() });
+            ledger.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = servers });
             await using var reader = await ledger.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
@@ -295,9 +286,51 @@ AND   f.hour < $2";
         HashSet<(DateTime Day, int ServerId)>? validDays = null;
         if (CeilDay(first).AddDays(1) <= wholeEnd)
         {
-            var days = await QueryStoreHashDaily.ReadValidDaysAsync(connection, allowed.Keys.ToArray(), first, wholeEnd, cancellationToken, readSeconds);
+            var days = await QueryStoreHashDaily.ReadValidDaysAsync(connection, servers, first, wholeEnd, cancellationToken, readSeconds);
             validDays = days.ToHashSet();
         }
+
+        return new Validity(built, stale, lateWriteHours, failingHours, blockedHours, validDays);
+    }
+
+    /// <summary>
+    /// #13108: which (day, server) and (hour, server) pairs of <c>[start, end)</c> the hash tables hold exactly, by the checks of
+    /// <see cref="TryPlanAsync"/>. No backlog cut: the caller has another source for every other hour. Null when there is none.
+    /// </summary>
+    public static async Task<Plan?> ExactPairsAsync(
+        NpgsqlConnection connection, IReadOnlyDictionary<int, DateTime> allowed, DateTime end, int readSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(allowed);
+        if (allowed.Count < 1)
+        {
+            return null;
+        }
+
+        var validity = await ReadValidityAsync(connection, allowed.Keys.ToArray(), CeilHour(allowed.Values.Min()), FloorHour(end), readSeconds, cancellationToken);
+        var plan = validity is null ? null : Split(allowed, end, validity.Built, validity.Stale, validity.ValidDays);
+        return plan is { ReadsHashTables: true } ? plan : null;
+    }
+
+    /// <summary>
+    /// The routed plan, or null for the wide statement. Runs in the read's own transaction, day validity included: a day
+    /// rebuild deletes invalid day rows, so another snapshot could return nothing (#6800). Do not move the day read out.
+    /// <para>#11774: one server is routed with its true start and no backlog cut.</para>
+    /// </summary>
+    public static async Task<Plan?> TryPlanAsync(
+        NpgsqlConnection connection, IReadOnlyDictionary<int, DateTime> allowed, DateTime windowStart, DateTime windowEnd, int readSeconds, CancellationToken cancellationToken)
+    {
+        if (allowed.Count < 1)
+        {
+            return null;
+        }
+
+        var validity = await ReadValidityAsync(connection, allowed.Keys.ToArray(), CeilHour(allowed.Values.Min()), FloorHour(windowEnd), readSeconds, cancellationToken);
+        if (validity is null)
+        {
+            return null;
+        }
+
+        var (built, stale, lateWriteHours, failingHours, blockedHours, validDays) = validity;
 
         /* #6865: a built hour whose pairs are stale only for the hash table (and no pair of it is a late write) is backlog: the read starts after the
            newest one instead of reading it from the wide table. An hour the builder will not build soon is not: one with a failure record (in
