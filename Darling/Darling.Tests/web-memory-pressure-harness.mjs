@@ -151,6 +151,20 @@ const scenarios = {
     answer = () => data({ server: "SRV1", hours_back: 6, events: [ev(at(1, 5), 1, 0), ev(at(2, 5), 0, 1)] });
     return modules.tabs.memoryPressurePanels("SRV1", { hours: 6, label: "last 6 hours" });
   },
+  // #13021: only normal samples, over a range that was watched in part.
+  quietpartly: () => {
+    answer = () => data({
+      server: "SRV1", hours_back: 6, window_truncated: true, window_state: "partly_watched", effective_start: "2026-01-02T12:30:00Z",
+      truncation_note: "Only 2026-01-02 12:30 to 2026-01-02 14:00 was watched.", events: [ev(at(1, 5), 1, 0)],
+    });
+    return modules.tabs.memoryPressurePanels("SRV1", { hours: 6, label: "last 6 hours" });
+  },
+  // #13021: nothing stored, over a range nobody watched.
+  unwatched: () => {
+    const said = "The memory_pressure_events collector did not run in this range, so nothing was watched.";
+    answer = () => data({ status: "unavailable", message: "No memory pressure events found in the requested time range. " + said, hints: { window_truncated: true, window_state: "not_watched", truncation_note: said } });
+    return modules.tabs.memoryPressurePanels("SRV1", { hours: 6, label: "last 6 hours" });
+  },
   // A data answer the server stamped with a partial-window note (#4966): the grid draws it once, the chart draws none.
   floor: () => {
     answer = () => data({

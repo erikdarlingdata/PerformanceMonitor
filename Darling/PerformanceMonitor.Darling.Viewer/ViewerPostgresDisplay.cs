@@ -3071,11 +3071,13 @@ internal static class PgDisplay
             })
             .ToList();
 
+    internal const string NoVacuumAdviceText = "No vacuum recommendations for this window.";
+
     /// <summary>
     /// The note over the Recommendations grid, in the words the web page and <c>get_pg_autovacuum_health</c> use: the basis, that the advice is never run
     /// by the product, what limits it, that more tables fell behind than shown when the read was cut, and the large-table caveat when there is advice.
     /// </summary>
-    internal static string VacuumAdviceNote(DarlingPgVacuumAdvice.Section section)
+    internal static string VacuumAdviceNote(DarlingPgVacuumAdvice.Section section, string emptyText = NoVacuumAdviceText)
     {
         var parts = new List<string> { section.Result.Basis.TrimEnd('.') + ".", "Advice only: nothing here is run by the product." };
         if (!string.IsNullOrEmpty(section.Result.Limits))
@@ -3093,7 +3095,7 @@ internal static class PgDisplay
             parts.Add(section.Result.FreezeListNote);
         }
 
-        parts.Add(section.Result.Items.Count == 0 ? "No vacuum recommendations for this window." : section.Result.LargeTableNote);
+        parts.Add(section.Result.Items.Count == 0 ? emptyText : section.Result.LargeTableNote);
         return string.Join(" ", parts);
     }
 

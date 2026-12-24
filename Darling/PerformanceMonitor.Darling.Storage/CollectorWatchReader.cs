@@ -29,6 +29,7 @@ public static class CollectorWatchReader
         WITH ok AS (
             SELECT collection_time AS t, status AS s, rows_collected AS n, {{CollectorWatchRules.GoodRunPredicateSql}} AS ok,
                    {{CollectorWatchRules.LostRunPredicateSql}} AS lost,
+                   {{CollectorWatchRules.RestartedRunPredicateSql}} AS fresh,
                    collection_time > $3 AND collection_time <= $4 AS i
             FROM collect.collection_log
             WHERE server_id = $1
@@ -56,7 +57,12 @@ public static class CollectorWatchReader
                (ARRAY_AGG(t ORDER BY t - c DESC, t) FILTER (WHERE ok AND i AND p IS NOT NULL))[1],
                CAST(EXTRACT(EPOCH FROM PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY t - p) FILTER (WHERE ok AND p IS NOT NULL)) / 60 AS double precision),
                (ARRAY_AGG(s ORDER BY t DESC) FILTER (WHERE NOT ok AND i))[1],
-               MAX(t) FILTER (WHERE NOT ok AND i)
+               MAX(t) FILTER (WHERE NOT ok AND i),
+               COALESCE(MIN(t) FILTER (WHERE ok AND fresh AND t <= $4) = MIN(t) FILTER (WHERE ok AND t <= $4), false),
+               COALESCE(MIN(t) FILTER (WHERE ok AND fresh AND t > $4) = MIN(t) FILTER (WHERE ok AND t > $4), false),
+               COUNT(*) FILTER (WHERE ok AND fresh AND i AND p IS NOT NULL AND t - c > make_interval(mins => $5)),
+               (ARRAY_AGG(c ORDER BY t - c DESC, t) FILTER (WHERE ok AND fresh AND i AND p IS NOT NULL))[1],
+               (ARRAY_AGG(t ORDER BY t - c DESC, t) FILTER (WHERE ok AND fresh AND i AND p IS NOT NULL))[1]
         FROM g
         """;
 
@@ -117,14 +123,20 @@ public static class CollectorWatchReader
     /// <param name="formatTime">Writes a UTC instant in the screen's display time zone. Null: UTC, as the MCP texts do.</param>
     /// <param name="overRows">True for a banner above rows, which must not say nothing was found.</param>
     /// <param name="onFailure">Told of a failed read, for the caller's log.</param>
+    /// <param name="heldElsewhere">True when a rollup, which keeps rows the raw table lost, was read: the runs alone decide.</param>
     public static async Task<WatchVerdict> JudgeAsync(
         NpgsqlDataSource postgres, int? serverId, string? serverName, string collectorName, DateTime startUtc, DateTime endUtc,
         Func<DateTime, string>? formatTime = null, bool overRows = false, Action<Exception>? onFailure = null,
-        CancellationToken cancellationToken = default)
+        bool heldElsewhere = false, CancellationToken cancellationToken = default)
     {
         try
         {
             var range = await ReadAsync(postgres, serverId, serverName, collectorName, startUtc, endUtc, cancellationToken);
+            if (heldElsewhere && range is not null)
+            {
+                range = range with { HeldFromUtc = range.StartUtc };
+            }
+
             return range?.Judge(formatTime, overRows) ?? WatchVerdict.Unknown;
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
@@ -197,6 +209,11 @@ public static class CollectorWatchReader
                 TypicalMinutes = reader.IsDBNull(10) ? null : reader.GetDouble(10),
                 LastOtherStatus = reader.IsDBNull(11) ? null : reader.GetString(11),
                 LastOtherUtc = Utc(reader, 12),
+                FirstOkFresh = reader.GetBoolean(13),
+                NextOkFresh = reader.GetBoolean(14),
+                FreshHoleCount = reader.GetInt64(15),
+                FreshHoleFromUtc = Utc(reader, 16),
+                FreshHoleToUtc = Utc(reader, 17),
             };
         }
 

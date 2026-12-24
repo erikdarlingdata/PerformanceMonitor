@@ -122,6 +122,19 @@ public sealed class WebMemoryPressureChartBehaviourTests
             && e.GetString()!.Contains("before collection began", StringComparison.Ordinal));
     }
 
+    /// <summary>#13021: a chart with nothing to draw says what was not watched in place of its own claim.</summary>
+    [Theory]
+    [InlineData("quietpartly", "was watched", 1)]
+    [InlineData("unwatched", "did not run in this range", 2)]
+    public void ARangeNotWatchedToItsEnd_TakesTheChartsClaimAway(string scenario, string said, int panelsWithIt)
+    {
+        var r = Run(scenario);
+        Assert.Empty(r.GetProperty("charts").EnumerateArray());
+        var empties = r.GetProperty("empties").EnumerateArray().Select(e => e.GetString()!).ToArray();
+        Assert.Equal(panelsWithIt, empties.Count(e => e.Contains(said, StringComparison.Ordinal)));
+        Assert.DoesNotContain(empties, e => e.Contains("healthy state", StringComparison.Ordinal) || e.Contains("reached medium pressure", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void ADataAnswerThatCarriesAWindowNote_DrawsItOnTheGrid_AndNotOnTheChart()
     {

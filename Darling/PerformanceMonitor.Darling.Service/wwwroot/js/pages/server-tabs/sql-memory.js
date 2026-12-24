@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { el, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, mount, loadingStrip, readErrorStrip, emptyStrip, noticeStrip, captionStrip, chartNote, parseUtc, fmtPlain, windowFromHours, plainEmptyStrip } from "../../util.js";
+import { el, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, mount, loadingStrip, readErrorStrip, emptyStrip, claimBlockedBy, claimStrip, noticeStrip, captionStrip, chartNote, parseUtc, fmtPlain, windowFromHours, plainEmptyStrip } from "../../util.js";
 import { getPanelSignal, VIZ } from "../../panels.js";
 import { emptyCaveat } from "../../plain-text.js";
 import { zoomableLineChart, chartZoomScope, SERIES_COLORS, CATEGORICAL_COLORS } from "../../charts.js";
@@ -326,14 +326,18 @@ export function memoryPressurePanels(server, ctx) {
     }
     const empty = "No memory pressure events in this window.";
     const emptyDetail = () => plainEmptyStrip({ message: empty + " This is the healthy state. " + PRESSURE_COVERAGE_CAVEAT }, empty);
+    /* #13021: what the reply says was not watched stands in place of the chart's own claim. */
+    const blocked = claimBlockedBy(res);
     if (res.kind === "empty") {
       /* #12805: only an answer that read the window may say there were no events; any other keeps its own sentence. */
-      mount(chart.body, [keptWindowStrip(res), res.status === "empty" && !emptyCaveat(res) ? emptyDetail() : plainEmptyStrip(res)]);
+      const held = res.status === "empty" && !res.notHeld;
+      mount(chart.body, [keptWindowStrip(res), held && blocked ? claimStrip(blocked) : held && !emptyCaveat(res) ? emptyDetail() : plainEmptyStrip(res)]);
       return mount(grid.body, [keptWindowStrip(res), windowFloorStrip(res.data, { viz: "table" }), plainEmptyStrip(res)]);
     }
     renderInto(chart.body, () => {
       const hours = res.keptHours || ctx.hours;
       const { points, drawn } = pressureEventBuckets(res.data.events, windowFromHours(hours));
+      if (!drawn && blocked) return [keptWindowStrip(res), claimStrip(blocked)];
       if (!drawn) return [keptWindowStrip(res), plainEmptyStrip({ message: "No sample in this window reached medium pressure (an indicator of 2 or more). The table beside this lists every sample the collector stored. " + PRESSURE_COVERAGE_CAVEAT }, "No sample in this window reached medium pressure.")];
       const lines = PRESSURE_LINES.filter((l) => points.some((p) => p[l.key] > 0));
       return [

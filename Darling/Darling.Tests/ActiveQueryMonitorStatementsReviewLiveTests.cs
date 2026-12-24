@@ -190,6 +190,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
             var end = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
             var at = end.AddMinutes(-2);
             await InsertAsync(connection, at, 50, "PerformanceMonitorDarling", 0, "SELECT head", ct);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_snapshots", end.AddHours(-24), at, ct);
             const string LeftOut = "monitor's own statements are left out";
 
             static string Message(string json) => JsonDocument.Parse(json).RootElement.GetProperty("message").GetString()!;

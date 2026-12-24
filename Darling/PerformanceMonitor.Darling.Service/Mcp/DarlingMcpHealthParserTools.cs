@@ -949,11 +949,15 @@ public sealed class DarlingMcpHealthParserTools
         if (c.RawEventCount > 0)
         {
             var notice = await NoticeAsync(postgres, c, hoursBack, null, emptyAnswer: true, logger, cancellationToken);
+            /* #13036: captured events are held whether or not a run was logged, so their count stays in the answer. */
+            var factual = $"{CountText.Plural(c.RawEventCount, $"{eventType} event")} {(c.RawEventCount == 1 ? "was" : "were")} captured for {c.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} and {noneQualifiedBecause}";
             return WitnessStatus(
                 "empty",
-                notice.QuietUnlessCut(
-                    factual: $"{CountText.Plural(c.RawEventCount, $"{eventType} event")} {(c.RawEventCount == 1 ? "was" : "were")} captured for {c.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} and {noneQualifiedBecause}",
-                    coveredClaim: ". Events ARE being captured, so this is the healthy answer for this read rather than missing data."),
+                notice.WatchSentence is { } unwatched
+                    ? $"{factual}. {unwatched}"
+                    : notice.QuietUnlessCut(
+                        factual: factual,
+                        coveredClaim: ". Events ARE being captured, so this is the healthy answer for this read rather than missing data."),
                 sourceObserved: true, c.LastCapturedAt, lastCapturedOfTypeAt: lastOfType, eventsInWindow: c.RawEventCount, hints: notice.AsHints(), notificationCounts: c.NotificationCounts);
         }
 

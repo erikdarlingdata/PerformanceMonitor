@@ -376,6 +376,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
         await SeedIdleQueryStatsAsync(now.AddDays(-2), "0xI1");
         await SeedIdleQueryStatsAsync(now.AddDays(-1), "0xI2");
 
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_stats", 168);
         var root = Root(await McpQueryTools.GetQueryHeatmap(Service(), _serverManager, ServerName, hours_back: 168));
 
         Assert.Equal("empty", root.GetProperty("status").GetString());
@@ -412,6 +413,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
         await SeedIdleQueryStatsAsync(now.AddHours(-167.9), "0xI1");
         await SeedIdleQueryStatsAsync(now.AddDays(-1), "0xI2");
 
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_stats", 168);
         var root = Root(await McpQueryTools.GetQueryHeatmap(Service(), _serverManager, ServerName, hours_back: 168));
 
         Assert.Equal("empty", root.GetProperty("status").GetString());
@@ -802,6 +804,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
         await SeedRegressionAsync(floor, queryId: 1, avgUs: 1000, intervalId: 1);
         await SeedRegressionAsync(now.AddHours(-1), queryId: 1, avgUs: 1000, intervalId: 2);
 
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_store", 24);
         var root = Root(await McpQueryTools.GetQueryStoreRegressions(Service(), _serverManager, ServerName, hours_back: 24));
 
         /* #4966: the window is cut, so the all-clear claim gives way to the shared cut sentence; the 25% threshold stays. */
@@ -823,6 +826,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
         await SeedRegressionAsync(now.AddDays(-3), queryId: 1, avgUs: 1000, intervalId: 3);
         await SeedRegressionAsync(now.AddHours(-1), queryId: 1, avgUs: 1000, intervalId: 2);
 
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_store", 24);
         var root = Root(await McpQueryTools.GetQueryStoreRegressions(Service(), _serverManager, ServerName, hours_back: 24));
 
         Assert.Contains("this is the all-clear", root.GetProperty("message").GetString(), StringComparison.Ordinal);
@@ -858,6 +862,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
         await SeedRegressionAsync(now.AddDays(-3), queryId: 1, avgUs: 1000, intervalId: 3);
         await SeedRegressionAsync(now.AddHours(-1), queryId: 1, avgUs: 1000, intervalId: 2);
 
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_store", 24);
         var root = Root(await McpQueryTools.GetQueryStoreRegressions(Service(), _serverManager, ServerName, hours_back: 24, database_name: "Db"));
 
         Assert.Contains("this is the all-clear", root.GetProperty("message").GetString(), StringComparison.Ordinal);
@@ -973,6 +978,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
         await SeedRegressionAsync(now.AddDays(-3), queryId: 1, avgUs: 1000, intervalId: 1);
         await SeedRegressionAsync(now.AddHours(-1), queryId: 1, avgUs: 1000, intervalId: 2);
 
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_store", 24);
         var root = Root(await McpQueryTools.GetQueryStoreRegressions(Service(), _serverManager, ServerName, hours_back: 24));
 
         AssertCovered(EmptyHints(root), now.AddHours(-24 - 7 * 24));
@@ -987,6 +993,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
         await SeedQueryStatsAsync(floor, "0xH1");
         await SeedQueryStatsAsync(now.AddDays(-1), "0xH2");
 
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_stats", 168);
         var root = Root(await McpQueryTools.GetQueryHeatmap(Service(), _serverManager, ServerName, hours_back: 168, database_name: "NoSuchDb"));
 
         Assert.Contains("a database_name filter matching nothing collected", root.GetProperty("message").GetString(), StringComparison.Ordinal);
@@ -1001,6 +1008,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
         await SeedQueryStatsAsync(now.AddDays(-8), "0xH0");
         await SeedQueryStatsAsync(now.AddDays(-2), "0xH1");
 
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_stats", 168);
         var root = Root(await McpQueryTools.GetQueryHeatmap(Service(), _serverManager, ServerName, hours_back: 168, database_name: "NoSuchDb"));
 
         AssertCovered(EmptyHints(root), now.AddHours(-168));
@@ -1013,6 +1021,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
         var now = DateTime.UtcNow;
         await SeedQueryStatsAsync(now.AddMinutes(-35), "0xH1");
 
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_stats", 1);
         var root = Root(await McpQueryTools.GetQueryHeatmap(Service(), _serverManager, ServerName, hours_back: 1, database_name: "NoSuchDb"));
 
         AssertCoveredFrom(EmptyHints(root), now.AddMinutes(-35));

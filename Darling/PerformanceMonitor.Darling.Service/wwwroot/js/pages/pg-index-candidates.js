@@ -14,7 +14,7 @@
  * Only util.js and plain-text.js are imported, so the helpers run under Node with a small fake DOM. The table drawer is handed in (see indexCandidatesRender).
  */
 import { el, captionStrip } from "../util.js";
-import { plainText, NOT_COLLECTED_LINE, ENGINE_GATE_MARK } from "../plain-text.js";
+import { plainText, ENGINE_GATE_MARK } from "../plain-text.js";
 
 /** The sentence under the grid. It names the Viewer panel and the button, and offers nothing to click here. It is a caption (what this page leaves to the Viewer), not a caveat about the data. */
 export const PG_INDEX_CANDIDATES_VIEWER_NOTE =
@@ -132,21 +132,33 @@ export function sourceNotesText(data) {
   for (const s of (data && Array.isArray(data.sources) ? data.sources : [])) {
     if (!s || s.state === "used") continue;
     const words = SOURCE_STATE_TEXT[s.state] || "answered " + String(s.state);
-    /* #12934: each reason is put into words by itself, so an engine sentence in one cannot replace the whole note. The general line adds nothing to the words above. */
-    const reason = !text(s.reason) ? null : NO_SAMPLES_REASON.test(s.reason) ? "Nothing was collected for it in this window. Check the Collectors panel." : plainText(s.reason);
-    lines.push(sourceLabel(s.name) + " " + words + "." + (reason && reason !== NOT_COLLECTED_LINE ? " " + closed(reason) : ""));
+    /* #12934: each reason is put into words by itself, so an engine sentence in one cannot replace the whole note. */
+    const reason = missReason(s);
+    lines.push(sourceLabel(s.name) + " " + words + "." + (reason ? " " + closed(reason) : ""), ...dailyCaptureLines(data, s));
   }
-  for (const w of (data && Array.isArray(data.warnings) ? data.warnings : [])) {
-    if (text(w)) lines.push(w);
-  }
+  lines.push(...newWarnings(data, lines));
   return lines.length ? lines.join(" ") : null;
 }
 
-/** The reason of a source that a page with no candidate shows. The lead has said it is not an all-clear, so a reason does not say it again. */
+/** Why a short range can hold no foreign key capture, as a list of one line, or of none when that does not explain the source's state. */
+function dailyCaptureLines(data, s) {
+  return s.name === "fk" && s.state === "unavailable" && data.hours_back <= 24 && !String(s.reason).startsWith("The stored read failed")
+    ? ["The foreign key capture runs once a day unless its schedule was changed, so a short range can hold none."]
+    : [];
+}
+
+/** The answer's warnings that the lines above do not say already. */
+function newWarnings(data, lines) {
+  const said = lines.join(" ");
+  return (data && Array.isArray(data.warnings) ? data.warnings : []).filter((w) => text(w) && !said.includes(plainText(w)) && !said.includes(w));
+}
+
+/** The reason of a source, on a page with candidates and on one without. The words before it say it is not an all-clear, so a reason does not say it again. */
 function missReason(s) {
   const said = text(s.reason);
   /* `empty` needs none: the read filters rows the collector stored, so "stored nothing" in its reason can be untrue. */
   if (!said || s.state === "empty") return null;
+  if (NO_SAMPLES_REASON.test(said)) return "Nothing was collected for it in this window. Check the Collectors panel.";
   /* An engine gap's sentence, which plainText reduces to one general line, holds the reason: the extension, or else the text before the mark. */
   const extension = /does not offer the (.+?) extension/.exec(said);
   if (s.state === "not_collected" && extension) return "This engine does not offer the " + extension[1] + " extension, and no setup step adds it.";
@@ -166,13 +178,9 @@ export function noCandidateText(data) {
     /* `unavailable` covers a range with no capture yet, a failed capture and a failed store read, so the words claim none of them. */
     const words = s.state === "unavailable" ? "gave no answer for this range" : SOURCE_STATE_TEXT[s.state] || "answered " + String(s.state);
     const reason = missReason(s);
-    lines.push(sourceLabel(s.name) + " " + words + "." + (reason ? " " + closed(reason) : ""));
-    if (s.name === "fk" && s.state === "unavailable" && data.hours_back <= 24 && !String(s.reason).startsWith("The stored read failed"))
-      lines.push("The foreign key capture runs once a day unless its schedule was changed, so a short range can hold none.");
+    lines.push(sourceLabel(s.name) + " " + words + "." + (reason ? " " + closed(reason) : ""), ...dailyCaptureLines(data, s));
   }
-  for (const w of (Array.isArray(data.warnings) ? data.warnings : [])) {
-    if (text(w)) lines.push(w);
-  }
+  lines.push(...newWarnings(data, lines));
   return lines.join(" ");
 }
 

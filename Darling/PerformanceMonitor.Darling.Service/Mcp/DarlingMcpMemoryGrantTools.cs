@@ -477,6 +477,18 @@ public sealed class DarlingMcpMemoryGrantTools
             var json = JsonSerializer.Serialize(payload, McpHelpers.JsonOptions);
             var reply = notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
 
+            /* #13021: rows with no event at medium or worse read as "no pressure", so the reply says how much of the range was watched. Lite's twin does the same. */
+            if (page.MediumOrWorseEvents == 0)
+            {
+                reply = McpHelpers.WithWatchVerdict(
+                    reply,
+                    await CollectorWatchReader.JudgeAsync(
+                        postgres, resolved.ServerId, null, "memory_pressure_events", windowStart, now, overRows: true,
+                        onFailure: ex => logger?.LogWarning(ex, "The watched range of {Collector} could not be read.", "memory_pressure_events"),
+                        cancellationToken: cancellationToken),
+                    now);
+            }
+
             /* #11243: the page is capped by rows (limit), not by bytes, so the default 200 rows of a busy week still ran past the 32,768-byte
                response budget with no word of it. The MCP tool keeps the newest events that fit, whole events only, still oldest first (the
                page is the newest limit rows, so it is the oldest that go), and says so (budget_truncated, budget_note) beside the limit_note,

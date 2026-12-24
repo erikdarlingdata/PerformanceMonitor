@@ -71,6 +71,7 @@ public partial class ViewerServerTab
         var (startUtc, endUtc) = GetWindowUtc();
         var waitTypes = await Timed(timer, "Wait Stats picker read", WaitStatsReads.DistinctWaitTypes(startUtc, endUtc));
         ClientStep(timer, "Wait Stats picker build", () => PopulateWaitTypePicker(waitTypes));
+        _waitTypeListLoaded = true;
         await UpdateWaitStatsChartFromPickerAsync(timer);
     }
 
@@ -182,6 +183,9 @@ public partial class ViewerServerTab
             () => PickerRefreshCoalescer.SignatureOf(_waitTypeItems.Where(i => i.IsSelected).Select(i => i.DisplayName)))).Request();
     }
 
+    /* The metric box raises its first change before any read: until the list is read, an empty list says nothing about the range. */
+    private bool _waitTypeListLoaded;
+
     private async Task UpdateWaitStatsChartFromPickerAsync(ViewerLoadTimer? timer = null)
     {
         /* Bump a generation on entry; after each (now genuinely async) query, bail if a newer
@@ -196,7 +200,21 @@ public partial class ViewerServerTab
             ApplyTheme(WaitStatsChart);
             _waitStatsHover?.Clear();
 
-            if (selected.Count == 0) { RefreshEmptyChart(WaitStatsChart, "Wait Stats", ""); return; }
+            if (selected.Count == 0)
+            {
+                /* #13021: no type to pick means the range has no waits. Types with none ticked is the user's own choice. */
+                string? noTypes = null;
+                if (_waitTypeListLoaded && _waitTypeItems.Count == 0)
+                {
+                    var (fromUtc, toUtc) = GetWindowUtc();
+                    noTypes = await Timed(timer, "Wait Stats watched range read", UnwatchedSentenceAsync("wait_stats", fromUtc, toUtc));
+                    if (gen != _waitStatsPickerGen) return;
+                }
+
+                RefreshEmptyChart(WaitStatsChart, "Wait Stats", "");
+                ChartPanel.ShowUnwatched(WaitStatsChart, noTypes);
+                return;
+            }
 
             bool useAvgPerWait = WaitStatsMetricCombo?.SelectedIndex == 1;
             if (_waitStatsHover != null) _waitStatsHover.Unit = useAvgPerWait ? "ms/wait" : "ms/sec";
@@ -210,6 +228,13 @@ public partial class ViewerServerTab
             var trendsByType = await Timed(timer, "Wait Stats trend read",
                 WaitStatsReads.TrendsByTypes(selected.Select(s => s.DisplayName).ToList(), startUtc, endUtc));
             if (gen != _waitStatsPickerGen) return;
+
+            string? unwatched = null;
+            if (!selected.Any(s => trendsByType.TryGetValue(s.DisplayName, out var points) && points.Count > 0))
+            {
+                unwatched = await Timed(timer, "Wait Stats watched range read", UnwatchedSentenceAsync("wait_stats", startUtc, endUtc));
+                if (gen != _waitStatsPickerGen) return;
+            }
 
             ClientStep(timer, "Wait Stats chart draw", () =>
             {
@@ -240,6 +265,7 @@ public partial class ViewerServerTab
                 SetChartYLimitsWithLegendPadding(WaitStatsChart, 0, globalMax > 0 ? globalMax : 100);
                 ShowChartLegend(WaitStatsChart);
                 WaitStatsChart.Refresh();
+                ChartPanel.ShowUnwatched(WaitStatsChart, unwatched);
             });
         }
         catch (Exception ex)
@@ -247,7 +273,10 @@ public partial class ViewerServerTab
             /* The chart was cleared above, so a failed read reaches the status line, as a slicer's does; a superseded run says nothing. */
             var status = PickerChartReadFailure.StatusText("wait-stats", ex, gen, _waitStatsPickerGen);
             if (status is not null)
+            {
+                ChartPanel.ShowUnwatched(WaitStatsChart, null);
                 StatusChanged?.Invoke(status);
+            }
         }
     }
 

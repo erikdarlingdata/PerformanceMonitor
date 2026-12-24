@@ -78,6 +78,10 @@ public sealed class McpPlanCorrectionTools
 
             if (tuning.Count == 0 && rows.Count == 0)
             {
+                /* #13036: "has not stored a cycle" is true only of a server with no row at all. */
+                var neverStored = database == null
+                    && !(McpEngineCapability.VersionHasAutomaticTuning(serverManager, resolved.ServerId) && await dataService.HasPlanCorrectionRowsAsync(resolved.ServerId));
+
                 return McpHelpers.WithDatabase(
                            await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "plan_correction")
                            /* #10204: the collector's newest run recorded a named precondition: say what to fix instead of an empty or unavailable answer. */
@@ -89,15 +93,18 @@ public sealed class McpPlanCorrectionTools
                         query_id is long emptyQueryId
                             ? database != null
                                 ? NoQueryIdRowsMessage(emptyQueryId, database)
-                                /* With every database chosen the server-wide sentence follows, as it does without a query_id. */
-                                : NoQueryIdRowsMessage(emptyQueryId, database) + " " + McpEngineCapability.PlanCorrectionNoRowsMessage(serverManager, resolved.ServerId)
+                                /* #13036: with every database chosen the server-wide sentence follows only where no cycle was ever stored. */
+                                : NoQueryIdRowsMessage(emptyQueryId, database)
+                                  + (neverStored ? " " + McpEngineCapability.PlanCorrectionNoRowsMessage(serverManager, resolved.ServerId) : "")
                         : database != null
                             ? $"No plan correction data found{McpBlockingTools.ForChosenDatabase(database)}."
-                            : McpEngineCapability.PlanCorrectionNoRowsMessage(serverManager, resolved.ServerId),
+                            : neverStored
+                                ? McpEngineCapability.PlanCorrectionNoRowsMessage(serverManager, resolved.ServerId)
+                                : $"No plan correction data was collected for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}.",
                         database, /* #5244 review L2: the echo rides on an empty answer too */
                         (await McpQueryTools.WindowNoticeAsync(
                             () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.PlanCorrection, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd),
-                            windowEnd.AddHours(-hours_back), windowEnd, "plan_correction", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back), watchedBy: ["plan_correction"]);
+                            windowEnd.AddHours(-hours_back), windowEnd, "plan_correction", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back), watchedBy: ["plan_correction"], keepOpening: neverStored);
             }
 
             /* #4966: where this server's plan_correction data starts for the window. The rows are re-captures stamped with the

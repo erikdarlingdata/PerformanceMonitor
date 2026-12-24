@@ -116,9 +116,8 @@ public sealed class DarlingMcpWhoDroveItTools
                 /* #10250: a collector with no run ever logged looked at nothing, so the empty answer is unavailable. Lite's twin. */
                 return await DarlingRuntimePrecondition.NeverRanAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats",
                     await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, McpHelpers.Status("empty",
-                        $"No statement CPU for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}: the plan cache collector wrote no interval with executions in the window. "
-                        + "Procedure stats are not a substitute, because they count the same work."
-                        + (emptyNotice.WatchSentence is { } sentence ? " " + sentence : ""),
+                        emptyNotice.AfterText($"No statement CPU for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}: the plan cache collector wrote no interval with executions in the window. "
+                        + "Procedure stats are not a substitute, because they count the same work."),
                         emptyHints), cancellationToken, start), cancellationToken);
             }
 

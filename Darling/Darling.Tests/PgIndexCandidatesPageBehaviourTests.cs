@@ -103,7 +103,7 @@ public sealed class PgIndexCandidatesPageBehaviourTests
         var r = Run("notes");
         Assert.Equal(JsonValueKind.Null, r.GetProperty("used").ValueKind);
         Assert.Equal(JsonValueKind.Null, r.GetProperty("none").ValueKind);
-        Assert.Equal("Sampled predicates (pg_qualstats) was read clean and found nothing. reason for empty.", Str(r, "empty"));
+        Assert.Equal("Sampled predicates (pg_qualstats) was read clean and found nothing.", Str(r, "empty"));
         Assert.Equal("Sampled predicates (pg_qualstats) gave no answer for this range, so this is not an all-clear. reason for unavailable.", Str(r, "unavailable"));
         Assert.Equal("Sampled predicates (pg_qualstats) is not collected on this server. reason for not_collected.", Str(r, "not_collected"));
         Assert.Equal("Sampled predicates (pg_qualstats) is waiting on a setup step on the monitored server. reason for precondition.", Str(r, "precondition"));
@@ -168,15 +168,28 @@ public sealed class PgIndexCandidatesPageBehaviourTests
         Assert.Equal(1, Count(Str(r, "otherGap"), "needs a newer version"));
     }
 
+    /// <summary>#13022: with candidates from the other source in the list, the note still says what the engine lacks, and a warning that says it too adds no second line.</summary>
+    [Fact]
+    public void AnEngineGapBesideCandidates_SaysWhatTheEngineLacksOnce()
+    {
+        var r = Run("panels");
+        Assert.Equal(1, Count(Str(r, "withCandidates"), "does not offer the pg_qualstats extension"));
+        Assert.Equal(1, Count(Str(r, "withCandidatesOtherGap"), "needs a newer version"));
+    }
+
     /// <summary>#12989: a short range usually holds no daily capture, which is not a failed read. The schedule is named only where it explains the gap.</summary>
     [Fact]
     public void ASourceWithNoCaptureInTheRange_IsNotCalledAFailedRead()
     {
         var r = Run("panels");
         Assert.DoesNotContain("could not be read", Str(r, "shortRange"), StringComparison.Ordinal);
-        Assert.Equal(1, Count(Str(r, "shortRange"), "once a day"));
-        Assert.DoesNotContain("once a day", Str(r, "longRange"), StringComparison.Ordinal);
-        Assert.DoesNotContain("once a day", Str(r, "readFailed"), StringComparison.Ordinal);
+        // The same with candidates from the other source in the list (#13022).
+        foreach (var beside in new[] { "", "Beside" })
+        {
+            Assert.Equal(1, Count(Str(r, "shortRange" + beside), "once a day"));
+            Assert.DoesNotContain("once a day", Str(r, "longRange" + beside), StringComparison.Ordinal);
+            Assert.DoesNotContain("once a day", Str(r, "readFailed" + beside), StringComparison.Ordinal);
+        }
     }
 
     /// <summary>#12989: an answer that names no source, one with candidates, and another panel that composes a note all draw what they drew.</summary>

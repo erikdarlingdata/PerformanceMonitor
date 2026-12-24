@@ -26,7 +26,7 @@ namespace PerformanceMonitor.Darling.Service;
 /// starts covering the server and, if after the window start, adds <c>window_truncated</c>, <c>effective_start</c> and
 /// <c>truncation_note</c> to the response. It wraps the web mirror <c>/api/read/{tool}</c> only, so no MCP payload
 /// changes, and leaves alone a read that already answers <c>window_truncated</c>.
-/// <para>Listed reads are in <see cref="TableByRead"/>. Charts spanning the asked range, newest-snapshot reads and event
+/// <para>Listed reads are in <see cref="TableByRead"/>. Newest-snapshot reads and event
 /// surfaces are not listed: an event's own time can reach before the first collection.</para>
 /// <para>Lists under a row cap (<see cref="CappedByRead"/>): at the cap the note names the oldest row returned and needs
 /// no store read, shown only when that row is later than the window start. Ranked pages keep the coverage rule.</para>
@@ -100,6 +100,7 @@ internal static class WebDataStartNote
         ["get_pg_wait_trend"] = "pg_wait_sampling",
         ["get_pg_wait_load_trend"] = "pg_wait_sampling",
         ["get_pg_io_trend"] = "pg_io_stats",
+        ["get_pg_cpu_utilization"] = "pg_cpu_utilization",
         ["get_pg_plans"] = "pg_plan_capture",
 
         /* The nine system_health reads (#4966): each parses events out of the one system_health_events table, so each follows the
@@ -221,6 +222,16 @@ internal static class WebDataStartNote
     };
 
     /// <summary>
+    /// #13022: the reads whose tool serves an Aurora target from another table than <see cref="TableByRead"/> names: the engine's cumulative
+    /// wait counters in place of the sampler (<c>DarlingPgTrendReader.GetWaitTrendArmAsync</c>).
+    /// </summary>
+    internal static readonly IReadOnlyDictionary<string, string> EngineCounterTableByRead = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["get_pg_wait_trend"] = "pg_wait_stats",
+        ["get_pg_wait_load_trend"] = "pg_wait_stats",
+    };
+
+    /// <summary>
     /// Every probe source for a listed read: the composite's sources when <see cref="CompositeSourcesByRead"/> names the read, else the
     /// one <see cref="TryGetReadSource"/> gives. False when any source cannot be resolved.
     /// </summary>
@@ -309,6 +320,7 @@ internal static class WebDataStartNote
         ["get_pg_checkpoint_trend"] = "ok",
         ["get_pg_connection_trend"] = "ok",
         ["get_pg_connections"] = "ok",
+        ["get_pg_cpu_utilization"] = null,
         ["get_pg_cron_jobs"] = null,
         ["get_pg_database_stats"] = "database_activity",
         ["get_pg_database_trend"] = "database_trend",
@@ -387,6 +399,7 @@ internal static class WebDataStartNote
         ["get_pg_wait_trend"] = "empty",
         ["get_pg_wait_load_trend"] = "empty",
         ["get_pg_io_trend"] = "empty",
+        ["get_pg_cpu_utilization"] = "empty",
         ["get_pg_plans"] = "empty",
 
         /* The SQL Server event reads (#4966) answer empty when the window held no event; unavailable-style words do not exist
@@ -467,15 +480,12 @@ internal static class WebDataStartNote
     };
 
     /// <summary>
-    /// Reads whose tool writes the window-floor keys and whose page panel is a chart over the asked range: the page strips the
-    /// keys and draws no note, because a chart shows its own empty span. They are not in <see cref="TableByRead"/>, so nothing
+    /// Reads whose tool writes the window-floor keys and whose page panel shows only the newest capture in the window (#11400): the
+    /// page strips the keys and draws no note. They are not in <see cref="TableByRead"/>, so nothing
     /// else would remove the tool's UTC sentence.
     /// </summary>
     internal static readonly IReadOnlySet<string> StripOnlyReads = new HashSet<string>(StringComparer.Ordinal)
     {
-        "get_pg_cpu_utilization",
-
-        /* Panels that show only the newest capture in the window (#11400). */
         "get_pg_extensions",
         "get_pg_index_candidates",
         "get_pg_index_gaps",
@@ -575,6 +585,13 @@ internal static class WebDataStartNote
     private static readonly string[] ToolWindowFloorKeys = ["effective_start", "window_truncated", "truncation_note"];
 
     /// <summary>
+    /// #13021: whether a data answer says that its range was not watched to the end. Its keys name the part that was, which the page
+    /// shows in place of its own all-clear, so they stay.
+    /// </summary>
+    private static bool SaysRangeWasNotWatched(JsonObject payload) =>
+        payload["window_state"] is JsonValue word && word.TryGetValue<string>(out var state) && state != "all_clear";
+
+    /// <summary>
     /// Removes the tool's own window-floor keys from a data answer (an <c>empty</c> status keeps its copy under <c>hints</c>,
     /// which the page does not read), so a tool's <c>window_truncated: false</c> can neither hide the web's capped note nor
     /// stand in for it.
@@ -616,6 +633,11 @@ internal static class WebDataStartNote
         {
             if (JsonNode.Parse(result) is JsonObject own && ToolWindowFloorKeys.Any(own.ContainsKey))
             {
+                if (SaysRangeWasNotWatched(own))
+                {
+                    return result;
+                }
+
                 StripToolWindowFloor(own);
                 return own.ToJsonString(McpHelpers.JsonOptions);
             }
@@ -660,6 +682,12 @@ internal static class WebDataStartNote
             {
                 return answered;
             }
+        }
+
+        /* A list at its row cap still gets the capped note below, which names the oldest row on the page. */
+        if (payload is not null && !CappedByRead.ContainsKey(tool) && SaysRangeWasNotWatched(payload))
+        {
+            return result;
         }
 
         /* Strips the parsed copy: a note goes out on it. The early returns below send `result` itself, and AddAsync strips the
@@ -722,6 +750,13 @@ internal static class WebDataStartNote
             if (error is not null || ValidateWindowFor(tool, hours, asOf, out var windowEnd) is not null)
             {
                 return result;
+            }
+
+            if (EngineCounterTableByRead.TryGetValue(tool, out var counterTable)
+                && await DarlingPgTrendReader.GetWaitTrendArmAsync(postgres, resolved.ServerId, cancellationToken) == DarlingPgTrendReader.PgWaitTrendArm.EngineCumulative
+                && TryGetSource(counterTable, out var counters))
+            {
+                sources = [counters];
             }
 
             var windowStart = windowEnd.AddHours(-hours);

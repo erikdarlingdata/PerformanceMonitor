@@ -325,6 +325,8 @@ export function renderLineChart(spec) {
       : xStartMs(windowStart, windowEnd, Math.min(chartDataStart(), dataTMin)))
     : dataTMin;
   const tMax = hasWindow ? windowEnd : dataTMax;
+  /* #13022: set when the axis starts after the picked start, so a caller can say the picture leaves the early part out. */
+  const trimmedWindow = hasWindow && tMin > windowStart ? { windowStart, windowEnd, firstPoint: dataTMin } : null;
   const spanMs = tMax - tMin;
   const rowTimes = rows.map((p) => p.t.getTime());
   const gapMs = gapThresholdMs(rowTimes, gapSeamMs, bucketMs);
@@ -837,6 +839,7 @@ export function renderLineChart(spec) {
   const seedW = seedPlotW(widthKey);
   const plotHost = el("div", { class: "chart-plot", style: `height:${H}px` }, [buildPlot(seedW)]);
   const chart = el("div", { class: "chart" }, [plotHost]);
+  chart.trimmedWindow = trimmedWindow;
   chart.appendChild(tooltip);
   chart.appendChild(buildLegend((series2Spec ? allSeries.concat([{ key: series2Spec.key, label: series2Spec.label, color: series2Spec.color }]) : allSeries).map((s) => (swatchDash(s.key) ? { ...s, dash: swatchDash(s.key) } : s)), onSelect, legendHidden, onLegend));
   if (annotationKey.length) chart.appendChild(buildAnnotationLegend(annotationKey));
@@ -1949,7 +1952,10 @@ export function zoomableLineChart(spec, id, scope) {
           draw();
         })
       : null;
+    host.trimmedWindow = chart.trimmedWindow || null;
     mount(host, [chip, chart]);
+    /* #13022: a panel whose note depends on the axis sets this, so a zoom and a reset reach the note too. */
+    if (host.onRedraw) host.onRedraw();
   };
   draw();
   return host;
