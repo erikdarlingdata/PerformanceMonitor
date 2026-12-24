@@ -337,8 +337,9 @@ internal static class DarlingQueryStoreRegressionReader
                 splitAtLiteralEnd: true, inTransaction: true);
             if (!wide.UseTable)
             {
-                if (wide.DecisionFailed)
+                if (wide.DecisionError is { } decisionError)
                 {
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, postgres, [serverId], endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
                     ReadScope.Note(ReadFallback.GateFailed);
                 }
                 else
@@ -420,6 +421,7 @@ internal static class DarlingQueryStoreRegressionReader
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, postgres, [serverId], endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
             ReadScope.Note(gateDecided ? ReadFallback.FallbackRaw : ReadFallback.GateFailed);
             LogTableFault(ReadScope.Current?.Logger, ex);
             return null;

@@ -421,14 +421,21 @@ public sealed partial class ViewerDataService
             replica_role
         """;
 
+    /// <summary>The history for a caller that does not show where raw starts.</summary>
+    public Task<List<ViewerQueryStoreHistoryRow>> GetQueryStoreHistoryAsync(
+        int serverId, string databaseName, long queryId, DateTime startUtc, DateTime endUtc,
+        CancellationToken cancellationToken = default)
+        => GetQueryStoreHistoryAsync(serverId, databaseName, queryId, startUtc, endUtc, rawStartsAt: null, cancellationToken);
+
     /// <summary>
     /// The selected Query Store row's history for its query_id (every plan) over the window, ordered by collection time. Two tiers can
     /// answer (#12998): raw, every snapshot, whenever it holds the window's start, and the interval table, one row per interval, when raw
     /// no longer does and the grid's gate proves the table. A start younger than raw's retention goes to raw with no gate read.
+    /// <paramref name="rawStartsAt"/> gets raw's start when raw answers a window it holds only part of (#13010).
     /// </summary>
     public async Task<List<ViewerQueryStoreHistoryRow>> GetQueryStoreHistoryAsync(
         int serverId, string databaseName, long queryId, DateTime startUtc, DateTime endUtc,
-        CancellationToken cancellationToken = default)
+        Action<DateTime>? rawStartsAt, CancellationToken cancellationToken)
     {
         if (QueryStoreIntervalWide.StartIsOlderThanRaw(startUtc)
             && (_cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken)) is int version
@@ -436,6 +443,11 @@ public sealed partial class ViewerDataService
             && await TryGetQueryStoreHistoryFromTableAsync(serverId, databaseName, queryId, startUtc, endUtc, cancellationToken) is { } tableRows)
         {
             return tableRows;
+        }
+
+        if (rawStartsAt is not null && await QueryStoreRawStartInsideAsync(serverId, startUtc, endUtc, cancellationToken) is { } rawStart)
+        {
+            rawStartsAt(rawStart);
         }
 
         await using var command = _dataSource.CreateCommand(QueryStoreHistorySql);
@@ -452,7 +464,8 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// The interval-table tier: gate and read in one read-only REPEATABLE READ transaction, as the grid's. Null when raw holds the window's
-    /// start, when the table is not proven, or on any fault except cancellation, and raw answers then.
+    /// start, when the table is not proven, or on any fault except cancellation, and raw answers then. A fault over a window raw holds none of
+    /// is thrown (#13010).
     /// </summary>
     private async Task<List<ViewerQueryStoreHistoryRow>?> TryGetQueryStoreHistoryFromTableAsync(
         int serverId, string databaseName, long queryId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
@@ -483,8 +496,9 @@ public sealed partial class ViewerDataService
                 ViewerCommandDeadlines.CurrentInteractiveReadSeconds, logger: null, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, inTransaction: true);
             if (!plan.UseTable)
             {
-                if (plan.DecisionFailed)
+                if (plan.DecisionError is { } decisionError)
                 {
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
                     LogTableReadFallback("Query Store history", elapsed, "the source decision failed", null);
                 }
 
@@ -497,6 +511,7 @@ public sealed partial class ViewerDataService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
             LogTableReadFallback("Query Store history", elapsed, "the interval-table read failed", ex);
             return null;
         }

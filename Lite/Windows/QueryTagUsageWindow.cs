@@ -35,7 +35,7 @@ public sealed class QueryTagUsageWindow : Window
 
     internal const string NoTagsMessage = PerformanceMonitor.Common.QueryTagUsageLabels.NoTagsWindowMessage;
     private List<QueryTagRow> _tags = [];
-    private bool _loading;
+    private readonly PerformanceMonitor.Ui.NewestChoiceRead _reads = new();
 
     public QueryTagUsageWindow(LocalDataService data, (int Id, string Name) here, List<(int Id, string Name)> fleet, PerformanceMonitor.Analysis.Baselines.ServerClock clock)
     {
@@ -79,62 +79,51 @@ public sealed class QueryTagUsageWindow : Window
         Loaded += async (_, _) => await LoadAsync();
     }
 
-    private async Task LoadAsync()
+    private Task LoadAsync() => _reads.ReadNewestAsync(ReadAsync, Draw, ex => _message.Text = $"Could not read resource use by tag: {ex.Message}");
+
+    private async Task<(QueryTagRollupData Data, List<(int Id, string Name)> Scope, bool AllServers)> ReadAsync()
     {
-        if (_loading)
+        var allServers = _scope.SelectedIndex == 1;
+        var hours = _hours.SelectedIndex switch { 0 => 1, 2 => 168, _ => 24 };
+        var scope = allServers ? _fleet : [_here];
+        var end = DateTime.UtcNow;
+        /* #12948: several servers share no server clock, so an all-servers sentence takes local time (or UTC). */
+        var mode = ServerTimeHelper.CurrentDisplayMode;
+        var zone = ServerTimeHelper.DisplayZoneFor(allServers && mode != PerformanceMonitor.Ui.TimeDisplayMode.UTC ? PerformanceMonitor.Ui.TimeDisplayMode.LocalTime : mode, _clock);
+        var data = await Task.Run(() => _data.GetQueryTagRollupDataAsync(
+            scope.Select(s => s.Id).ToList(), end.AddHours(-hours), end, t => ServerTimeHelper.FormatInstant(t, zone, "yyyy-MM-dd HH:mm")));
+        return (data, scope, allServers);
+    }
+
+    private void Draw((QueryTagRollupData Data, List<(int Id, string Name)> Scope, bool AllServers) answer)
+    {
+        var data = answer.Data;
+        if (_tag.Items.Count <= 1)
         {
+            _tags = data.Tags.ToList();
+            var choices = QueryTagGrid.FilterChoices(_tags).Where(c => c != QueryTagGrid.UntaggedChoice).ToList();
+            var keep = _tag.SelectedItem as string;
+            _tag.ItemsSource = choices;
+            _tag.SelectedItem = keep is not null && choices.Contains(keep) ? keep : QueryTagGrid.AllChoice;
+        }
+
+        /* #8115: with no tag defined every table would be one untagged row equal to its total, so the answer is one sentence, the one
+           the Darling Viewer's window gives. */
+        if (data.Tags.Count == 0)
+        {
+            _message.Text = NoTagsMessage;
+            _tables.Children.Clear();
             return;
         }
 
-        _loading = true;
-        try
+        int? filter = null;
+        if (_tag.SelectedItem is string picked && picked != QueryTagGrid.AllChoice)
         {
-            var allServers = _scope.SelectedIndex == 1;
-            var hours = _hours.SelectedIndex switch { 0 => 1, 2 => 168, _ => 24 };
-            var scope = allServers ? _fleet : [_here];
-            var end = DateTime.UtcNow;
-            /* #12948: several servers share no server clock, so an all-servers sentence takes local time (or UTC). */
-            var mode = ServerTimeHelper.CurrentDisplayMode;
-            var zone = ServerTimeHelper.DisplayZoneFor(allServers && mode != PerformanceMonitor.Ui.TimeDisplayMode.UTC ? PerformanceMonitor.Ui.TimeDisplayMode.LocalTime : mode, _clock);
-            var data = await Task.Run(() => _data.GetQueryTagRollupDataAsync(
-                scope.Select(s => s.Id).ToList(), end.AddHours(-hours), end, t => ServerTimeHelper.FormatInstant(t, zone, "yyyy-MM-dd HH:mm")));
-
-            if (_tag.Items.Count <= 1)
-            {
-                _tags = data.Tags.ToList();
-                var choices = QueryTagGrid.FilterChoices(_tags).Where(c => c != QueryTagGrid.UntaggedChoice).ToList();
-                var keep = _tag.SelectedItem as string;
-                _tag.ItemsSource = choices;
-                _tag.SelectedItem = keep is not null && choices.Contains(keep) ? keep : QueryTagGrid.AllChoice;
-            }
-
-            /* #8115: with no tag defined every table would be one untagged row equal to its total, so the answer is one sentence, the one
-               the Darling Viewer's window gives. */
-            if (data.Tags.Count == 0)
-            {
-                _message.Text = NoTagsMessage;
-                _tables.Children.Clear();
-                return;
-            }
-
-            int? filter = null;
-            if (_tag.SelectedItem is string picked && picked != QueryTagGrid.AllChoice)
-            {
-                var paths = QueryTagGrid.PathsOf(data.Tags);
-                filter = paths.Where(p => p.Value == picked).Select(p => (int?)p.Key).FirstOrDefault();
-            }
-
-            var result = QueryTagUsageView.Build(data, scope, allServers, filter);
-            Render(result);
+            var paths = QueryTagGrid.PathsOf(data.Tags);
+            filter = paths.Where(p => p.Value == picked).Select(p => (int?)p.Key).FirstOrDefault();
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _message.Text = $"Could not read resource use by tag: {ex.Message}";
-        }
-        finally
-        {
-            _loading = false;
-        }
+
+        Render(QueryTagUsageView.Build(data, answer.Scope, answer.AllServers, filter));
     }
 
     private void Render(QueryTagUsageResult result)

@@ -1067,7 +1067,10 @@ internal static class DarlingTrendReader
                 /* Windowed on the column this arm PLACES its points at (#1892). Filtering on
                    collection_time here put a point outside the range the caller asked for, and dropped
                    the range's final interval because its closing fetch had not happened yet. */
-                AND   interval_start_time_utc >= $2
+                /* #13035: an interval that started before $2 and ends after it belongs to the answer. The one-day bound is
+                   the longest INTERVAL_LENGTH_MINUTES, and a row that stored no end counts from its start. */
+                AND   interval_start_time_utc >= $2 - interval '1 day'
+                AND   (interval_start_time_utc >= $2 OR interval_end_time_utc > $2)
                 AND   interval_start_time_utc < $3
                 /* Chunk-exclusion bounds only. */
                 AND   collection_time >= $2 - interval '1 day'

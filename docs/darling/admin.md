@@ -491,11 +491,14 @@ Nothing that you must keep lives in the install directory. The managed store, th
 
 1. Verify the download. Run `Get-FileHash <zip> -Algorithm SHA256` and compare it with `SHA256SUMS.txt` from the same release page. If you skip this step, you cannot recover from it.
 2. Run `Stop-Service 'PerformanceMonitor Darling' -Force`. Poll until `Status` is `Stopped`. A stop request is not a stopped service.
-3. Rename the current install folder (for example, add `_old`). This is your rollback.
-4. Extract the new zip to the original folder name.
-5. Copy `darling.json` from the renamed folder into the new one. Hash it on both sides and confirm the hashes match.
+3. Keep the current install folder. It is your rollback. Its location decides the new folder:
+   - If it is directly under `C:\`, for example `C:\PerformanceMonitorDarling`, leave it as it is. The new folder is `C:\Program Files\PerformanceMonitorDarling`. Ordinary users can write to a folder made directly under `C:\`, so `install-darling.ps1` refuses to run from one.
+   - If it is anywhere else, rename it (for example, add `_old`). The new folder has the original name.
+4. In an elevated PowerShell session, extract the new zip to the new folder.
+5. Copy `darling.json` from the old folder into the new one. Hash it on both sides and confirm the hashes match.
 6. Run `.\install-darling.ps1` from the new folder. For an existing install, it re-points the service's binPath and keeps the config, the store and the credentials.
 7. Start the service, then verify with the post-start checklist. Reaching `Running` means the process started, not that it collects.
+8. Before you delete the old folder, make sure that no path in `darling.json` points inside it.
 
 ## Uninstall
 
