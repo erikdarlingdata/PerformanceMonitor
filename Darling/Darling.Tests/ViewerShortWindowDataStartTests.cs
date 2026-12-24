@@ -43,8 +43,8 @@ public sealed class ViewerShortWindowDataStartTests : IDisposable
 
     private const int Cap = ViewerDataService.PlanCorrectionsRowCap;
 
-    /* A store nothing listens on: a probe that starts a query against it fails, one that does not returns at once. */
-    private const string UnreachableStore = "Host=127.0.0.1;Port=1;Username=nobody;Database=nothing;Timeout=3;Pooling=false";
+    /* A store that closes every connection: a probe that starts a query against it fails, one that does not returns at once. */
+    private static readonly string UnreachableStore = FastFailingStore.Endpoint + ";Username=nobody;Database=nothing;Timeout=3;Pooling=false";
 
     private static DateTime At(int minutes) => RangeStart.AddMinutes(minutes);
 

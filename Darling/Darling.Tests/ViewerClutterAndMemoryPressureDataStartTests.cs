@@ -40,8 +40,8 @@ public sealed class ViewerClutterAndMemoryPressureDataStartTests : IDisposable
 
     private static readonly DateTime RangeStart = new(2026, 9, 10, 0, 0, 0, DateTimeKind.Utc);
 
-    /* A store nothing listens on: a probe that starts a query against it fails, one that does not returns at once. */
-    private const string UnreachableStore = "Host=127.0.0.1;Port=1;Username=nobody;Database=nothing;Timeout=3;Pooling=false";
+    /* A store that closes every connection: a probe that starts a query against it fails, one that does not returns at once. */
+    private static readonly string UnreachableStore = FastFailingStore.Endpoint + ";Username=nobody;Database=nothing;Timeout=3;Pooling=false";
 
     private static DateTime At(int days, int hours = 0, int minutes = 0) => RangeStart.AddDays(days).AddHours(hours).AddMinutes(minutes);
 

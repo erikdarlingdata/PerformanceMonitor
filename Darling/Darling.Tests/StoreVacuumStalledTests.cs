@@ -94,10 +94,10 @@ public sealed class StoreVacuumStalledTests
         var h = new DarlingSelfAlertTests.Harness { ReadFailures = failures };
         var e = h.Build();
 
-        /* Between two stalled reads: a null reading and a read against a store that refuses the connection. The count survives both. */
+        /* Between two stalled reads: a null reading and a read against a store that closes the connection. The count survives both. */
         await e.ApplyVacuumStalledAsync(Stalled(), true, Ct);
         await e.ApplyVacuumStalledAsync(null, true, Ct);
-        await using (var dead = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=x;Timeout=2;Pooling=false"))
+        await using (var dead = NpgsqlDataSource.Create(FastFailingStore.Endpoint + ";Username=x;Timeout=2;Pooling=false"))
         {
             await e.EvaluateVacuumStalledAsync(dead, true, Ct);
         }
@@ -110,7 +110,7 @@ public sealed class StoreVacuumStalledTests
 
         /* A standing alert is not resolved by a failed read either. */
         await e.ApplyVacuumStalledAsync(null, true, Ct);
-        await using (var dead = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=x;Timeout=2;Pooling=false"))
+        await using (var dead = NpgsqlDataSource.Create(FastFailingStore.Endpoint + ";Username=x;Timeout=2;Pooling=false"))
         {
             await e.EvaluateVacuumStalledAsync(dead, true, Ct);
         }
@@ -129,7 +129,7 @@ public sealed class StoreVacuumStalledTests
 
         await e.ApplyVacuumStalledAsync(Stalled(), true, Ct);
         await e.ApplyVacuumStalledAsync(Stalled(), true, Ct);
-        await using (var dead = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=x;Timeout=2;Pooling=false"))
+        await using (var dead = NpgsqlDataSource.Create(FastFailingStore.Endpoint + ";Username=x;Timeout=2;Pooling=false"))
         {
             await e.EvaluateVacuumStalledAsync(dead, true, Ct);
         }
