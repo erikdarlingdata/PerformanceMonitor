@@ -135,6 +135,20 @@ public static class DarlingPgSchemaCapture
                 _firstFailure?.Throw();
             }
 
+            await Timed(_storage, async () =>
+            {
+                await PgSchemaStateStore.SavePlannedAsync(Store, _server.ServerId, [string.Empty, .. databases], _ct);
+                /* A database out of the collection scope is not read on purpose, so its state would count as a missed read for good. */
+                foreach (var left in _captures.Keys.Where(name => name.Length > 0 && !databases.Contains(name, StringComparer.Ordinal)))
+                {
+                    await using var transaction = await Store.BeginTransactionAsync(_ct);
+                    await PgSchemaStateStore.ForgetAsync(Store, _server.ServerId, left, captureToo: true, _ct);
+                    await transaction.CommitAsync(_ct);
+                }
+
+                return 0;
+            });
+
             return new CollectorRunResult(_written, _sql.ElapsedMilliseconds, _storage.ElapsedMilliseconds, CollectorContext.NoMeasurements, Note());
         }
 

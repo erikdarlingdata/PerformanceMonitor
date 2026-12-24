@@ -2296,14 +2296,16 @@ export const POSTGRES_TABS = [
         "newest first",
         "No configuration parameter changed value in this window."
       ),
-      tablePanelPlain(
+      tablePanel(
         "Schema Changes",
         "get_schema_changes",
         { server, hours: ctx.hours, limit: 100 },
         "changes",
         PG_SCHEMA_CHANGE_COLUMNS,
         "newest first",
-        "No schema change in this window."
+        "No schema change in this window.",
+        2, "not_read_note", null, null, null, null, null, false, null, false,
+        { emptyLine: true, noteShort: "Part of this server was not fully read in this window." }
       ),
       tablePanel(
         "Configuration Audit",
