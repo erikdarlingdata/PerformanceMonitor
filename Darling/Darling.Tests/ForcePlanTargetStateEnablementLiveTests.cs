@@ -207,7 +207,7 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
 
             /* The answer the store itself gives, through the shipped reader: the newest capture's state per database. */
             await using var dataSource = NpgsqlDataSource.Create(connectionString);
-            var states = await DarlingForcePlanTargetStateReader.ReadAsync(dataSource, ServerId, Targets, now, 60, ct);
+            var states = await DarlingForcePlanTargetStateReader.ReadAsync(dataSource, ServerId, Targets, now, 60, cancellationToken: ct);
             var alpha = states[ForcePlanTargetKey.Of(Targets[0])];
             Assert.Equal("On", alpha.ForceLastGoodPlanActualState);
             Assert.Equal(DateTime.SpecifyKind(now, DateTimeKind.Utc), alpha.EnablementObservedAtUtc);
