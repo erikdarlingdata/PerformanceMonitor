@@ -590,9 +590,24 @@ public partial class ViewerServerTab
         }
 
         ClientStep(timer, "PostgreSQL security checks grid build", () => PgSecurityChecksGrid.ItemsSource = rows.Select(PgDisplay.SecurityCheck).ToList());
-        PerformanceMonitor.Ui.EmptyState.SetMessage(PgSecurityChecksNote,
-            PanelNote("pg_security_checks", rows.Count, "The first check runs a few minutes after monitoring starts."));
+        if (rows.Count > 0)
+        {
+            var notRead = await Timed(timer, "PostgreSQL security checks databases read", _dataService.GetPgSecurityNotReadAsync(_server.ServerId));
+            ShowNote(PgSecurityChecksNote, new PanelNoteText(PgSecurityCheckText.NotReadShort(notRead), notRead.Count == 0 ? null : PgSecurityCheckText.NotReadFull(notRead)));
+            return;
+        }
+
+        var (status, error, at) = await Timed(timer, "PostgreSQL security checks last run read", _dataService.GetLatestCollectorOutcomeAsync(_server.ServerId, "pg_security_checks"));
+        var (shortText, fullText) = SecurityChecksEmptyText(_server.DisplayName, status, error, at);
+        ShowNote(PgSecurityChecksNote, PanelNoteParts("pg_security_checks", 0, shortText, fullText));
     }
+
+    /// <summary>#12816: what an empty Security grid says, from the last logged run. A null status is no run.</summary>
+    internal static (string Short, string Full) SecurityChecksEmptyText(string serverName, string? status, string? error, DateTime? atUtc) =>
+        status is null ? (PgSecurityCheckText.NoRunYet, PgSecurityCheckText.NoRunYet)
+        : status == "SUCCESS" ? ("The last security check stored no rows.", PgSecurityCheckText.LastRunDetail(status, error, atUtc))
+        : (PgSecurityCheckText.LastRunFailed,
+            CollectorOutcomeNote(serverName, "pg_security_checks", status, error, atUtc) ?? PgSecurityCheckText.LastRunDetail(status, error, atUtc));
 
     /// <summary>
     /// The logging-settings audit (#6387), the same judgment as <c>get_pg_logging_audit</c>. Takes no window.

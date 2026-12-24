@@ -7,7 +7,8 @@
  */
 
 import { configValueCell } from "./config-values.js";
-import { el, fmtBytes } from "../../util.js";
+import { statusToSev } from "../../panels.js";
+import { el, fmtBytes, sevClass } from "../../util.js";
 
 
 export const PG_SERVER_CONFIG_COLUMNS = [
@@ -112,7 +113,19 @@ export function pgSecurityCheck(r) {
 }
 
 export function pgSecurityState(r) {
-  return SECURITY_STATES[r.state] || r.state || "";
+  return (SECURITY_STATES[r.state] || r.state || "") + (r.old ? " (old)" : "");
+}
+
+/** An old OK is no all-clear, so it is not drawn green. */
+export function pgSecuritySev(r) {
+  return statusToSev(r.old && r.state === "ok" ? "" : r.state);
+}
+
+/** The first names; the reply's own note, with every name, is behind "More detail". Null for none. */
+export function pgSecurityNotReadShort(data) {
+  const names = (data && data.databases_not_read) || [];
+  if (!names.length) return null;
+  return "Not read by the newest check: " + names.slice(0, 3).join(", ") + (names.length > 3 ? " and " + (names.length - 3) + " more." : ".");
 }
 
 /** The count of everything found; a check that could not be read or does not apply has none. */
@@ -146,10 +159,11 @@ export function pgSecurityDetails(r) {
 
 export const PG_SECURITY_COLUMNS = [
   { key: "check_name", label: "Check", display: pgSecurityCheck },
-  { key: "state", label: "State", statusSev: true, display: pgSecurityState },
+  { key: "state", label: "State", cellClass: (r) => sevClass(pgSecuritySev(r)), display: pgSecurityState },
   { key: "database", label: "Database", small: true },
   { key: "item_count", label: "Found", align: "right", display: pgSecurityFound },
   { key: "details", label: "Details", wrap: true, render: (r) => el("span", { title: r.how_to_fix || null, text: pgSecurityDetails(r) }), copyValue: pgSecurityDetails },
+  { key: "captured_at", label: "Collected", format: "time", small: true },
 ];
 
 /* #7447: audit_config's PostgreSQL rows. The SQL Server grid (AUDIT_COLUMNS) carries a Suggested column, but a PostgreSQL row

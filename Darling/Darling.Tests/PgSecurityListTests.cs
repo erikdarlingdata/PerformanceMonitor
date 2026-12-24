@@ -43,6 +43,26 @@ public sealed class PgSecurityListTests
     }
 
     [Fact]
+    public void AnOldOk_IsNotDrawnAsCurrent()
+    {
+        var row = new DarlingPgSecurityChecksReader.PgSecurityCheckRow("hba_md5", "server", null, "ok", 0, "[]", null, DateTime.UtcNow);
+        var old = PgDisplay.SecurityCheck(row with { IsOld = true });
+
+        Assert.Equal(HealthSeverity.Unknown, old.Severity);
+        Assert.NotEqual(PgDisplay.SecurityCheck(row).State, old.State);
+    }
+
+    [Fact]
+    public void AnEmptyGrid_SaysNoRunYet_OnlyWhenNoRunIsLogged()
+    {
+        Assert.Equal(PgSecurityCheckText.NoRunYet, ViewerServerTab.SecurityChecksEmptyText("srv", null, null, null).Short);
+
+        var failed = ViewerServerTab.SecurityChecksEmptyText("srv", "ERROR", "boom-42", DateTime.UtcNow);
+        Assert.NotEqual(PgSecurityCheckText.NoRunYet, failed.Short);
+        Assert.Contains("boom-42", failed.Full, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Details_ShowThreeItems_AndCountTheRestFromTheStoredCount()
     {
         var roles = """[{"role":"a"},{"role":"b"},{"role":"c"},{"role":"d"}]""";
@@ -95,5 +115,14 @@ public sealed class PgSecurityListTests
         Assert.Equal("line 91 host all from 10.0.0.0/8", r.GetProperty("rule").GetString());
         Assert.Equal("Grant EXECUTE.", r.GetProperty("hidden").GetString());
         Assert.Equal("", r.GetProperty("ok").GetString());
+        Assert.Equal("Unknown", r.GetProperty("oldSev").GetString());
+        Assert.NotEqual("OK", r.GetProperty("oldState").GetString());
+        Assert.Equal("captured_at", r.GetProperty("lastColumn").GetString());
+        Assert.Contains("not yet line", r.GetProperty("noRun").GetString()!, StringComparison.Ordinal);
+        Assert.Contains("failed line", r.GetProperty("failedRun").GetString()!, StringComparison.Ordinal);
+        Assert.Contains("boom-42", r.GetProperty("failedRun").GetString()!, StringComparison.Ordinal);
+        Assert.DoesNotContain("not yet line", r.GetProperty("failedRun").GetString()! + r.GetProperty("noReason").GetString(), StringComparison.Ordinal);
+        Assert.Equal(PgSecurityCheckText.NotReadShort(["a", "b", "c", "d", "e"]), r.GetProperty("notRead").GetString());
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("allRead").ValueKind);
     }
 }
