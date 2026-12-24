@@ -105,7 +105,7 @@ public partial class IdentityCapacityTab : UserControl
         }
     }
 
-    private void Show(ViewerIdentityCapacityRead? read)
+    internal void Show(ViewerIdentityCapacityRead? read)
     {
         if (read is null)
         {
@@ -118,9 +118,9 @@ public partial class IdentityCapacityTab : UserControl
 
         PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, "", null); // takes the last read's tooltip off
         StatusLine.Text = ViewerIdentityCapacityText.StatusLine(read);
-        if (read.ShortMessage is { } brief)
+        if ((read.ShortMessage ?? read.Message) is { } brief)
         {
-            PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, brief, read.Message);
+            PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, brief, read.ShortMessage is null ? null : read.Message);
         }
         var columns = ViewerIdentityCapacityText.ColumnRows(read);
         var scans = ViewerIdentityCapacityText.ScanRows(read);

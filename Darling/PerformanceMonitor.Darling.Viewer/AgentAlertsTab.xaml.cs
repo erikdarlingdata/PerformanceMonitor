@@ -124,7 +124,7 @@ public partial class AgentAlertsTab : UserControl
         }
     }
 
-    private void Show(ViewerAgentAlertsRead? read)
+    internal void Show(ViewerAgentAlertsRead? read)
     {
         if (read is null)
         {
@@ -137,9 +137,9 @@ public partial class AgentAlertsTab : UserControl
 
         PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, "", null); // takes the last read's tooltip off
         StatusLine.Text = ViewerAgentAlertsText.StatusLine(read);
-        if (read.ShortMessage is { } brief)
+        if ((read.ShortMessage ?? read.Message) is { } brief)
         {
-            PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, brief, read.Message);
+            PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, brief, read.ShortMessage is null ? null : read.Message);
         }
         var gaps = ViewerAgentAlertsText.GapRows(read);
         var alerts = ViewerAgentAlertsText.AlertRows(read);

@@ -105,7 +105,7 @@ public partial class DatabaseProtectionTab : UserControl
         }
     }
 
-    private void Show(ViewerDatabaseProtectionRead? read)
+    internal void Show(ViewerDatabaseProtectionRead? read)
     {
         if (read is null)
         {
@@ -121,9 +121,9 @@ public partial class DatabaseProtectionTab : UserControl
 
         PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, "", null); // takes the last read's tooltip off
         StatusLine.Text = ViewerDatabaseProtectionText.StatusLine(read);
-        if (read.ShortMessage is { } brief)
+        if ((read.ShortMessage ?? read.Message) is { } brief)
         {
-            PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, brief, read.Message);
+            PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, brief, read.ShortMessage is null ? null : read.Message);
         }
         var errorLogNote = read.HasCapture ? ViewerDatabaseProtectionText.ErrorLogNote(read) : null;
         ErrorLogLine.Text = errorLogNote is null ? "" : "Error log: " + errorLogNote;
