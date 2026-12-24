@@ -262,7 +262,13 @@ public sealed partial class ViewerDataService
             rawResults = await ReadRawAsync(routedSql, null);
         }
 
-        var results = rawResults.Select(raw => ToDailySummaryRow(raw, banding, horizon)).ToList();
+        /* #13018: judged on every read and never cached, only for days whose rows the store still holds. */
+        var watches = await CardWatchReader.JudgeDaysAsync(
+            _dataSource, serverId, rawResults.Select(raw => raw.Day.Date).Where(day => day >= horizon.Date).ToArray(), DateTime.UtcNow,
+            ViewerCommandDeadlines.CurrentInteractiveReadSeconds, at => ViewerTimeHelper.FormatForDisplay(at, EmptyClaimTimeFormat),
+            onFailure: ex => ViewerLogger.Warn("ViewerDataService", $"Daily summary for server {serverId}: which part of each day was watched could not be read: {ex.Message}"),
+            cancellationToken: ViewerReadScope.Effective(cancellationToken));
+        var results = rawResults.Select(raw => ToDailySummaryRow(raw, banding, horizon, watches.GetValueOrDefault(raw.Day.Date))).ToList();
 
         return (results, horizon);
     }
@@ -340,7 +346,7 @@ public sealed partial class ViewerDataService
     /// per-range banding inputs. Called fresh for every row (cached or freshly read) on every range read, never
     /// itself cached, so a settings save or a purge horizon crossing mid-cache-lifetime still repaints
     /// correctly.</summary>
-    private static DailySummaryRow ToDailySummaryRow(RawDailySummaryDay raw, DailyHealthThresholds banding, DateTime retentionHorizon)
+    private static DailySummaryRow ToDailySummaryRow(RawDailySummaryDay raw, DailyHealthThresholds banding, DateTime retentionHorizon, DailySummaryWatch? watch)
     {
         var row = new DailySummaryRow
         {
@@ -361,11 +367,13 @@ public sealed partial class ViewerDataService
             SignalSourcesPresent = raw.SignalSourcesPresent,
             HasData = true,
             RetentionHorizon = retentionHorizon,
+            Watch = watch,
         };
         /* Judged AFTER the counts are read, from the same three facts the MCP reader judges on: the day, its run
            count, its signal presence — against the horizon. ToSignals folds the state into HasData, so Classify
            bands a purged day NoData without knowing why. */
-        row.DataState = DailySummaryRetention.StateFor(row.SummaryDate, row.CollectionRuns, row.SignalSourcesPresent, retentionHorizon);
+        row.DataState = DailySummaryRetention.WithWatch(
+            DailySummaryRetention.StateFor(row.SummaryDate, row.CollectionRuns, row.SignalSourcesPresent, retentionHorizon), watch);
         row.HealthBand = DailyHealthBandCalculator.Classify(row.ToSignals(), banding);
         return row;
     }
@@ -429,6 +437,9 @@ public class DailySummaryRow
     /// aggregate's trailing <c>signal_sources_present</c> column.</summary>
     public int SignalSourcesPresent { get; set; }
 
+    /// <summary>What the blocking and deadlock collectors watched of the day (#13018), or null when nobody asked or the read failed.</summary>
+    public DailySummaryWatch? Watch { get; set; }
+
     /// <summary>The composite health band that colors this day's calendar cell.</summary>
     public DailyHealthBand HealthBand { get; set; } = DailyHealthBand.NoData;
 
@@ -442,11 +453,12 @@ public class DailySummaryRow
 
     /// <summary>Multi-line hover text summarizing the day's signals, for the calendar cell tooltip — with the
     /// retention state spoken (#3653): a purged cell says retention took the day, not "No data collected."</summary>
-    public string SignalsTooltip => DailyHealthBandCalculator.Describe(ToSignals(), DataState, RetentionHorizon, SignalSourcesPresent);
+    public string SignalsTooltip => DailyHealthBandCalculator.Describe(ToSignals(), DataState, RetentionHorizon, SignalSourcesPresent, Watch);
 
     /// <summary>Projects this row's counts into the shared banding input.</summary>
     public DailyHealthSignals ToSignals() => new()
     {
+        TooLittleWatched = Watch?.TooShortForVerdict == true,
         /* #3541 A9 / #3653: a purged or past-horizon day is a NoData day to the band, whatever the spine still
            holds for it — its COALESCEd zeros may be absences, and measured-zero-Healthy was the lie. Inside
            retention (Collected, NoRunRecord) a zero IS a measurement and the band stands. The same fold Lite's

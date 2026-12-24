@@ -20,7 +20,7 @@
  *   - the day detail: get_daily_summary for that day, whose `reasons` and `drills` the service builds with the same calculator
  *     the desktop calendar uses.
  * A day with no row is "no data", never Healthy: the range lists a day when ANY collection happened, so a missing day is a
- * collection gap. A day the store purged comes back as band NoData and is drawn the same way, with the read's own note.
+ * collection gap. A day too little of which was watched (#13018) is band NoData with its own note. A day the store purged comes back as band NoData and is drawn the same way, with the read's own note.
  */
 import { el, errorStrip, emptyStrip, noticeStrip, storeHash } from "../util.js";
 
@@ -223,9 +223,9 @@ export function dailyHealthCalendar({ server, initial, read, renderTable, openDa
     if (res.kind === "aborted") return { aborted: true };
     let entry;
     if (res.kind === "error") entry = { failure: res.message };
-    /* "empty" is a month with no collected day while the server has history elsewhere: a month of "no data" cells, which is the
-       true answer, and the read's sentence says so under it. "unavailable" is a server nothing was ever collected for. */
-    else if (res.kind === "empty") entry = { ...monthDays([], [], month), note: res.message, neverCollected: res.status === "unavailable" && !res.notHeld };
+    /* hints.collected_elsewhere (#13018) is a month with no collected day while the server has history elsewhere: a month of "no data"
+       cells, which is the true answer, and the read's sentence says so under it. Without it nothing was ever collected. */
+    else if (res.kind === "empty") entry = { ...monthDays([], [], month), note: res.message, neverCollected: res.status === "unavailable" && !(res.hints && res.hints.collected_elsewhere) && !res.notHeld };
     else entry = monthDays((res.data || {}).days, (res.data || {}).days_missing, month);
     if (!entry.failure) loaded.set(key, entry);
     return entry;
@@ -320,7 +320,7 @@ export function dailyHealthCalendar({ server, initial, read, renderTable, openDa
     swap(grid,
       entry.note ? (entry.neverCollected ? emptyStrip(entry.note) : noticeStrip(entry.note)) : null,
       table,
-      el("div", { class: "muted daycal-legend", text: "Days are UTC days. A day with no data was not collected, which is not the same as healthy." })
+      el("div", { class: "muted daycal-legend", text: "Days are UTC days. A day with no data was not collected, or too little of it was watched, which is not the same as healthy." })
     );
   }
 

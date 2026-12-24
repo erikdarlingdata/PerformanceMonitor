@@ -279,8 +279,12 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
         /// arm reads. <c>null</c> on a hand-built row, which carries no snapshot arm.</summary>
         public long? PeakSnapshotWaitMs { get; init; }
 
+        /// <summary>What the blocking and deadlock collectors watched of the day (#13018), or null when nobody asked or the read failed.</summary>
+        public DailySummaryWatch? Watch { get; init; }
+
         public DailyHealthSignals ToSignals() => new()
         {
+            TooLittleWatched = Watch?.TooShortForVerdict == true,
             /* #3541 A9: a purged or past-horizon day is a NoData day to the band, whatever the spine still
                holds for it — the COALESCEd zeros it carries may be absences, and measured-zero-Healthy was the
                lie. HasData alone said "a spine row exists", which the collection log's longer horizon made
@@ -566,6 +570,20 @@ SELECT collection_time FROM v_collection_log WHERE server_id = $1 AND {Collectio
             DataState = DailySummaryRetention.StateFor(row.SummaryDate, row.CollectionRuns, row.SignalSourcesPresent, horizon),
             RetentionHorizon = horizon,
         }).ToList();
+
+        /* #13018: judged on every read and never cached. The warmer (skipOpenDayTail) drops the rows, so it does not ask. */
+        if (!skipOpenDayTail)
+        {
+            var watches = await CardWatchReader.JudgeDaysAsync(
+                postgres, serverId,
+                results.Where(row => row.DataState is DailySummaryDataState.Collected or DailySummaryDataState.NoRunRecord).Select(row => row.SummaryDate).ToArray(),
+                referenceUtc ?? DateTime.UtcNow, McpCommandDeadlines.ReadSeconds,
+                onFailure: ex => logger?.LogWarning(ex, "Daily summary for server {ServerId}: which part of each day was watched could not be read", serverId),
+                cancellationToken: cancellationToken);
+            results = results.Select(row => watches.TryGetValue(row.SummaryDate.Date, out var watch)
+                ? row with { Watch = watch, DataState = DailySummaryRetention.WithWatch(row.DataState, watch) }
+                : row).ToList();
+        }
 
         return new DailySummaryRangeReadResult(results, horizon, shortestRetentionDays);
     }

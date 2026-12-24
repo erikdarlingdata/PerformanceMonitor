@@ -480,6 +480,7 @@ public sealed class McpFilterSemanticsLivePostgresTests
                minutes, which failed CI at 00:01Z. Lite's twin carries the same guard (#3963). */
             await SeedRunAsync(connection, ct, now.AddMinutes(-2) < today ? now : now.AddMinutes(-2), "SUCCESS");
             await SeedRunAsync(connection, ct, ghostDay.AddHours(12), "SUCCESS");
+            await WindowFloorLiveHarness.SeedDaysWatchedAsync(connection, ServerName, today, now, ct);
             await SeedRunAsync(connection, ct, nearDay.AddHours(12), "SUCCESS");
 
             var range = JsonDocument.Parse(await DarlingMcpHealthTools.GetDailySummaryRange(postgres, ServerName, 60)).RootElement;
