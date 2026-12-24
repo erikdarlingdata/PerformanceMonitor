@@ -17,6 +17,8 @@ using Xunit;
 
 namespace Darling.Tests;
 
+/* #1776 own-store: the fact mints its own scratch database through ScratchPostgres, so the class is deliberately NOT
+   [Collection("live-postgres")]. */
 /// <summary>#13018: a composed panel over a range its collector did not watch carries a notice, and a watched quiet range carries none.</summary>
 public sealed class ComposePanelUnwatchedNoticeLiveTests
 {
