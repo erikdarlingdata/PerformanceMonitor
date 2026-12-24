@@ -22,7 +22,7 @@ namespace Darling.Tests;
 [Collection("live-postgres")]
 public sealed class PurgedRangeOpeningWatchedRangeLiveTests
 {
-    /// <summary>The end of every range, past each table's retention: the watched-range rule reads a purge from the retention edge.</summary>
+    /// <summary>The end of every purged range, past each table's retention: the watched-range rule reads a purge from the retention edge.</summary>
     private const int DaysBack = 400;
     private const string NeverStored = "has not stored a cycle";
     private static readonly string[] Tables =
@@ -137,7 +137,7 @@ public sealed class PurgedRangeOpeningWatchedRangeLiveTests
         await WindowFloorLiveHarness.RunAsync(Environment.GetEnvironmentVariable("DARLING_TEST_PG"), [collector], [name], Tables, async (connection, postgres, _) =>
         {
             var ct = TestContext.Current.CancellationToken;
-            var end = WindowFloorLiveHarness.AnchorNow().AddDays(-DaysBack);
+            var end = WindowFloorLiveHarness.AnchorNow().AddDays(state == "purged" ? -DaysBack : 0);
             await WindowFloorLiveHarness.SeedWatchStateAsync(connection, name, collector, state, end, Tables, ct);
             await WindowFloorLiveHarness.SeedRunAsync(connection, name, "cpu_utilization", "SUCCESS", end.AddMinutes(-1), ct);
             await body(postgres, connection, name, end, ct);

@@ -389,18 +389,18 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
         Assert.Null(service.ServerDisplayNameLookup(-1));
     }
 
-    /// <summary>#13036: a past range whose rows are purged opens with that fact, on a server whose plan corrections hold a row of today.</summary>
+    /// <summary>#13036: a past range the run history no longer covers opens with that fact, on a server whose plan corrections hold a row of today.</summary>
     [Theory]
     [InlineData("waiting_tasks", "waiting_tasks")]
     [InlineData("plan_corrections", "plan_correction")]
-    public async Task APurgedRange_OpensWithTheCollector(string family, string collector)
+    public async Task ARangeTheHistoryNoLongerCovers_SaysOnlyThat(string family, string collector)
     {
-        /* Past the archive's retention, where the floor says the rows are purged. */
-        var asOf = DateTime.UtcNow.AddDays(-400);
-        for (var minutes = 330; minutes >= 0; minutes -= 10)
-        {
-            await SeedCollectionLogAsync(collector, asOf.AddMinutes(-minutes), "SUCCESS", rows: 5);
-        }
+        var name = "OldRange" + Guid.NewGuid().ToString("N")[..6];
+        var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = name, IsEnabled = true, CreatedDate = DateTime.Now.AddDays(-30) };
+        _serverManager.AddServer(server);
+        var id = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+        var asOf = DateTime.UtcNow.AddDays(-3);
+        await SeedCollectionLogAsync(collector, DateTime.UtcNow.AddHours(-1), "SUCCESS", id, name, rows: 5);
 
         if (family == "plan_corrections")
         {
@@ -409,8 +409,8 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
             cmd.CommandText = "INSERT INTO plan_correction (collection_id, collection_time, server_id, server_name, database_name) VALUES ($1, $2, $3, $4, 'AppDb')";
             cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
             cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified) });
-            cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
-            cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
+            cmd.Parameters.Add(new DuckDBParameter { Value = id });
+            cmd.Parameters.Add(new DuckDBParameter { Value = name });
             await cmd.ExecuteNonQueryAsync();
         }
 
@@ -418,12 +418,11 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
         ServerResolver.WireOfflineLookups(service, _serverManager);
         var past = asOf.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
         var answer = family == "waiting_tasks"
-            ? await McpWaitTools.GetWaitingTasks(service, _serverManager, ServerName, 4, as_of: past)
-            : await McpPlanCorrectionTools.GetPlanCorrections(service, _serverManager, ServerName, 4, as_of: past);
+            ? await McpWaitTools.GetWaitingTasks(service, _serverManager, name, 4, as_of: past)
+            : await McpPlanCorrectionTools.GetPlanCorrections(service, _serverManager, name, 4, as_of: past);
 
         var message = JsonDocument.Parse(answer).RootElement.GetProperty("message").GetString()!;
-        Assert.Contains("no longer stored", message, StringComparison.Ordinal);
-        Assert.StartsWith("The ", message, StringComparison.Ordinal);
+        Assert.Equal("The run history no longer covers this range, so it cannot show whether anything was watched.", message);
     }
 
     private async Task<string> ReadAsync(string family)

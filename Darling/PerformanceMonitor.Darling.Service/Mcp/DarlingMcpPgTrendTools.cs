@@ -407,8 +407,8 @@ public sealed class DarlingMcpPgTrendTools
                 {
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, await DarlingEngineCapability.NotCollectedStatusAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_statement_stats", cancellationToken)
-                        ?? EmptyStatus(await EmptyHintsAsync(postgres, "get_pg_query_duration_trend", resolved.ServerName, start, windowEnd, logger, cancellationToken),
-                            "empty",
+                        ?? NothingToFollow(await DarlingMcpWindowNotice.ReadForToolAsync(
+                                postgres, "get_pg_query_duration_trend", resolved.ServerName, start, windowEnd, emptyAnswer: true, logger, cancellationToken),
                             $"No statement recorded execution time on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}, "
                             + "so there is nothing to follow."), cancellationToken, start);
                 }
@@ -835,8 +835,8 @@ public sealed class DarlingMcpPgTrendTools
                 {
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, await DarlingEngineCapability.NotCollectedStatusAsync(
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_database_stats", cancellationToken)
-                        ?? EmptyStatus(await EmptyHintsAsync(postgres, "get_pg_database_trend", resolved.ServerName, start, windowEnd, logger, cancellationToken),
-                            "empty",
+                        ?? NothingToFollow(await DarlingMcpWindowNotice.ReadForToolAsync(
+                                postgres, "get_pg_database_trend", resolved.ServerName, start, windowEnd, emptyAnswer: true, logger, cancellationToken),
                             $"No database recorded block accesses or temp files on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}, "
                             + "so there is nothing to follow."), cancellationToken, start);
                 }
@@ -1229,4 +1229,8 @@ public sealed class DarlingMcpPgTrendTools
 
     /// <summary>A status envelope carrying the window-floor <paramref name="hints"/> (omitted when null).</summary>
     private static string EmptyStatus(object? hints, string status, string message) => McpHelpers.Status(status, message, hints);
+
+    /// <summary>#13036: the empty answer of a trend with nothing to follow. A range of which nothing was watched or held gets the watched-range sentence alone.</summary>
+    private static string NothingToFollow(McpWindowNotice notice, string message) =>
+        EmptyStatus(notice.AsHints(), "empty", string.IsNullOrEmpty(notice.EffectiveStart) ? notice.AfterText(message) : message);
 }
