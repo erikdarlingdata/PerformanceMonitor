@@ -274,7 +274,7 @@ public sealed class PgTargetTempTests
         var leaf = PgTargetAdvice.Compose(PgTargetFactKeys.ConfigWorkMem, lookup)!;
         Assert.Equal("work_mem is 4 MB on this host, and the window spilled 2 MB/s to temp files", leaf.Headline);
         Assert.Equal(block.Investigation, leaf.Investigation);
-        Assert.Equal(block.Remediation, leaf.Remediation);
+        Assert.Contains("4 MB × 200 connections = 800 MB", leaf.Remediation, StringComparison.Ordinal);
     }
 
     [Fact]
