@@ -48,7 +48,7 @@ public sealed class PurgedRangeOpeningWatchedRangeLiveTests
 
             var json = tool switch
             {
-                "waiting_tasks" => await DarlingMcpWaitTools.GetWaitingTasks(postgres, name, 24, cancellationToken: ct),
+                "waiting_tasks" => await DarlingMcpSessionTools.GetWaitingTasks(postgres, name, 24, cancellationToken: ct),
                 "pg_database_trend" => await DarlingMcpPgTrendTools.GetPgDatabaseTrend(postgres, name, hours_back: 24, cancellationToken: ct),
                 "pg_query_duration_trend" => await DarlingMcpPgTrendTools.GetPgQueryDurationTrend(postgres, name, hours_back: 24, cancellationToken: ct),
                 "pg_io_trend" => await DarlingMcpPgTrendTools.GetPgIoTrend(postgres, name, hours_back: 24, cancellationToken: ct),
