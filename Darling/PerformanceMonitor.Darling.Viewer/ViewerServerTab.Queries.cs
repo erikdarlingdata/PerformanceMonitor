@@ -707,18 +707,20 @@ public partial class ViewerServerTab
 
         await AwaitReadWatchingProbeAsync(floorReadTask, floorTask, "Query Store Regressions");
         var read = floorReadTask.Result;
-        if (read.Rows.Count == 0)
-        {
-            EmptyState.SetText(QueryStoreRegressionsGrid,
-                await _dataService.EmptyRangeClaimAsync(_server.ServerId, "query_store", startUtc, endUtc, readRaw: read.Source == "raw") ?? QueryStoreRegressionsEmptyText);
-        }
-
-        ShowQueryStoreRegressionsRows(read);
         /* #6750: when the interval tables served below raw's floor, the banner names where the cost baseline started, not raw's floor.
            The read has awaited the probe already, so swapping the task here loses nothing. */
         floorTask = ServedStartOr(read, floorTask);
-        await ShowQueryStoreRegressionsDataStartAsync(QueryStoreRegressionsTruncationBanner, floorTask, startUtc);
-        AddQueryStoreRegressionsEmptyBaselineNote(QueryStoreRegressionsTruncationBanner, floorTask, startUtc);
+        if (read.Rows.Count == 0)
+        {
+            EmptyState.SetText(QueryStoreRegressionsGrid,
+                await _dataService.EmptyRangeClaimAsync(_server.ServerId, "query_store", startUtc, endUtc, readRaw: read.Source == "raw")
+                ?? (floorTask.IsCompletedSuccessfully ? QueryStoreRegressionsStartAfterRangeText(floorTask.Result, endUtc) : null)
+                ?? QueryStoreRegressionsEmptyText);
+        }
+
+        ShowQueryStoreRegressionsRows(read);
+        await ShowQueryStoreRegressionsDataStartAsync(QueryStoreRegressionsTruncationBanner, floorTask, startUtc, endUtc);
+        AddQueryStoreRegressionsEmptyBaselineNote(QueryStoreRegressionsTruncationBanner, floorTask, startUtc, endUtc);
         AddQueryStoreRegressionsAfterEndNote(QueryStoreRegressionsTruncationBanner, read);
         SetQueryStoreRegressionsDefaultSort();
     }
@@ -804,11 +806,23 @@ public partial class ViewerServerTab
     /// <param name="banner">The grid's banner.</param>
     /// <param name="probe">The grid's data-start probe, started beside its read.</param>
     /// <param name="startUtc">The start of the RANGE the grid just drew (not of its baseline).</param>
-    internal static async Task ShowQueryStoreRegressionsDataStartAsync(TextBlock banner, Task<DateTime?> probe, DateTime startUtc) =>
-        UpdateTruncationBanner(
-            banner,
-            await DataStartOrNullAsync(probe, "Query Store Regressions"),
-            ViewerDataService.QueryStoreRegressionsBaselineStart(startUtc));
+    /// <param name="endUtc">The end of that range.</param>
+    internal static async Task ShowQueryStoreRegressionsDataStartAsync(TextBlock banner, Task<DateTime?> probe, DateTime startUtc, DateTime endUtc)
+    {
+        var since = await DataStartOrNullAsync(probe, "Query Store Regressions");
+        if (QueryStoreRegressionsStartAfterRangeText(since, endUtc) is { } afterRange)
+        {
+            banner.Text = afterRange;
+            banner.Visibility = Visibility.Visible;
+            return;
+        }
+
+        UpdateTruncationBanner(banner, since, ViewerDataService.QueryStoreRegressionsBaselineStart(startUtc));
+    }
+
+    /// <summary>#13021: what the banner and the empty grid say when the stored data starts at or after the range's end, else null.</summary>
+    internal static string? QueryStoreRegressionsStartAfterRangeText(DateTime? sinceUtc, DateTime endUtc) =>
+        sinceUtc is { } since && since >= endUtc ? $"The stored Query Store data starts {BannerTime(since)}, after this range." : null;
 
     /// <summary>
     /// #6750: the start the regressions banner names. When the interval tables served below raw's floor, the read compared cost
@@ -821,11 +835,12 @@ public partial class ViewerServerTab
     /// #6750: after <see cref="ShowQueryStoreRegressionsDataStartAsync"/>, a store that starts at or after the range's start has a
     /// baseline with no hours: timeouts and errors are flagged on recent runs alone, and cost only against a run that predates the
     /// window that was collected later. The banner says so, because "Showing since" alone read as a shorter baseline. A probe that
-    /// failed or was cancelled adds nothing, since the first step already logged it.
+    /// failed or was cancelled adds nothing, since the first step already logged it. A start at or after <paramref name="endUtc"/>
+    /// adds nothing either: the range holds no recent run to flag (#13021).
     /// </summary>
-    internal static void AddQueryStoreRegressionsEmptyBaselineNote(TextBlock banner, Task<DateTime?> probe, DateTime startUtc)
+    internal static void AddQueryStoreRegressionsEmptyBaselineNote(TextBlock banner, Task<DateTime?> probe, DateTime startUtc, DateTime endUtc)
     {
-        if (banner.Visibility == Visibility.Visible && probe.IsCompletedSuccessfully && probe.Result is DateTime since && since >= startUtc)
+        if (banner.Visibility == Visibility.Visible && probe.IsCompletedSuccessfully && probe.Result is DateTime since && since >= startUtc && since < endUtc)
         {
             banner.Text += QueryStoreRegressionsEmptyBaselineSuffix;
         }

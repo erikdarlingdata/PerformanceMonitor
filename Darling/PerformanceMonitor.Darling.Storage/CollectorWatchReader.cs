@@ -123,14 +123,20 @@ public static class CollectorWatchReader
     /// <param name="formatTime">Writes a UTC instant in the screen's display time zone. Null: UTC, as the MCP texts do.</param>
     /// <param name="overRows">True for a banner above rows, which must not say nothing was found.</param>
     /// <param name="onFailure">Told of a failed read, for the caller's log.</param>
+    /// <param name="heldElsewhere">True when a rollup, which keeps rows the raw table lost, was read: the runs alone decide.</param>
     public static async Task<WatchVerdict> JudgeAsync(
         NpgsqlDataSource postgres, int? serverId, string? serverName, string collectorName, DateTime startUtc, DateTime endUtc,
         Func<DateTime, string>? formatTime = null, bool overRows = false, Action<Exception>? onFailure = null,
-        CancellationToken cancellationToken = default)
+        bool heldElsewhere = false, CancellationToken cancellationToken = default)
     {
         try
         {
             var range = await ReadAsync(postgres, serverId, serverName, collectorName, startUtc, endUtc, cancellationToken);
+            if (heldElsewhere && range is not null)
+            {
+                range = range with { HeldFromUtc = range.StartUtc };
+            }
+
             return range?.Judge(formatTime, overRows) ?? WatchVerdict.Unknown;
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))

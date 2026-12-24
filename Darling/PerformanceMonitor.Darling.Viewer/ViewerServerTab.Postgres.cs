@@ -403,9 +403,9 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL CPU grid build", () => PgCpuGrid.ItemsSource = rows);
         UpdateTruncationBanner(PgCpuDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL CPU"), startUtc);
         var cpuMinutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_cpu_utilization", 5));
-        PgCpuNote.Text = PanelNote("pg_cpu_utilization", rows.Count,
+        PgCpuNote.Text = await WatchedPanelNoteAsync("pg_cpu_utilization", rows.Count,
             $"This collector samples AWS Performance Insights {CollectorCadenceText.Every(cpuMinutes)}, so a server added "
-            + "recently may have nothing here yet.");
+            + "recently may have nothing here yet.", startUtc, endUtc, timer);
     }
 
     /// <summary>
@@ -1574,10 +1574,10 @@ public partial class ViewerServerTab
             + (window.UnreadableSamples == 0 ? "" : $", {window.UnreadableSamples} not counted because the login could not see other backends");
 
         ShowNote(PgAutovacuumWorkersNote, newest.Count == 0
-            ? PanelNoteParts("pg_autovacuum_workers", 0,
+            ? await WatchedPanelNotePartsAsync("pg_autovacuum_workers", 0,
                 "No autovacuum worker sample was collected for this server in this window.",
                 "No autovacuum worker sample was collected for this server in this window. The collector runs every minute, so a server it has not reached yet has none. "
-                + "It does not run on a read replica, which has no autovacuum.")
+                + "It does not run on a read replica, which has no autovacuum.", startUtc, endUtc, timer)
             : unreadableNewest
                 ? new PanelNoteText("The newest sample was taken by a login that cannot see other backends, so how many workers ran is unknown, not zero. "
                     + "GRANT pg_monitor TO <the monitoring login>; makes it readable. " + windowLine + ".", null)
@@ -1820,10 +1820,11 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL write stats grid build", () => PgWriteStatsGrid.ItemsSource = row is null ? null : PgDisplay.WriteStatsRows(row, _server.EngineKind, _server.PostgresMajorVersion));
         /* #4966: the row already holds the window's first sample (WindowStartUtc), so it is the coverage start and needs no probe. */
         UpdateTruncationBanner(PgWriteStatsDataStartBanner, row?.WindowStartUtc, startUtc);
+        const string tooFewSamples = "Write-side counters need TWO collections before a change exists between them, so a server "
+            + "added in the last cycle has nothing here yet. This is not the same as a quiet server, "
+            + "which would show zeroes.";
         PgWriteStatsNote.Text = row is null
-            ? "Write-side counters need TWO collections before a change exists between them, so a server "
-              + "added in the last cycle has nothing here yet. This is not the same as a quiet server, "
-              + "which would show zeroes."
+            ? PgRangeNote(await PgWatchedAsync("pg_write_stats", 0, startUtc, endUtc, timer), tooFewSamples, tooFewSamples).Short
             : PgDisplay.WriteStatsNote(row, _server.EngineKind);
     }
 

@@ -71,13 +71,22 @@ public sealed class ViewerEmptyClaimsLiveTests
                 Assert.Null(await viewer.EmptyRangeClaimAsync(9304, collector, start, end, readRaw: false, ct));
             }
 
+            /* #13021: a range that ends before the run history starts, on a server that was there then. */
+            await using (var older = new NpgsqlCommand("UPDATE collect.servers SET created_date = created_date - INTERVAL '3 years' WHERE server_id = 9304", connection))
+            {
+                await older.ExecuteNonQueryAsync(ct);
+            }
+
+            Assert.StartsWith("The run history no longer covers this range",
+                await viewer.EmptyRangeClaimAsync(9304, "query_stats", start.AddYears(-1), end.AddYears(-1), readRaw: false, ct), StringComparison.Ordinal);
+
             int[] cardIds = [Watched, Stopped, Failed];
             var sqlCards = await viewer.ReadCardsWatchedAsync(cardIds, new HashSet<int>(), end, ct);
             var postgresCards = await viewer.ReadCardsWatchedAsync(cardIds, cardIds.ToHashSet(), end, ct);
             foreach (var (id, job, procedures, zero, flagsRead) in new (int, string, string?, string, bool)[]
             {
                 (Watched, NoJobs, null, "0", true),
-                (Stopped, "Only ", null, "--", true),
+                (Stopped, "Only ", "Only ", "--", true),
                 (Failed, "The job_history collector ran 24 times in this range and no run succeeded", "The {0} collector ran 24 times in this range and no run succeeded", "--", false),
             })
             {
@@ -96,9 +105,26 @@ public sealed class ViewerEmptyClaimsLiveTests
                         Assert.StartsWith(procedures.Replace("{0}", collector, StringComparison.Ordinal), claim, StringComparison.Ordinal);
                     }
 
-                    /* A screen that read raw rows also says when only part of the range was watched. */
-                    var raw = await viewer.EmptyRangeClaimAsync(id, collector, start, end, readRaw: true, ct);
-                    Assert.Equal(id == Stopped ? "Only " : claim, id == Stopped ? raw?[..5] : raw);
+                    /* These runs stored nothing, so a screen that read raw rows says the same. */
+                    Assert.Equal(claim, await viewer.EmptyRangeClaimAsync(id, collector, start, end, readRaw: true, ct));
+                }
+
+                /* #13021: Recommendations with no finding, after a fresh pass and after one two days old. */
+                static string Minute(DateTime at) => $"{at:yyyy-MM-dd HH:mm}";
+                var fresh = await viewer.UnwatchedAnalysisNoteAsync(id, isPostgres: false, new(false, null, end), Minute, ct);
+                var stale = await viewer.UnwatchedAnalysisNoteAsync(id, isPostgres: false, new(false, null, end.AddDays(-2)), Minute, ct);
+                if (id == Watched)
+                {
+                    Assert.Null(fresh);
+                    Assert.Equal($"The last analysis finished on {Minute(end.AddDays(-2))}, so newer data has not been analyzed.", stale);
+                    /* A PostgreSQL server is judged on pg_database_stats, which ran in the last hour only. */
+                    Assert.StartsWith("Only ", await viewer.UnwatchedAnalysisNoteAsync(id, isPostgres: true, new(false, null, end), Minute, ct), StringComparison.Ordinal);
+                }
+                else
+                {
+                    Assert.StartsWith(id == Stopped ? "Only " : "The wait_stats collector ran", fresh, StringComparison.Ordinal);
+                    Assert.DoesNotContain("nothing was found", fresh, StringComparison.Ordinal);
+                    Assert.Equal(fresh, stale);
                 }
 
                 /* #13021: the Block Chain message. */
@@ -205,6 +231,7 @@ public sealed class ViewerEmptyClaimsLiveTests
         Assert.Equal("All clear. No current recommendations.", RecommendationsViewModel.FromFindings([], "s").EmptyMessage);
         Assert.Equal("No analysis has finished yet.", RecommendationsViewModel.FromFindings([], "s", noPassYet: true).EmptyMessage);
         Assert.Equal("The analysis state could not be read.", RecommendationsViewModel.FromFindings([], "s", stateReadFailed: true).EmptyMessage);
+        Assert.Equal("Only a part was watched.", RecommendationsViewModel.FromFindings([], "s", unwatchedNote: "Only a part was watched.").EmptyMessage);
     }
 
     /// <summary>The fleet cards and get_server_summary call a zero measured only for the server that was watched.</summary>
@@ -368,6 +395,8 @@ public sealed class ViewerEmptyClaimsLiveTests
                 UNION ALL
                 SELECT c, $1 - make_interval(mins => m), m >= 30
                 FROM unnest(ARRAY['blocked_process_report', 'dmv_blocking_snapshot', 'deadlocks', 'pg_blocking', 'pg_database_stats']) AS c, generate_series(0, 60, 5) AS m
+                UNION ALL
+                SELECT 'wait_stats', $1 - make_interval(mins => m), m >= 120 FROM generate_series(0, 300, 5) AS m
             )
             INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
             SELECT row_number() OVER (), s.server_id, 's' || s.server_id, runs.collector, runs.at, 10,
