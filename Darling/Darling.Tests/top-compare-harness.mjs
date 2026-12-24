@@ -3,6 +3,7 @@
    earlier window has no data or a read fails. Then it draws three grids on a stand-in page, refreshes them the way a poll does, forces garbage
    collections, and reports which grids are still in memory and which ones a Compare pick or a drag on the time slicer draws again (#13107).
    It also drags the slicer while a refresh's reads are out and after a failed refresh (#13124).
+   It runs a live read on Active Queries after a failed refresh and while a refresh waits (#13128).
    Last, it refreshes the panels that draw themselves again from a picker of their own, and reports whether a pick reaches the page.
        node top-compare-harness.mjs <path to wwwroot/js>
    The whole js tree is copied into a scratch folder beside a package.json that marks it as an ES module (#5279). */
@@ -114,6 +115,7 @@ try {
   out.formats = { up: tc.formatDelta(12.34), down: tc.formatDelta(-4), none: tc.formatDelta(null), zeroBase: tc.deltaPct(5, 0) };
   out.page = await page(tc);
   out.slices = await slices();
+  out.live = await liveBars();
   out.pickers = await pickers();
   console.log(JSON.stringify(out));
 } finally {
@@ -305,6 +307,96 @@ async function slices() {
   setPanelSignal();
   mount(live, []);
   globalThis.fetch = answer;
+  return r;
+}
+
+/* The Run live now bar beside a card, refreshed as slices() refreshes its cards. Each line is the bar on the page: its button, its status line, its rows.
+   Runs before pickers(), whose fetch has no session: a failed session answer is kept for a while. */
+async function liveBars() {
+  const load = (...rel) => import(pathToFileURL(path.join(scratch, ...rel)).href);
+  const { el, mount } = await load("util.js");
+  const { setPanelSignal } = await load("panels.js");
+  const { refreshUnit } = await load("refresh-in-place.js");
+  const { activeQueriesLiveBar } = await load("pages", "active-live.js");
+  const gc = vm.runInNewContext("gc");
+  const answer = globalThis.fetch;
+  const timer = globalThis.setTimeout;
+  /* The live read asks again every 1,000 ms. */
+  globalThis.setTimeout = (fn, ms, ...rest) => timer(fn, ms === 1000 ? 0 : ms, ...rest);
+  const flush = async () => { for (let i = 0; i < 25; i++) await new Promise((r) => timer(r, 0)); };
+  const all = (n, acc = []) => { acc.push(n); n.children.forEach((c) => all(c, acc)); return acc; };
+  let finished = null;
+  globalThis.fetch = async (url, init) => {
+    if (init && init.signal && init.signal.aborted) throw new DOMException("aborted", "AbortError");
+    const u = String(url);
+    const [status, body] = u.includes("/api/session") ? [200, { can_edit: true, managed_store: true }]
+      : u.includes("/live/available") ? [200, { can_queue: true, managed_store: true }]
+      : init && init.method === "POST" ? [202, { command_id: 1 }]
+      : [200, finished ? { finished: true, status: "succeeded", result: { fetchedAtUtc: "2026-10-21T12:00:00Z", rows: [{ QueryText: finished }] } } : { finished: false }];
+    return { status, ok: true, text: async () => JSON.stringify(body) };
+  };
+
+  const live = new FakeNode("main");
+  live.isRoot = true;
+  const made = [];
+  let batch = null;
+  let cancel = () => {};
+  let strip = null;
+  const refresh = async (how) => {
+    cancel();
+    if (batch) batch.abort();
+    batch = new AbortController();
+    setPanelSignal(batch.signal);
+    const bar = activeQueriesLiveBar("live", [{ key: "query_text", label: "Query" }]);
+    made.push({ name: "bar" + made.length, ref: new WeakRef(bar) });
+    strip = how === "hold" ? el("div", { class: "strip loading" }) : how === "fail" ? el("div", { class: "strip error", text: "boom" }) : null;
+    const fresh = el("div", {}, [bar, el("div", { class: "panel card" }, [strip])]);
+    if (live.children.length) cancel = refreshUnit(live, live.children[0], fresh);
+    else mount(live, [fresh]);
+    await flush();
+  };
+  const button = () => all(live).find((n) => n.tag === "button" && n.textContent === "Run live now");
+  const click = async () => { finished = null; button().fire("click"); await flush(); };
+  const finish = async (text) => { finished = text; await flush(); };
+  const state = () => {
+    const rows = all(live).filter((n) => n.tag === "td").map((n) => n.textContent).join();
+    return "button " + (button().disabled ? "off" : "on") + " | " + all(live).find((n) => n.attrs.role === "status").textContent + " | " + rows;
+  };
+  const inMemory = async () => {
+    for (let i = 0; i < 3; i++) { await flush(); await gc({ type: "major", execution: "async" }); }
+    return made.filter((m) => m.ref.deref()).map((m) => m.name).join(" ");
+  };
+
+  const r = {};
+  await refresh("ok");
+  await refresh("fail");
+  await click();
+  r.clickAfterFailedRefresh = state();
+  await finish("select 1");
+  r.readAfterFailedRefresh = state();
+  await click();
+  await refresh("hold");
+  await finish("select 2");
+  r.readWhileRefreshWaits = state();
+  strip.parentNode.removeChild(strip);
+  strip = null;
+  await flush();
+  r.afterSwap = state();
+  /* A results grid that is drawn again loses its scroll position, so only a new bar on the page may bring a new grid. */
+  const grid = () => all(live).find((n) => n.tag === "table");
+  const gridAfter = async (how) => { const before = grid(); await refresh(how); return how + " " + (grid() === before ? "same" : "new"); };
+  const grids = [];
+  for (const how of ["ok", "fail", "hold", "hold", "ok"]) grids.push(await gridAfter(how));
+  r.gridAfterEachRefresh = grids.join(", ");
+  r.keptAfterRefreshes = await inMemory();
+  batch.abort();
+  /* The cancel function holds the panel it refreshed. */
+  cancel = null;
+  setPanelSignal();
+  mount(live, []);
+  r.keptAfterLeaving = await inMemory();
+  globalThis.fetch = answer;
+  globalThis.setTimeout = timer;
   return r;
 }
 

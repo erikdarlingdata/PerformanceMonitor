@@ -208,6 +208,25 @@ public sealed class WebTopCompareBehaviourTests
             string.Join("\n", steps));
     }
 
+    /* Each line is the bar on the page: its button, its status line and its rows (#13128). bar7 is the bar of the last refresh. */
+    [Fact]
+    public void ALiveRead_ShowsInTheBarOnThePageAndInOneWaiting_AndADroppedBarIsReleased()
+    {
+        var steps = Run().GetProperty("live").EnumerateObject().Select(p => p.Name + ": " + p.Value.GetString()).ToArray();
+        const string read = "1 running request read live, kept for about an hour.";
+
+        Assert.Equal(
+            string.Join("\n",
+                "clickAfterFailedRefresh: button off | Reading the running requests now... | ",
+                "readAfterFailedRefresh: button on | " + read + " | select 1",
+                "readWhileRefreshWaits: button on | " + read + " | select 2",
+                "afterSwap: button on | " + read + " | select 2",
+                "gridAfterEachRefresh: ok new, fail same, hold same, hold same, ok new",
+                "keptAfterRefreshes: bar7",
+                "keptAfterLeaving: "),
+            string.Join("\n", steps));
+    }
+
     [Fact]
     public void PicksOnAPageThatIsNotRefreshed_KeepOnlyTheLatestDrawOfEachGrid()
     {
