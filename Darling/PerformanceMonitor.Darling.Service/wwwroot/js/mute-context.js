@@ -127,6 +127,7 @@ const CARRIES_NONE = new Set([
   "High CPU", "Capacity at ceiling", "Runnable Queue", "tempdb Space", "tempdb Log Space", "tempdb Growth Fit", "Volume Free Space",
   "Backup Overdue", "Log Backup Overdue", "CHECKDB Overdue", "Identity Capacity", "Instance Restarted", "Memory Dumps",
   "PostgreSQL Connection Saturation", "PostgreSQL Replication Lag", "PostgreSQL Low Storage", "AG Failover", "AG Replica Disconnected",
+  "PostgreSQL Cluster No Leader", "PostgreSQL Cluster Member Down", "PgBouncer Clients Waiting",
   "AG Replica Reconnected", "AG Sync Fell Behind", "AG Database Suspended", "Distributed AG Link Disconnected",
   "Distributed AG Link Not Healthy", "Distributed AG Lag", "Server Unreachable", "Server Restored", "Agent Not Running",
   "Agent Alert Gaps", "Collection Stopped", "Capture Down", "Compression Job Stuck", "Store Disk Pressure", "Store Autovacuum Behind",
