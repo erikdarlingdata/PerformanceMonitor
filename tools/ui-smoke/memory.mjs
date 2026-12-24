@@ -1,11 +1,5 @@
-// The memory pass of the web UI smoke check (#13107).
-//
-// A page that keeps what it drew on earlier refreshes looks right and grows until the tab is closed. This pass opens each page, refreshes
-// it with the shell's own Refresh button, and counts the page elements and event listeners left after a forced garbage collection at three
-// points. It fails a page only when a count rises between every two points by more than the margin below for each refresh, so a cache that
-// fills once, or a first refresh that draws more than the load did, passes.
-//
-// The counts come from the browser (Memory.getDOMCounters), and they include elements that are off the page but still held by a script.
+// The memory pass of the web UI smoke check (#13107): refreshes each page and counts the elements and listeners left after a garbage collection.
+// A page fails only when a count rises between every two points by more than MARGIN per refresh, so a cache that fills once passes.
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
