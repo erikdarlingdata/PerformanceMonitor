@@ -85,7 +85,7 @@ public sealed class PgLogSummaryRowsTests
             new PgLogFilterChoice?[]
             {
                 new(SqlState: "23505"), new(Application: "api"), new(User: "app_user"), new(Database: "shop"),
-                new(User: "bob", Database: "shop"), new(Family: "lock_wait"), new(Family: "temp_file"),
+                new(User: "bob", Database: "shop", Client: PgLogFilters.NoClient), new(Family: "lock_wait"), new(Family: "temp_file"),
             },
             Everything().Select(r => r.Filter));
         Assert.Equal(new PgLogFilters("shop", "bob", null, null), new PgLogFilterChoice(User: "bob", Database: "shop").Filters);

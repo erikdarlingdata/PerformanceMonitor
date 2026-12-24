@@ -712,7 +712,7 @@ LIMIT 1";
 
         var outcome = await rdsLogEvents.IngestAsync(
             server.ServerId, server.StorageName, host, logTimezoneIsUtc, pgLogUsesCsvlog, server.ConnectionString, server.Config.AwsRoleKey, zoneCheck,
-            logErrorVerbosity, cancellationToken);
+            logErrorVerbosity, pgLogUsesCsvlog ? null : await StoredLogLinePrefixAsync(server.ServerId, cancellationToken), cancellationToken);
 
         /* #12078: entries read in the other format than the setting names make the next cycle ask the target again. */
         ForgetPgLogErrorVerbosityIfReread(outcome.ErrorVerbosityReread, server);
@@ -725,6 +725,34 @@ LIMIT 1";
 
         return new CollectorRunResult(outcome.Rows, sqlMs, storageMs, measurements,
             RdsIngestNote(outcome, RdsLogEventsNotReachedNote, RdsLogEventsEmptyNote));
+    }
+
+    private const string StoredLogLinePrefixSql = @"
+SELECT c.setting
+FROM collect.pg_server_config AS c
+WHERE c.server_id = $1
+AND   c.collection_time = (SELECT max(x.collection_time) FROM collect.pg_server_config AS x WHERE x.server_id = $1)
+AND   c.name = 'log_line_prefix'
+AND   c.database_name IS NULL
+AND   c.role_name IS NULL
+LIMIT 1";
+
+    /// <summary>#12817: the <c>log_line_prefix</c> in the target's newest stored settings, or null when none is stored or the read fails.</summary>
+    private async Task<string?> StoredLogLinePrefixAsync(int serverId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.CollectorState, cancellationToken);
+            using var command = new NpgsqlCommand(StoredLogLinePrefixSql, connection);
+            command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
+            command.Parameters.AddWithValue(serverId);
+            return await command.ExecuteScalarAsync(cancellationToken) as string;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger?.LogDebug(ex, "Reading the stored log_line_prefix for server {ServerId} failed; the RDS default is used", serverId);
+            return null;
+        }
     }
 
     /// <summary>

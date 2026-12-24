@@ -238,7 +238,7 @@ public static class PgLogEntryAssembler
         string? logBody, bool logTimezoneIsUtc, string? logLinePrefix, out int foreignZoneLines)
     {
         var (applyCheck, separator) = ForgeryCheckFor(logLinePrefix);
-        return WithClientAddresses(
+        return WithPrefixFields(
             Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones: null, PgLogErrorVerbosity.Unknown, out foreignZoneLines), logLinePrefix);
     }
 
@@ -262,7 +262,7 @@ public static class PgLogEntryAssembler
         string? logBody, bool logTimezoneIsUtc, string? logLinePrefix, PgLogZoneMap? zones, PgLogErrorVerbosity verbosity, out int foreignZoneLines)
     {
         var (applyCheck, separator) = ForgeryCheckFor(logLinePrefix);
-        return WithClientAddresses(
+        return WithPrefixFields(
             Assemble(logBody, logTimezoneIsUtc, applyCheck, separator, zones, verbosity, out foreignZoneLines), logLinePrefix);
     }
 
@@ -445,10 +445,14 @@ public static class PgLogEntryAssembler
         return start;
     }
 
-    /* #12817: %h and %r are read from each entry's primary line, ahead of the label the walk matched. */
-    private static List<PgLogEntry> WithClientAddresses(List<PgLogEntry> entries, string? logLinePrefix)
+    /* #12817: %a, %h and %r are read from each entry's primary line, ahead of the label the walk matched. A second label in the line
+       could be the real one behind a planted one, so such a line gives neither. */
+    private static List<PgLogEntry> WithPrefixFields(List<PgLogEntry> entries, string? logLinePrefix)
     {
-        if (PgLogClientAddress.PrefixPattern(logLinePrefix) is not { } pattern)
+        var application = PgLogApplicationName.PrefixPattern(logLinePrefix);
+        var client = PgLogClientAddress.PrefixPattern(logLinePrefix);
+
+        if (application is null && client is null)
         {
             return entries;
         }
@@ -457,12 +461,16 @@ public static class PgLogEntryAssembler
         {
             var raw = entries[i].RawText;
             var end = raw.IndexOf('\n');
-            var line = end < 0 ? raw : raw[..end];
-            var match = s_prefixLine.Match(line);
+            var match = s_prefixLine.Match(end < 0 ? raw : raw[..end]);
 
-            if (match.Success)
+            if (match.Success && !s_nextLabel.IsMatch(match.Groups["text"].Value))
             {
-                entries[i] = entries[i] with { ClientAddress = PgLogClientAddress.FromPrefix(pattern, line[..match.Groups["label"].Index]) };
+                var prefix = raw[..match.Groups["label"].Index];
+                entries[i] = entries[i] with
+                {
+                    ApplicationName = application is null ? null : PgLogApplicationName.FromPrefix(application, prefix),
+                    ClientAddress = client is null ? null : PgLogClientAddress.FromPrefix(client, prefix),
+                };
             }
         }
 

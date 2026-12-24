@@ -43,6 +43,9 @@ public sealed class PgPatroniAlertsSweepLiveTests
         public required DarlingWorker Worker { get; set; }
         public required Func<Task> Sweep { get; set; }
 
+        /// <summary>The next sweeps run as after a reconnect with these addresses.</summary>
+        public required Action<string?> SetAddresses { get; init; }
+
         /// <summary>One stored snapshot: the cluster row and a row per (name, role, state).</summary>
         public async Task SnapshotAsync(int serverId, DateTime at, params (string Name, string Role, string State)[] members)
         {
@@ -116,19 +119,21 @@ VALUES ($1, $2, $3, 'patroni', $4, '7000000000000000001', $5, FALSE, $6, $7, $8)
         var flags = BindingFlags.NonPublic | BindingFlags.Instance;
         typeof(DarlingWorker).GetField("_alertDeliverer", flags)!.SetValue(worker, deliverer);
         typeof(DarlingWorker).GetField("_historyStore", flags)!.SetValue(worker, history);
-        var runtime = new ServerRuntime
+        ServerRuntime Runtime(string? urls) => new()
         {
             Config = new MonitoredServer { Name = ServerName, Host = ServerName },
             ConnectionString = "Host=unused",
-            Target = new CollectorTargetInfo { PatroniUrls = patroniUrls },
+            Target = new CollectorTargetInfo { PatroniUrls = urls },
             StorageName = ServerName,
             ServerId = ServerId,
         };
+        var runtime = Runtime(patroniUrls);
         var snapshot = new AlertServerSnapshot(ServerId.ToString(CultureInfo.InvariantCulture), ServerName, true, null, null, false, false, null) { ServerId = ServerId };
         var evaluate = typeof(DarlingWorker).GetMethod("EvaluatePostgresAlertsAsync", flags)!;
         await body(new Harness
         {
             Source = source, Connection = connection, Endpoint = endpoint, Ct = ct, Worker = worker,
+            SetAddresses = urls => runtime = Runtime(urls),
             Sweep = () => (Task)evaluate.Invoke(worker, new object[] { runtime, snapshot, config, ct })!,
         });
     }
@@ -231,6 +236,75 @@ VALUES ($1, $2, $3, 'patroni', $4, '7000000000000000001', $5, FALSE, $6, $7, $8)
 
             /* The lower server stops collecting: its snapshots age past the bar and this server takes over. */
             await h.LetPassAsync(30);
+            await h.ObserveAsync(now.AddMinutes(-1), Replica);
+            await h.ObserveAsync(now, Replica);
+            Assert.Equal(1, await h.RowsAsync(NoLeader));
+        });
+    }
+
+    [Fact]
+    public async Task OpenAlert_ClosesWhenTheLowerServerReturns_AndItsGateStartsOver()
+    {
+        await RunAsync(async h =>
+        {
+            var now = Now();
+            await h.ObserveAsync(now.AddMinutes(-4), Replica);
+            await h.ObserveAsync(now.AddMinutes(-3), Replica);
+            Assert.Equal(1, await h.RowsAsync(NoLeader));
+
+            await h.SnapshotAsync(LowerServerId, now.AddMinutes(-2), Replica);
+            await h.ObserveAsync(now.AddMinutes(-2), Replica);
+            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.PatroniNoLeaderClearedTitle));
+
+            /* The lower server is gone again: one collection is not enough to page, two are. */
+            await h.LetPassAsync(30);
+            await h.ObserveAsync(now.AddMinutes(-1), Replica);
+            Assert.Equal(1, await h.RowsAsync(NoLeader));
+            await h.ObserveAsync(now, Replica);
+            Assert.Equal(2, await h.RowsAsync(NoLeader));
+        });
+    }
+
+    [Fact]
+    public async Task OpenAlert_ClosesOnce_WhenTheAddressesAreRemoved()
+    {
+        await RunAsync(async h =>
+        {
+            var now = Now();
+            await h.ObserveAsync(now.AddMinutes(-2), Replica);
+            await h.ObserveAsync(now.AddMinutes(-1), Replica);
+            Assert.Equal(1, await h.RowsAsync(NoLeader));
+
+            h.SetAddresses(null);
+            await h.Sweep();
+            await h.Sweep();
+            Assert.Equal(1, await h.RowsAsync(PostgresAlertEvaluator.PatroniNoLeaderClearedTitle));
+        });
+    }
+
+    [Fact]
+    public async Task StandbyClusterWithTheSameScopeAndIdentifier_RaisesItsOwnAlert()
+    {
+        await RunAsync(async h =>
+        {
+            var now = Now();
+            for (var i = 2; i > 0; i--)
+            {
+                await h.SnapshotAsync(LowerServerId, now.AddMinutes(-i), ("dr1", "leader", "running"));
+                await h.ObserveAsync(now.AddMinutes(-i), Replica);
+            }
+
+            Assert.Equal(1, await h.RowsAsync(NoLeader));
+        });
+    }
+
+    [Fact]
+    public async Task LowerServerSilentForThreeIntervals_NoLongerBlocksThisOne()
+    {
+        await RunAsync(async h =>
+        {
+            var now = Now();
+            await h.SnapshotAsync(LowerServerId, now.AddMinutes(-4), Leader, Replica);
             await h.ObserveAsync(now.AddMinutes(-1), Replica);
             await h.ObserveAsync(now, Replica);
             Assert.Equal(1, await h.RowsAsync(NoLeader));

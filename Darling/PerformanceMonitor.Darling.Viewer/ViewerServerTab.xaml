@@ -6470,6 +6470,8 @@
                         </DataGrid.Columns>
                     </DataGrid>
                     <TextBlock Text="Promotions - one row per switchover or failover" FontWeight="SemiBold" Margin="0,10,0,2"/>
+                    <TextBlock x:Name="PgPatroniPromotionsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap" Visibility="Collapsed"
+                               Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     <DataGrid x:Name="PgPatroniPromotionsGrid" Style="{StaticResource DarkGrid}" MaxHeight="150" CanUserSortColumns="True">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Time" Binding="{Binding Time}" SortMemberPath="TimeUtc" Width="180"/>

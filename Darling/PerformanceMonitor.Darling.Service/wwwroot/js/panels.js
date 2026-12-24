@@ -524,7 +524,9 @@ function vizTable(data, desc) {
   const unwatched = desc.windowKey && !rows.length ? dataClaimStrip(data, desc) : null;
   if (unwatched) return unwatched;
   /* #5244: a filtered read that has a snapshot but no row for the chosen databases must not say there is no snapshot. */
-  const grid = gridTable(rows, rows.length ? desc : { ...desc, emptyText: dbFilteredEmptyText(desc.read, desc.emptyText, desc.dbScope) });
+  /* `noRowsFrom` words an empty table from the answer, for a read that cannot claim there is nothing (#12875). */
+  const noRows = (typeof desc.noRowsFrom === "function" && desc.noRowsFrom(data)) || desc.emptyText;
+  const grid = gridTable(rows, rows.length ? desc : { ...desc, emptyText: dbFilteredEmptyText(desc.read, noRows, desc.dbScope) });
   /* #5506 part 3: `statusKey` names a live-state object in the payload (get_read_latency's admission, never stored) that
      draws as one line above the grid; a payload without it draws the grid alone. */
   const line = desc.statusKey === "admission" ? admissionLine(getPath(data, desc.statusKey)) : null;

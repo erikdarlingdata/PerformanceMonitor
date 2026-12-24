@@ -60,6 +60,14 @@ public sealed class PgLogsPageBehaviourTests
     private static string Str(JsonElement r, string name) => r.GetProperty(name).GetString()!;
 
     [Fact]
+    public void TheSummary_DrawsTheStoppedLogAndTheUncountableSignIns()
+    {
+        var r = Run("notes");
+        Assert.True(r.GetProperty("stopped").GetBoolean());
+        Assert.True(r.GetProperty("uncoded").GetBoolean());
+    }
+
+    [Fact]
     public void TheAddress_CarriesHardValuesThereAndBack_AndTheStepNarrowsTheRead()
     {
         var r = Run("address");
@@ -85,6 +93,14 @@ public sealed class PgLogsPageBehaviourTests
         Assert.Contains("3 events", Str(r, "stepName"));
         Assert.Equal("2026-12-19T03:30:00.000Z", Str(r, "lastTo"));
         Assert.Equal("23505", Str(r, "rowSqlstate"));
+    }
+
+    [Fact]
+    public void ASignInRowWithoutAClient_FiltersToTheLinesWithoutOne()
+    {
+        var reads = Run("signIns").GetProperty("reads").EnumerateArray().Select(e => e.GetString()).ToArray();
+        Assert.NotEmpty(reads);
+        Assert.All(reads, r => Assert.Equal(PerformanceMonitor.Darling.Storage.PgLogFilters.NoClient, r));
     }
 
     [Fact]
