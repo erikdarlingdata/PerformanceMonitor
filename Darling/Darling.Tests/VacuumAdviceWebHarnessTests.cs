@@ -123,7 +123,8 @@ public sealed class VacuumAdviceWebHarnessTests
 
         var unwatched = Run(Empty("not_watched", Sentence)).GetProperty("subtitle").GetString()!;
         Assert.DoesNotContain(Own, unwatched, StringComparison.Ordinal);
-        Assert.Equal(2, unwatched.Split(Sentence).Length);
+        /* The page writes the collector's name in plain words. */
+        Assert.Equal(2, unwatched.Split("did not run in this range, so nothing was watched.").Length);
     }
 
     [Fact]

@@ -22,8 +22,8 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>#12948: a Viewer screen with no rows says nothing happened only when the collector behind it watched the range.</summary>
-/* #1776 own-store: this fact mints its own scratch database through ScratchPostgres. */
-[Collection("live-postgres")]
+/* #1776 own-store: this fact mints its own scratch database through ScratchPostgres. The collection is for the theme its windows need (#8395). */
+[Collection("viewer-time-statics")]
 public sealed class ViewerEmptyClaimsLiveTests
 {
     private const int Watched = 9301;
