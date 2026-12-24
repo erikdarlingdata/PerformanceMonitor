@@ -156,7 +156,7 @@ LEFT JOIN prior_lost ON prior_lost.k = asked.k";
         var widest = gaps.Max();
         var from = ranges.Min(r => r.StartUtc) - (widest > TimeSpan.FromDays(1) ? widest : TimeSpan.FromDays(1));
         var to = ranges.Max(r => r.EndUtc) + widest;
-        static string Literal(DateTime at) => at.ToString("'TIMESTAMP '''yyyy-MM-dd HH:mm:ss.ffffff''''", CultureInfo.InvariantCulture);
+        static string Literal(DateTime at) => "TIMESTAMP '" + at.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture) + "'";
         var asked = string.Join(", ", ranges.Select((r, k) => string.Create(CultureInfo.InvariantCulture,
             $"({k}, '{r.CollectorName}', {Literal(r.StartUtc)}, {Literal(r.EndUtc)}, CAST({(long)gaps[k].TotalMinutes} AS BIGINT))")));
         var sql = WatchedDaysSql.Replace(WatchedDaysAskedMarker, asked, StringComparison.Ordinal);

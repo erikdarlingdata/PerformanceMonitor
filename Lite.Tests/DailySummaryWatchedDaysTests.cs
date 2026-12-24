@@ -34,6 +34,7 @@ public sealed class DailySummaryWatchedDaysTests : IDisposable
     private readonly int _serverId;
     private readonly DateTime _today = DateTime.UtcNow.Date;
     private long _nextId = 1;
+    private string _measured = "";
 
     public DailySummaryWatchedDaysTests()
     {
@@ -160,12 +161,14 @@ FROM range(0, {count}) AS m");
         await _duckDb.CreateArchiveViewsAsync();
         await CompareAsync();
 
+        Assert.Fail("measured, 30 days in one read:" + _measured);
+
         async Task CompareAsync()
         {
             var service = new LocalDataService(_duckDb);
             var clock = Stopwatch.StartNew();
             var batch = await service.GetWatchedDaysAsync(_serverId, days, DateTime.UtcNow);
-            TestContext.Current.TestOutputHelper?.WriteLine($"30 days in one read: {clock.ElapsedMilliseconds} ms");
+            _measured += $" {clock.ElapsedMilliseconds} ms;";
             Assert.Equal(90, batch.Count);
             Assert.Contains(batch, r => r.PriorOkUtc is not null);
             Assert.Contains(batch, r => r.LostRuns > 0);
