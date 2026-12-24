@@ -17,7 +17,9 @@ It adds or edits a monitored server.
 1. **Lite: clear `EnabledCheckBox` first.** With it on, Save connects to the server before it saves.
 2. **Viewer: clear `EnabledCheckBox` too.** Save does not connect, but a running service then collects from the new server.
 3. Fill `ServerNameBox` with a unique name that does not exist, and `DisplayNameBox`.
-4. Leave `WindowsAuthRadio` selected so no secret is needed. The Viewer picks the engine with `SqlServerEngineRadio` or `PostgresEngineRadio`.
+4. The Viewer picks the engine with `SqlServerEngineRadio` or `PostgresEngineRadio`.
+   - SQL Server: leave `WindowsAuthRadio` selected so no secret is needed.
+   - PostgreSQL: the Windows choice is hidden. Fill the user name and password with made-up values.
 5. Save is `SaveButton`. Cancel has no id. Its Name is "Cancel".
 
 ## What to check

@@ -364,7 +364,13 @@ public abstract class WalkBase : IAsyncLifetime
         CloseWindow("close Mute Rules window", rules, "RulesGrid");
 
         rules = OpenWindow("Mute Rules window, second open", openRules, "RulesGrid");
-        Step("mute rule: the saved rule is still there after a second open", () => WaitForMuteRow(rules, saved));
+        Step("mute rule: the saved rule is there exactly once after a second open", () =>
+        {
+            // The list does not reload while the dialog is open, so a refused save that wrote a rule shows only here.
+            WaitForMuteRow(rules, saved);
+            Assert.Single(MuteRows(rules), r => r.Contains(saved, StringComparison.Ordinal));
+            return true;
+        });
         Step("mute rule: the cancelled rule is still absent after a second open", () => AssertNoMuteRow(rules, cancelled));
         ShotDialog(shotPrefix + "-mute-reopened", rules);
         CloseWindow("close Mute Rules window again", rules, "RulesGrid");
