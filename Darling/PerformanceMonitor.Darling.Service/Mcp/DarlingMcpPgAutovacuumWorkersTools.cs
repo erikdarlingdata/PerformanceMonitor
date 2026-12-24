@@ -75,11 +75,15 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
             var newest = await DarlingPgAutovacuumWorkersReader.ReadNewestAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken);
             ReadScope.NoteSource(ReadScope.SourceRaw);
 
+            /* Both notices below share one probe of the row floor. */
+            Task<DateTime?>? floor = null;
+            Task<DateTime?> FloorAsync() => floor ??= DarlingMcpWindowNotice.Probe(postgres, CollectorTable, resolved.ServerName, start, windowEnd, cancellationToken);
             var notice = await DarlingMcpWindowNotice.ReadAsync(
-                () => DarlingMcpWindowNotice.Probe(postgres, CollectorTable, resolved.ServerName, start, windowEnd, cancellationToken),
+                FloorAsync,
                 start, windowEnd, CollectorTable,
                 "window.samples, saturated_share and longest_runs cover only effective_start onward, so a short history understates them.",
-                emptyAnswer: newest.Count == 0, cancellationToken: cancellationToken);
+                emptyAnswer: newest.Count == 0, cancellationToken: cancellationToken,
+                watched: DarlingMcpWindowNotice.WatchedByTable(postgres, CollectorTable, resolved.ServerName, start, windowEnd, null, cancellationToken));
 
             if (newest.Count == 0)
             {
@@ -89,8 +93,9 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
 
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd,
                     McpHelpers.Status("unavailable",
-                        $"No autovacuum worker sample in the {hours_back}-hour window ending {Format(windowEnd)}. The pg_autovacuum_workers collector runs every minute, so a server it has not reached yet has none.",
-                        notice.AsHints()),
+                        $"No autovacuum worker sample in the {hours_back}-hour window ending {Format(windowEnd)}. "
+                        + notice.WatchSentenceOr("The pg_autovacuum_workers collector runs every minute, so a server it has not reached yet has none."),
+                        notice.WithoutAllClear().AsHints()),
                     cancellationToken, start);
             }
 
@@ -117,13 +122,20 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
                 var unreadableNote = window.UnreadableSamples == 0
                     ? ""
                     : $" {window.UnreadableSamples} of the {window.Samples} samples were unreadable (the login could not see other backends) and are not counted.";
-                return McpHelpers.Status("empty",
-                    $"No autovacuum worker ran in {readable} readable samples of the {hours_back}-hour window ending {Format(windowEnd)}. " +
+                /* #13018: the samples say nothing about the part of the range the collector did not run in. */
+                var idle = await DarlingMcpWindowNotice.ReadAsync(
+                    FloorAsync,
+                    start, windowEnd, CollectorTable, emptyAnswer: true, cancellationToken: cancellationToken,
+                    watched: DarlingMcpWindowNotice.WatchedByTable(postgres, CollectorTable, resolved.ServerName, start, windowEnd, null, cancellationToken));
+                return McpHelpers.WatchedStatus(DarlingMcpWindowNotice.FinishEmpty(McpHelpers.Status("empty",
+                    idle.QuietUnlessCut(
+                        factual: $"No autovacuum worker ran in {readable} readable samples of the {hours_back}-hour window ending {Format(windowEnd)}",
+                        coveredClaim: ".") + " " +
                     (first.AutovacuumOn == false
                         ? "The autovacuum setting is off, so no worker starts on its own."
                         : $"Autovacuum is on with up to {first.MaxWorkers} workers, so it was idle at every readable sample (a run shorter than a minute can fall between two samples).") +
                     unreadableNote,
-                    notice.AsHints());
+                    idle.AsHints()), idle));
             }
 
             var (postgresMajor, _) = await DarlingEngineCapability.PostgresTargetFactsAsync(postgres, resolved.ServerId, cancellationToken);
