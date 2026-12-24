@@ -6,12 +6,9 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Linq;
 using System.Text.Json;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -21,38 +18,14 @@ namespace Darling.Tests;
 [Trait("Cost", "Slow")]
 public sealed class GridAdoptionBehaviourTests
 {
+    private static readonly NodeScenarios Scenarios = new(
+        "web-grid-adoption-harness.mjs",
+        "composed", "alert", "sweeps", "viz", "twoPanels", "composedInto", "vizEdges");
+
     private static JsonElement Run(string scenario)
     {
-        var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-grid-adoption-harness.mjs"));
-        psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
-        psi.ArgumentList.Add(scenario);
-
-        Process proc;
-        try
-        {
-            proc = Process.Start(psi)!;
-        }
-        catch (Win32Exception)
-        {
-            Assert.Skip("Node is not installed, so the shipped page script cannot be run.");
-            return default;
-        }
-
-        using (proc)
-        {
-            var error = proc.StandardError.ReadToEndAsync();
-            var output = proc.StandardOutput.ReadToEnd().Trim();
-            if (!proc.WaitForExit(20000))
-            {
-                proc.Kill(entireProcessTree: true);
-                Assert.Fail("the grid adoption harness did not finish in 20 s for scenario " + scenario);
-            }
-
-            Assert.True(proc.ExitCode == 0, "the grid adoption harness failed for scenario " + scenario + ": " + error.Result);
-            using var doc = JsonDocument.Parse(output.Split('\n').First(l => l.StartsWith('{')));
-            return doc.RootElement.Clone();
-        }
+        using var doc = JsonDocument.Parse(Scenarios.Output(scenario).Split('\n').First(l => l.StartsWith('{')));
+        return doc.RootElement.Clone();
     }
 
     private static string Str(JsonElement r, string name) => r.GetProperty(name).GetString()!;
