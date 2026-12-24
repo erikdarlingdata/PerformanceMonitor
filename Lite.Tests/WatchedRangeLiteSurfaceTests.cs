@@ -320,6 +320,18 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
             }
 
             await Panel("DefaultTrace", "LoadDefaultTraceEventsAsync");
+
+            /* #13043: these two sub-tabs hold charts and no banner. A watched range keeps the charts, any other gives them up to the message. */
+            foreach (var name in new[] { "CorruptionEvents", "ContentionEvents" })
+            {
+                var message = Find<System.Windows.Controls.TextBlock>(name + "NoDataMessage");
+                var charts = Find<System.Windows.Controls.Grid>(name + "Charts");
+                await CheckAsync(name, to => Call(tab, "RefreshSystemHealthChartsAsync", 24, from, to),
+                    () => message.Visibility == System.Windows.Visibility.Visible ? message.Text : charts.Visibility.ToString(),
+                    nameof(System.Windows.Visibility.Visible), "DefaultTraceWindowTruncatedBanner");
+                Assert.NotEqual(message.Visibility, charts.Visibility);
+            }
+
             Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
         });
     }
