@@ -169,8 +169,8 @@ public sealed class GridToolsBehaviourTests
     public void SchedulerIssuesCsv_TellsABeginRowFromItsEndRow()
     {
         var lines = Str(Run("schedulerExport"), "csv").Split("\r\n");
-        Assert.Contains("begin", lines[1], StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("end", lines[2], StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("begin", lines[1], System.StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("end", lines[2], System.StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
