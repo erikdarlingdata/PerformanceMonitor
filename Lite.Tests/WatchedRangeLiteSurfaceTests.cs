@@ -347,6 +347,8 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
         await _duckDb.InitializeFromTemplateAsync();
         await SeedRunsAsync(blocking, 24, "dmv_blocking_snapshot");
         await SeedRunsAsync(deadlocks, 24, "deadlocks");
+        /* Another collector succeeds at the end, so the server is not offline. */
+        await SeedRunsAsync(Held, 1, "wait_stats");
 
         var root = Root(await McpHealthTools.GetBlockingStats(Service(), _serverManager, ServerName, 24, _end.ToString("yyyy-MM-ddTHH:mm:ssZ")));
 

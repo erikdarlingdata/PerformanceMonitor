@@ -153,12 +153,10 @@ public sealed class WaitsDatabaseFilterLiveTests
             Assert.Contains("for the chosen databases", manyMessage, StringComparison.Ordinal);
             Assert.DoesNotContain("database '", manyMessage, StringComparison.Ordinal);
 
-            /* A window with no waiting_tasks rows at all, filtered or not, keeps the unfiltered sentence: the store holds nothing to filter. */
+            /* A range from before the server was added says only that (#13036). */
             var farBack = JsonDocument.Parse(await DarlingMcpSessionTools.GetWaitingTasks(
                 postgres, ServerName, 1, 30, DatabaseFilter.All, seed.End.AddDays(-30).ToString("o"), null, ct)).RootElement;
-            /* #7573: the unfiltered sentence now also says the monitor's own statements are left out. */
-            /* #12948: the range is before the server was added, which a sentence after this one says. */
-            Assert.StartsWith("No waiting tasks captured in the specified time range. The monitor's own statements are left out. Pass include_monitor=true to include them.", farBack.GetProperty("message").GetString());
+            Assert.StartsWith("This server was added on ", farBack.GetProperty("message").GetString());
 
             bodySucceeded = true;
         }
@@ -370,7 +368,7 @@ public sealed class WaitsDatabaseFilterLiveTests
                 postgres, ServerName, 1, DatabaseFilter.All, seed.End.AddDays(-30).ToString("o"), null, ct)).RootElement;
             Assert.Equal("unavailable", farBack.GetProperty("status").GetString());
             Assert.Contains("so nothing was watched.", farBack.GetProperty("message").GetString(), StringComparison.Ordinal);
-            Assert.StartsWith($"No blocking or deadlocks recorded for {ServerName} in the 1 hour ending at {seed.End.AddDays(-30):yyyy-MM-dd HH:mm} UTC", farBack.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.StartsWith("This server was added on ", farBack.GetProperty("message").GetString(), StringComparison.Ordinal);
 
             bodySucceeded = true;
         }
