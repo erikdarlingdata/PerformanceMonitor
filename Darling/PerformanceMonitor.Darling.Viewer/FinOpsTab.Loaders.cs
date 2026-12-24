@@ -415,18 +415,25 @@ public partial class FinOpsTab
 
     // ── Database Resources ──
 
+    /* #13050: newest load wins, one sequence per panel. */
+    private readonly FinOpsLoadSequence _finopsDatabaseResourcesLoads = new();
+    private readonly FinOpsLoadSequence _finopsHighImpactLoads = new();
+    private readonly FinOpsLoadSequence _finopsWaitCategoryLoads = new();
+    private readonly FinOpsLoadSequence _finopsExpensiveQueriesLoads = new();
+
     private async Task LoadFinOpsDatabaseResourcesAsync() => await LoadFinOpsDatabaseResourcesAsync(null);
 
     private async Task LoadFinOpsDatabaseResourcesAsync(ViewerLoadTimer? timer)
     {
         var hoursBack = HoursBackFromPicker(FinOpsResourceUsageTimeRangeCombo);
-        var data = await ViewerServerTab.Timed(timer, "database resources read", _dataService.GetDatabaseResourceUsageAsync(_server.ServerId, hoursBack));
-        ViewerServerTab.ClientStep(timer, "database resources bind", () =>
-        {
-            _finopsDbResourcesFilterMgr!.UpdateData(data);
-            FinOpsNoDatabaseResourcesMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            FinOpsDbResourcesCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "database") : "";
-        });
+        await _finopsDatabaseResourcesLoads.RunAsync(
+            () => ViewerServerTab.Timed(timer, "database resources read", _dataService.GetDatabaseResourceUsageAsync(_server.ServerId, hoursBack)),
+            data => ViewerServerTab.ClientStep(timer, "database resources bind", () =>
+            {
+                _finopsDbResourcesFilterMgr!.UpdateData(data);
+                FinOpsNoDatabaseResourcesMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                FinOpsDbResourcesCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "database") : "";
+            }));
     }
 
     // ── Database Sizes ──
@@ -568,15 +575,16 @@ public partial class FinOpsTab
 
     // ── High Impact ──
 
-    /// <summary>#12948: the empty text of a panel over raw rows, which says so when its collector did not watch the whole range.</summary>
-    private async Task SetWatchedEmptyTextAsync(TextBlock message, string collectorName, string usual, int rowCount, int hoursBack)
+    /// <summary>#12948: the empty text of a panel over raw rows, which says so when its collector did not watch the whole range. Null when the panel has rows.</summary>
+    private async Task<string?> WatchedEmptyTextAsync(string collectorName, string usual, int rowCount, int hoursBack)
     {
-        if (rowCount == 0)
+        if (rowCount > 0)
         {
-            var now = DateTime.UtcNow;
-            PerformanceMonitor.Ui.EmptyState.SetMessage(message,
-                await _dataService.EmptyRangeClaimAsync(_server.ServerId, collectorName, now.AddHours(-hoursBack), now, readRaw: true) ?? usual);
+            return null;
         }
+
+        var now = DateTime.UtcNow;
+        return await _dataService.EmptyRangeClaimAsync(_server.ServerId, collectorName, now.AddHours(-hoursBack), now, readRaw: true) ?? usual;
     }
 
     private async Task LoadFinOpsHighImpactAsync() => await LoadFinOpsHighImpactAsync(null);
@@ -584,14 +592,20 @@ public partial class FinOpsTab
     private async Task LoadFinOpsHighImpactAsync(ViewerLoadTimer? timer)
     {
         var hoursBack = HoursBackFromPicker(FinOpsHighImpactTimeRangeCombo);
-        var data = await ViewerServerTab.Timed(timer, "high impact queries read", _dataService.GetHighImpactQueriesAsync(_server.ServerId, hoursBack));
-        await SetWatchedEmptyTextAsync(FinOpsHighImpactNoDataMessage, "query_stats", "No high-impact queries found for this time range.", data.Count, hoursBack);
-        ViewerServerTab.ClientStep(timer, "high impact queries bind", () =>
-        {
-            _finopsHighImpactFilterMgr!.UpdateData(data);
-            FinOpsHighImpactNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            FinOpsHighImpactCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "high-impact query", "high-impact queries") : "";
-        });
+        await _finopsHighImpactLoads.RunAsync(
+            async () =>
+            {
+                var data = await ViewerServerTab.Timed(timer, "high impact queries read", _dataService.GetHighImpactQueriesAsync(_server.ServerId, hoursBack));
+                return (Data: data, EmptyText: await WatchedEmptyTextAsync("query_stats", "No high-impact queries found for this time range.", data.Count, hoursBack));
+            },
+            answer => ViewerServerTab.ClientStep(timer, "high impact queries bind", () =>
+            {
+                var (data, emptyText) = answer;
+                if (emptyText != null) PerformanceMonitor.Ui.EmptyState.SetMessage(FinOpsHighImpactNoDataMessage, emptyText);
+                _finopsHighImpactFilterMgr!.UpdateData(data);
+                FinOpsHighImpactNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                FinOpsHighImpactCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "high-impact query", "high-impact queries") : "";
+            }));
     }
 
     // ── Optimization (idle DBs + tempdb + wait categories + expensive queries + memory grants) ──
@@ -631,8 +645,17 @@ public partial class FinOpsTab
     private async Task LoadFinOpsWaitCategorySummaryAsync()
     {
         var hoursBack = HoursBackFromPicker(FinOpsWaitStatsTimeRangeCombo);
-        var data = await _dataService.GetWaitCategorySummaryAsync(_server.ServerId, hoursBack);
+        await _finopsWaitCategoryLoads.RunAsync(
+            async () =>
+            {
+                var data = await _dataService.GetWaitCategorySummaryAsync(_server.ServerId, hoursBack);
+                return (Data: data, EmptyText: await WatchedEmptyTextAsync("wait_stats", "No wait stats data available", data.Count, hoursBack));
+            },
+            answer => ShowWaitCategorySummary(answer.Data, answer.EmptyText, hoursBack));
+    }
 
+    private void ShowWaitCategorySummary(List<WaitCategorySummaryRow> data, string? emptyText, int hoursBack)
+    {
         /* Proportional cost share scaled to the window (mirrors Lite: the monthly budget scaled by the window hours). */
         if (_server.MonthlyCostUsd > 0 && data.Count > 0)
         {
@@ -645,7 +668,7 @@ public partial class FinOpsTab
             }
         }
 
-        await SetWatchedEmptyTextAsync(FinOpsWaitCategorySummaryNoDataMessage, "wait_stats", "No wait stats data available", data.Count, hoursBack);
+        if (emptyText != null) PerformanceMonitor.Ui.EmptyState.SetMessage(FinOpsWaitCategorySummaryNoDataMessage, emptyText);
         _finopsWaitCategoryFilterMgr!.UpdateData(data);
         FinOpsWaitCategorySummaryNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -653,8 +676,17 @@ public partial class FinOpsTab
     private async Task LoadFinOpsExpensiveQueriesAsync()
     {
         var hoursBack = HoursBackFromPicker(FinOpsExpensiveQueriesTimeRangeCombo);
-        var data = await _dataService.GetExpensiveQueriesAsync(_server.ServerId, hoursBack);
+        await _finopsExpensiveQueriesLoads.RunAsync(
+            async () =>
+            {
+                var data = await _dataService.GetExpensiveQueriesAsync(_server.ServerId, hoursBack);
+                return (Data: data, EmptyText: await WatchedEmptyTextAsync("query_stats", "No expensive queries found", data.Count, hoursBack));
+            },
+            answer => ShowExpensiveQueries(answer.Data, answer.EmptyText, hoursBack));
+    }
 
+    private void ShowExpensiveQueries(List<ExpensiveQueryRow> data, string? emptyText, int hoursBack)
+    {
         /* Proportional cost share scaled to the window (mirrors Lite: the monthly budget scaled by the window hours). */
         if (_server.MonthlyCostUsd > 0 && data.Count > 0)
         {
@@ -667,7 +699,7 @@ public partial class FinOpsTab
             }
         }
 
-        await SetWatchedEmptyTextAsync(FinOpsExpensiveQueriesNoDataMessage, "query_stats", "No expensive queries found", data.Count, hoursBack);
+        if (emptyText != null) PerformanceMonitor.Ui.EmptyState.SetMessage(FinOpsExpensiveQueriesNoDataMessage, emptyText);
         _finopsExpensiveQueriesFilterMgr!.UpdateData(data);
         FinOpsExpensiveQueriesNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
