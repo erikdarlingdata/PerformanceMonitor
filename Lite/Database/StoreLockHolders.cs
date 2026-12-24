@@ -197,7 +197,10 @@ internal static class StoreLockHolders
             while (!ReferenceEquals(Interlocked.CompareExchange(ref _ended, new EndedHold(id, entry, endedTimestamp, head), head), head));
         }
 
-        /// <summary>Every hold that overlapped the wait up to now, in the order of <see cref="Snapshot()"/>.</summary>
+        /// <summary>
+        /// Every hold that overlapped the wait up to now, the one that covered most of the wait first, so a long hold that ended as the wait
+        /// began is not blamed ahead of the one that kept the writer out. Equal cover: the longer hold first. Stale holds are last.
+        /// </summary>
         internal IReadOnlyList<StoreLockHolder> Holders()
         {
             var now = Stopwatch.GetTimestamp();
@@ -213,7 +216,7 @@ internal static class StoreLockHolders
                 if (e.EndedTimestamp > _started && Overlaps(e.Entry)) holds[e.Id] = (e.Entry, e.EndedTimestamp, false);
             }
 
-            return Ordered(holds.Values);
+            return Ordered(holds.Values, _started);
         }
 
         public void Dispose()
@@ -230,14 +233,18 @@ internal static class StoreLockHolders
 
     /// <summary>The snapshot as of <paramref name="now"/> (a <see cref="Stopwatch"/> timestamp), so a test can age the registry.</summary>
     internal static IReadOnlyList<StoreLockHolder> Snapshot(long now)
-        => Ordered(s_holds.Values.Select(e => (e, now, true)));
+        => Ordered(s_holds.Values.Select(e => (e, now, true)), long.MinValue);
 
-    /// <summary>Longest first, the stale ones last. A released hold is never stale: its releaser did not leak.</summary>
-    private static List<StoreLockHolder> Ordered(IEnumerable<(Entry Entry, long Until, bool StillHolds)> holds)
+    /// <summary>
+    /// The longest part held after <paramref name="from"/> first, then the longest hold, the stale ones last. A released hold is never
+    /// stale: its releaser did not leak.
+    /// </summary>
+    private static List<StoreLockHolder> Ordered(IEnumerable<(Entry Entry, long Until, bool StillHolds)> holds, long from)
         => holds
-            .Select(x => (Held: Stopwatch.GetElapsedTime(x.Entry.StartedTimestamp, x.Until), x.Entry, x.StillHolds))
-            .Select(x => (x.Held, Stale: x.StillHolds && x.Held > StaleAfter, x.Entry, x.StillHolds))
+            .Select(x => (Held: Stopwatch.GetElapsedTime(x.Entry.StartedTimestamp, x.Until), Covered: x.Until - Math.Max(x.Entry.StartedTimestamp, from), x.Entry, x.StillHolds))
+            .Select(x => (x.Held, x.Covered, Stale: x.StillHolds && x.Held > StaleAfter, x.Entry, x.StillHolds))
             .OrderBy(x => x.Stale)
+            .ThenByDescending(x => x.Covered)
             .ThenByDescending(x => x.Held)
             .Select(x => new StoreLockHolder(x.Stale ? x.Entry.Name + StaleMark : x.Entry.Name, x.Entry.Write, x.Held, x.StillHolds))
             .ToList();
@@ -263,7 +270,7 @@ public sealed class StoreLockTimeoutException : TimeoutException
     /// <summary>How long the caller waited before giving up.</summary>
     public TimeSpan Waited { get; }
 
-    /// <summary>Who held the lock at any time during the wait (#13023), longest-held first. Empty when none was registered.</summary>
+    /// <summary>Who held the lock at any time during the wait (#13023), the one that covered most of the wait first. Empty when none was registered.</summary>
     public IReadOnlyList<StoreLockHolder> Holders { get; }
 
     /// <summary>The caller that gave up, as <c>File.Method</c>.</summary>

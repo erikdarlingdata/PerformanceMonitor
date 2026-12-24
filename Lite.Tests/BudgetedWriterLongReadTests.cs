@@ -410,11 +410,33 @@ public sealed class BudgetedWriterLongReadTests : IDisposable
         Assert.Contains("HoldRow.Holding", ex.Message, StringComparison.Ordinal);
     }
 
+    /// <summary>The first holder is the one the dialogs blame, so it is the one that kept the writer out, not a longer one that let go at once.</summary>
+    [Fact]
+    public void ATimedOutWriter_NamesTheHoldThatCoveredItsWait_AheadOfALongerOneThatEndedAsItBegan()
+    {
+        using var initializer = NewInitializer(TimeSpan.Zero);
+        var gone = RegisterRead("EndedAtOnce", TimeSpan.FromSeconds(60));
+        StoreLockTimeoutException ex;
+        try
+        {
+            ex = TimeOutBehindAReader(initializer, new SteppedPollClock(() => StoreLockHolders.Unregister(gone)));
+        }
+        finally
+        {
+            StoreLockHolders.Unregister(gone);
+        }
+
+        var mine = ex.Holders.Where(h => h.Name.StartsWith("HoldRow.", StringComparison.Ordinal)).ToList();
+        Assert.Equal(["HoldRow.Holding", "HoldRow.EndedAtOnce"], mine.Select(h => h.Name));
+        Assert.True(mine[1].Held >= TimeSpan.FromSeconds(60), $"the ended hold was given {mine[1].Held}, not its whole length");
+    }
+
     [Fact]
     public void ATimedOutWriterBehindManyHolds_NamesTheLongest_AndCountsTheRest()
     {
         using var initializer = NewInitializer(TimeSpan.Zero);
-        var seconds = new[] { 20, 60, 10, 50, 30, 40 };
+        /* Released in this order, so the longest also covers most of the wait. */
+        var seconds = new[] { 10, 20, 30, 40, 50, 60 };
         var ids = seconds.Select(s => RegisterRead($"Row{s}", TimeSpan.FromSeconds(s))).ToArray();
         StoreLockTimeoutException ex;
         try
@@ -432,7 +454,8 @@ public sealed class BudgetedWriterLongReadTests : IDisposable
         var named = longestFirst.Where(n => ex.Message.Contains(n, StringComparison.Ordinal)).ToList();
         Assert.InRange(named.Count, 1, longestFirst.Count - 1);
         Assert.Equal(longestFirst.Take(named.Count), named);
-        Assert.Matches($@"\b{ex.Holders.Count - named.Count} more", ex.Message);
+        var unnamed = ex.Holders.Count(h => !ex.Message.Contains(h.Name, StringComparison.Ordinal));
+        Assert.Matches($@"\b{unnamed} more", ex.Message);
     }
 
     /// <summary>
