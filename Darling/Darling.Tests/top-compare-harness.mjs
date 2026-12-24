@@ -2,6 +2,7 @@
    line of JSON: how each choice shifts the window, how rows match, the deltas, NEW and GONE, the sort, and what is drawn when the
    earlier window has no data or a read fails. Then it draws three grids on a stand-in page, refreshes them the way a poll does, forces garbage
    collections, and reports which grids are still in memory and which ones a Compare pick or a drag on the time slicer draws again (#13107).
+   Last, it refreshes the panels that draw themselves again from a picker of their own, and reports whether a pick reaches the page.
        node top-compare-harness.mjs <path to wwwroot/js>
    The whole js tree is copied into a scratch folder beside a package.json that marks it as an ES module (#5279). */
 import fs from "node:fs";
@@ -45,6 +46,7 @@ class FakeNode {
     changed();
     return c;
   }
+  replaceWith(n) { if (this.parent) { this.parent.insertBefore(n, this); this.parent.removeChild(this); } }
   removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parent = null; changed(); }
   addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); }
   fire(t) { for (const fn of this.listeners[t] || []) fn({ target: this }); }
@@ -110,6 +112,7 @@ try {
   };
   out.formats = { up: tc.formatDelta(12.34), down: tc.formatDelta(-4), none: tc.formatDelta(null), zeroBase: tc.deltaPct(5, 0) };
   out.page = await page(tc);
+  out.pickers = await pickers();
   console.log(JSON.stringify(out));
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
@@ -204,5 +207,82 @@ async function page(tc) {
   setPanelSignal();
   mount(live, []);
   r.keptAfterLeaving = await inMemory();
+  return r;
+}
+
+/* The shipped panels that draw themselves again from a picker of their own, each refreshed twice through refreshUnit. For each picker: whether
+   the pick put a new card on the page in place of the old one. */
+async function pickers() {
+  const load = (...rel) => import(pathToFileURL(path.join(scratch, ...rel)).href);
+  const { el, mount } = await load("util.js");
+  const { setPanelSignal } = await load("panels.js");
+  const { refreshUnit } = await load("refresh-in-place.js");
+  const { tagFilteredCard } = await load("pages", "server-tabs", "sql-queries.js");
+  const { waitingTasksPanel } = await load("pages", "server-tabs", "sql-waits.js");
+  const { collectionLogPanel, pickCollector } = await load("pages", "server-tabs", "sql-health.js");
+  const { pgConnectionBreakdownPanel, pgTopQueryPanels } = await load("pages", "server-tabs", "pg-activity.js");
+  const { queryHeatmapCard } = await load("pages", "query-heatmap.js");
+  const flush = async () => { for (let i = 0; i < 25; i++) await new Promise((r) => setTimeout(r, 0)); };
+  const all = (n, acc = []) => { acc.push(n); n.children.forEach((c) => all(c, acc)); return acc; };
+  const has = (n, name) => (" " + n.className + " ").includes(" " + name + " ");
+
+  const ctx = { hours: 24, label: "last 24 hours" };
+  const build = () => [
+    tagFilteredCard("longqueries", (picker) => el("div", { class: "panel card" }, [picker])),
+    waitingTasksPanel("a", ctx),
+    collectionLogPanel("a", ctx),
+    queryHeatmapCard({ server: "a", hours: 24, label: "last 24 hours", columns: [], emptyText: "none" }),
+    pgConnectionBreakdownPanel("get_pg_connections", "a", ctx),
+    ...pgTopQueryPanels("get_pg_top_queries", "a", ctx),
+  ];
+  const [LONG, WAITING, LOG, HEATMAP, CONNECTIONS, EVICTIONS, SHAPES] = [0, 1, 2, 3, 4, 5, 6];
+  const live = new FakeNode("main");
+  live.isRoot = true;
+  let batch = null;
+  const refresh = async () => {
+    if (batch) batch.abort();
+    batch = new AbortController();
+    setPanelSignal(batch.signal);
+    const fresh = build();
+    if (live.children.length) fresh.forEach((n, i) => refreshUnit(live, live.children[i], n));
+    else mount(live, fresh);
+    await flush();
+  };
+  const cardOf = (unit) => all(live.children[unit]).find((n) => has(n, "panel"));
+  const choose = (unit, label, value) => {
+    const sel = all(live.children[unit]).find((n) => n.attrs["aria-label"] === label);
+    sel.value = value;
+    sel.fire("change");
+  };
+  const click = (unit, text) => all(live.children[unit]).find((n) => n.tag === "button" && n.textContent.startsWith(text)).fire("click");
+  const redrawn = async (units, act) => {
+    const before = units.map(cardOf);
+    act();
+    await flush();
+    return units.every((u, i) => cardOf(u) !== before[i] && !before[i].isConnected);
+  };
+
+  for (let n = 0; n < 3; n++) await refresh();
+  const r = { redrawn: {} };
+  r.redrawn["Long Query Completions tag"] = await redrawn([LONG], () => choose(LONG, "Tag", "x"));
+  r.redrawn["Waiting Tasks monitor statements"] = await redrawn([WAITING], () => choose(WAITING, "Monitor statements", "show"));
+  r.redrawn["Collection Log status"] = await redrawn([LOG], () => click(LOG, "Failures"));
+  r.redrawn["Collection Log collector"] = await redrawn([LOG], () => pickCollector("a", "wait_stats"));
+  r.redrawn["Query Heatmap metric"] = await redrawn([HEATMAP], () => choose(HEATMAP, "Metric", "cpu"));
+  r.redrawn["PostgreSQL connections group"] = await redrawn([CONNECTIONS], () => choose(CONNECTIONS, "Group by", "database"));
+  r.redrawn["PostgreSQL top queries group"] = await redrawn([EVICTIONS, SHAPES], () => choose(SHAPES, "Group by", "statement"));
+
+  /* A refresh whose read failed keeps the old card and says so. A pick that draws the card again takes that line away. */
+  const failed = () => all(live.children[WAITING]).some((n) => has(n, "refresh-error"));
+  const answer = globalThis.fetch;
+  globalThis.fetch = async () => ({ status: 500, ok: false, text: async () => JSON.stringify({ status: "error", message: "boom" }) });
+  await refresh();
+  globalThis.fetch = answer;
+  r.errorAfterFailedRefresh = failed();
+  choose(WAITING, "Monitor statements", "hide");
+  await flush();
+  r.errorAfterPick = failed();
+  batch.abort();
+  setPanelSignal();
   return r;
 }

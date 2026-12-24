@@ -189,4 +189,15 @@ public sealed class WebTopCompareBehaviourTests
     {
         Assert.Equal(new[] { "far0", "near4", "store4" }, Names(Run().GetProperty("page"), "keptAfterPicks"));
     }
+
+    [Fact]
+    public void APickInAPanelAfterARefresh_RedrawsThePanelOnThePage()
+    {
+        var r = Run().GetProperty("pickers");
+
+        var notRedrawn = r.GetProperty("redrawn").EnumerateObject().Where(p => !p.Value.GetBoolean()).Select(p => p.Name).ToArray();
+        Assert.True(notRedrawn.Length == 0, "Not redrawn after a pick: " + string.Join(", ", notRedrawn));
+        Assert.True(r.GetProperty("errorAfterFailedRefresh").GetBoolean(), "a failed refresh must say so on the page");
+        Assert.False(r.GetProperty("errorAfterPick").GetBoolean(), "a pick must take the failed refresh line away");
+    }
 }
