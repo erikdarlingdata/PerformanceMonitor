@@ -72,7 +72,7 @@ def patch_entries(diff: bytes) -> "dict[str, dict]":
             if not old.startswith(b"a/") or not new.startswith(b"b/") or old[2:] != new[2:]:
                 raise ValueError(f"unreadable diff header: {names[:120]!r}")
             digest = hashlib.sha256()
-            entry = {"base": "", "head": "", "patch": digest}
+            entry = {"base": "", "head": "", "patch": digest, "binary": False}
             files[new[2:].decode("utf-8")] = entry
             in_header = True
             continue
@@ -86,6 +86,8 @@ def patch_entries(diff: bytes) -> "dict[str, dict]":
         if line.startswith(b"@@ "):
             in_header = False
             line = b"@@" + line.split(b"@@", 2)[2]
+        elif in_header and line.startswith(b"Binary files "):
+            entry["binary"] = True
         digest.update(line + b"\n")
     for e in files.values():
         e["patch"] = e["patch"].hexdigest()
@@ -94,10 +96,11 @@ def patch_entries(diff: bytes) -> "dict[str, dict]":
 
 def same_patch(old: dict, new: dict) -> bool:
     """True when the pull request's own change of the file is the one the earlier run tested. When dev did not touch the file, only the same
-    content is the same change: a hash without line numbers cannot see lines moved inside a file, or a binary file's bytes."""
+    content is the same change: a hash without line numbers cannot see lines moved inside a file. The patch of a binary file does not show its
+    bytes, so with another base it always counts as changed."""
     if old["base"] == new["base"]:
         return old["head"] == new["head"] and old["patch"] == new["patch"]
-    return old["patch"] == new["patch"]
+    return old["patch"] == new["patch"] and not new["binary"]
 
 
 def map_stamp(cs, path: str) -> dict:

@@ -110,10 +110,13 @@ Rules, in order:
 
  12. A repeat run of a pull request (#13072, --repeat, written by ci-repeat.py): the classes the rules above pick, less those an earlier
      finished run of the same pull request passed. A class stays when it failed there, has no passing result there, is one the map picks
-     for a file the pull request changed since, or is Stage=Guard. What came in from dev is not a change. The classes left out are
+     for a file the pull request changed since or for a file linked to one, is in or uses a test file of the pull request, or is
+     Stage=Guard. The map is dev's and does not hold the calls the pull request adds: a linked file is one whose added lines name what
+     a changed file declares (_linked_files). What came in from dev is not a change. The classes left out are
      written as carried-<suite>.txt beside the class lists, so the next run counts them as passed. Nothing is left out (narrow_repeat
-     says why) when the earlier run cannot be read, a file is gone from the pull request, a CI or build input changed since, or
-     the map answers FULL for the files changed since.
+     says why) when the earlier run cannot be read, a file is gone from the pull request, a CI or build input or a product file that is
+     not C# or web JavaScript changed since, a shared const or enum is part of a file changed since, or the map answers FULL for the
+     files changed since.
 
 Standard library only. Run: python -I .github/scripts/ci-plan.py --event pull_request --base dev --files-file FILE
 """
@@ -852,7 +855,8 @@ LEG_SCOPES = {"all": ("full", "full"), "darling": ("full", "reads"), "lite": ("r
 
 
 def _diff_of(text: str, files: "set[str]") -> str:
-    """The parts of a symbol_diff_text() that belong to `files`. The const source blocks stay out: map_select then answers FULL for a const."""
+    """The parts of a symbol_diff_text() that belong to `files`. The const source blocks stay out: map_select then answers FULL for a
+    changed const declaration, private or not. Only the whole text shows an edit inside a multi-line const (_changed_since_picks)."""
     kept, keep = [], False
     for line in text.split("\n"):
         if line.startswith(_CS._SRC_MARK):
@@ -865,26 +869,120 @@ def _diff_of(text: str, files: "set[str]") -> str:
     return "\n".join(kept)
 
 
-def _changed_since_picks(rules, base: str, changed: "list[str]", catalog: dict, selection: "dict | None", old_symbols: str,
-                         readers_of) -> "tuple[dict[str, set[str]] | None, str]":
-    """({suite: classes}, "") the map picks for the files changed since the earlier run, or (None, why every class must run)."""
+def _is_code(f: str) -> bool:
+    """True for product code whose callers can be found by name: C# outside the test projects, and the web UI's JavaScript."""
+    return not _CS._TEST_PROJECT_FILE.search(f) and (f.endswith(".cs") or f.endswith(".js") and "/wwwroot/" in "/" + f)
+
+
+def _added_words(text: str) -> "dict[str, set[str]]":
+    """{path: the words of its added lines} of a symbol_diff_text()."""
+    out: "dict[str, set[str]]" = {}
+    words: "set[str]" = set()
+    in_hunk = False
+    for line in text.split("\n"):
+        if line.startswith("diff --git "):
+            m = re.match(r"diff --git a/(.+?) b/\1$", line.rstrip("\r"))
+            words = out.setdefault(m.group(1), set()) if m else set()
+            in_hunk = False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line.startswith("+"):
+            words.update(re.findall(r"[A-Za-z_$][\w$]*", line))
+    return out
+
+
+def _linked_files(files: "list[str]", changed: "list[str]", new_symbols: str, old_symbols: str) -> "set[str]":
+    """The other product files of the pull request whose added lines name something a changed code file declares, and so on from each
+    file found: the map is dev's, so it does not hold a call the pull request itself adds."""
+    diff_names: "dict[str, set[str]]" = {}
+    for name, paths in _CS.changed_symbols(new_symbols + "\n" + old_symbols)[0].items():
+        for f in paths:
+            diff_names.setdefault(f, set()).add(name)
+
+    def names_of(f: str) -> "set[str]":
+        names = set(diff_names.get(f, ()))
+        path = os.path.join(ROOT, f)
+        if os.path.exists(path):  # a file the pull request deletes declares only what its diff holds
+            for line in _CS.read_source(path, "replace").splitlines():
+                names |= _CS._declared(f, line)
+        return {n for n in names if len(n) >= _CS.SYMBOL_MIN_LEN and n not in _CS.STOP_WORDS}
+
+    left = {f: w for f, w in _added_words(new_symbols).items()
+            if f in set(files) - set(changed) and not _CS._TEST_PROJECT_FILE.search(f)}
+    linked: "set[str]" = set()
+    queue = [f for f in changed if _is_code(f)]
+    while queue and left:
+        names = names_of(queue.pop())
+        found = [f for f, words in left.items() if not names.isdisjoint(words)]
+        for f in found:
+            del left[f]
+        linked.update(found)
+        queue += found
+    return linked
+
+
+def _covering(selection: "dict | None", paths: "set[str]") -> "dict[str, set[str]]":
+    """{suite: the classes the map saw run code from one of `paths`}. A path the map does not know adds nothing."""
+    test_map = (selection or {}).get("map")
+    if not paths or not isinstance(test_map, dict):
+        return {}
+    return {s: {c for c, e in entries.items() if not paths.isdisjoint(_CS._ids(e.get("own"), test_map["files"])
+                                                                       | _CS._ids(e.get("files"), test_map["files"]))}
+            for s, entries in test_map["classes"].items()}
+
+
+def _test_file_picks(files: "list[str]", catalog: dict, selection: "dict | None") -> "dict[str, set[str]]":
+    """{suite: classes} of the test files the pull request changes: the classes they hold with their collection mates, and the classes that
+    run code from them (a base class or a helper). What such a file newly reaches is not in the map, whichever run it was added for."""
+    own = [f for f in files if _CS._TEST_PROJECT_FILE.search(f)]
+    covering = _covering(selection, set(own))
+    out: "dict[str, set[str]]" = {}
+    for suite in ("darling", "lite"):
+        tree = catalog["classes"].get(suite, {})
+        rows = [(catalog.get("files") or {}).get(f) for f in own]
+        held = {c for row in rows if row and row["suite"] == suite for c in row["tests"]}
+        out[suite] = held | covering.get(suite, set())
+        for mark in {t for c in held for t in tree.get(c, ()) if t.startswith(_CS.COLLECTION_PREFIX)}:
+            mates = {c for c, t in tree.items() if mark in t and _CS.NO_TESTS_TRAIT not in t}
+            if len(mates) <= _CS.COLLECTION_MATE_CAP:
+                out[suite] |= mates
+    return out
+
+
+def _changed_since_picks(rules, base: str, files: "list[str]", changed: "list[str]", catalog: dict, selection: "dict | None",
+                         old_symbols: str, readers_of) -> "tuple[dict[str, set[str]] | None, str]":
+    """({suite: classes}, a note on the linked files) the map picks for the files changed since the earlier run and the files linked to
+    them, or (None, why every class must run)."""
     stop = next((f for f in changed if keeps_full(f) or _is_ci_script(f) or f.startswith(".github/") or f in BUILD_SETTINGS_FILES), None)
     if stop:
         return None, f"{stop} changed since run"
     if selection is None or not isinstance(selection.get("map"), dict) or not isinstance(selection.get("shared_diff"), str):
         return None, f"the files changed since cannot be mapped to classes ({(selection or {}).get('error') or 'no readable map or diff'}), after run"
+    quiet = [f for f in unknown_paths(rules, changed)]
+    known = set(quiet) | set(rules._hits(rules.build["docs"], changed))
+    other = next((f for f in changed if f not in known and not _is_code(f) and not _CS._TEST_PROJECT_FILE.search(f)), None)
+    if other:
+        return None, f"{other}, whose users cannot be found by name, changed since run"
+    # _diff_of drops the source text that shows an edit inside a multi-line const, so both whole texts are asked too.
+    shared = [f for f in changed if f.startswith(_CS.SHARED_PROJECT_DIRS) and not f.endswith(".md")]
+    in_old = [f for f in shared if re.search(rf"^diff --git a/{re.escape(f)} b/", old_symbols, re.M)]
+    why = _CS.shared_change_reason(shared, selection["shared_diff"]) or _CS.shared_change_reason(in_old, old_symbols)
+    if why:
+        return None, f"the files changed since cannot be narrowed ({why}), after run"
     # The earlier run's diff too: a name or const this push takes back is only there.
     text = _diff_of(selection["shared_diff"], set(changed)) + "\n" + _diff_of(old_symbols, set(changed))
     tokens, _tests = _CS.changed_symbols(text)
     named = _CS.with_description_classes(_CS.named_classes(_CS.symbol_matches(tokens, set(), _CS.test_file_index(ROOT), None)), changed, ROOT)
-    quiet = [f for f in unknown_paths(rules, changed)]
     # No `compiled` and no `rung`: a const or enum is then FULL and a migration file selects by the map's edges, both the wider answer.
     picks, why = ready_picks(rules, changed, base, catalog, {"map": selection["map"], "error": "", "now": selection.get("now"),
                                                               "shared_diff": text, "named": named}, quiet=quiet)
     if picks is None:
         return None, f"the test map cannot narrow the files changed since ({why}), after run"
     readers = _readers(catalog, quiet, selection, readers_of, rules) if quiet else {}
-    return {s: set(picks[s]) | set(readers.get(s, ())) for s in ("darling", "lite")}, ""
+    linked = _linked_files(files, changed, selection["shared_diff"], old_symbols)
+    covering = _covering(selection, linked)
+    return ({s: set(picks[s]) | set(readers.get(s, ())) | covering.get(s, set()) for s in ("darling", "lite")},
+            f" and the {len(linked)} files of the pull request that use them" if linked else "")
 
 
 def narrow_repeat(rules, base: str, files: "list[str]", catalog: "dict | None", selection: "dict | None", repeat: dict, c: dict,
@@ -905,12 +1003,14 @@ def narrow_repeat(rules, base: str, files: "list[str]", catalog: "dict | None", 
             return whole(f"{repeat['gone'][0]} is gone from the pull request since run {run_id}")
         catalog = catalog if catalog is not None else load_catalog()
         picks: "dict[str, set[str]]" = {"darling": set(), "lite": set()}
+        why = ""
         if changed:
-            picks, why = _changed_since_picks(rules, base, changed, catalog, selection, repeat["old_symbols"], readers_of)
+            picks, why = _changed_since_picks(rules, base, files, changed, catalog, selection, repeat["old_symbols"], readers_of)
             if picks is None:
                 return whole(f"{why} {run_id}")
+        in_tests = _test_file_picks(files, catalog, selection)
         out = {**c, "areas": "classes", "carried": {}}
-        count = {"failed": 0, "unfinished": 0, "changed": 0, "guard": 0}
+        count = {"failed": 0, "unfinished": 0, "changed": 0, "tests": 0, "guard": 0}
         for i, suite in enumerate(("darling", "lite")):
             tree = catalog["classes"].get(suite, {})
             failed = set(repeat["failed"][suite])
@@ -929,7 +1029,7 @@ def narrow_repeat(rules, base: str, files: "list[str]", catalog: "dict | None", 
             run = []
             for x in full:
                 reason = ("failed" if x in failed else "unfinished" if x not in passed else "changed" if x in picks[suite]
-                          else "guard" if x in guard else "")
+                          else "tests" if x in in_tests[suite] else "guard" if x in guard else "")
                 if reason:
                     run.append(x)
                     count[reason] += 1
@@ -943,7 +1043,8 @@ def narrow_repeat(rules, base: str, files: "list[str]", catalog: "dict | None", 
             return whole(f"nothing would be left to run after run {run_id}")
         return out, (f"{left_out} classes that run {run_id} of this pull request passed are left out, and {sum(count.values())} run: "
                      f"{count['failed']} failed there, {count['unfinished']} have no passing result there, {count['changed']} are picked "
-                     f"for the {len(changed)} files changed since, {count['guard']} are Guard classes (#13072).")
+                     f"for the {len(changed)} files changed since{why}, {count['tests']} are in or use test files of this pull request, "
+                     f"{count['guard']} are Guard classes (#13072).")
     except Exception as exc:  # the earlier run is never a reason for a red run
         return whole(f"the earlier run could not be used ({type(exc).__name__}: {str(exc)[:80]})")
 

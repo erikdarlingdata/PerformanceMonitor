@@ -122,7 +122,7 @@ class World:
         lines[line] = text
         self.write(branch, {path: "\n".join(lines)})
 
-    def start(self, test_map=MAP, labels="[]", head_repo="o/r", limit=60):
+    def start(self, test_map=MAP, labels="[]", head_repo="o/r", limit=60, catalog=CATALOG):
         """A run of the merge commit: ci-repeat.py, then the plan. Returns the plan's output with `ran`, the classes it runs."""
         self.git("checkout", "-q", "--detach", "dev")
         self.git("merge", "-q", "--no-ff", "-m", "m", "pr")
@@ -147,7 +147,7 @@ class World:
         files = self.git("diff", "--name-only", "--no-renames", "HEAD^1", "HEAD").split("\n")
         selection = {"map": test_map, "error": "" if test_map else "no map", "now": NOW, "named": None,
                      "shared_diff": cp._CS.symbol_diff_text(self.repo, "HEAD^1", "HEAD")}
-        out = cp.plan("pull_request", "dev", "fix/x", [], files, rules, CATALOG, selection=selection, repeat=cp.read_repeat(answer),
+        out = cp.plan("pull_request", "dev", "fix/x", [], files, rules, catalog, selection=selection, repeat=cp.read_repeat(answer),
                       readers_of=lambda fs: {"darling": [], "lite": []})
         cp.write_class_lists(self.lists, out)
         cp.write_repeat_lists(self.lists, {**out, "quarantine": getattr(self, "quarantine", "")})
@@ -228,7 +228,7 @@ check("only dev was merged: the failed class and the Guard classes run", r["ran"
 check("the legs run by class lists", (r["leg_areas"], r["darling_scope"], r["lite_scope"]), ("classes", "classes", "classes"))
 check("the plan says which run it relies on and what it left out", r["repeat_note"],
       "3 classes that run 100 of this pull request passed are left out, and 3 run: 1 failed there, 0 have no passing result there, "
-      "0 are picked for the 0 files changed since, 2 are Guard classes (#13072).")
+      "0 are picked for the 0 files changed since, 0 are in or use test files of this pull request, 2 are Guard classes (#13072).")
 check("the sentence is part of why", r["repeat_note"] in r["why"], True)
 check("the legs are counted for the narrowed set", (r["test_minutes"], r["legs"]), ("3.0", "1"))
 
@@ -329,6 +329,10 @@ for _ in range(5):
 check("only the last five runs are looked at", used(w.start()), False)
 
 # --- every picked class runs ----------------------------------------------------------------------------------------
+XAML = "Darling/PerformanceMonitor.Darling.Viewer/Some.xaml"
+XAML_MAP = {**MAP, "files": MAP_FILES + [XAML]}
+
+
 def whole(name, change=None, start=None, tweak=None, **kw):
     w = after_first(name, **kw)
     if change:
@@ -353,7 +357,12 @@ whole("too slow", start={"limit": 1}, tweak=lambda w: w.index["slow"].append("re
 whole("a CI script changed", lambda w: w.write("pr", {".github/scripts/ci-new.py": "x\n"}))
 whole("a workflow changed", lambda w: w.write("pr", {".github/workflows/other.yml": "x\n"}))
 whole("a composite action changed", lambda w: w.write("pr", {".github/actions/a/action.yml": "x\n"}))
-whole("a build input changed", lambda w: w.write("pr", {"Directory.Build.props": "x\n"}))
+# Files the map answers nothing for and no other rule stops: only the rule for build inputs does.
+for path in (".editorconfig", ".github/ci-quarantine.txt"):
+    r = whole(f"a build input changed, {path}", lambda w: w.write("pr", {path: "x\n"}))
+    check(f"{path} is named", f"{path} changed since run 100" in r["repeat_note"], True)
+r = whole("a product file that is not code changed", lambda w: w.write("pr", {XAML: "<Window />\n"}), start={"test_map": XAML_MAP})
+check("the product file is named", f"{XAML}, whose users" in r["repeat_note"], True)
 whole("the map does not know a changed file", lambda w: w.write("pr", {SVC + "New.cs": "class New { }\n"}))
 
 
@@ -379,6 +388,77 @@ w.finish("success")
 w.edit("pr", SHARED, 5, "// line 5")
 r = w.start()
 check("a shared const taken back since the earlier run is still a changed const", (used(r), "TestA" in r["ran"]), (False, True))
+
+TWO_LINES = '    public const string Sql =\n        "{}";'
+for name, before, after in (("edited", "one", "two"), ("taken back", "one", "base")):
+    w = world(f"const-continued-{after}")
+    w.edit("dev", SHARED, 5, TWO_LINES.format("base"))
+    w.git("checkout", "-q", "pr")
+    w.git("merge", "-q", "-m", "m", "dev")
+    w.edit("pr", SHARED, 6, f'        "{before}";')
+    w.edit("pr", SHARED, 25, "// pr")
+    w.start()
+    w.finish("success")
+    w.edit("pr", SHARED, 6, f'        "{after}";')
+    r = w.start()
+    check(f"the second line of a shared const {name} since the earlier run: every picked class runs",
+          (used(r), "const" in r["repeat_note"]), (False, True))
+
+# --- calls the pull request itself adds, which the map does not hold --------------------------------------------------
+w = world("linked")
+w.edit("pr", C, 5, "// pr")
+w.edit("pr", B, 7, "public class Bravo {")
+w.edit("pr", A, 7, "var x = Bravo.Run();")
+w.start()
+w.finish("success")
+w.edit("pr", B, 20, "// fix")
+r = w.start()
+check("a changed file the pull request newly calls brings the classes of the caller", r["ran"], WHOLE_AB)
+check("the linked file is counted", "for the 1 files changed since and the 1 files of the pull request that use them" in r["repeat_note"], True)
+
+w = world("linked-declared-on-dev")
+w.edit("pr", C, 5, "// pr")
+w.edit("dev", B, 7, "public class Bravo {")
+w.git("checkout", "-q", "pr")
+w.git("merge", "-q", "-m", "m", "dev")
+w.edit("pr", A, 9, "var x = Bravo.Run();")
+w.start()
+w.finish("success")
+w.edit("pr", B, 20, "// fix")
+check("a name the changed file holds outside its diff links too", w.start()["ran"], WHOLE_AB)
+
+w = world("linked-chain")
+w.edit("pr", C, 7, "public class Charlie {")
+w.edit("pr", B, 7, "public class Bravo { Charlie c; }")
+w.edit("pr", A, 7, "var x = Bravo.Run();")
+w.start()
+w.finish("success")
+w.edit("pr", C, 20, "// fix")
+check("a chain of two links", w.start()["ran"], sorted(WHOLE_AB + ["LiteC", "TestC"]))
+
+FOO, FOO_BASE = "Darling/Darling.Tests/FooTests.cs", "Darling/Darling.Tests/FooBase.cs"
+FOO_FILES = MAP_FILES + [FOO, FOO_BASE]
+FOO_COVERS = {"FooTests": [], "FooMate": [], "FooUser": [FOO_BASE], "FooOther": []}
+FOO_MAP = {**MAP, "files": FOO_FILES, "classes": {**MAP["classes"], "darling": {**MAP["classes"]["darling"], **{
+    c: {"own": FOO_FILES.index(FOO if c == "FooTests" else TESTS), "files": [FOO_FILES.index(f) for f in fs], "seconds": 60.0}
+    for c, fs in FOO_COVERS.items()}}}}
+FOO_CATALOG = {**CATALOG, "files": {FOO: {"suite": "darling", "classes": ["FooTests"], "tests": ["FooTests"], "safe": True}},
+               "classes": {**CATALOG["classes"], "darling": {**CATALOG["classes"]["darling"], "FooTests": {"Collection=foo"},
+                                                             "FooMate": {"Collection=foo"}, "FooUser": set(), "FooOther": set()}},
+               "darling_weights": {**CATALOG["darling_weights"], **{c: 60 for c in FOO_COVERS}}}
+FOO_START = {"test_map": FOO_MAP, "catalog": FOO_CATALOG}
+w = world("own-tests")
+w.write("dev", {FOO: "// foo\n", FOO_BASE: "// base\n"})
+w.git("checkout", "-q", "pr")
+w.git("merge", "-q", "-m", "m", "dev")
+w.write("pr", {FOO: "// a new test that reaches B through a service\n", FOO_BASE: "// a new step\n"})
+w.start(**FOO_START)
+w.finish("success")
+w.edit("pr", B, 20, "// fix")
+r = w.start(**FOO_START)
+check("the classes in the pull request's test files, their collection mates and the users of its test helpers run", r["ran"],
+      ["FooMate", "FooTests", "FooUser", "GuardD", "GuardL", "TestAB", "TestB"])
+check("they are counted as their own reason", "3 are in or use test files of this pull request" in r["repeat_note"], True)
 
 # --- a plan with no class list ----------------------------------------------------------------------------------------
 w = world("no-map")
@@ -416,6 +496,8 @@ check("a missing answer file is not used", cp.read_repeat(os.path.join(tmp_root.
 HEAD = b"diff --git a/x.bin b/x.bin\nindex %s..%s 100644\nBinary files a/x.bin and b/x.bin differ\n"
 one, two = cr.patch_entries(HEAD % (b"1", b"2")), cr.patch_entries(HEAD % (b"1", b"3"))
 check("new bytes in a binary file are a change", cr.same_patch(one["x.bin"], two["x.bin"]), False)
+moved = cr.patch_entries(HEAD % (b"4", b"5"))
+check("a binary file whose base differs is a change", cr.same_patch(one["x.bin"], moved["x.bin"]), False)
 
 tmp_root.cleanup()
 if failures:

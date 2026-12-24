@@ -549,6 +549,10 @@ cover it, and which one goes red tells you where to look:
 - **build** (Windows) — runs `Lite.Tests` and `Darling.Tests` without a live store. This is where a
   two-store parity gap surfaces.
 
+A repeat CI run of a pull request leaves out the test classes that an earlier run of it already passed, unless the newer changes can reach
+them, and the CI plan job's summary says which run it relies on. To run every class the pull request selects, add the `full-ci` label: it
+takes effect with the next push, because adding a label does not start a run.
+
 ### Writing a Test That Reads the Other SKU's Source
 
 Parity guards read the other product's source as text — `Darling.Tests` opens files under `Lite/`,
