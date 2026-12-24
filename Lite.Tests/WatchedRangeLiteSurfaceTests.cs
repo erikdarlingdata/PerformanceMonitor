@@ -145,7 +145,7 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
     public async Task DailyCalendarDayPanel_SaysWhichPartWasWatched()
     {
         await _duckDb.InitializeFromTemplateAsync();
-        var whole = _end.Date.AddDays(-2);
+        var whole = _end.Date.AddDays(-4); // over a day before the other, or its first run catches up from here
         var part = _end.Date.AddDays(-1);
         foreach (var collector in new[] { "blocked_process_report", "deadlocks" })
         {

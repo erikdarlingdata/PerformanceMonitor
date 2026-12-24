@@ -144,6 +144,8 @@ FROM range(0, {count}) AS m");
         await SeedAsync("deadlocks", At(22, 5), At(22, 5), note: XeShredGate.SessionRestartedMeasurement + "=1");
         await SeedAsync("deadlocks", At(22, 5.5), At(22, 20), minutes: 30);
         await SeedAsync("deadlocks", At(20, 3), At(20, 9), status: "ERROR", note: "seeded failure");
+        await SeedAsync("deadlocks", At(19, 7), At(19, 10));
+        await SeedAsync("deadlocks", At(18, 8), At(18, 20));                                            // a late first run that catches up on the start
         await SeedAsync("deadlocks", At(4, 1), At(1, 23), minutes: 1, rows: 1);
         await SeedAsync("blocked_process_report", At(30, 0), At(0, 0), minutes: 1);
         await SeedAsync("dmv_blocking_snapshot", At(29, 7), At(29, 9));
