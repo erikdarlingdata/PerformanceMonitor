@@ -500,7 +500,11 @@ export function renderLineChart(spec) {
 
     root.appendChild(axis);
 
-    const xs = rows.map((p) => scaleX(p.t.getTime()));
+    /* #13035: the newest row before the axis is a bucket that reaches into the window, so it is drawn at the axis start; its tooltip keeps its own
+       time. A zoomed chart (windowExact) leaves its neighbour point outside the plot. */
+    const firstInside = rowTimes.findIndex((t) => t >= tMin);
+    const reachesIn = spec.windowExact === true ? -1 : (firstInside < 0 ? rows.length : firstInside) - 1;
+    const xs = rowTimes.map((t) => scaleX(reachesIn >= 0 && t === rowTimes[reachesIn] ? tMin : t));
 
     if (stackedBar) {
       /* Time-series stacked BAR: one vertical bar per bucket, segmented bottom-up by series using the same cumulative
@@ -513,8 +517,9 @@ export function renderLineChart(spec) {
       let barW;
       if (hasWindow && xs.length > 1) {
         let minGap = Infinity;
-        for (let i = 1; i < xs.length; i++) {
-          const g = xs[i] - xs[i - 1];
+        /* From the rows' own times: the bucket drawn at the axis start is closer to its neighbour than one bucket (#13035). */
+        for (let i = 1; i < rowTimes.length; i++) {
+          const g = ((rowTimes[i] - rowTimes[i - 1]) / spanMs) * plotW;
           if (g > 0 && g < minGap) minGap = g;
         }
         barW = Math.max(1, (isFinite(minGap) ? minGap : plotW / rows.length) * 0.7);
@@ -533,15 +538,20 @@ export function renderLineChart(spec) {
         const bucketPx = typeof bucketMs === "number" && Number.isFinite(bucketMs) && bucketMs > 0 && spanMs > 0 ? (bucketMs / spanMs) * plotW : 0;
         barW = Math.min(STACKED_BAR_MAX_PX, Math.max(STACKED_BAR_MIN_PX, bucketPx));
       }
+      const barX = (i) => Math.max(M.l, Math.min(M.l + plotW - barW, xs[i] - barW / 2));
+      /* #13035: the bucket drawn at the axis start takes the room before the next bar, and at least half a bar of the next one's place, so
+         neither covers the other. */
+      const edgeW = reachesIn >= 0 && reachesIn + 1 < rows.length ? Math.min(barW, Math.max(xs[reachesIn + 1] - barW / 2 - M.l, barW / 2)) : barW;
       for (let i = 0; i < rows.length; i++) {
-        const bx = Math.max(M.l, Math.min(M.l + plotW - barW, xs[i] - barW / 2));
+        const bx = reachesIn >= 0 && i === reachesIn + 1 ? Math.max(barX(i), M.l + edgeW) : barX(i);
+        const width = i === reachesIn ? edgeW : barX(i) + barW - bx;
         for (let k = 0; k < series.length; k++) {
           const yTop = plotY(stackTops[i][k]);
           const yBot = plotY(k === 0 ? 0 : stackTops[i][k - 1]);
           const h = yBot - yTop;
           if (h < 0.5) continue;
           root.appendChild(
-            svg("rect", { class: "series-bar", x: bx, y: yTop, width: barW, height: h, fill: normalizeColor(series[k].color) })
+            svg("rect", { class: "series-bar", x: bx, y: yTop, width, height: h, fill: normalizeColor(series[k].color) })
           );
         }
       }

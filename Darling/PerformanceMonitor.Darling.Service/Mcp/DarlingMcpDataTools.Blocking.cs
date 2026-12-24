@@ -254,7 +254,7 @@ public sealed partial class DarlingMcpDataTools
                 var span = $"recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}";
                 var emptyTail = nothingLooked
                     ? " This is NOT a clean bill of health. Blocked-process reports need the XE session running, or the DMV blocking snapshot collector enabled; check those before concluding this server does not block."
-                    : emptyNotice.WindowTruncated && emptyLoss is not null ? " Also, " + RingBufferLossAnswer.LostEventsClaim + "." : "";
+                    : emptyNotice.WindowTruncated && emptyLoss is { } cutLoss ? " Also, " + RingBufferLossAnswer.Claim(cutLoss) + "." : "";
                 /* #13036: a half that was watched keeps its zero beside the half that was not. */
                 var oneHalf = McpHelpers.OneHalfWatched(
                     $"No blocking{(databases.IsAll ? "" : DarlingMcpBlockingTools.ForChosenDatabases(databases))} {span}", blockingWatch, $"No deadlocks {span}", deadlockWatch);
@@ -269,9 +269,9 @@ public sealed partial class DarlingMcpDataTools
                                 : $"No blocking{DarlingMcpBlockingTools.ForChosenDatabases(databases)} "
                                   + $"(and no deadlocks, which are not limited by database) {span}",
                             /* #8146: a lossy window keeps the runs but not the all-clear; the lost events were never read. */
-                            coveredClaim: emptyLoss is null
+                            coveredClaim: emptyLoss is not { } claimed
                                 ? ". The blocking collectors have run successfully for this server, so there was no blocking or deadlock in this window."
-                                : ". The blocking collectors have run successfully for this server, but " + RingBufferLossAnswer.LostEventsClaim + ".",
+                                : ". The blocking collectors have run successfully for this server, but " + RingBufferLossAnswer.Claim(claimed) + ".",
                             tail: emptyTail),
                         RingBufferLossAnswer.WithLoss(emptyHints, emptyLoss)), cancellationToken, start);
             }

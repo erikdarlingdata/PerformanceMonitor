@@ -72,6 +72,7 @@ import {
   applyDataSubtitle,
   localizeIsoText,
   localizeAlertDetail,
+  cutWithoutWidthText,
   noValuesText,
   SAMPLED_BLOCKING_SOURCE,
   isStateZero,
@@ -121,6 +122,9 @@ export function getPanelSignal() {
 
 /** True when the panel draws the reply's own note about a partly covered window above its empty text (#12933), so the text need not repeat it. */
 const windowNoteShown = (desc, res) => !!(desc && res.data && res.data.window_truncated === true && windowFloorStrip(res.data, desc));
+/* #13034: true when a panel's own sentence must give way because its read left events uncounted; the reply's message says so. A panel over one
+   half of a read (`windowKey`) is left out: the loss is counted over both halves, and emptyCaveat() words it. */
+const saysLoss = (desc, res) => !!(!desc.windowKey && res.status === "empty" && res.hints && res.hints.ring_buffer_loss);
 
 /**
  * The sentence an empty envelope shows (#5644 W16). A panel that sets `emptyWins` has ONE agreed sentence for its
@@ -132,6 +136,7 @@ export function emptyHeadline(desc, res) {
      session), "unavailable" or "precondition" envelope is a different statement, and "No deadlocks" over it would be a false
      all-clear that also drops the server's own engine-gate line; those keep the read's message. */
   if (!(desc && desc.emptyWins && desc.emptyText && res.status === "empty" && !res.notHeld)) return res.message;
+  if (saysLoss(desc, res)) return res.message;
   /* #12948: the panel's sentence is a claim about the whole range, so a range that was not watched to its end shows the server's. */
   return claimBlockedBy(res, desc) || (emptyCaveat(res) ? res.message : desc.emptyText);
 }
@@ -169,7 +174,7 @@ export function panelEmptyStrip(desc, res) {
   const long = setup ? null : longEmptyLine(res, desc.emptyText, noteShown);
   /* #12948: a panel that would say its own sentence for a true negative shows the server's instead when the range was not watched to its end. */
   const ownSentence = desc.emptyText && (desc.emptyWins || long) || desc.emptyLine;
-  const claim = res.status === "empty" && !res.notHeld && ownSentence ? claimBlockedBy(res, desc) : null;
+  const claim = res.status === "empty" && !res.notHeld && !saysLoss(desc, res) && ownSentence ? claimBlockedBy(res, desc) : null;
   if (claim) return claimStrip(claim);
   if (emptyHeadline(desc, res) !== res.message) return emptyStrip(emptyHeadline(desc, res));
   /* A panel with `emptyLine` says that plain sentence for a true negative and keeps the tool's own text behind "More detail" (#7410). */
@@ -1816,6 +1821,8 @@ function vizLine(data, desc) {
      A descriptor's emptyText wins at exactly zero. The one-point case falls through to renderLineChart, which
      now draws that lone bucket as a marker (a single reading IS data) rather than the old "not enough data
      points" strip — so a series that reached one bucket reads consistently beside siblings that reached two. */
+  const cutText = points.length ? null : cutWithoutWidthText(rawPoints);
+  if (cutText) return emptyStrip(cutText);
   if (!points.length && desc.emptyText) return dataClaimStrip(data, desc) || emptyStrip(desc.emptyText);
   /* #7402: points came back and none holds a number for any series (an idle server just after a restart: its one point has no rate yet).
      Say what happened, in the read's own words when it has a message, instead of a chart with nothing on it. */

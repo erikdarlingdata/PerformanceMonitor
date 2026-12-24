@@ -155,14 +155,16 @@ internal static class ComposePanelRunner
         if (lookupFailed) return null;
         if (scope is null || scope.Count == 0 || unregistered is null) return null;
         if (!scope.All(name => unregistered.Contains(name, StringComparer.Ordinal))) return null;
-        var hasValue = rows is JsonArray array
-            && array.Any(row => row is JsonObject o && o.Any(property => property.Value is not null));
-        if (hasValue) return null;
+        if (!HoldsNothing(rows)) return null;
         var names = string.Join(", ", scope.Select(n => "'" + LogTextSanitizer.Sanitize(n, 128) + "'"));
         return scope.Count == 1
             ? $"No server named {names} is registered, and nothing is stored under that name in this time range."
             : $"No server named {names} is registered, and nothing is stored under those names in this time range.";
     }
+
+    /// <summary>No row, or only null values: what an aggregate over nothing returns.</summary>
+    private static bool HoldsNothing(JsonNode? rows) =>
+        rows is not JsonArray array || !array.Any(row => row is JsonObject o && o.Any(property => property.Value is not null));
 
     /// <summary>The client <c>CommandTimeout</c> for a composed query whose server-side statement_timeout is
     /// <paramref name="serverSeconds"/>, with <paramref name="headroomSeconds"/> of headroom.</summary>
@@ -457,10 +459,26 @@ internal static class ComposePanelRunner
            router sends to a rollup skips them; one that reads the wide table (a recent window, or a dimension no rollup carries) is unchanged. */
         /* A scoped caller reaches every guard below. serverScope holds only servers the grant permits by this point, so the
            guards' refusals and notices, which name the servers they counted, name no server outside the grant. */
-        var wideResolution = plan!.Measure.SourceTable == "query_store_stats"
-            && !ComposeCompiler.ResolveFactRoute(plan, now, start, rollups, coverage).IsCagg
-            ? await ResolveQueryStoreWideEligibleAsync(postgres, serverScope, start, end, hasWindowEnd ? end : (DateTime?)null, cancellationToken, plan)
-            : default;
+        (bool Eligible, DateTime? WideStart, QueryStoreIntervalWide.WideStartBound Bound, string? SettingServer, long? GroupMembers, DateTime? StampThrough, IReadOnlyList<int>? RawServerIds, bool FleetReady, int RawServersShortOfStart, bool LastIntervalMayBeMissing) wideResolution = default;
+        if (plan!.Measure.SourceTable == "query_store_stats"
+            && !ComposeCompiler.ResolveFactRoute(plan, now, start, rollups, coverage).IsCagg)
+        {
+            try
+            {
+                wideResolution = await ResolveQueryStoreWideEligibleAsync(postgres, serverScope, start, end, hasWindowEnd ? end : (DateTime?)null, cancellationToken, plan);
+            }
+            catch (PostgresException ex)
+            {
+                /* #13010: the check failed over a window raw holds none of, so it is answered as a failed panel read is. */
+                return FromPostgresException(ex);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                onRunException?.Invoke(ex);
+                return FromRunException(ex, remapClientTimeout);
+            }
+        }
+
         var queryStoreWideEligible = wideResolution.Eligible;
         /* #6115: the servers the gate refused. The panel reads them raw and every other server in scope from the interval table. Null when
            every server passed (today's all-wide text) and when none did (today's all-raw text, Eligible false). */
@@ -648,6 +666,16 @@ internal static class ComposePanelRunner
                 dataStartNotice = await ComposeStoreAvailability.FindDataStartNoticeAsync(
                     postgres, plan.Measure.SourceTable, compiled.Route, serverScope, start, end, composedQuerySeconds, cancellationToken, logger);
                 retentionNotice = dataStartNotice?.Text;
+            }
+
+            /* #13018: 0 or no row over a range nobody watched is not an all-clear. After a data-start notice, only the part it says the panel
+               covers is judged. A tier notice stands alone. */
+            if (retentionNotice is null || dataStartNotice is not null)
+            {
+                var unwatched = await ComposeStoreAvailability.FindUnwatchedNoticeAsync(
+                    postgres, plan!.Measure.SourceTable, HoldsNothing(rows), queryStoreWideEligible || compiled.Route.IsCagg, serverScope, authorizedServerIds,
+                    dataStartNotice?.DataStartUtc ?? start, end, composedQuerySeconds, cancellationToken, logger);
+                retentionNotice = ComposeStoreAvailability.CombineNotices(retentionNotice, unwatched);
             }
 
             /* #9883: a fleet time series whose Auto bucket resolved to hour says so, and how to get minute detail. It rides the same
@@ -890,7 +918,7 @@ internal static class ComposePanelRunner
     /// <summary>
     /// #4605: whether a composed Query Store panel may read <c>collect.query_store_interval_wide</c> (V145) instead of
     /// deduping raw. Every server in scope must pass (null or empty <paramref name="serverScope"/>: every server with rows).
-    /// A fault, a schema below V145 or one refusal makes the whole panel raw (#3953).
+    /// A fault, a schema below V145 or one refusal makes the whole panel raw (#3953). A fault over a window raw holds none of is thrown (#13010).
     /// <para>#13005: <c>RawServersShortOfStart</c> counts the <c>RawServerIds</c> whose raw rows do not reach <paramref name="start"/>.
     /// <c>LastIntervalMayBeMissing</c>: the table serves a server past its literal end, and that end is before the server's applied point.</para>
     /// </summary>
@@ -903,6 +931,7 @@ internal static class ComposePanelRunner
             return default;
         }
 
+        var wideServers = new List<(int Id, string Name)>();
         try
         {
             await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
@@ -918,7 +947,6 @@ internal static class ComposePanelRunner
                 return default;
             }
 
-            var wideServers = new List<(int Id, string Name)>();
             /* The eligibility checks and the group-member count below see the enabled servers only. */
             await using (var servers = new NpgsqlCommand(QueryStoreWideServerIdsSql, connection) { CommandTimeout = StorageCommandDeadlines.ComposedReadSeconds })
             {
@@ -975,6 +1003,7 @@ internal static class ComposePanelRunner
             var rawServers = new List<int>();
             var passed = 0;
             var lastIntervalMayBeMissing = false;
+            Exception? decisionError = null;
             foreach (var (serverId, serverName) in wideServers)
             {
                 if (!covered.Contains(serverId) && !await QueryStoreServerHasRowsAsync(connection, serverId, start, end, cancellationToken))
@@ -990,6 +1019,7 @@ internal static class ComposePanelRunner
                 {
                     if (plan.DecisionFailed)
                     {
+                        decisionError ??= plan.DecisionError;
                         ComposeReadNotes.Note(ReadFallback.GateFailed);
                     }
 
@@ -1021,6 +1051,12 @@ internal static class ComposePanelRunner
             /* No server could read the interval table: the whole panel reads raw, as it did before #6115. */
             if (passed == 0)
             {
+                if (decisionError is not null)
+                {
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(
+                        decisionError, postgres, [.. rawServers], end, StorageCommandDeadlines.ComposedReadSeconds, cancellationToken);
+                }
+
                 return default;
             }
 
@@ -1049,6 +1085,8 @@ internal static class ComposePanelRunner
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(
+                ex, postgres, wideServers.Count > 0 ? [.. wideServers.Select(s => s.Id)] : null, end, StorageCommandDeadlines.ComposedReadSeconds, cancellationToken);
             ComposeReadNotes.NoteFallback(ReadFallback.GateFailed, "#4605 compose Query Store wide-table eligibility check", ex);
             return default;
         }

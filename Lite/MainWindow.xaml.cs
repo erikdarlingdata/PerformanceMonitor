@@ -648,6 +648,7 @@ public partial class MainWindow : Window
             _dataService = new LocalDataService(_databaseInitializer)
             {
                 RegisteredAtUtcLookup = serverId => Mcp.ServerResolver.RegisteredAtUtc(_serverManager, serverId),
+                EngineGatedLookup = (serverId, collector) => Mcp.McpEngineCapability.IsEngineGated(_serverManager, serverId, collector),
             };
 
             /* #1812: the adapter's snapshot-freshness bound needs the server's EFFECTIVE running_jobs

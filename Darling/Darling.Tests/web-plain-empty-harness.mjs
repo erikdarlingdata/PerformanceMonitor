@@ -108,6 +108,7 @@ out.emptyWins = describe(panelEmptyStrip({ emptyWins: true, emptyText: "No deadl
   out.longCut = strip("empty", quiet, { ...panel, emptyLine: true }, cut);
   out.longCutPanel = strip("empty", quiet, panel, cut);
   out.longCutNoText = strip("empty", quiet, {}, cut);
+  out.longCutLossy = strip("empty", lossy, panel, { ...cut, ring_buffer_loss: { events_lost: 3 } });
 }
 
 /* #7410: `emptyLine: true` says the panel's own empty sentence for a true negative and keeps the tool's text behind a click. A reply that is not a true negative keeps the tool's text. */

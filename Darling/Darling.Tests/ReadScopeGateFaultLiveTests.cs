@@ -24,7 +24,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #5097: the source decision itself faulting on a connection that opens and accepts the read-only step. The
 /// scratch database is migrated and then loses the wide-table coverage table, so the gate's own input read
-/// faults. Both readers must note <c>GateFailed</c> and answer from raw, and the gate's single Warning is the
+/// faults. Over a window raw still holds (#13010) both readers must note <c>GateFailed</c> and answer from raw, and the gate's single Warning is the
 /// only line logged.
 /// </summary>
 public sealed class ReadScopeGateFaultLiveTests
@@ -61,7 +61,7 @@ public sealed class ReadScopeGateFaultLiveTests
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await FaultedStoreAsync(ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
-        var end = new DateTime(2026, 9, 15, 0, 0, 0, DateTimeKind.Unspecified);
+        var end = DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Unspecified);
 
         var logger = new CapturingTestLogger();
         using var scope = ReadScope.Open(logger);
@@ -79,7 +79,7 @@ public sealed class ReadScopeGateFaultLiveTests
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await FaultedStoreAsync(ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
-        var end = new DateTime(2026, 9, 15, 0, 0, 0, DateTimeKind.Unspecified);
+        var end = DateTime.SpecifyKind(LiveClock.Now(), DateTimeKind.Unspecified);
 
         var logger = new CapturingTestLogger();
         using var scope = ReadScope.Open(logger);

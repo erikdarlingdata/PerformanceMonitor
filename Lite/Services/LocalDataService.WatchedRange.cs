@@ -183,45 +183,52 @@ FROM prior";
             command.Parameters.Add(new DuckDBParameter { Value = (long)gap.TotalMinutes });
             using var reader = await command.ExecuteReaderAsync();
             await reader.ReadAsync();
-
-            DateTime? Time(int ordinal) => reader.IsDBNull(ordinal) ? null : DateTime.SpecifyKind(reader.GetDateTime(ordinal), DateTimeKind.Utc);
-            long? Number(int ordinal) => reader.IsDBNull(ordinal) ? null : Convert.ToInt64(reader.GetValue(ordinal));
-
-            DateTime? Before(DateTime? to, long? micros) => to?.AddTicks(-(micros ?? 0) * TimeSpan.TicksPerMicrosecond);
-
-            var holeTo = Time(9);
-            var freshHoleTo = Time(18);
-            range = range with
-            {
-                OkRuns = Number(0) ?? 0,
-                OtherRuns = Number(1) ?? 0,
-                LostRuns = Number(2) ?? 0,
-                FirstOkUtc = Time(3),
-                LastOkUtc = Time(4),
-                NextOkUtc = Time(5),
-                RowsStored = Number(6),
-                HoleCount = Number(7) ?? 0,
-                HoleFromUtc = Before(holeTo, Number(8)),
-                HoleToUtc = holeTo,
-                TypicalMinutes = Number(10) / 60_000_000.0,
-                LastOtherStatus = reader.IsDBNull(11) ? null : reader.GetString(11),
-                LastOtherUtc = Time(12),
-                LogFromUtc = Time(13),
-                FirstOkFresh = reader.GetBoolean(14),
-                NextOkFresh = reader.GetBoolean(15),
-                FreshHoleCount = Number(16) ?? 0,
-                FreshHoleFromUtc = Before(freshHoleTo, Number(17)),
-                FreshHoleToUtc = freshHoleTo,
-            };
+            range = WithRuns(range, reader);
         }
     }
 
+    /// <summary><paramref name="range"/> with the facts of one <see cref="CollectorWatchSql"/> row.</summary>
+    private static WatchedRange WithRuns(WatchedRange range, System.Data.Common.DbDataReader reader)
+    {
+        DateTime? Time(int ordinal) => reader.IsDBNull(ordinal) ? null : DateTime.SpecifyKind(reader.GetDateTime(ordinal), DateTimeKind.Utc);
+        long? Number(int ordinal) => reader.IsDBNull(ordinal) ? null : Convert.ToInt64(reader.GetValue(ordinal));
+
+        DateTime? Before(DateTime? to, long? micros) => to?.AddTicks(-(micros ?? 0) * TimeSpan.TicksPerMicrosecond);
+
+        var holeTo = Time(9);
+        var freshHoleTo = Time(18);
+        return range with
+        {
+            OkRuns = Number(0) ?? 0,
+            OtherRuns = Number(1) ?? 0,
+            LostRuns = Number(2) ?? 0,
+            FirstOkUtc = Time(3),
+            LastOkUtc = Time(4),
+            NextOkUtc = Time(5),
+            RowsStored = Number(6),
+            HoleCount = Number(7) ?? 0,
+            HoleFromUtc = Before(holeTo, Number(8)),
+            HoleToUtc = holeTo,
+            TypicalMinutes = Number(10) / 60_000_000.0,
+            LastOtherStatus = reader.IsDBNull(11) ? null : reader.GetString(11),
+            LastOtherUtc = Time(12),
+            LogFromUtc = Time(13),
+            FirstOkFresh = reader.GetBoolean(14),
+            NextOkFresh = reader.GetBoolean(15),
+            FreshHoleCount = Number(16) ?? 0,
+            FreshHoleFromUtc = Before(freshHoleTo, Number(17)),
+            FreshHoleToUtc = freshHoleTo,
+        };
+    }
+
     /// <summary><see cref="CollectorWatchSql"/> with the runs, the log's own start, or both read from the hot table alone.</summary>
-    internal static string CollectorWatchSqlOver(bool hotRuns, bool hotLogStart)
+    internal static string CollectorWatchSqlOver(bool hotRuns, bool hotLogStart) => WatchSqlOver(CollectorWatchSql, hotRuns, hotLogStart);
+
+    private static string WatchSqlOver(string watchSql, bool hotRuns, bool hotLogStart)
     {
         const string logStart = "(SELECT MIN(collection_time) FROM v_collection_log)";
         const string logStartMark = "{log start}";
-        var sql = CollectorWatchSql.Replace(logStart, logStartMark, StringComparison.Ordinal);
+        var sql = watchSql.Replace(logStart, logStartMark, StringComparison.Ordinal);
         sql = hotRuns ? sql.Replace("v_collection_log", "collection_log", StringComparison.Ordinal) : sql;
         return sql.Replace(logStartMark, hotLogStart ? "(SELECT MIN(collection_time) FROM collection_log)" : logStart, StringComparison.Ordinal);
     }

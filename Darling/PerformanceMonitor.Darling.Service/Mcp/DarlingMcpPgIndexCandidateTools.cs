@@ -93,25 +93,51 @@ public sealed class DarlingMcpPgIndexCandidateTools
             /* One composition for this tool and the Viewer's panel (#12277). Only the miss states are the service's own: its envelope helpers decide which of not_collected, precondition, empty and unavailable a source with no rows is. */
             (string Finding, McpWindowNotice Notice)? notHeld = null;
             var purged = new HashSet<string>(StringComparer.Ordinal);
+            WatchVerdict? unwatched = null;
+            var unwatchedSentences = new List<string>();
+            /* #13018: one clean run says nothing for the part of the range the collector did not run in. */
+            async Task<PgIndexCandidateComposition.SourceResult> WatchedAsync(
+                PgIndexCandidateComposition.SourceResult quiet, string collector, DateTime s, DateTime e, CancellationToken ct)
+            {
+                var verdict = await DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, s, e, null, ct, collector)();
+                if (verdict.IsAllClear)
+                {
+                    return quiet;
+                }
+
+                unwatched = unwatched is null ? verdict : WatchVerdict.Both(unwatched, verdict);
+                unwatchedSentences.Add($"{quiet.Name}: {verdict.Sentence}");
+                return quiet with
+                {
+                    State = verdict.Kind == WatchKind.PartlyWatched ? "empty" : "unavailable",
+                    Reason = $"{quiet.Reason} {verdict.Sentence}",
+                };
+            }
+
             var composed = await PgIndexCandidateComposition.ComposeAsync(
                 postgres, resolved.ServerId, start, windowEnd, database_name, maxPredicates,
                 async (source, collector, s, e, ct) =>
                 {
                     var miss = await MissAsync(postgres, resolved, source, collector, s, e, ct);
                     /* #12963: a clean run whose rows were purged since proves nothing about the window. */
-                    if (miss.State != "empty" || await DarlingMcpWindowNotice.NotHeldAsync(
+                    if (miss.State != "empty")
+                    {
+                        return miss;
+                    }
+
+                    if (await DarlingMcpWindowNotice.NotHeldAsync(
                         postgres, resolved.ServerId, collector, s, e,
                         () => DarlingMcpWindowNotice.ReadForCollectorTableAsync(postgres, collector, resolved.ServerName, s, e, emptyAnswer: true, null, ct),
                         collector, "this source rules nothing out", ct) is not { } found)
                     {
-                        return miss;
+                        return await WatchedAsync(miss, collector, s, e, ct);
                     }
 
                     notHeld = found;
                     purged.Add(source);
                     return miss with { State = "unavailable", Reason = found.Finding };
                 },
-                cancellationToken);
+                cancellationToken, WatchedAsync);
             var sources = composed.Sources;
             var warnings = composed.Warnings;
             var predicatesTruncated = composed.PredicatesTruncated;
@@ -126,10 +152,16 @@ public sealed class DarlingMcpPgIndexCandidateTools
                 start, windowEnd, CollectorTable,
                 "Only the newest row of each predicate and the newest foreign key capture in the window are read, so a short history changes nothing but the age of what is shown.",
                 emptyAnswer: ranked.Count == 0, cancellationToken: cancellationToken);
+            var watchCut = ranked.Count == 0 && status is "empty" or "unavailable" ? unwatched : null;
+            if (watchCut is not null)
+            {
+                notice = notice.Judged(watchCut, windowEnd);
+            }
 
             /* #12963: no candidate, and a source's rows of the window are gone: `unavailable` with the window keys under hints, as get_pg_blocking
                answers. */
-            var message = PgIndexCandidateComposition.StatusMessage(status is "empty" && purged.Count > 0 ? "unavailable" : status, sources, hours_back, windowEnd);
+            var message = PgIndexCandidateComposition.StatusMessage(status is "empty" && purged.Count > 0 ? "unavailable" : status, sources, hours_back, windowEnd,
+                watchCut is null ? null : string.Join(" ", unwatchedSentences));
             var windowGone = ranked.Count == 0 && (others.Count == 0 || status is "empty" or "not_collected") ? notHeld : null;
             var json = JsonSerializer.Serialize(new
             {
@@ -188,13 +220,13 @@ public sealed class DarlingMcpPgIndexCandidateTools
             }, McpHelpers.JsonOptions);
 
             json = DarlingMcpWindowNotice.Finish(json, notice);
-            if (windowGone is null)
+            if (windowGone is null && watchCut is null)
             {
                 return json;
             }
 
             var node = JsonNode.Parse(json)!.AsObject();
-            node["hints"] = JsonSerializer.SerializeToNode(windowGone.Value.Notice.AsHints(), McpHelpers.JsonOptions);
+            node["hints"] = JsonSerializer.SerializeToNode((windowGone?.Notice ?? notice).AsHints(), McpHelpers.JsonOptions);
             return node.ToJsonString(McpHelpers.JsonOptions);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

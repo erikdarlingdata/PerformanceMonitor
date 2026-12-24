@@ -204,6 +204,8 @@ const NO_RUNS_TEXT = "No job runs recorded in this window";
 /** The notice for a window that reaches past the retained history, or null. */
 export function retainedNote(data) {
   if (!data || data.window_truncated !== true) return null;
+  /* #13018: a range that was not watched is no cut history. The answer's own sentence says which part was missed. */
+  if (data.window_state && data.window_state !== "all_clear" && data.cut_by_retention !== true) return null;
   const from = typeof data.effective_start === "string" && data.effective_start ? localTime(data.effective_start) : null;
   return from
     ? "Showing since " + from

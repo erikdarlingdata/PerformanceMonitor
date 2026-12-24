@@ -1285,7 +1285,7 @@ public partial class ServerTab : UserControl
         MarkDiscontinuities(QueryStoreDurationTrendChart, discontinuities);
 
         QueryStoreDurationTrendChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
-        QueryStoreDurationTrendChart.Plot.Axes.SetLimitsX(ChartXStart(QueryStoreDurationTrendChart.Plot, xMin, xMax), xMax);
+        QueryStoreDurationTrendChart.Plot.Axes.SetLimitsX(PerformanceMonitor.Ui.ChartAxisStart.CoverFirstInterval(QueryStoreDurationTrendChart.Plot, ChartXStart(QueryStoreDurationTrendChart.Plot, xMin, xMax), xMin, xMax), xMax);
         ReapplyAxisColors(QueryStoreDurationTrendChart);
         QueryStoreDurationTrendChart.Plot.YLabel("ms/sec");
         SetChartYLimitsWithLegendPadding(QueryStoreDurationTrendChart, 0, values.Max());
@@ -1652,7 +1652,14 @@ public partial class ServerTab : UserControl
            is this tab. */
         var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
         var (rangeStart, rangeEnd) = GetChartWindow(hoursBack, fromDate, toDate);
-        chart.Plot.Axes.SetLimitsX(ChartXStart(chart.Plot, rangeStart, rangeEnd), rangeEnd.ToOADate());
+        var axisStart = ChartXStart(chart.Plot, rangeStart, rangeEnd);
+        /* #13035: the Query Store trend's first interval can begin before the range, and a reset keeps it in view. */
+        if (ReferenceEquals(chart, QueryStoreDurationTrendChart))
+        {
+            axisStart = PerformanceMonitor.Ui.ChartAxisStart.CoverFirstInterval(chart.Plot, axisStart, rangeStart.ToOADate(), rangeEnd.ToOADate());
+        }
+
+        chart.Plot.Axes.SetLimitsX(axisStart, rangeEnd.ToOADate());
         chart.Plot.Axes.AutoScaleY();
         chart.Refresh();
         _chartHelper.ResetUserView(chart); // #10090: the reset view is the one a refresh keeps

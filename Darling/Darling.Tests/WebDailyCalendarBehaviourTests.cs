@@ -135,6 +135,21 @@ public sealed class WebDailyCalendarBehaviourTests
         Assert.Contains("No collection this day.", r.GetProperty("todayDetail").GetProperty("text").GetString());
     }
 
+    /// <summary>#13018: a day that was not watched to its end shows a short line, and the service's own note stays reachable behind it.</summary>
+    [Fact]
+    public void ADayWatchedInPart_ShowsAShortLine_WithTheServicesNoteBehindIt()
+    {
+        var days = Run("notes").GetProperty("days").EnumerateArray().ToArray();
+        Assert.Equal(2, days.Length);
+        foreach (var day in days)
+        {
+            var note = day.GetProperty("note").GetString()!;
+            Assert.Equal(1, day.GetProperty("count").GetInt32());
+            Assert.DoesNotContain(note, day.GetProperty("line").GetString());
+            Assert.Contains(note, day.GetProperty("text").GetString());
+        }
+    }
+
     [Fact]
     public void TheCalendar_DrawsBands_ShowsNoRowAsNoData_StepsMonths_AndOpensADaysDetail()
     {

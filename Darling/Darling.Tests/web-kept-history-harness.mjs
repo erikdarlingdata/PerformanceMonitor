@@ -743,6 +743,45 @@ Object.assign(scenarios, {
     }
     return [];
   },
+  // #13035: which buckets the picked range 07:15 to 10:30 keeps, by the stamps that stay. Each reply states its width the way its read does: an
+  // interval_end per row (raw Query Store), a routing.raw_from (its rollup hours) or bucket_minutes.
+  customBucketOverlap: async () => {
+    const at = (hhmm) => "2026-01-02T" + hhmm + ":00.0000000Z";
+    const span = (a, b) => ({ time: at(a), value: 1, interval_end: at(b) });
+    const minutes = (field, stamps, width = 60) => ({ bucket_minutes: width, trend: stamps.map((s) => ({ [field]: at(s), value: 1 })) });
+    const cases = {
+      startsBefore: ["get_query_store_duration_trend", { bucket_minutes: null, trend: [span("07:00", "08:00")] }],
+      coversAll: ["get_query_store_duration_trend", { bucket_minutes: null, trend: [span("06:00", "12:00")] }],
+      touchesEdges: ["get_query_store_duration_trend", { bucket_minutes: null, trend: [span("06:15", "07:15"), span("08:00", "09:00"), span("10:30", "11:30")] }],
+      rollupHours: ["get_query_store_duration_trend", { bucket_minutes: null, routing: { raw_from: at("08:00") }, trend: [{ time: at("06:00"), value: 1 }, { time: at("07:00"), value: 1 }] }],
+      statedWidth: ["get_wait_trend", minutes("time", ["06:15", "07:00", "10:00", "10:30"])],
+      shortFirst: ["get_wait_trend", minutes("time", ["06:50"], 30)],
+      shortFirstInside: ["get_wait_trend", minutes("time", ["07:05"], 30)],
+      oneQuery: ["get_query_trend", minutes("collection_time", ["06:15", "07:00", "10:00", "10:30"])],
+      events: ["get_memory_pressure_events", { events: [{ sample_time: at("07:10") }, { sample_time: at("07:15") }, { sample_time: at("10:30") }] }],
+    };
+    modules.util.setActiveRange({ server: "SRV1", hours: 4, startMs: Date.parse(T0), endMs: Date.parse(T1), asOf: T1 });
+    found = {};
+    for (const [name, [read, body]] of Object.entries(cases)) {
+      answer = () => data(body);
+      const res = await modules.util.readTool(read, { server: "SRV1", hours: 4 });
+      const rows = res.data.trend || res.data.events;
+      found[name] = rows.map((r) => (r.time || r.collection_time || r.sample_time).slice(11, 16)).join(" ");
+    }
+    return [];
+  },
+  // #13035: the panel's sentence when no row is left. The value picks the reply: no rows at all, rows that ended before the range, or an earlier
+  // row whose width the reply does not state.
+  customBucketEmpty: () => {
+    const row = { time: "2026-01-02T07:00:00.0000000Z", value: 1 };
+    const trend = { none: [], ended: [{ ...row, interval_end: "2026-01-02T07:15:00.0000000Z" }], unknown: [{ ...row, interval_end: null }] }[scenarioValue];
+    answer = () => data({ bucket_minutes: null, trend });
+    modules.util.setActiveRange({ server: "SRV1", hours: 4, startMs: Date.parse(T0), endMs: Date.parse(T1), asOf: T1 });
+    return [modules.panels.renderPanel({
+      title: "Query Store Duration Trend", read: "get_query_store_duration_trend", params: { server: "SRV1", hours: 4 }, viz: "line",
+      rowsKey: "trend", xKey: "time", series: [{ key: "value", label: "Duration" }], emptyText: "nothing ran",
+    })];
+  },
   // The label says where totals begin when the span is not whole hours.
   customRoundedLabel: async () => {
     answer = (url) => (url.pathname === "/api/fleet" ? data({ cards: [] }) : data({ samples: cpuRows }));

@@ -140,6 +140,68 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
         });
     }
 
+    /// <summary>#13018: the calendar's day panel says which part of the day was watched, in the tab's display zone, and nothing over a whole day.</summary>
+    [Fact]
+    public async Task DailyCalendarDayPanel_SaysWhichPartWasWatched()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var whole = _end.Date.AddDays(-4); // over a day before the other, or its first run catches up from here
+        var part = _end.Date.AddDays(-1);
+        foreach (var collector in new[] { "blocked_process_report", "deadlocks" })
+        {
+            foreach (var at in new[] { whole, whole.AddMinutes(1435), part.AddHours(9), part.AddHours(9).AddMinutes(10) })
+            {
+                await _seed.ExecuteAsync(@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)", _nextId++, _serverId, ServerName, collector, Naive(at));
+            }
+        }
+
+        WithTab(async tab =>
+        {
+            var zone = (TimeZoneInfo)typeof(ServerTab).GetMethod("GetPickerZone", Private)!.Invoke(tab, null)!;
+            var calendar = (PerformanceMonitor.Ui.PerformanceCalendar)tab.FindName("DailyCalendar");
+            var reasons = (System.Windows.Controls.ItemsControl)calendar.FindName("DayDetailReasons");
+
+            async Task<string[]> SaidAsync(DateTime day)
+            {
+                calendar.DisplayMonth = new DateTime(day.Year, day.Month, 1);
+                await Call(tab, "LoadCalendarMonthAsync", calendar.DisplayMonth);
+                calendar.SelectedDate = Naive(day);
+                return System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Cast<string>(reasons.ItemsSource));
+            }
+
+            Assert.Equal(["No issues detected."], await SaidAsync(whole));
+            var said = await SaidAsync(part);
+            Assert.Equal(2, said.Length);
+            Assert.StartsWith("Too little of this day was watched", said[0], StringComparison.Ordinal);
+            var from = PerformanceMonitor.Ui.DisplayZone.Format(part.AddHours(9), zone, "yyyy-MM-dd HH:mm:ss");
+            Assert.Contains("Only " + from + " to ", said[1], StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#13074: the metric box's first selection, raised while the tab is built, starts no chart update. A change the user makes draws the chart.</summary>
+    [Fact]
+    public async Task WaitStatsMetricBox_StartsAChartUpdate_OnlyOnceTheChartExists()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        WithTab(tab =>
+        {
+            var chart = (ScottPlot.WPF.WpfPlot)tab.FindName("WaitStatsChart");
+            var runs = typeof(ServerTab).GetField("_waitStatsPickerGen", Private)!;
+            Assert.Equal(0, (int)runs.GetValue(tab)!);
+            var plotWhenBuilt = chart.Plot;
+
+            ((System.Windows.Controls.ComboBox)tab.FindName("WaitStatsMetricCombo")).SelectedIndex = 1;
+
+            Assert.Equal(1, (int)runs.GetValue(tab)!);
+            /* An update starts the chart over on a new plot. */
+            Assert.NotSame(plotWhenBuilt, chart.Plot);
+            Assert.NotEmpty(chart.Plot.GetPlottables());
+            return Task.CompletedTask;
+        });
+    }
+
     /// <summary>#13021: the Overview lanes and the Wait Stats chart, both with no type to pick and with a picked type that has no row.</summary>
     [Theory]
     [InlineData(Held)]
@@ -265,10 +327,10 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
             await Strip("DeadlockSlicer", "No deadlocks in the selected time window.", "DeadlocksWindowTruncatedBanner", to => Call(tab, "RefreshBlockingAsync", 24, from, to));
             blockingTabs.SelectedIndex = 2;
             await Strip("BlockingSlicer", "No blocked process reports in the selected time window.", "BlockedProcessReportsWindowTruncatedBanner", to => Call(tab, "RefreshBlockingAsync", 24, from, to));
-            await Strip("ActiveQueriesSlicer", "No active query samples in the selected time window.", "ActiveQueriesWindowTruncatedBanner", _ => Call(tab, "LoadActiveQueriesSlicerAsync"));
-            await Strip("QueryStatsSlicer", "No query statistics in the selected time window.", "QueryStatsWindowTruncatedBanner", to => Call(tab, "LoadQueryStatsSlicerAsync", from, to));
-            await Strip("ProcStatsSlicer", "No procedure statistics in the selected time window.", "ProcStatsWindowTruncatedBanner", _ => Call(tab, "LoadProcStatsSlicerAsync"));
-            await Strip("QueryStoreSlicer", ServerTab.QueryStoreEmptyWindowText, "QueryStoreWindowTruncatedBanner", _ => Call(tab, "LoadQueryStoreSlicerAsync", System.Threading.CancellationToken.None));
+            await Strip("ActiveQueriesSlicer", "No active query samples in the selected time window.", "ActiveQueriesWindowTruncatedBanner", _ => Call(tab, "LoadActiveQueriesSlicerAsync", [null]));
+            await Strip("QueryStatsSlicer", "No query statistics in the selected time window.", "QueryStatsWindowTruncatedBanner", to => Call(tab, "LoadQueryStatsSlicerAsync", from, to, null));
+            await Strip("ProcStatsSlicer", "No procedure statistics in the selected time window.", "ProcStatsWindowTruncatedBanner", _ => Call(tab, "LoadProcStatsSlicerAsync", [null]));
+            await Strip("QueryStoreSlicer", ServerTab.QueryStoreEmptyWindowText, "QueryStoreWindowTruncatedBanner", _ => Call(tab, "LoadQueryStoreSlicerAsync", null, System.Threading.CancellationToken.None));
 
             await Grid("LongQueryCompletionsGrid", PerformanceMonitor.Ui.LongQueriesEmptyText.Text(traceEnabled: true), "LongQueriesWindowTruncatedBanner", to => Call(tab, "RefreshLongQueriesAsync", 24, from, to));
             /* #13021: a comparison with no row in either period. One text is drawn, and Compare off gives the cell back to the strip's. */
@@ -320,6 +382,18 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
             }
 
             await Panel("DefaultTrace", "LoadDefaultTraceEventsAsync");
+
+            /* #13043: these two sub-tabs hold charts and no banner. A watched range keeps the charts, any other gives them up to the message. */
+            foreach (var name in new[] { "CorruptionEvents", "ContentionEvents" })
+            {
+                var message = Find<System.Windows.Controls.TextBlock>(name + "NoDataMessage");
+                var charts = Find<System.Windows.Controls.Grid>(name + "Charts");
+                await CheckAsync(name, to => Call(tab, "RefreshSystemHealthChartsAsync", 24, from, to),
+                    () => message.Visibility == System.Windows.Visibility.Visible ? message.Text : charts.Visibility.ToString(),
+                    nameof(System.Windows.Visibility.Visible), "DefaultTraceWindowTruncatedBanner");
+                Assert.NotEqual(message.Visibility, charts.Visibility);
+            }
+
             Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
         });
     }

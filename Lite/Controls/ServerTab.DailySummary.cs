@@ -32,7 +32,9 @@ public partial class ServerTab : UserControl
             var start = new DateTime(month.Year, month.Month, 1);
             var end = start.AddMonths(1);
 
-            var rows = await Task.Run(() => _dataService.GetDailySummaryRangeAsync(_serverId, start, end));
+            var zone = GetPickerZone();
+            var rows = await Task.Run(() => _dataService.GetDailySummaryRangeAsync(_serverId, start, end,
+                formatTime: t => DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss")));
 
             DailyCalendar.Days = rows.Select(r => new PerformanceCalendarDay
             {
@@ -44,6 +46,7 @@ public partial class ServerTab : UserControl
                 TotalWaitSeconds = r.TotalWaitTimeSec,
                 UniqueQueries = r.UniqueQueries,
                 PeakBlockMs = r.MaxBlockDurationMs,
+                WatchSentence = r.Watch?.Sentence,
             }).ToList();
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)

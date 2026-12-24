@@ -245,7 +245,12 @@ public partial class ServerTab : UserControl
         _queryStoreHealthSchedule = queryStoreHealthSchedule ?? (() => null);
         foreach (var db in _server.ViewFilterDatabases)
             _selectedDatabases.Add(db);
-        _dataService = new LocalDataService(duckDb) { RegisteredAtUtcLookup = id => id == _serverId ? _server.RegisteredAtUtc : null };
+        _dataService = new LocalDataService(duckDb)
+        {
+            RegisteredAtUtcLookup = id => id == _serverId ? _server.RegisteredAtUtc : null,
+            EngineGatedLookup = (id, collector) =>
+                id == _serverId && Mcp.McpEngineCapability.IsEngineGated(_engineEdition, _awsRdsKind, _sqlMajorVersion, collector),
+        };
         _serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
         _credentialResolver = credentialResolver;
         _serverClock = ServerClock.FixedOffset(utcOffsetMinutes);
@@ -641,6 +646,8 @@ public partial class ServerTab : UserControl
             using var reader = await command.ExecuteReaderAsync();
             var results = await ReadLiveSnapshotRowsAsync(reader, DateTime.UtcNow, ActiveQueriesIncludeMonitor);
 
+            /* #13019: the live rows own the grid, so an older read that ends later draws nothing over them. */
+            _activeQueriesReads.DrawWithoutStrip();
             _querySnapshotsFilterMgr!.UpdateData(results);
             /* #4953: the grid now holds the live rows, not the range the "Showing since" banner described, so the banner
                comes down (collapsed, text cleared) through the same step that hides it for a window nothing cuts short.

@@ -28,6 +28,8 @@ public static class CardWatchReader
 
     private static readonly string[] s_cardCollectors = ["blocked_process_report", "dmv_blocking_snapshot", "deadlocks", "pg_blocking", "pg_database_stats"];
 
+    private static readonly string[] s_dayCollectors = ["blocked_process_report", "dmv_blocking_snapshot", "deadlocks"];
+
     private const string CardSchedulesSql = """
         SELECT server_id, collector_name, frequency_minutes
         FROM config.config_collector_schedules
@@ -42,26 +44,32 @@ public static class CardWatchReader
 
     private const string AddedSql = "SELECT server_id, created_date FROM collect.servers WHERE server_id = ANY($1)";
 
-    /// <summary><see cref="CollectorWatchReader.WatchSql"/> once per server and collector: $1 server ids, $2 collectors, $3 starts,
-    /// $4 end, $5 gaps in minutes.</summary>
+    /// <summary>One range one collector is asked about.</summary>
+    private readonly record struct Span(int ServerId, string Collector, DateTime StartUtc, DateTime EndUtc);
+
+    /// <summary><see cref="CollectorWatchReader.WatchSql"/> once per span, its position last: $1 server ids, $2 collectors, $3 starts,
+    /// $4 ends, $5 gaps in minutes.</summary>
     private static readonly string s_cardWatchSql = $"""
-        SELECT p.server_id, p.collector_name, w.*
-        FROM unnest($1::integer[], $2::text[], $3::timestamp[], $5::integer[]) AS p(server_id, collector_name, start_at, gap)
+        SELECT w.*, p.at
+        FROM unnest($1::integer[], $2::text[], $3::timestamp[], $4::timestamp[], $5::integer[]) WITH ORDINALITY
+            AS p(server_id, collector_name, start_at, end_at, gap, at)
         CROSS JOIN LATERAL (
         {CollectorWatchReader.WatchSql
             .Replace("$1", "p.server_id", StringComparison.Ordinal)
             .Replace("$2", "p.collector_name", StringComparison.Ordinal)
             .Replace("$3", "p.start_at", StringComparison.Ordinal)
+            .Replace("$4", "p.end_at", StringComparison.Ordinal)
             .Replace("$5", "p.gap", StringComparison.Ordinal)}
         ) AS w(ok_runs, other_runs, lost_runs, first_ok, last_ok, next_ok, rows_stored, hole_count, hole_from, hole_to, typical_minutes, last_other_status, last_other,
                first_ok_fresh, next_ok_fresh, fresh_hole_count, fresh_hole_from, fresh_hole_to)
         """;
 
-    /// <summary><see cref="CollectorWatchReader.PriorRunSql"/> once per server and collector: $1 server ids, $2 collectors, $3 starts,
+    /// <summary><see cref="CollectorWatchReader.PriorRunSql"/> once per span, its position first: $1 server ids, $2 collectors, $3 starts,
     /// $4 the runs that can have caught up.</summary>
     private static readonly string s_cardPriorRunSql = $"""
-        SELECT p.server_id, p.collector_name, w.prior_ok
-        FROM unnest($1::integer[], $2::text[], $3::timestamp[], $4::timestamp[]) AS p(server_id, collector_name, start_at, caught_up_at)
+        SELECT p.at, w.prior_ok
+        FROM unnest($1::integer[], $2::text[], $3::timestamp[], $4::timestamp[]) WITH ORDINALITY
+            AS p(server_id, collector_name, start_at, caught_up_at, at)
         CROSS JOIN LATERAL (
         {CollectorWatchReader.PriorRunSql
             .Replace("$1", "p.server_id", StringComparison.Ordinal)
@@ -100,12 +108,6 @@ public static class CardWatchReader
         NpgsqlDataSource postgres, IReadOnlyCollection<(int ServerId, string Collector)> pairs, DateTime startUtc, DateTime endUtc,
         bool startWhenAdded, int commandTimeoutSeconds, CancellationToken cancellationToken = default)
     {
-        var ranges = new Dictionary<(int ServerId, string Collector), WatchedRange>();
-        if (pairs.Count == 0)
-        {
-            return ranges;
-        }
-
         var now = DateTime.UtcNow;
         var start = DateTime.SpecifyKind(startUtc, DateTimeKind.Utc);
         var end = DateTime.SpecifyKind(endUtc, DateTimeKind.Utc);
@@ -114,7 +116,72 @@ public static class CardWatchReader
             end = WatchedRange.ClipEnd(end, now);
         }
 
-        var collectors = pairs.Select(p => p.Collector).Distinct().ToArray();
+        var ranges = await ReadSpansAsync(
+            postgres, [.. pairs.Select(p => new Span(p.ServerId, p.Collector, start, end))], now, startWhenAdded, commandTimeoutSeconds, cancellationToken);
+        return ranges.ToDictionary(r => (r.Key.ServerId, r.Key.Collector), r => r.Value);
+    }
+
+    /// <summary>
+    /// What the blocking and deadlock collectors watched of each UTC day, in one read for all days (#13018). The runs alone decide: the
+    /// caller asks only for days inside the retention horizon, whose rows are held. A day that starts after now or
+    /// <paramref name="referenceUtc"/> is not in the answer, and a failed read gives no day one.
+    /// </summary>
+    public static async Task<IReadOnlyDictionary<DateTime, DailySummaryWatch>> JudgeDaysAsync(
+        NpgsqlDataSource postgres, int serverId, IReadOnlyCollection<DateTime> days, DateTime referenceUtc, int commandTimeoutSeconds,
+        Func<DateTime, string>? formatTime = null, Action<Exception>? onFailure = null, CancellationToken cancellationToken = default)
+    {
+        var watches = new Dictionary<DateTime, DailySummaryWatch>();
+        try
+        {
+            var now = DateTime.UtcNow;
+            var last = WatchedRange.ClipEnd(DateTime.SpecifyKind(referenceUtc, DateTimeKind.Utc), now);
+            var asked = days.Select(d => DateTime.SpecifyKind(d.Date, DateTimeKind.Utc)).Distinct().Where(d => d < last).ToList();
+            var ranges = await ReadSpansAsync(
+                postgres,
+                [.. asked.SelectMany(day => s_dayCollectors.Select(c => new Span(serverId, c, day, WatchedRange.ClipEnd(day.AddDays(1), last))))],
+                now, startWhenAdded: false, commandTimeoutSeconds, cancellationToken);
+            var verdicts = ranges.ToDictionary(
+                r => (r.Key.StartUtc, r.Key.Collector), r => (r.Value with { HeldFromUtc = r.Value.StartUtc }).Judge(formatTime, overRows: true));
+            var gated = (await FleetEngineGatedCollectors.ReadAsync(postgres, commandTimeoutSeconds, cancellationToken)).GetValueOrDefault(serverId);
+            WatchVerdict? Verdict(DateTime day, string collector)
+            {
+                var verdict = verdicts.GetValueOrDefault((day, collector));
+                return gated?.Contains(collector) == true && verdict is not { IsAllClear: true } ? WatchVerdict.NotRunByEngine(collector) : verdict;
+            }
+
+            /* Either keeps its first argument on a tie, so a collector somebody can fix goes before one the engine does not run (#13018). */
+            var (first, second) = gated?.Contains("blocked_process_report") == true
+                ? ("dmv_blocking_snapshot", "blocked_process_report")
+                : ("blocked_process_report", "dmv_blocking_snapshot");
+            foreach (var day in asked)
+            {
+                var a = Verdict(day, first);
+                var b = Verdict(day, second);
+                watches[day] = new DailySummaryWatch(
+                    a is not null && b is not null ? WatchVerdict.Either(a, b) : a ?? b,
+                    Verdict(day, "deadlocks"));
+            }
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+        {
+            onFailure?.Invoke(ex);
+        }
+
+        return watches;
+    }
+
+    /// <summary>The facts for every span, in one read for all. A span of a server or collector nobody knows is not in the answer.</summary>
+    private static async Task<Dictionary<Span, WatchedRange>> ReadSpansAsync(
+        NpgsqlDataSource postgres, IReadOnlyCollection<Span> spans, DateTime now, bool startWhenAdded, int commandTimeoutSeconds,
+        CancellationToken cancellationToken)
+    {
+        var ranges = new Dictionary<Span, WatchedRange>();
+        if (spans.Count == 0)
+        {
+            return ranges;
+        }
+
+        var collectors = spans.Select(p => p.Collector).Distinct().ToArray();
         var layers = new List<WatchLayer>();
         await using (var command = postgres.CreateCommand(CardSchedulesSql))
         {
@@ -156,68 +223,63 @@ public static class CardWatchReader
         }
 
         /* A server added inside the card's range is judged from then on (#12948). */
-        var starts = pairs.Select(p => p.ServerId).Distinct().ToDictionary(id => id, _ => start);
+        DateTime StartOf(Span span, DateTime? added) => startWhenAdded && added > span.StartUtc ? added.Value : span.StartUtc;
         var addedAt = new Dictionary<int, DateTime?>();
         await using (var command = postgres.CreateCommand(AddedSql))
         {
             command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = starts.Keys.ToArray() });
+            command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = spans.Select(s => s.ServerId).Distinct().ToArray() });
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
-                DateTime? added = reader.IsDBNull(1) ? null : DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
-                addedAt[reader.GetInt32(0)] = added;
-                if (startWhenAdded && added > start)
-                {
-                    starts[reader.GetInt32(0)] = added.Value;
-                }
+                addedAt[reader.GetInt32(0)] = reader.IsDBNull(1) ? null : DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc);
             }
         }
 
-        var asked = new Dictionary<(int ServerId, string Collector), int>();
-        foreach (var (serverId, collector) in pairs)
+        var asked = new List<(Span Span, DateTime Start, int Interval)>();
+        foreach (var span in spans.Distinct())
         {
-            if ((startWhenAdded || addedAt.ContainsKey(serverId))
-                && CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes(collector, serverId, layers) is int interval)
+            if ((startWhenAdded || addedAt.ContainsKey(span.ServerId))
+                && CollectorScheduleDefaults.ResolveEffectiveIntervalMinutes(span.Collector, span.ServerId, layers) is int interval)
             {
-                asked[(serverId, collector)] = interval;
+                asked.Add((span, StartOf(span, addedAt.GetValueOrDefault(span.ServerId)), interval));
             }
         }
 
         await using (var watch = postgres.CreateCommand(s_cardWatchSql))
         {
             watch.CommandTimeout = commandTimeoutSeconds;
-            AddPairs(watch, asked.Keys);
-            AddTimestamps(watch, asked.Keys.Select(k => starts[k.ServerId]));
-            AddTimestamp(watch, end);
+            AddPairs(watch, asked.Select(a => a.Span));
+            AddTimestamps(watch, asked.Select(a => a.Start));
+            AddTimestamps(watch, asked.Select(a => a.Span.EndUtc));
             watch.Parameters.Add(new NpgsqlParameter<int[]>
             {
-                TypedValue = asked.Select(a => (int)WatchedRange.Gap(starts[a.Key.ServerId], end, a.Value).TotalMinutes).ToArray(),
+                TypedValue = asked.Select(a => (int)WatchedRange.Gap(a.Start, a.Span.EndUtc, a.Interval).TotalMinutes).ToArray(),
             });
             await using var runs = await watch.ExecuteReaderAsync(cancellationToken);
             DateTime? At(int ordinal) => runs.IsDBNull(ordinal) ? null : DateTime.SpecifyKind(runs.GetDateTime(ordinal), DateTimeKind.Utc);
             while (await runs.ReadAsync(cancellationToken))
             {
-                var key = (runs.GetInt32(0), runs.GetString(1));
+                var (key, start, interval) = asked[(int)runs.GetInt64(18) - 1];
                 /* The purge check of a range past 24 hours is deadlock_source's, so the rows count as held from the start here (#12948). */
                 ranges[key] = new WatchedRange(
-                    key.Item2, starts[key.Item1], end, asked[key], CollectorWatchRules.CatchesUp(key.Item2),
-                    FirstOkUtc: At(5), LastOkUtc: At(6), NextOkUtc: At(7),
-                    OkRuns: runs.GetInt64(2), OtherRuns: runs.GetInt64(3), LostRuns: runs.GetInt64(4),
-                    HoleCount: runs.GetInt64(9), HoleFromUtc: At(10), HoleToUtc: At(11),
-                    TypicalMinutes: runs.IsDBNull(12) ? null : runs.GetDouble(12), HeldFromUtc: startWhenAdded ? starts[key.Item1] : null,
-                    MaxCatchup: CollectorWatchRules.MaxCatchup(key.Item2),
-                    FirstOkFresh: runs.GetBoolean(15), NextOkFresh: runs.GetBoolean(16),
-                    FreshHoleCount: runs.GetInt64(17), FreshHoleFromUtc: At(18), FreshHoleToUtc: At(19));
+                    key.Collector, start, key.EndUtc, interval, CollectorWatchRules.CatchesUp(key.Collector),
+                    FirstOkUtc: At(3), LastOkUtc: At(4), NextOkUtc: At(5),
+                    OkRuns: runs.GetInt64(0), OtherRuns: runs.GetInt64(1), LostRuns: runs.GetInt64(2),
+                    HoleCount: runs.GetInt64(7), HoleFromUtc: At(8), HoleToUtc: At(9),
+                    TypicalMinutes: runs.IsDBNull(10) ? null : runs.GetDouble(10), HeldFromUtc: startWhenAdded ? start : null,
+                    MaxCatchup: CollectorWatchRules.MaxCatchup(key.Collector),
+                    FirstOkFresh: runs.GetBoolean(13), NextOkFresh: runs.GetBoolean(14),
+                    FreshHoleCount: runs.GetInt64(15), FreshHoleFromUtc: At(16), FreshHoleToUtc: At(17));
                 if (!startWhenAdded)
                 {
                     ranges[key] = ranges[key] with
                     {
                         LogFromUtc = now.AddDays(-DarlingRetentionHorizons.CollectionLogRetentionDays),
-                        ServerAddedUtc = addedAt[key.Item1],
-                        RowsStored = runs.IsDBNull(8) ? null : runs.GetInt64(8),
-                        LastOtherStatus = runs.IsDBNull(13) ? null : runs.GetString(13),
-                        LastOtherUtc = At(14),
+                        ServerAddedUtc = addedAt[key.ServerId],
+                        RowsStored = runs.IsDBNull(6) ? null : runs.GetInt64(6),
+                        LastOtherStatus = runs.IsDBNull(11) ? null : runs.GetString(11),
+                        LastOtherUtc = At(12),
                     };
                 }
             }
@@ -234,8 +296,8 @@ public static class CardWatchReader
             await using var reader = await prior.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
-                var key = (reader.GetInt32(0), reader.GetString(1));
-                ranges[key] = ranges[key] with { PriorOkUtc = DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc) };
+                var key = late[(int)reader.GetInt64(0) - 1].Key;
+                ranges[key] = ranges[key] with { PriorOkUtc = DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc) };
             }
         }
 
@@ -250,7 +312,7 @@ public static class CardWatchReader
     public static async Task<IReadOnlyDictionary<(int ServerId, string Collector), WatchVerdict>> JudgePairsAsync(
         NpgsqlDataSource postgres, IReadOnlyCollection<(int ServerId, string Collector)> pairs, Func<int, string, bool> heldElsewhere,
         DateTime startUtc, DateTime endUtc, int commandTimeoutSeconds, Func<DateTime, string>? formatTime = null,
-        Action<Exception>? onFailure = null, CancellationToken cancellationToken = default)
+        Action<Exception>? onFailure = null, bool overRows = false, CancellationToken cancellationToken = default)
     {
         var verdicts = new Dictionary<(int ServerId, string Collector), WatchVerdict>();
         try
@@ -261,11 +323,11 @@ public static class CardWatchReader
             {
                 if (heldElsewhere(key.ServerId, key.Collector))
                 {
-                    verdicts[key] = (range with { HeldFromUtc = range.StartUtc }).Judge(formatTime);
+                    verdicts[key] = (range with { HeldFromUtc = range.StartUtc }).Judge(formatTime, overRows);
                 }
                 else if (range is { RowsStored: 0 } || (range.LastOkUtc ?? range.PriorOkUtc) is null)
                 {
-                    verdicts[key] = range.Judge(formatTime);
+                    verdicts[key] = range.Judge(formatTime, overRows);
                 }
                 else
                 {
@@ -276,7 +338,7 @@ public static class CardWatchReader
             foreach (var part in stored.Chunk(4))
             {
                 var judged = await Task.WhenAll(part.Select(k => CollectorWatchReader.JudgeAsync(
-                    postgres, k.ServerId, null, k.Collector, startUtc, endUtc, formatTime, onFailure: onFailure, cancellationToken: cancellationToken)));
+                    postgres, k.ServerId, null, k.Collector, startUtc, endUtc, formatTime, overRows, onFailure: onFailure, cancellationToken: cancellationToken)));
                 for (var i = 0; i < part.Length; i++)
                 {
                     verdicts[part[i]] = judged[i];
@@ -301,9 +363,9 @@ public static class CardWatchReader
     public static bool DeadlocksWatched(IReadOnlySet<(int ServerId, string Collector)> watched, int serverId, bool isPostgres) =>
         watched.Contains((serverId, isPostgres ? "pg_database_stats" : "deadlocks"));
 
-    private static void AddPairs(NpgsqlCommand command, IEnumerable<(int ServerId, string Collector)> pairs)
+    private static void AddPairs(NpgsqlCommand command, IEnumerable<Span> spans)
     {
-        var keys = pairs.ToList();
+        var keys = spans.ToList();
         command.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = keys.Select(k => k.ServerId).ToArray() });
         command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = keys.Select(k => k.Collector).ToArray() });
     }
@@ -314,7 +376,4 @@ public static class CardWatchReader
             NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp,
             Value = utc.Select(t => DateTime.SpecifyKind(t, DateTimeKind.Unspecified)).ToArray(),
         });
-
-    private static void AddTimestamp(NpgsqlCommand command, DateTime utc) =>
-        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(utc, DateTimeKind.Unspecified) });
 }

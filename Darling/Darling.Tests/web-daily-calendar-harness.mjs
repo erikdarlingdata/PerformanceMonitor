@@ -149,6 +149,23 @@ try {
     await settle();
     out.tableOct = tables[tables.length - 1];
     out.totalReads = reads.length; // October came back from the first fetch, not a second read
+  } else if (scenario === "notes") {
+    /* #13018: a partly watched day, and a no-run day whose note carries the watched range. */
+    const days = [
+      { summary_date: "2026-10-03", health_band: "Healthy", data_state: "partly_watched", data_note: "Blocking and deadlocks: Only 08:00 to 09:00 was watched." },
+      { summary_date: "2026-10-04", health_band: "NoData", data_state: "no_run_record", data_note: "Deadlocks: Only 10:00 to 10:20 was watched." },
+    ];
+    const read = async (tool, params) => ({ kind: "data", data: days.find((d) => d.summary_date === params.summary_date) });
+    const root = cal.dailyHealthCalendar({ server: "SRV1", initial: { to_date: "2026-10-21", days, days_missing: [] }, read, nowMs: Date.parse("2026-10-21T08:00:00Z"), firstDow: 0, renderTable: () => new FakeNode("div"), openDay: async () => null });
+    await settle();
+    out.days = [];
+    for (const day of days) {
+      const cell = root.every((n) => n.getAttribute("data-day") === day.summary_date)[0];
+      for (const fn of cell.listeners.click || []) fn({});
+      await settle();
+      const strips = root.every((n) => String(n.className).includes("plain-note"));
+      out.days.push({ count: strips.length, line: strips[0].children[0].textContent, text: strips[0].textContent, note: day.data_note });
+    }
   } else if (scenario === "future") {
     /* #6353: a day after the calendar's today. The calendar's today is the read's to_date (the service's UTC day), so a browser clock
        that is already on the next UTC day (nowMs) must not make the 22nd a "today" or a past day. */

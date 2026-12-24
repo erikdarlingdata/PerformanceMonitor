@@ -294,6 +294,22 @@ try {
   await settle();
   out.emptyPartial = { text: emptyPartial.textContent, noticeCount: all(emptyPartial, "div").filter((d) => d.className === "strip notice").length };
 
+  // #13018: a range nobody watched is no cut history, so only the answer's own sentence shows.
+  historyBody = JSON.stringify({ status: "unavailable", message: "No server was watched.", hints: { effective_start: null, window_truncated: true, window_state: "not_watched" } });
+  const unwatched = new FakeNode("div");
+  unwatched.isRoot = true;
+  renderJobHistory(unwatched);
+  await settle();
+  out.unwatched = { text: unwatched.textContent, noticeCount: all(unwatched, "div").filter((d) => d.className === "strip notice").length };
+
+  // #13018: a watched range that only the store's retention cut keeps the retention note.
+  historyBody = JSON.stringify({ status: "empty", message: "No job runs matched.", hints: { effective_start: "2026-03-01T08:00:00Z", window_truncated: true, window_state: "partly_watched", cut_by_retention: true } });
+  const floorCut = new FakeNode("div");
+  floorCut.isRoot = true;
+  renderJobHistory(floorCut);
+  await settle();
+  out.floorCut = { text: floorCut.textContent, noticeCount: all(floorCut, "div").filter((d) => d.className === "strip notice").length };
+
   // Row colours, the runs-shown line, and the server choices (SQL Server targets only).
   historyBody = JSON.stringify({ ...run, runs: [
     { ...run.runs[0], status: "Failed" }, { ...run.runs[1], status: "Retry" }, { ...run.runs[1], status: "Canceled" },

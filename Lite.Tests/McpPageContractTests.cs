@@ -1099,7 +1099,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
     /// <summary>
     /// Lite's one horizon is the archive retention (three months, every table together), so a day older than
     /// that which the spine still holds is a shell whatever its run count: <c>purged</c>, <c>NoData</c>, never
-    /// Healthy. A day inside the horizon with signal rows but no run record is <c>no_run_record</c> and keeps its band. Today's run
+    /// Healthy. A day inside the horizon with signal rows but no run record is <c>no_run_record</c>, with no Healthy band when it is known to be unwatched. Today's run
     /// is <c>collected</c> and Healthy beside them. The single-day read of a purged day refuses a verdict, and
     /// <c>summary_date</c> is exact ISO-8601.
     /// </summary>
@@ -1118,6 +1118,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
         /* Today's run has to land on today: two minutes back crosses midnight UTC in a day's first two
            minutes, which is how this failed CI at 00:01Z on #3942. */
         await SeedRunAsync(now.AddMinutes(-2) < today ? now : now.AddMinutes(-2));
+        await SeedWatchedAsync(today, now);
         await SeedRunAsync(ghostDay.AddHours(12));
         /* Signal rows and no run record: the spine holds the day from wait_stats alone. */
         await SeedWaitStatAsync(uncollectedDay.AddHours(12), "CXPACKET", 4000);
@@ -1139,11 +1140,11 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
         Assert.Equal("NoData", ghost.GetProperty("overall_health").GetString());
         Assert.StartsWith("PURGED", ghost.GetProperty("data_note").GetString(), StringComparison.Ordinal);
 
-        /* Inside retention with signal rows and no run record: a disclosure, not a withheld verdict — the day
-           keeps its band (Healthy here; PerformanceCalendarDataTests pins an alert-only day as Warning). */
+        /* Inside retention with signal rows and no run record, in the middle of the run history: nobody watched the day, so its zeros
+           make no Healthy band (#13018). PerformanceCalendarDataTests pins an alert-only day as Warning. */
         var uncollected = Assert.Single(days, d => d.GetProperty("summary_date").GetString() == uncollectedDay.ToString("yyyy-MM-dd"));
         Assert.Equal("no_run_record", uncollected.GetProperty("data_state").GetString());
-        Assert.Equal("Healthy", uncollected.GetProperty("health_band").GetString());
+        Assert.Equal("NoData", uncollected.GetProperty("health_band").GetString());
         Assert.StartsWith("NO RUN RECORD", uncollected.GetProperty("data_note").GetString(), StringComparison.Ordinal);
         Assert.Equal(0, uncollected.GetProperty("collection_runs").GetInt64());
         Assert.Equal("CXPACKET", uncollected.GetProperty("top_wait_type").GetString());
@@ -1190,6 +1191,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
         var gapDay = today.AddDays(-2);
 
         await SeedRunAsync(collectedDay.AddHours(12));
+        await SeedWatchedAsync(collectedDay.AddMinutes(1), collectedDay.AddMinutes(1435));
 
         var gap = Parse(await McpHealthTools.GetDailySummary(_dataService, _serverManager, ServerName, gapDay.ToString("yyyy-MM-dd")));
         Assert.Equal("unavailable", gap.GetProperty("status").GetString());
@@ -1483,6 +1485,16 @@ INSERT INTO collection_log
      duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
 VALUES ($1, $2, $3, $5, $4, 100, 'SUCCESS', NULL, 10, 80, 20)",
         _nextId--, _serverId, ServerName, Naive(at), collector);
+
+    /// <summary>The first and last run of the blocking and deadlock collectors over a range watched whole (#13018).</summary>
+    private async Task SeedWatchedAsync(DateTime from, DateTime to)
+    {
+        foreach (var collector in new[] { "blocked_process_report", "deadlocks" })
+        {
+            await SeedRunAsync(from, collector);
+            await SeedRunAsync(to, collector);
+        }
+    }
 
     private static string[] Hashes(JsonElement root) =>
         root.GetProperty("queries").EnumerateArray().Select(q => q.GetProperty("query_hash").GetString()!).ToArray();
