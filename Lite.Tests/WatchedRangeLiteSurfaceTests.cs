@@ -139,6 +139,71 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
         });
     }
 
+    /// <summary>#13021: the Overview lanes and the Wait Stats chart, both with no type to pick and with a picked type that has no row.</summary>
+    [Theory]
+    [InlineData(Held)]
+    [InlineData(Stopped)]
+    [InlineData(Failed)]
+    public async Task OverviewLanesAndWaitStatsChart_Empty_SayWhatWasWatched_Once(string shape)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(shape, 24, "cpu_utilization", "wait_stats", "memory_stats", "file_io_stats", "blocked_process_report", "dmv_blocking_snapshot", "deadlocks");
+        var from = Naive(_end.AddHours(-24));
+
+        WithTab(async tab =>
+        {
+            var problems = new System.Collections.Generic.List<string>();
+            var lanes = (CorrelatedTimelineLanesControl)tab.FindName("CorrelatedLanes");
+            var clock = (ServerClock)typeof(ServerTab).GetField("_serverClock", Private)!.GetValue(tab)!;
+            var expected = shape == Stopped ? "was watched" : "no run succeeded";
+            var waitChart = (ScottPlot.WPF.WpfPlot)tab.FindName("WaitStatsChart");
+            var waitCard = (PerformanceMonitor.Ui.ChartPanel)waitChart.Parent;
+
+            async Task CheckAsync(DateTime to, bool watched)
+            {
+                await lanes.RefreshAsync(24, from, to, clock, null);
+                foreach (var name in new[] { "CpuChart", "WaitStatsChart", "BlockingChart", "MemoryChart", "FileIoChart" })
+                {
+                    var chart = (ScottPlot.WPF.WpfPlot)lanes.FindName(name);
+                    var said = System.Linq.Enumerable.ToList(System.Linq.Enumerable.Select(chart.Plot.GetPlottables<ScottPlot.Plottables.Annotation>(), a => a.LabelText.Replace('\n', ' ')));
+                    if (said.Count != 1 || (watched ? !said[0].EndsWith("data in this window", StringComparison.Ordinal) : !said[0].Contains(expected, StringComparison.Ordinal)))
+                    {
+                        problems.Add($"{name} to {to:HH:mm} said: {string.Join(" | ", said)}");
+                    }
+                }
+
+                var banner = (System.Windows.Controls.TextBlock)lanes.FindName("BlockingLaneDataStartBanner");
+                if (banner.Visibility == System.Windows.Visibility.Visible && banner.Text.Contains(expected, StringComparison.Ordinal))
+                {
+                    problems.Add("the blocking banner repeats: " + banner.Text);
+                }
+
+                typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(tab, [from, to]);
+                await Call(tab, "RefreshWaitStatsAsync", 24, from, to);
+                CheckWaits("no type to pick");
+                typeof(ServerTab).GetMethod("PopulateWaitTypePicker", Private)!.Invoke(tab, [new System.Collections.Generic.List<string> { "LCK_M_X" }]);
+                await Call(tab, "UpdateWaitStatsChartFromPickerAsync");
+                CheckWaits("a picked type with no row");
+
+                void CheckWaits(string what)
+                {
+                    if (waitCard.IsEmpty == watched || (!watched && !waitCard.EmptyText.Contains(expected, StringComparison.Ordinal)))
+                    {
+                        problems.Add($"Wait Stats, {what}, to {to:HH:mm} said: {waitCard.EmptyText}");
+                    }
+                }
+            }
+
+            await CheckAsync(Naive(_end), shape == Held);
+            if (shape == Stopped)
+            {
+                await CheckAsync(from.AddHours(12), watched: true);
+            }
+
+            Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+        });
+    }
+
     /// <summary>
     /// Every empty strip, grid and panel of the server tab gives its all-clear only for a range watched to its end. A watched range read
     /// after a stopped one gets the surface's own text back, and no banner repeats the sentence.
