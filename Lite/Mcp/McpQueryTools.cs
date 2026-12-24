@@ -1787,6 +1787,12 @@ public sealed class McpQueryTools
                 var notice = await EmptyWindowNoticeAsync(dataService, QueryWindowRelation.QueryStoreStats, resolved.ServerId, startUtc, windowEnd, "query_store_stats");
                 /* #13018 (Darling's twin): a range nobody watched, or whose rows are gone, says where this server's history is. */
                 var watched = await dataService.JudgeWatchedRangeAsync(resolved.ServerId, "query_store", startUtc, windowEnd);
+                /* Runs that stored nothing leave no row, so the row floor of a range before the first stored row misses them. The judge does not. */
+                if (notice is not null && watched.IsAllClear)
+                {
+                    notice = WindowNotice(startUtc, startUtc, "query_store_stats", emptyAnswer: true).Judged(watched, windowEnd);
+                }
+
                 if (watched.Kind is WatchKind.NotWatched or WatchKind.NotHeld or WatchKind.EveryRunFailed
                     && await OutsideQueryStoreHistoryAsync(dataService, resolved.ServerId, ScopedServer(resolved.DisplayName, database), startUtc, windowEnd, watched) is { } outside)
                 {
