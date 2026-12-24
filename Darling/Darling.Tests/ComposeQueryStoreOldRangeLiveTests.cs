@@ -70,6 +70,33 @@ public sealed class ComposeQueryStoreOldRangeLiveTests
         });
     }
 
+    /* #13114: 144 hours ago raw has no chunk at any hour of the day, so the claim alone sets where server 2's proven rows start. */
+    [Fact]
+    public async Task AServerWhoseProvenRowsStartInsideTheRange_KeepsItsOlderRows()
+    {
+        await RunAsync(144, static (_, _) => Task.CompletedTask, async (source, collected, ct) =>
+        {
+            var end = collected.AddHours(6);
+            var provenFrom = collected.AddHours(3);
+            await using (var connection = await source.OpenConnectionAsync(ct))
+            {
+                await ComposeStampLiveSupport.ExecAsync(connection, $@"
+UPDATE collect.query_store_interval_wide_coverage SET filled_since = TIMESTAMP '{ComposeStampLiveSupport.At(provenFrom)}' WHERE server_id = 2;
+DELETE FROM collect.query_store_interval_wide WHERE server_id = 2 AND query_id = 7", ct);
+
+                /* The table can serve server 2, but only from inside the range. */
+                var read = await QueryStoreIntervalWide.ResolveReadAsync(
+                    connection, 2, collected, end, literalWindowEnd: null, TimeSpan.Zero, 30, logger: null, QueryStoreIntervalWide.LegacyRows.Allow, ct);
+                Assert.True(read.UseTable);
+                Assert.Equal(provenFrom, read.ReadStart);
+            }
+
+            var answer = await PanelAsync(source, "", "", collected, end, ct);
+            Assert.Equal(2 * InBothHours, Total(answer));
+            Assert.Contains(ComposePanelRunner.QueryStoreHourStraddleText, Notice(answer), StringComparison.Ordinal);
+        });
+    }
+
     private static double Total(JsonObject answer) => answer["rows"]!.AsArray().Sum(r => r!["value"]?.GetValue<double>() ?? 0);
 
     private static string Notice(JsonObject answer) => answer["notice"]?.GetValue<string>() ?? string.Empty;
