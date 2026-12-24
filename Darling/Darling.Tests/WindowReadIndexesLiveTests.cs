@@ -40,7 +40,7 @@ public sealed class WindowReadIndexesLiveTests
             await TuningStartPasses.ConvergeAsync(connection, ct);
             Assert.True(await ValidAsync(connection, "collect.idx_wait_stats_qds", ct), "the start pass builds the wait index");
 
-            foreach (var name in new[] { "collect.idx_query_store_hints_identity", "collect.idx_query_tag_sightings_key_seen" })
+            foreach (var name in new[] { "collect.idx_query_store_hints_identity", "collect.idx_query_tag_sightings_key_seen", "collect.ix_query_store_hash_hourly_hour_hash", "collect.ix_query_store_hash_daily_day_hash" })
             {
                 var spec = QueryStoreBackgroundIndexes.All.Single(s => s.IndexName == name);
 

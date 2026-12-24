@@ -807,6 +807,9 @@ WHERE hour < $1;";
     /// <summary>The savepoint the comparison insert of a full build runs under (V361, #11493).</summary>
     private const string CmpSavepoint = "comparison_hourly_build";
 
+    /// <summary>The savepoint the trend insert of a full build runs under (#13117).</summary>
+    private const string TrendSavepoint = "trend_hourly_build";
+
     /// <summary>The insert column list: <c>collection_time</c>, the partials in map order, then the dimensions.</summary>
     private static string InsertColumns() =>
         "collection_time, " + string.Join(", ", PartialColumnMap.Select(c => c.Column)) + ", " + string.Join(", ", DimensionColumns);
@@ -894,9 +897,10 @@ LIMIT 1;";
     public const string ReadPairsSql = @"
 SELECT server_id, late_seq,
        (built_seq IS DISTINCT FROM late_seq OR hash_built_seq IS DISTINCT FROM late_seq OR fleet_built_seq IS DISTINCT FROM late_seq OR top_built_seq IS DISTINCT FROM late_seq OR top_start_built_seq IS DISTINCT FROM late_seq
-        OR cmp_built_seq IS DISTINCT FROM late_seq) AS stale,
+        OR cmp_built_seq IS DISTINCT FROM late_seq OR trend_built_seq IS DISTINCT FROM late_seq) AS stale,
        (top_built_seq IS DISTINCT FROM late_seq OR top_start_built_seq IS DISTINCT FROM late_seq) AS top_stale,
-       (cmp_built_seq IS DISTINCT FROM late_seq) AS cmp_stale
+       (cmp_built_seq IS DISTINCT FROM late_seq) AS cmp_stale,
+       (trend_built_seq IS DISTINCT FROM late_seq) AS trend_stale
 FROM collect.query_store_compose_stamp_built
 WHERE hour = $1
 ORDER BY server_id;";
@@ -943,15 +947,16 @@ WHERE collection_time >= $1
     /// <summary>
     /// Writes the hour's validity rows. <c>built_seq</c> is the value read before the aggregate (0 for a new server) and
     /// <c>late_seq</c> is not touched, so a later bump stays stale. A whole-hour build ($6) covers new servers too.
-    /// <para><c>top_built_seq</c> ($5) and <c>cmp_built_seq</c> ($7) stay NULL when their insert did not run, so their
+    /// <para><c>top_built_seq</c> ($5), <c>cmp_built_seq</c> ($7) and <c>trend_built_seq</c> ($11) stay NULL when their insert did not run, so their
     /// only-that-table path builds them later. A build that predates a column leaves it behind <c>late_seq</c>.</para>
     /// </summary>
     public const string UpsertBuiltSql = @"
 INSERT INTO collect.query_store_compose_stamp_built AS b (server_id, hour, late_seq, built_seq, hash_built_seq, fleet_built_seq, top_built_seq, top_start_built_seq, built_at, source_rows, stamp_rows,
-                                                         cmp_built_seq, cmp_fe_min, cmp_fe_max)
+                                                         cmp_built_seq, cmp_fe_min, cmp_fe_max, trend_built_seq)
 SELECT x.server_id, $1, 0, COALESCE(l.late_seq, 0), COALESCE(l.late_seq, 0), COALESCE(l.late_seq, 0), CASE WHEN $5 THEN COALESCE(l.late_seq, 0) END,
        CASE WHEN $5 THEN COALESCE(l.late_seq, 0) END, $2, COALESCE(r.source_rows, 0), COALESCE(r.stamp_rows, 0),
-       CASE WHEN $7 THEN COALESCE(l.late_seq, 0) END, CASE WHEN $7 THEN c.fe_min END, CASE WHEN $7 THEN c.fe_max END
+       CASE WHEN $7 THEN COALESCE(l.late_seq, 0) END, CASE WHEN $7 THEN c.fe_min END, CASE WHEN $7 THEN c.fe_max END,
+       CASE WHEN $11 THEN COALESCE(l.late_seq, 0) END
 FROM
 (
     SELECT u.server_id FROM unnest($3::integer[]) AS u (server_id)
@@ -982,6 +987,7 @@ SET built_seq = EXCLUDED.built_seq,
     cmp_built_seq = EXCLUDED.cmp_built_seq,
     cmp_fe_min = EXCLUDED.cmp_fe_min,
     cmp_fe_max = EXCLUDED.cmp_fe_max,
+    trend_built_seq = EXCLUDED.trend_built_seq,
     built_at = EXCLUDED.built_at,
     source_rows = EXCLUDED.source_rows,
     stamp_rows = EXCLUDED.stamp_rows;";
@@ -996,7 +1002,7 @@ ON CONFLICT (hour) DO UPDATE SET built_at = EXCLUDED.built_at;";
     /// The hours to build: $1 the floor (<see cref="FloorHour"/>), $2 the cap per kind (<see cref="ChooseBuilds"/>).
     /// "Now" is the STORE's clock, as the trigger reads, to drop service skew (#5582). The cap is also per blocked, so
     /// a writer on the newest hours does not starve older ones. A failed hour waits for <c>retry_at</c> (#5867).
-    /// <c>top_only</c> ignores the comparison sequence, which the next tick handles.
+    /// <c>top_only</c> ignores the comparison sequence and <c>cmp_only</c> the trend sequence, which the next tick handles.
     /// </summary>
     public const string PlanSql = @"
 WITH bounds AS
@@ -1020,32 +1026,35 @@ stale AS
     SELECT b.hour, true AS stale, (b.hour" + BlockedByWriterTail + @") AS blocked,
            NOT bool_or(b.built_seq IS DISTINCT FROM b.late_seq) AS backlog,
            NOT bool_or(b.built_seq IS DISTINCT FROM b.late_seq OR b.hash_built_seq IS DISTINCT FROM b.late_seq OR b.top_built_seq IS DISTINCT FROM b.late_seq
-                       OR b.top_start_built_seq IS DISTINCT FROM b.late_seq OR b.cmp_built_seq IS DISTINCT FROM b.late_seq) AS fleet_only,
+                       OR b.top_start_built_seq IS DISTINCT FROM b.late_seq OR b.cmp_built_seq IS DISTINCT FROM b.late_seq
+                       OR b.trend_built_seq IS DISTINCT FROM b.late_seq) AS fleet_only,
            NOT bool_or(b.built_seq IS DISTINCT FROM b.late_seq OR b.hash_built_seq IS DISTINCT FROM b.late_seq OR b.fleet_built_seq IS DISTINCT FROM b.late_seq) AS top_only,
            NOT bool_or(b.built_seq IS DISTINCT FROM b.late_seq OR b.hash_built_seq IS DISTINCT FROM b.late_seq OR b.fleet_built_seq IS DISTINCT FROM b.late_seq OR b.top_built_seq IS DISTINCT FROM b.late_seq
-                       OR b.top_start_built_seq IS DISTINCT FROM b.late_seq) AS cmp_only
+                       OR b.top_start_built_seq IS DISTINCT FROM b.late_seq) AS cmp_only,
+           NOT bool_or(b.built_seq IS DISTINCT FROM b.late_seq OR b.hash_built_seq IS DISTINCT FROM b.late_seq OR b.fleet_built_seq IS DISTINCT FROM b.late_seq OR b.top_built_seq IS DISTINCT FROM b.late_seq
+                       OR b.top_start_built_seq IS DISTINCT FROM b.late_seq OR b.cmp_built_seq IS DISTINCT FROM b.late_seq) AS trend_only
     FROM collect.query_store_compose_stamp_built AS b
     JOIN collect.query_store_compose_stamp_hours AS h ON h.hour = b.hour
     CROSS JOIN bounds
     CROSS JOIN cutoff
     WHERE (b.built_seq IS DISTINCT FROM b.late_seq OR b.hash_built_seq IS DISTINCT FROM b.late_seq OR b.fleet_built_seq IS DISTINCT FROM b.late_seq OR b.top_built_seq IS DISTINCT FROM b.late_seq
-           OR b.top_start_built_seq IS DISTINCT FROM b.late_seq OR b.cmp_built_seq IS DISTINCT FROM b.late_seq)
+           OR b.top_start_built_seq IS DISTINCT FROM b.late_seq OR b.cmp_built_seq IS DISTINCT FROM b.late_seq OR b.trend_built_seq IS DISTINCT FROM b.late_seq)
       AND b.hour >= bounds.floor_hour
     GROUP BY b.hour, cutoff.since
 ),
 missing AS
 (
-    SELECT g AS hour, false AS stale, (g" + BlockedByWriterTail + @") AS blocked, false AS backlog, false AS fleet_only, false AS top_only, false AS cmp_only
+    SELECT g AS hour, false AS stale, (g" + BlockedByWriterTail + @") AS blocked, false AS backlog, false AS fleet_only, false AS top_only, false AS cmp_only, false AS trend_only
     FROM bounds
     CROSS JOIN cutoff
     CROSS JOIN clock
     CROSS JOIN LATERAL generate_series(bounds.floor_hour, date_trunc('hour', clock.at - " + BuildLagSql + @"), interval '1 hour') AS g
     WHERE NOT EXISTS (SELECT 1 FROM collect.query_store_compose_stamp_hours AS h WHERE h.hour = g)
 )
-SELECT p.hour, p.stale, p.blocked, p.failures, p.extended, p.backlog, p.fleet_only, p.top_only, p.cmp_only
+SELECT p.hour, p.stale, p.blocked, p.failures, p.extended, p.backlog, p.fleet_only, p.top_only, p.cmp_only, p.trend_only
 FROM
 (
-    SELECT u.hour, u.stale, u.blocked, u.backlog, u.fleet_only, u.top_only, u.cmp_only, coalesce(f.failures, 0) AS failures,
+    SELECT u.hour, u.stale, u.blocked, u.backlog, u.fleet_only, u.top_only, u.cmp_only, u.trend_only, coalesce(f.failures, 0) AS failures,
            coalesce(f.last_sqlstate = $4::text, false) AS extended,
            row_number() OVER (PARTITION BY u.stale, u.blocked, u.backlog ORDER BY u.hour DESC) AS rn
     FROM (SELECT * FROM stale UNION ALL SELECT * FROM missing) AS u
@@ -1120,9 +1129,9 @@ WHERE collection_time >= $1
 
     /// <summary>One planned build. <paramref name="Failures"/> counts consecutive failures (#5867),
     /// <paramref name="Extended"/> follows a statement timeout, and <paramref name="Backlog"/>,
-    /// <paramref name="FleetOnly"/>, <paramref name="TopOnly"/> and <paramref name="CmpOnly"/> are as in
+    /// <paramref name="FleetOnly"/>, <paramref name="TopOnly"/>, <paramref name="CmpOnly"/> and <paramref name="TrendOnly"/> are as in
     /// <see cref="PlanSql"/>.</summary>
-    public readonly record struct Build(DateTime Hour, bool Stale, int Failures = 0, bool Extended = false, bool Backlog = false, bool FleetOnly = false, bool TopOnly = false, bool CmpOnly = false);
+    public readonly record struct Build(DateTime Hour, bool Stale, int Failures = 0, bool Extended = false, bool Backlog = false, bool FleetOnly = false, bool TopOnly = false, bool CmpOnly = false, bool TrendOnly = false);
 
     /// <summary>One hour's failure record (<see cref="ReadFailuresSql"/>, #5867). Times are naive UTC on the store's clock.</summary>
     public readonly record struct HourFailure(
@@ -1225,7 +1234,7 @@ WHERE collection_time >= $1
                 continue;
             }
 
-            builds.Add(new Build(reader.GetDateTime(0), reader.GetBoolean(1), reader.GetInt32(3), reader.GetBoolean(4), reader.GetBoolean(5), reader.GetBoolean(6), reader.GetBoolean(7), reader.GetBoolean(8)));
+            builds.Add(new Build(reader.GetDateTime(0), reader.GetBoolean(1), reader.GetInt32(3), reader.GetBoolean(4), reader.GetBoolean(5), reader.GetBoolean(6), reader.GetBoolean(7), reader.GetBoolean(8), reader.GetBoolean(9)));
         }
 
         var normal = ChooseBuilds(builds, MaxBuildsPerTick);
@@ -1386,6 +1395,13 @@ WHERE collection_time >= $1
             await comparisonHourly.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        /* #13117: the trend rows below the floor, in the same transaction and at the same floor as the hash-hourly rows. */
+        await using (var trendHourly = new NpgsqlCommand(QueryStoreTrendHourly.GcSql, connection, transaction) { CommandTimeout = CommandTimeoutSeconds })
+        {
+            trendHourly.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = floor });
+            await trendHourly.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         /* V221 (#6800): the day table's rows, ledger rows and failure records of every day whose whole day is below the floor, in the same transaction. */
         await QueryStoreHashDaily.GcAsync(connection, transaction, floor, cancellationToken);
 
@@ -1486,6 +1502,7 @@ WHERE collection_time >= $1
 
         var topBuilt = true;
         var cmpBuilt = true;
+        var trendBuilt = true;
         var cmpServers = new List<int>();
         var cmpFeMin = new List<DateTime>();
         var cmpFeMax = new List<DateTime>();
@@ -1597,6 +1614,34 @@ WHERE collection_time >= $1
                 cmpFeMax.Clear();
                 logger?.LogWarning("Query Store compose rollup: the comparison rows of hour {Hour:yyyy-MM-dd HH}:00 failed ({Message}); the hour is built without them and the comparison-only pass retries them", hourValue, ex.Message);
             }
+
+            /* #13117: the trend rows of the same hour and servers, inside a savepoint of their own, as the comparison rows are. On a failure trend_built_seq stays NULL for
+               these pairs and the trend-only pass builds them later. */
+            await transaction.SaveAsync(TrendSavepoint, cancellationToken);
+            try
+            {
+                await using (var deleteTrend = NewCommand(QueryStoreTrendHourly.DeleteHourSql))
+                {
+                    deleteTrend.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
+                    deleteTrend.Parameters.Add(ServerFilter());
+                    await deleteTrend.ExecuteNonQueryAsync(cancellationToken);
+                }
+
+                await using (var insertTrend = NewCommand(QueryStoreTrendHourly.BuildHourInsertSql))
+                {
+                    insertTrend.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
+                    insertTrend.Parameters.Add(ServerFilter());
+                    await insertTrend.ExecuteNonQueryAsync(cancellationToken);
+                }
+
+                await transaction.ReleaseAsync(TrendSavepoint, cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                await transaction.RollbackAsync(TrendSavepoint, cancellationToken);
+                trendBuilt = false;
+                logger?.LogWarning("Query Store compose rollup: the trend rows of hour {Hour:yyyy-MM-dd HH}:00 failed ({Message}); the hour is built without them and the trend-only pass retries them", hourValue, ex.Message);
+            }
         }
 
         long sourceRows;
@@ -1620,6 +1665,7 @@ WHERE collection_time >= $1
                 built.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = cmpServers.ToArray() });
                 built.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = cmpFeMin.ToArray() });
                 built.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp, Value = cmpFeMax.ToArray() });
+                built.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = trendBuilt });
                 await built.ExecuteNonQueryAsync(cancellationToken);
             }
 
@@ -1721,9 +1767,24 @@ WHERE collection_time >= $1
     /// Rebuilds one hour's TOP rows only (#9280). Reads the pairs BEFORE aggregating, so a late write leaves the pair
     /// stale. It reads the wide table, so an open writer defers it and it returns null. Else returns the stamp rows.
     /// </summary>
-    public static async Task<long?> BuildTopHourAsync(
+    public static Task<long?> BuildTopHourAsync(
         NpgsqlConnection connection, DateTime hour, CancellationToken cancellationToken,
-        int statementTimeoutSeconds = BuildStatementTimeoutSeconds, Action<NpgsqlCommand>? commandCreated = null, Func<Task>? beforeCommit = null)
+        int statementTimeoutSeconds = BuildStatementTimeoutSeconds, Action<NpgsqlCommand>? commandCreated = null, Func<Task>? beforeCommit = null) =>
+        BuildOneTableHourAsync(connection, hour, "top_stale", DeleteTopHourSql, BuildTopHourInsertSql, MarkTopBuiltSql, statementTimeoutSeconds, commandCreated, beforeCommit, cancellationToken);
+
+    /// <summary>Rebuilds one hour's TREND rows only (#13117), with <see cref="BuildTopHourAsync"/>'s rules.</summary>
+    public static Task<long?> BuildTrendHourAsync(
+        NpgsqlConnection connection, DateTime hour, CancellationToken cancellationToken,
+        int statementTimeoutSeconds = BuildStatementTimeoutSeconds, Action<NpgsqlCommand>? commandCreated = null, Func<Task>? beforeCommit = null) =>
+        BuildOneTableHourAsync(connection, hour, "trend_stale", QueryStoreTrendHourly.DeleteHourSql, QueryStoreTrendHourly.BuildHourInsertSql, QueryStoreTrendHourly.MarkBuiltSql, statementTimeoutSeconds, commandCreated, beforeCommit, cancellationToken);
+
+    /// <summary>
+    /// Rebuilds one hour of one table that is filled from the wide rows. <paramref name="staleColumn"/> is the table's flag in
+    /// <see cref="ReadPairsSql"/>. The delete and the insert take the hour and the servers, the mark also takes their <c>late_seq</c>.
+    /// </summary>
+    private static async Task<long?> BuildOneTableHourAsync(
+        NpgsqlConnection connection, DateTime hour, string staleColumn, string deleteSql, string insertSql, string markSql,
+        int statementTimeoutSeconds, Action<NpgsqlCommand>? commandCreated, Func<Task>? beforeCommit, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentOutOfRangeException.ThrowIfLessThan(statementTimeoutSeconds, 1);
@@ -1769,27 +1830,28 @@ WHERE collection_time >= $1
 
         var servers = new List<int>();
         var lateSeqs = new List<long>();
-        var topStaleFlags = new List<bool>();
+        var staleFlags = new List<bool>();
         await using (var readPairs = NewCommand(ReadPairsSql))
         {
             readPairs.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
             await using var reader = await readPairs.ExecuteReaderAsync(cancellationToken);
+            var staleOrdinal = reader.GetOrdinal(staleColumn);
             while (await reader.ReadAsync(cancellationToken))
             {
                 servers.Add(reader.GetInt32(0));
                 lateSeqs.Add(reader.GetInt64(1));
-                topStaleFlags.Add(reader.GetBoolean(3));
+                staleFlags.Add(reader.GetBoolean(staleOrdinal));
             }
         }
 
         /* As the full build: every server for an hour not recorded and for an hour whose pairs are all stale for the table, otherwise the
-           servers whose top_built_seq trails, built and marked against the late_seq read with the flag. */
-        var whole = !recorded || topStaleFlags.TrueForAll(flag => flag);
+           servers whose sequence for the table trails, built and marked against the late_seq read with the flag. */
+        var whole = !recorded || staleFlags.TrueForAll(flag => flag);
         var coveredServers = new List<int>();
         var coveredSeqs = new List<long>();
         for (var i = 0; i < servers.Count; i++)
         {
-            if (whole || topStaleFlags[i])
+            if (whole || staleFlags[i])
             {
                 coveredServers.Add(servers[i]);
                 coveredSeqs.Add(lateSeqs[i]);
@@ -1800,21 +1862,21 @@ WHERE collection_time >= $1
 
         if (whole || coveredServers.Count > 0)
         {
-            await using (var deleteTop = NewCommand(DeleteTopHourSql))
+            await using (var delete = NewCommand(deleteSql))
             {
-                deleteTop.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
-                deleteTop.Parameters.Add(ServerFilter());
-                await deleteTop.ExecuteNonQueryAsync(cancellationToken);
+                delete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
+                delete.Parameters.Add(ServerFilter());
+                await delete.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            await using (var insertTop = NewCommand(BuildTopHourInsertSql))
+            await using (var insert = NewCommand(insertSql))
             {
-                insertTop.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
-                insertTop.Parameters.Add(ServerFilter());
-                await insertTop.ExecuteNonQueryAsync(cancellationToken);
+                insert.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
+                insert.Parameters.Add(ServerFilter());
+                await insert.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            await using (var mark = NewCommand(MarkTopBuiltSql))
+            await using (var mark = NewCommand(markSql))
             {
                 mark.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = hourValue });
                 mark.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = coveredServers.ToArray() });
@@ -2125,13 +2187,16 @@ WHERE collection_time >= $1
                 /* #7146: an hour stale only for the fleet table needs just its fleet rows, rebuilt from its stamp rows (no wide-table read). */
                 var built = item.FleetOnly
                     ? await BuildFleetHourAsync(connection, item.Hour, cancellationToken, statementTimeoutSeconds: timeoutSeconds)
-                    : item.CmpOnly
-                        /* #11493: an hour stale only for the comparison table needs just its comparison rows, from the wide rows. Before TopOnly, which also holds for such an hour. */
-                        ? await BuildCmpHourAsync(connection, item.Hour, cancellationToken, statementTimeoutSeconds: timeoutSeconds)
-                        : item.TopOnly
-                            /* #9280: an hour stale only for the top-hourly table needs just its top rows, from the wide rows. */
-                            ? await BuildTopHourAsync(connection, item.Hour, cancellationToken, statementTimeoutSeconds: timeoutSeconds)
-                            : await BuildHourAsync(connection, item.Hour, nowUtc, cancellationToken, statementTimeoutSeconds: timeoutSeconds, logger: logger);
+                    : item.TrendOnly
+                        /* #13117: an hour stale only for the trend table needs just its trend rows, from the wide rows. Before CmpOnly and TopOnly, which also hold for such an hour. */
+                        ? await BuildTrendHourAsync(connection, item.Hour, cancellationToken, statementTimeoutSeconds: timeoutSeconds)
+                        : item.CmpOnly
+                            /* #11493: an hour stale only for the comparison table needs just its comparison rows, from the wide rows. Before TopOnly, which also holds for such an hour. */
+                            ? await BuildCmpHourAsync(connection, item.Hour, cancellationToken, statementTimeoutSeconds: timeoutSeconds)
+                            : item.TopOnly
+                                /* #9280: an hour stale only for the top-hourly table needs just its top rows, from the wide rows. */
+                                ? await BuildTopHourAsync(connection, item.Hour, cancellationToken, statementTimeoutSeconds: timeoutSeconds)
+                                : await BuildHourAsync(connection, item.Hour, nowUtc, cancellationToken, statementTimeoutSeconds: timeoutSeconds, logger: logger);
                 if (built is null)
                 {
                     /* Only a plan hour is "deferred" by a writer: an extra the writer held is opportunistic and is the next tick's backlog, so it is in

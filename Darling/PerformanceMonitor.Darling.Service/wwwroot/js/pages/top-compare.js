@@ -186,9 +186,8 @@ export function planComparison(kind, currentRes, baselineRes) {
 
 /* ─────────── the picker ─────────── */
 
-/* Every grid on the page that offers the picker: a pick redraws all of those still on the page, so the one pick is the pick of
-   all three. One draw per slot, the latest (#6301 review). Slots are held weakly, so a grid goes when the page drops it (#13107). The panel
-   signal cannot say when: a poll aborts it while a grid far down the page stays on screen (lazy-panels.js). */
+/* Every grid that offers the picker, one draw per slot: a pick redraws all of those still on the page. Slots are held weakly, not dropped on
+   the panel signal, because a poll aborts that signal while a grid far down the page stays on screen (#13107). */
 const slots = new Set();
 const drawOf = new WeakMap();
 

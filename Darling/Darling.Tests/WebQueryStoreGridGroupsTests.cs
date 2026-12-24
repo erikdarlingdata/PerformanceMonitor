@@ -27,13 +27,30 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebQueryStoreGridGroupsTests
 {
+    private static readonly string[] Scenarios = ["defaults", "toggling", "repaint", "localTime"];
+
+    /* Not NodeScenarios: TZ has to be set when the process starts, because a worker thread cannot change it. */
+    private static readonly Lazy<JsonElement?> Outputs = new(RunHarness);
+
     private static JsonElement Run(string scenario)
+    {
+        Assert.SkipWhen(Outputs.Value is null, "Node is not installed, so the shipped page script cannot be run.");
+        var result = Outputs.Value!.Value.GetProperty(scenario);
+        Assert.False(result.GetProperty("timedOut").GetBoolean(), "the Query Store grids harness did not finish in 20 s for scenario " + scenario);
+        Assert.True(result.GetProperty("code").GetInt32() == 0,
+            "the Query Store grids harness failed for scenario " + scenario + ": " + result.GetProperty("stderr").GetString());
+        using var doc = JsonDocument.Parse(result.GetProperty("stdout").GetString()!.Split('\n').First(l => l.StartsWith('{')));
+        return doc.RootElement.Clone();
+    }
+
+    private static JsonElement? RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.Environment["TZ"] = "America/New_York";
+        psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "run-scenarios.mjs"));
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-qs-grids-harness.mjs"));
         psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
-        psi.ArgumentList.Add(scenario);
+        foreach (var scenario in Scenarios) psi.ArgumentList.Add(scenario);
 
         Process proc;
         try
@@ -42,22 +59,21 @@ public sealed class WebQueryStoreGridGroupsTests
         }
         catch (Win32Exception)
         {
-            Assert.Skip("Node is not installed, so the shipped page script cannot be run.");
-            return default;
+            return null;
         }
 
         using (proc)
         {
             var error = proc.StandardError.ReadToEndAsync();
-            var output = proc.StandardOutput.ReadToEnd().Trim();
-            if (!proc.WaitForExit(30000))
+            var output = proc.StandardOutput.ReadToEndAsync();
+            if (!proc.WaitForExit(120000))
             {
                 proc.Kill(entireProcessTree: true);
-                Assert.Fail("the Query Store grids harness did not finish in 30 s for scenario " + scenario);
+                Assert.Fail("run-scenarios.mjs did not finish in 120 s for the Query Store grids harness");
             }
 
-            Assert.True(proc.ExitCode == 0, "the Query Store grids harness failed for scenario " + scenario + ": " + error.Result);
-            using var doc = JsonDocument.Parse(output.Split('\n').First(l => l.StartsWith('{')));
+            Assert.True(proc.ExitCode == 0, "run-scenarios.mjs failed for the Query Store grids harness: " + error.Result);
+            using var doc = JsonDocument.Parse(output.Result);
             return doc.RootElement.Clone();
         }
     }
