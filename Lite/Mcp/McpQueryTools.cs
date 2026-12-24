@@ -1204,6 +1204,17 @@ public sealed class McpQueryTools
                     notice.AsHints());
             }
 
+            /* #13018: the answers below are for a server that has stored nothing at all. One with history outside the range is told that. Darling's twin. */
+            if (floor is DateTime historyStart)
+            {
+                return historyStart + TruncationSlack >= windowEnd
+                    ? McpHelpers.Status(
+                        "unavailable",
+                        CollectorRuntimePrecondition.QueryStoreRangeBeforeHistoryMessage(baselineStart, windowEnd, historyStart, "raw Query Store data"),
+                        WindowNotice(historyStart, baselineStart, "query_store_stats").AsHints())
+                    : McpHelpers.Status("unavailable", CollectorRuntimePrecondition.QueryStoreNothingInRangeMessage(serverName, baselineStart, windowEnd), notice.AsHints());
+            }
+
             /* #6181: Query Store on, collector healthy, first interval not closed yet: say so instead of "may be OFF". */
             return (await McpRuntimePrecondition.QueryStoreFirstIntervalMessageAsync(
                         dataService, serverId, serverName, databases is { Length: 1 } ? databases[0] : null)
