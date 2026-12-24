@@ -892,7 +892,8 @@ def narrow_repeat(rules, base: str, files: "list[str]", catalog: "dict | None", 
     """(the plan `c` as class lists without the classes an earlier run passed, a sentence for `why`), or (None, the sentence that says
     why every picked class runs): rule 12. Never raises, and every doubt runs more classes."""
     def whole(why: str) -> "tuple[None, str]":
-        return None, f"No class is left out as already passed: {why} (#13072)."
+        # One line: `why` is a line of $GITHUB_OUTPUT, and a reason can hold a tool's error text.
+        return None, f"No class is left out as already passed: {' '.join(why.split())} (#13072)."
 
     try:
         if repeat.get("use") is not True:

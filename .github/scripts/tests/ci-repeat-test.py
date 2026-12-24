@@ -404,6 +404,7 @@ check("a failed class the sources no longer hold: nothing is left out", narrow(f
 check("a file list that cannot be trusted: nothing is left out", narrow(files=["unknown/changed-files-unavailable"]), None)
 check("nothing left to run: nothing is left out", narrow(picked={**PICKED, "darling_classes": ["TestA"]}), None)
 check("a malformed answer: nothing is left out", narrow(passed=None), None)
+check("a reason of two lines stays one line", "\n" in cp.narrow_repeat(rules, "dev", [A], CATALOG, None, {"use": False, "why": "a\nb"}, PICKED)[1], False)
 check("a missing answer file is not used", cp.read_repeat(os.path.join(tmp_root.name, "none.json"))["use"], False)
 
 # --- the patch hash ----------------------------------------------------------------------------------------------------
