@@ -154,10 +154,10 @@ export const tab = {
         if (res.kind === "error") return mount(body, readErrorStrip(res.message));
         if (res.kind === "empty") return mount(body, gatedEmptyStrip(res, ctx));
         const data = gatedSections(res.data || {}, ctx);
-        /* #12842: an Aurora or RDS PostgreSQL target has one section, with fixed windows, so the picker is hidden. */
+        /* #12842: an Aurora or RDS PostgreSQL target has one section, with fixed windows, so the page has no picker. */
         const aws = data.aws_cost;
-        win.node.hidden = !!aws;
         if (aws) {
+          root.removeChild(win.node);
           const checks = aws.checks || [];
           const rows = (aws.recommendations || []).map((r) => displayRow(r, true));
           return mount(body, el("div", { class: "finops-section" }, [el("h3", { text: "AWS Cost" }), ...checkLines(checks), ...checkedTable(checks, rows)]));
