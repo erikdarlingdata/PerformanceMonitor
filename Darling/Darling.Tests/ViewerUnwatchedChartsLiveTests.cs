@@ -208,6 +208,36 @@ public sealed class ViewerUnwatchedChartsLiveTests
                     problems.Add($"{id} {name} grid, compare {compare}, said: {string.Join(" | ", drawn)}");
                 }
             }
+
+            if (id == Watched)
+            {
+                continue;
+            }
+
+            /* Rows in the baseline period only: the strip's sentence moves above the comparison rows, and Compare off gives it back. */
+            tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+            {
+                QueryStatsComparison = (_, _, _, _) => Task.FromResult(new List<QueryStatsComparisonItem> { new() { BaselineExecutionCount = 1 } }),
+                ProcStatsComparison = (_, _, _, _) => Task.FromResult(new List<ProcedureStatsComparisonItem> { new() { BaselineExecutionCount = 1 } }),
+                QueryStoreComparison = (_, _, _, _) => Task.FromResult(new List<QueryStatsComparisonItem> { new() { BaselineExecutionCount = 1 } }),
+            };
+            var stripMessage = (System.Windows.Controls.TextBlock)tab.FindName(name + "EmptyMessage");
+            var note = (System.Windows.Controls.Border)tab.FindName(name + "ComparisonStripNote");
+            var noteText = (System.Windows.Controls.TextBlock)note.Child;
+            foreach (var compare in new[] { 1, 0 })
+            {
+                tab.SetCompareSelectionWithoutReload(compare);
+                await (Task)Call(tab, load, end.AddHours(-24), end, null)!;
+                await tab.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Loaded); // the bindings land
+                var over = compare == 1;
+                if (stripMessage.Opacity != (over ? 0 : 1) || note.Visibility != (over ? Visibility.Visible : Visibility.Collapsed)
+                    || noteText.Visibility != Visibility.Visible || !noteText.Text.Contains(NoRun, StringComparison.Ordinal))
+                {
+                    problems.Add($"{id} {name} over baseline rows, compare {compare}: opacity {stripMessage.Opacity}, note {note.Visibility}, {noteText.Visibility}: {noteText.Text}");
+                }
+            }
+
+            tab.QueriesReadsOverride = null;
         }
     }
 

@@ -129,13 +129,13 @@ public partial class ViewerServerTab
     /* #13021: the newest load of each comparison grid, so a note that lands late never words a newer load's rows. */
     private readonly Dictionary<DataGrid, object> _comparisonLoads = [];
 
-    private void ShowComparisonEmptyText(DataGrid comparisonGrid, string? text)
+    private void ShowComparisonEmptyText(DataGrid comparisonGrid, string? text, bool hasRows = false)
     {
-        var (message, stripMessage) =
-            ReferenceEquals(comparisonGrid, QueryStatsComparisonGrid) ? (QueryStatsComparisonEmptyText, QueryStatsEmptyMessage)
-            : ReferenceEquals(comparisonGrid, ProcStatsComparisonGrid) ? (ProcStatsComparisonEmptyText, ProcStatsEmptyMessage)
-            : (QueryStoreComparisonEmptyText, QueryStoreEmptyMessage);
-        ComparisonBaselineNote.ShowEmpty(message, stripMessage, text);
+        var (message, stripMessage, stripNote) =
+            ReferenceEquals(comparisonGrid, QueryStatsComparisonGrid) ? (QueryStatsComparisonEmptyText, QueryStatsEmptyMessage, QueryStatsComparisonStripNote)
+            : ReferenceEquals(comparisonGrid, ProcStatsComparisonGrid) ? (ProcStatsComparisonEmptyText, ProcStatsEmptyMessage, ProcStatsComparisonStripNote)
+            : (QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote);
+        ComparisonBaselineNote.ShowEmpty(message, stripMessage, stripNote, text, hasRows);
     }
 
     /// <summary>
@@ -146,7 +146,7 @@ public partial class ViewerServerTab
     {
         if (rows > 0)
         {
-            ShowComparisonEmptyText(comparisonGrid, null);
+            ShowComparisonEmptyText(comparisonGrid, null, hasRows: true);
             return;
         }
 

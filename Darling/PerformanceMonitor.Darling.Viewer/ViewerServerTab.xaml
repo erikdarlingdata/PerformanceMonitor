@@ -973,6 +973,12 @@
                                            Padding="8,4" FontWeight="Bold"
                                            Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"
                                            Background="#2244AAFF"/>
+                                <!-- #13021: the strip's sentence while the comparison grid has rows, so it is not drawn over them. -->
+                                <Border x:Name="QueryStatsComparisonStripNote" Visibility="Collapsed">
+                                    <TextBlock Text="{Binding Text, ElementName=QueryStatsEmptyMessage}" Visibility="{Binding Visibility, ElementName=QueryStatsEmptyMessage}"
+                                               Padding="8,4" FontWeight="Bold"
+                                               Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"/>
+                                </Border>
                                 <Expander Header="Show CPU by database" IsExpanded="False" Margin="4,0,4,7">
                                     <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto">
                                         <ui:MetricBarCards x:Name="QueryStatsByDbCards" Margin="4,4,4,8"/>
@@ -1305,6 +1311,12 @@
                                            Padding="8,4" FontWeight="Bold"
                                            Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"
                                            Background="#2244AAFF"/>
+                                <!-- #13021: the strip's sentence while the comparison grid has rows, so it is not drawn over them. -->
+                                <Border x:Name="ProcStatsComparisonStripNote" Visibility="Collapsed">
+                                    <TextBlock Text="{Binding Text, ElementName=ProcStatsEmptyMessage}" Visibility="{Binding Visibility, ElementName=ProcStatsEmptyMessage}"
+                                               Padding="8,4" FontWeight="Bold"
+                                               Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"/>
+                                </Border>
                             </StackPanel>
                             <DataGrid Grid.Row="2" x:Name="ProcedureStatsGrid" Style="{StaticResource DarkGrid}"
                                       RowStyle="{StaticResource QueryPlanGridRowStyle}"
@@ -1531,6 +1543,12 @@
                                            Padding="8,4" FontWeight="Bold"
                                            Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"
                                            Background="#2244AAFF"/>
+                                <!-- #13021: the strip's sentence while the comparison grid has rows, so it is not drawn over them. -->
+                                <Border x:Name="QueryStoreComparisonStripNote" Visibility="Collapsed">
+                                    <TextBlock Text="{Binding Text, ElementName=QueryStoreEmptyMessage}" Visibility="{Binding Visibility, ElementName=QueryStoreEmptyMessage}"
+                                               Padding="8,4" FontWeight="Bold"
+                                               Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"/>
+                                </Border>
                             </StackPanel>
                             <DataGrid Grid.Row="2" x:Name="QueryStoreGrid" Style="{StaticResource DarkGrid}"
                                       RowStyle="{StaticResource QueryStorePlanGridRowStyle}"

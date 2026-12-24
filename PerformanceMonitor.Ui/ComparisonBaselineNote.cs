@@ -25,13 +25,16 @@ public static class ComparisonBaselineNote
 
     /// <summary>
     /// #13021: shows <paramref name="text"/> over an empty comparison grid, or hides it when null. The strip above writes its own
-    /// sentence into <paramref name="stripMessage"/>, in the same cell and at any time, so that one is not drawn while this one stands.
+    /// sentence into <paramref name="stripMessage"/>, in the same cell and at any time, so that one is not drawn while this one stands
+    /// or while the grid has rows (<paramref name="hasRows"/>). Over rows, <paramref name="stripNote"/> above the grid carries it instead.
     /// </summary>
-    public static void ShowEmpty(System.Windows.Controls.TextBlock message, System.Windows.Controls.TextBlock stripMessage, string? text)
+    public static void ShowEmpty(System.Windows.Controls.TextBlock message, System.Windows.Controls.TextBlock stripMessage,
+        System.Windows.Controls.Border stripNote, string? text, bool hasRows)
     {
         message.Text = text ?? "";
         message.Visibility = text is null ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
-        stripMessage.Opacity = text is null ? 1 : 0;
+        stripMessage.Opacity = text is null && !hasRows ? 1 : 0;
+        stripNote.Visibility = hasRows ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
     }
 
     /// <summary>True when no item has any baseline executions (an empty list included).</summary>

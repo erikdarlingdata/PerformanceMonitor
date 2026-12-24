@@ -273,7 +273,12 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
             await Grid("LongQueryCompletionsGrid", PerformanceMonitor.Ui.LongQueriesEmptyText.Text(traceEnabled: true), "LongQueriesWindowTruncatedBanner", to => Call(tab, "RefreshLongQueriesAsync", 24, from, to));
             /* #13021: a comparison with no row in either period. One text is drawn, and Compare off gives the cell back to the strip's. */
             var compare = Find<System.Windows.Controls.ComboBox>("CompareToCombo");
-            foreach (var (subTab, name) in new[] { (2, "QueryStats"), (3, "ProcStats"), (4, "QueryStore") })
+            foreach (var (subTab, name, table, key, count) in new[]
+            {
+                (2, "QueryStats", "query_stats", "query_hash", "delta_execution_count"),
+                (3, "ProcStats", "procedure_stats", "object_name", "delta_execution_count"),
+                (4, "QueryStore", "query_store_stats", "query_hash", "execution_count"),
+            })
             {
                 Find<System.Windows.Controls.TabControl>("QueriesSubTabControl").SelectedIndex = subTab;
                 compare.SelectedIndex = 1;
@@ -283,9 +288,21 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
                     PerformanceMonitor.Ui.ComparisonBaselineNote.NoRowsInEither, name + "WindowTruncatedBanner");
                 Assert.Equal(System.Windows.Visibility.Visible, Find<System.Windows.Controls.TextBlock>(name + "ComparisonBanner").Visibility);
 
+                /* One row in the baseline period only: the strip's sentence moves above the comparison rows. */
+                await _seed.ExecuteAsync($"INSERT INTO {table} (collection_id, collection_time, server_id, server_name, database_name, {key}, {count}) VALUES ($1, $2, $3, $4, 'db', 'k', 1)",
+                    _nextId++, from.AddHours(-6), _serverId, ServerName);
+                _seed.Flush();
+                await Call(tab, "Refresh" + name + "ComparisonAsync", from, Naive(_end));
+                await tab.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Loaded); // the bindings land
+                var note = Find<System.Windows.Controls.Border>(name + "ComparisonStripNote");
+                var noteText = (System.Windows.Controls.TextBlock)note.Child;
+                Assert.Equal((System.Windows.Visibility.Collapsed, 0.0, System.Windows.Visibility.Visible), (message.Visibility, stripMessage.Opacity, note.Visibility));
+                Assert.NotEqual("", stripMessage.Text);
+                Assert.Equal((stripMessage.Text, System.Windows.Visibility.Visible), (noteText.Text, noteText.Visibility));
+
                 compare.SelectedIndex = 0;
                 await Call(tab, "Refresh" + name + "ComparisonAsync", from, Naive(_end));
-                Assert.Equal((System.Windows.Visibility.Collapsed, 1.0), (message.Visibility, stripMessage.Opacity));
+                Assert.Equal((System.Windows.Visibility.Collapsed, 1.0, System.Windows.Visibility.Collapsed), (message.Visibility, stripMessage.Opacity, note.Visibility));
             }
 
             Find<System.Windows.Controls.TabControl>("QueriesSubTabControl").SelectedIndex = 5;
