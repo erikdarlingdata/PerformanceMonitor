@@ -1237,7 +1237,7 @@ public partial class ServerTab : UserControl
                     UpdateMemoryPressureEventsChart(pressureEvents, hoursBack, fromDate, toDate);
                     /* #4966: where the stored events start, over the SAME UTC window the chart read. */
                     await ShowEmptyPanelWatchedAsync(MemoryPressureEventsNoDataMessage, MemoryPressureEventsWindowTruncatedBanner,
-                        () => RefreshMemoryPressureEventsBannerAsync(pressureEvents.Count, hoursBack, fromDate, toDate));
+                        () => RefreshMemoryPressureEventsBannerAsync(pressureEvents.Count(e => e.MemoryIndicatorsProcess >= 2 || e.MemoryIndicatorsSystem >= 2), hoursBack, fromDate, toDate));
                     break;
                 case 4: // Plan Cache (#8169: under Memory, as in the Viewer)
                     await RefreshPlanCacheAsync(hoursBack, fromDate, toDate);

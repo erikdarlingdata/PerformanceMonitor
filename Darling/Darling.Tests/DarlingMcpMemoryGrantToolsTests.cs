@@ -433,6 +433,29 @@ FROM generate_series(1, " + samples + ") g",
     private static int PagedMediumOrWorse(Func<int, bool> include, int samples = PagedSamples) =>
         Enumerable.Range(1, samples).Count(g => include(g) && (g % 5 == 0 || g % 7 == 0));
 
+    /// <summary>#13021: rows with no event at medium or worse carry the watched range only when it was not watched to its end.</summary>
+    [Fact]
+    public async Task RowsWithNoPressure_SayWhatWasWatched_OnlyWhenTheRangeWasNot_AgainstDevPostgres() =>
+        await RunWindowAsync("lowonly", async (c, ds, end) =>
+        {
+            var ct = TestContext.Current.CancellationToken;
+            await SeedWindowAsync(c, "lowonly", end.AddDays(-3), null, 30, end);
+            await SeedEventAsync(c, "lowonly", end.AddHours(-2), end.AddHours(-2));
+            await DarlingMcpTestData.ExecAsync(c, ct,
+                "UPDATE memory_pressure_events SET memory_indicators_process = 1, memory_indicators_system = 0 WHERE server_name = $1", WindowName("lowonly"));
+            await WindowFloorLiveHarness.SeedWatchedAsync(c, WindowName("lowonly"), WindowCollector, end.AddHours(-6), end, ct);
+
+            var partly = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "lowonly", 24, end));
+            Assert.Equal("partly_watched", partly.GetProperty("window_state").GetString());
+            Assert.StartsWith("Only ", partly.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("nothing was found", partly.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+            Assert.Equal(1, partly.GetProperty("events").GetArrayLength());
+
+            await WindowFloorLiveHarness.SeedWatchedAsync(c, WindowName("lowonly"), WindowCollector, end.AddHours(-25), end, ct);
+            var watched = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "lowonly", 24, end));
+            Assert.False(watched.TryGetProperty("window_state", out _));
+        });
+
     [Fact]
     public async Task AWindowOverTheLimit_ReturnsTheNewestRows_TheTrueTotal_AndTheTrueCounts_AgainstDevPostgres() =>
         await RunWindowAsync("paged", async (c, ds, end) =>

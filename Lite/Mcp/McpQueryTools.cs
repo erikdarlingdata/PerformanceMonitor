@@ -1268,6 +1268,9 @@ public sealed class McpQueryTools
             }
         }
 
+        /* #13021: "no query regressed" is a claim about the recent window, so that is the range judged. Darling's twin does the same. */
+        notice = notice.Judged(await dataService.JudgeWatchedRangeAsync(serverId, "query_store", windowEnd.AddHours(-hours_back), windowEnd), windowEnd);
+
         return McpHelpers.Status(
             "empty",
             notice.QuietUnlessCut(
@@ -1522,6 +1525,10 @@ public sealed class McpQueryTools
                 notice.AsHints());
         }
 
+        notice = notice.Judged(await dataService.JudgeWatchedRangeAsync(serverId, "query_stats", windowEnd.AddHours(-hours_back), windowEnd), windowEnd);
+
+        /* #13021: a filtered answer keeps its own sentence, and the part of the range nobody watched is said after it. Darling's twin does the same. */
+        var unwatched = notice.WatchSentence is { } sentence ? " " + sentence : "";
         return McpHelpers.Status(
             "empty",
             McpHelpers.QuietUnlessCut(
@@ -1529,8 +1536,9 @@ public sealed class McpQueryTools
                    not the window, and the covered sentence is the one that says so. */
                 notice.WindowTruncated && !filtered, notice.EffectiveStart,
                 factual: $"Query stats WERE collected for {serverName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}, but no capture recorded an execution: every row carried a zero execution delta, so nothing lands on the grid",
-                coveredClaim: ". A server that is up and idle looks exactly like this, and so does a database_name filter matching nothing collected.",
-                tail: " Delta-based collection also needs a SECOND cycle before the first non-zero row exists."),
+                coveredClaim: ". A server that is up and idle looks exactly like this, and so does a database_name filter matching nothing collected." + unwatched,
+                tail: " Delta-based collection also needs a SECOND cycle before the first non-zero row exists.",
+                note: notice.WatchSentence),
             notice.AsHints());
     }
 
