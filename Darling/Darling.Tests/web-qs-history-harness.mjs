@@ -247,6 +247,43 @@ const scenarios = {
     out.keptTables = tables(kept).length;
     out.cells = mod.queryStoreHistoryViewCounts()[KEY];
   },
+  /* #13120: a read is out while a refresh builds a second grid off the page. The answer must settle that grid, so the page's own
+     swap (refreshUnit) puts it on the page, and its button must still work there. */
+  async refreshWhileReading() {
+    Object.defineProperty(FakeNode.prototype, "isConnected", { get() { let n = this; while (n.parent) n = n.parent; return n === body; }, set() {}, configurable: true });
+    document.querySelectorAll = () => [];
+    let watchers = [];
+    globalThis.MutationObserver = class { constructor(cb) { this.cb = cb; } observe() { watchers.push(this); } disconnect() { watchers = watchers.filter((w) => w !== this); } };
+    const { refreshUnit } = await import(pathToFileURL(scratch + "/refresh-in-place.js").href);
+    const run = async (column, r, openText, hideText, answer, whileWaiting) => {
+      let release;
+      const gate = new Promise((done) => { release = done; });
+      globalThis.fetch = async () => { await gate; return { status: 200, ok: true, text: async () => JSON.stringify(answer) }; };
+      const build = () => { const panel = document.createElement("div"); panel.appendChild(column().render(r)); return panel; };
+      const grid = body.appendChild(document.createElement("div"));
+      const live = grid.appendChild(build());
+      live.byText(openText).click();
+      const fresh = build();
+      const cell = fresh.firstChild;
+      refreshUnit(grid, live, fresh);
+      if (whileWaiting) whileWaiting();
+      release();
+      await flush();
+      [...watchers].forEach((w) => w.cb());
+      await flush();
+      const landed = cell.isConnected;
+      const loading = cell.all((n) => n.className === "strip loading").length;
+      cell.byText(hideText)?.click();
+      return { landed, loading, closes: cell.byText(openText) !== null };
+    };
+    const plan = (handle) => ({ sql_handle: handle, plan_xml: "<ShowPlanXML/>", truncated: false });
+    const procedures = () => pv.procedurePlanColumn("srv-a");
+    out.history = await run(col, row, "History", "Hide history", history());
+    out.plan = await run(procedures, { sql_handle: "0x01" }, "Plan", "Hide plan", plan("0x01"));
+    /* Top Queries starts its own build, off the page too, while the Top Procedures grid waits. */
+    out.planBesideAnotherGrid = await run(procedures, { sql_handle: "0x02" }, "Plan", "Hide plan", plan("0x02"),
+      () => pv.planColumn("srv-a").render({ query_hash: "0xAA", database_name: "Orders" }));
+  },
   /* The last cell for a key goes: the key itself leaves the redraw map, not an empty set left behind. */
   async lastCellGone() {
     respond(history());

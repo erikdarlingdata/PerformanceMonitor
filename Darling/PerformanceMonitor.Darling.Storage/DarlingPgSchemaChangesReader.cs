@@ -26,6 +26,7 @@ public static class DarlingPgSchemaChangesReader
     /* $1 server_id, $2/$3 window (naive UTC), $4 database or NULL, $5 schema or NULL, $6 name or NULL, $7 row cap, $8 offset.
        A name matches the object, the name it had before a rename, or the table it belongs to. previous_name and parent_name are 'schema.name'.
        A function is stored as 'name(arguments)', so it also matches by the part before the parenthesis.
+       A role or database has no schema and its name can hold a dot, so it is compared with the whole filter text.
        collection_id is unique per row, so pages never repeat one. */
     public const string ChangesSql = """
         SELECT database_name, object_kind, schema_name, object_name, parent_name, change_kind, previous_name, detail, collection_time
@@ -40,7 +41,8 @@ public static class DarlingPgSchemaChangesReader
                    AND CASE WHEN $5::text IS NULL THEN right(split_part(previous_name, '(', 1), length($6) + 1) = '.' || $6
                             ELSE split_part(previous_name, '(', 1) = $5 || '.' || $6 END)
                OR CASE WHEN $5::text IS NULL THEN right(previous_name, length($6) + 1) = '.' || $6 ELSE previous_name = $5 || '.' || $6 END
-               OR CASE WHEN $5::text IS NULL THEN right(parent_name, length($6) + 1) = '.' || $6 ELSE parent_name = $5 || '.' || $6 END)
+               OR CASE WHEN $5::text IS NULL THEN right(parent_name, length($6) + 1) = '.' || $6 ELSE parent_name = $5 || '.' || $6 END
+               OR (schema_name = '' AND concat_ws('.', $5, $6) IN (object_name, previous_name)))
         ORDER BY collection_time DESC, collection_id DESC
         LIMIT $7
         OFFSET $8

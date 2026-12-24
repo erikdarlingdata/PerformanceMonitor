@@ -1426,7 +1426,7 @@ END $$;";
         new Migration(PgCapacityForecastStore.Version, "pg-capacity-forecast", PgCapacityForecastStore.MigrationSql),
         /* V402 (#12809): PostgreSQL schema change tracking, three new tables. Nothing existing is altered, so a rollback reads nothing differently. */
         new Migration(PgSchemaChangesTable.Version, "pg-schema-changes", PgSchemaChangesTable.MigrationSql),
-        /* V403 (#13117): collect.query_store_trend_hourly, a new empty table with its (hour, server_id) index, and the nullable trend_built_seq on collect.query_store_compose_stamp_built. Catalog-only,
+        /* V404 (#13117): collect.query_store_trend_hourly, a new empty table with its (hour, server_id) index, and the nullable trend_built_seq on collect.query_store_compose_stamp_built. Catalog-only,
            and the ledger ALTER runs under V296's lock timeout. NULL on every pair built before the rung, so the ordinary tick fills the retained hours trend-only, newest first. An older build
            leaves the column behind late_seq on every pair it rewrites: docs/darling/admin.md#rolling-back-to-an-older-build has the line. */
         new Migration(QueryStoreTrendHourly.Version, "query-store-trend-hourly",

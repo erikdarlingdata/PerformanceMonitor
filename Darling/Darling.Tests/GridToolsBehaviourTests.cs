@@ -20,7 +20,7 @@ public sealed class GridToolsBehaviourTests
 {
     private static readonly NodeScenarios Scenarios = new(
         "web-grid-tools-harness.mjs",
-        "csv", "csvSorted", "copy", "noClipboard", "hook", "helpers", "tsvFormulas", "columnOptions", "auditExport", "pickSurvivesRebuild",
+        "csv", "csvSorted", "copy", "noClipboard", "hook", "helpers", "tsvFormulas", "columnOptions", "auditExport", "schedulerExport", "pickSurvivesRebuild",
         "pgInsightsLine");
 
     private static JsonElement Run(string scenario)
@@ -163,6 +163,14 @@ public sealed class GridToolsBehaviourTests
         Assert.All(cellClasses.TakeLast(3), c => Assert.Contains("export-only", c));
         Assert.All(headerClasses.SkipLast(3), c => Assert.DoesNotContain("export-only", c));
         Assert.All(cellClasses.SkipLast(3), c => Assert.DoesNotContain("export-only", c));
+    }
+
+    [Fact]
+    public void SchedulerIssuesCsv_TellsABeginRowFromItsEndRow()
+    {
+        var lines = Str(Run("schedulerExport"), "csv").Split("\r\n");
+        Assert.Contains("begin", lines[1], System.StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("end", lines[2], System.StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

@@ -22,7 +22,12 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebTopCompareBehaviourTests
 {
-    private static JsonElement Run()
+    /* One script run answers every test. */
+    private static readonly System.Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "top-compare-harness.mjs"));
@@ -149,5 +154,60 @@ public sealed class WebTopCompareBehaviourTests
         Assert.Equal("-4.0%", f.GetProperty("down").GetString());
         Assert.Equal("—", f.GetProperty("none").GetString());
         Assert.Equal(JsonValueKind.Null, f.GetProperty("zeroBase").ValueKind);
+    }
+
+    private static string[] Names(JsonElement page, string name) =>
+        page.GetProperty(name).EnumerateArray().Select(x => x.GetString()!).ToArray();
+
+    [Fact]
+    public void RefreshingOrLeavingThePage_ReleasesTheGridsItDropped()
+    {
+        var page = Run().GetProperty("page");
+
+        Assert.Equal(new[] { "near4:off", "far0:off", "store4:off" }, Names(page, "shownAfterRefreshes"));
+        Assert.Equal(new[] { "far0", "near4", "store4" }, Names(page, "keptAfterRefreshes"));
+        Assert.Empty(Names(page, "keptAfterLeaving"));
+    }
+
+    [Fact]
+    public void APickAfterARefresh_RedrawsEveryGridStillOnThePage_AndOnlyThose()
+    {
+        var page = Run().GetProperty("page");
+
+        Assert.Equal(new[] { "near4:yesterday", "far0:yesterday", "store4:yesterday" }, Names(page, "shownAfterPick"));
+        Assert.Equal(new[] { "far0", "near4", "store4" }, Names(page, "drawnByPick"));
+    }
+
+    [Fact]
+    public void ADragOnTheTimeSlicerAfterARefresh_RedrawsTheRefreshedGrids_AndAnotherServersSliceRedrawsNone()
+    {
+        var page = Run().GetProperty("page");
+
+        // far0 is drawn again when it comes into view (lazy-panels.js), so the drag leaves it as it is.
+        Assert.Equal(new[] { "near4:off:narrowed", "far0:off", "store4:off:narrowed" }, Names(page, "shownAfterDrag"));
+        Assert.Equal(new[] { "near4", "store4" }, Names(page, "drawnByDrag"));
+        Assert.Empty(Names(page, "drawnByOtherServer"));
+    }
+
+    [Fact]
+    public void PicksOnAPageThatIsNotRefreshed_KeepOnlyTheLatestDrawOfEachGrid()
+    {
+        Assert.Equal(new[] { "far0", "near4", "store4" }, Names(Run().GetProperty("page"), "keptAfterPicks"));
+    }
+
+    [Fact]
+    public void APickInAPanelAfterARefresh_RedrawsThePanelOnThePage()
+    {
+        var r = Run().GetProperty("pickers");
+
+        var notRedrawn = r.GetProperty("redrawn").EnumerateObject().Where(p => !p.Value.GetBoolean()).Select(p => p.Name).ToArray();
+        Assert.True(notRedrawn.Length == 0, "Not redrawn after a pick: " + string.Join(", ", notRedrawn));
+        Assert.True(r.GetProperty("errorAfterFailedRefresh").GetBoolean(), "a failed refresh must say so on the page");
+        Assert.False(r.GetProperty("errorAfterPick").GetBoolean(), "a pick must take the failed refresh line away");
+
+        // The picked panel's line, a neighbour panel's line, the page-wide line: only the first goes.
+        var nested = r.GetProperty("nested").EnumerateObject().Select(p => p.Name + ": " + p.Value.GetString()).ToArray();
+        Assert.Equal(3, nested.Length);
+        Assert.All(nested, n => Assert.EndsWith(": true,true,true > false,true,true", n));
     }
 }

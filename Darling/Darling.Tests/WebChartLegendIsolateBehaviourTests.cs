@@ -25,7 +25,16 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebChartLegendIsolateBehaviourTests
 {
+    /* Every test reads the same output, so the harness runs once. Null when Node is not installed. */
+    private static readonly Lazy<JsonElement?> Output = new(RunHarness);
+
     private static JsonElement Run()
+    {
+        Assert.SkipWhen(Output.Value is null, "Node is not installed, so the shipped chart script cannot be run.");
+        return Output.Value!.Value;
+    }
+
+    private static JsonElement? RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-chart-legend-harness.mjs"));
@@ -38,8 +47,7 @@ public sealed class WebChartLegendIsolateBehaviourTests
         }
         catch (Win32Exception)
         {
-            Assert.Skip("Node is not installed, so the shipped chart script cannot be run.");
-            return default;
+            return null;
         }
 
         using (proc)

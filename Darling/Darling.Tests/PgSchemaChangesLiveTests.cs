@@ -174,6 +174,30 @@ VALUES (912809, 'appdb', 1, 17, $1, $1)", DarlingMcpTestData.Naive(baseline));
     }
 
     [Fact]
+    public async Task ARoleIsFoundByItsNameBeforeARename_AndByANameThatHoldsADot()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await StoreAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var now = DateTime.UtcNow;
+        await ChangeAsync(connection, now.AddMinutes(-9), "", "app2", "renamed", "app", null, null, ct);
+        await ChangeAsync(connection, now.AddMinutes(-8), "", "john.smith", "created", null, null, null, ct);
+        await ChangeAsync(connection, now.AddMinutes(-7), "", "jane.jones", "renamed", "jane.smith", null, null, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE pg_schema_changes SET object_kind = 'role', schema_name = ''");
+        await ChangeAsync(connection, now.AddMinutes(-6), "appdb", "smith", "created", null, null, null, ct);
+
+        foreach (var (filter, expected) in new[] { ("app", "app2"), ("app2", "app2"), ("john.smith", "john.smith"), ("jane.smith", "jane.jones") })
+        {
+            using var found = await AnswerAsync(dataSource, null, filter, 50, 0, ct);
+            Assert.True(found.RootElement.TryGetProperty("changes", out var _), filter);
+            Assert.Equal(new[] { expected }, Names(found.RootElement));
+        }
+    }
+
+    [Fact]
     public async Task ADatabaseNotReadInTheWindow_IsNamed_AndIsNotEmpty()
     {
         var ct = TestContext.Current.CancellationToken;

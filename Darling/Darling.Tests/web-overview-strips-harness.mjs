@@ -266,6 +266,8 @@ if (scenario === "crosshair") {
     notes: find(root, (n) => n.attrs.class === "strip-baseline-note").length,
   });
   out.whilePending = stats(body);
+  /* #13120: a refresh fills the strips off the page and swaps them in a frame later, and the baseline can answer in between. */
+  find(body, (n) => n.className === "chart overview-strips-host").forEach((n) => { n.isConnected = false; });
   releaseBaseline();
   await new Promise((r) => setTimeout(r, 50));
   out.afterBaseline = stats(body);

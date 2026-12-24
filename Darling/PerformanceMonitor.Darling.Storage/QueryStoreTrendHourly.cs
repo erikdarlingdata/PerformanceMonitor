@@ -21,7 +21,7 @@ namespace PerformanceMonitor.Darling.Storage;
 public static class QueryStoreTrendHourly
 {
     /// <summary>The store schema version that has <see cref="Table"/> and the ledger's <c>trend_built_seq</c>.</summary>
-    public const int Version = 403;
+    public const int Version = 404;
 
     public const string Table = "collect.query_store_trend_hourly";
 
