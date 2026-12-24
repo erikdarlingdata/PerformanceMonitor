@@ -201,8 +201,14 @@ public partial class ViewerServerTab
                 sourceNote: note => timer?.NotePhase("comparison read", note)))));
     }
 
-    private async Task ApplyQueryStatsComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison)
+    private async Task ApplyQueryStatsComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison, StripGridReads.Ticket mine)
     {
+        if (!mine.IsNewest)
+        {
+            _ = comparison?.Observe();
+            return;
+        }
+
         if (comparison == null)
         {
             SetComparisonMode(QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsComparisonBanner, active: false, null);
@@ -211,8 +217,8 @@ public partial class ViewerServerTab
 
         SetComparisonMode(QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsComparisonBanner, active: true, (comparison.BaselineFrom, comparison.BaselineTo));
 
-        var items = await AwaitComparisonAsync(comparison, QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsComparisonBanner);
-        if (items is null)
+        var items = await AwaitComparisonAsync(comparison, QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsComparisonBanner, mine);
+        if (items is null || !mine.IsNewest)
         {
             return;
         }
@@ -231,7 +237,7 @@ public partial class ViewerServerTab
     /// rows it was read with, the status line says the comparison timed out and how to ask again, and the result is null. Any other
     /// failure propagates to the loader's own "did not load" line.
     /// </summary>
-    private async Task<List<T>?> AwaitComparisonAsync<T>(ComparisonRead<T> comparison, DataGrid normalGrid, DataGrid comparisonGrid, TextBlock banner)
+    private async Task<List<T>?> AwaitComparisonAsync<T>(ComparisonRead<T> comparison, DataGrid normalGrid, DataGrid comparisonGrid, TextBlock banner, StripGridReads.Ticket mine)
     {
         try
         {
@@ -240,8 +246,13 @@ public partial class ViewerServerTab
         catch (Exception ex) when (ViewerRefreshFailure.IsReadTimeout(ex))
         {
             var seconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-            SetComparisonMode(normalGrid, comparisonGrid, banner, active: false, null);
             _ = ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries", "comparison read", seconds * 1000L, ex, hasRange: true);
+            if (!mine.IsNewest)
+            {
+                return null;
+            }
+
+            SetComparisonMode(normalGrid, comparisonGrid, banner, active: false, null);
             _partialFailureText = $"The comparison timed out after {seconds} s, pick it again to retry.";
             StatusChanged?.Invoke(RefreshedStatus(_server.DisplayName, _partialFailureText, ViewerTimeHelper.RefreshedStamp()));
             return null;
@@ -263,8 +274,14 @@ public partial class ViewerServerTab
                 sourceNote: note => timer?.NotePhase("comparison read", note)))));
     }
 
-    private async Task ApplyProcStatsComparisonAsync(ComparisonRead<ProcedureStatsComparisonItem>? comparison)
+    private async Task ApplyProcStatsComparisonAsync(ComparisonRead<ProcedureStatsComparisonItem>? comparison, StripGridReads.Ticket mine)
     {
+        if (!mine.IsNewest)
+        {
+            _ = comparison?.Observe();
+            return;
+        }
+
         if (comparison == null)
         {
             SetComparisonMode(ProcedureStatsGrid, ProcStatsComparisonGrid, ProcStatsComparisonBanner, active: false, null);
@@ -273,8 +290,8 @@ public partial class ViewerServerTab
 
         SetComparisonMode(ProcedureStatsGrid, ProcStatsComparisonGrid, ProcStatsComparisonBanner, active: true, (comparison.BaselineFrom, comparison.BaselineTo));
 
-        var items = await AwaitComparisonAsync(comparison, ProcedureStatsGrid, ProcStatsComparisonGrid, ProcStatsComparisonBanner);
-        if (items is null)
+        var items = await AwaitComparisonAsync(comparison, ProcedureStatsGrid, ProcStatsComparisonGrid, ProcStatsComparisonBanner, mine);
+        if (items is null || !mine.IsNewest)
         {
             return;
         }
@@ -302,8 +319,14 @@ public partial class ViewerServerTab
             ?? _dataService.GetQueryStoreComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases))));
     }
 
-    private async Task ApplyQueryStoreComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison)
+    private async Task ApplyQueryStoreComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison, StripGridReads.Ticket mine)
     {
+        if (!mine.IsNewest)
+        {
+            _ = comparison?.Observe();
+            return;
+        }
+
         if (comparison == null)
         {
             SetComparisonMode(QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner, active: false, null);
@@ -312,8 +335,8 @@ public partial class ViewerServerTab
 
         SetComparisonMode(QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner, active: true, (comparison.BaselineFrom, comparison.BaselineTo));
 
-        var items = await AwaitComparisonAsync(comparison, QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner);
-        if (items is null)
+        var items = await AwaitComparisonAsync(comparison, QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner, mine);
+        if (items is null || !mine.IsNewest)
         {
             return;
         }
