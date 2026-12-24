@@ -499,6 +499,7 @@ public sealed partial class ViewerDataService
     {
         if (await QueryStoreTrendHourlyRead.TryReadAsync(
                 _dataSource, serverId, startUtc, endUtc, DatabaseFilter.Of(databaseNames), ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
+                ex => ViewerLogger.Warn("QueryStore", $"Query Store duration trend: the interval totals read failed ({ex.GetType().Name}: {ex.Message}), so the older route answers (#13117)"),
                 ViewerReadScope.Effective(cancellationToken)) is { } exact)
         {
             /* A chart has nowhere to draw an unknown rate, so an unrated point is left out, as in the reads below. */

@@ -1363,7 +1363,8 @@ internal static class DarlingTrendReader
     public static async Task<List<QueryDurationTrendPoint>?> TryGetQueryStoreIntervalTotalsTrendAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, DatabaseFilter databases, CancellationToken cancellationToken = default)
     {
-        var points = await QueryStoreTrendHourlyRead.TryReadAsync(postgres, serverId, startUtc, endUtc, databases, McpCommandDeadlines.ReadSeconds, cancellationToken);
+        var points = await QueryStoreTrendHourlyRead.TryReadAsync(postgres, serverId, startUtc, endUtc, databases, McpCommandDeadlines.ReadSeconds,
+            ex => ReadScope.NoteFallback(ReadFallback.FallbackRaw, "#13117 Query Store duration trend interval totals read", ex), cancellationToken);
         return points?.Select(p => new QueryDurationTrendPoint(p.IntervalStartUtc, p.DurationMsPerSecond, p.Executions, p.ExecutionsPerSecond)
         {
             UnratedCollections = p.DurationMsPerSecond is null ? 1 : 0,

@@ -50,8 +50,13 @@ public sealed class QueryStoreTrendHourlyReadLiveTests
 INSERT INTO collect.query_store_compose_stamp_hours (hour, built_at)
 SELECT g, g FROM generate_series(TIMESTAMP '{At(s.AddDays(-2))}', date_trunc('hour', now() AT TIME ZONE 'UTC') - interval '2 hours', interval '1 hour') AS g", ct);
         await BuildAllAsync(rig.Postgres, ct);
+        await BuildIndexAsync(rig.Connection, ct);
         return rig;
     }
+
+    /// <summary>The index the service builds in the background, which the read needs for the hours not built.</summary>
+    private static Task BuildIndexAsync(NpgsqlConnection connection, CancellationToken ct) =>
+        QueryStoreBackgroundIndexes.EnsureAsync(connection, QueryStoreBackgroundIndexes.WideServerFirstExec, NullLogger.Instance, ct);
 
     /// <summary>One row of one query's interval, collected at <paramref name="collected"/>.</summary>
     private static Task InsertAsync(
@@ -66,7 +71,7 @@ VALUES (TIMESTAMP '{At(collected)}', {ServerId}, '{database}', {queryId}, {query
 
     private static Task<IReadOnlyList<QueryStoreTrendHourlyRead.Point>?> ReadAsync(
         NpgsqlDataSource source, DateTime start, DateTime end, CancellationToken ct, params string[] databases) =>
-        QueryStoreTrendHourlyRead.TryReadAsync(source, ServerId, start, end, DatabaseFilter.Of(databases), 60, ct);
+        QueryStoreTrendHourlyRead.TryReadAsync(source, ServerId, start, end, DatabaseFilter.Of(databases), 60, onFailed: null, ct);
 
     /// <summary>The interval table's totals per interval start: the executions and the duration in ms.</summary>
     private static async Task<List<(DateTime Start, long? Executions, double DurationMs)>> ExpectedAsync(
@@ -99,6 +104,7 @@ GROUP BY 1 ORDER BY 1", connection);
         var bodySucceeded = false;
         try
         {
+            await BuildIndexAsync(connection, ct);
             await body(connection, source, hourNow, ct);
             bodySucceeded = true;
         }
@@ -188,8 +194,14 @@ UPDATE collect.query_store_compose_stamp_built SET trend_built_seq = NULL WHERE 
 
         await ExecAsync(connection, "UPDATE collect.query_store_compose_stamp_built SET trend_built_seq = late_seq", ct);
         Assert.NotNull(await ReadAsync(source, start, hourNow, ct));
-        await ExecAsync(connection, "ALTER TABLE collect.query_store_trend_hourly RENAME COLUMN dur_wsum TO dur_gone", ct);
+        await ExecAsync(connection, "ALTER INDEX collect.ix_query_store_interval_wide_server_first_exec RENAME TO ix_gone", ct);
         Assert.Null(await ReadAsync(source, start, hourNow, ct));
+        await ExecAsync(connection, "ALTER INDEX collect.ix_gone RENAME TO ix_query_store_interval_wide_server_first_exec", ct);
+
+        await ExecAsync(connection, "ALTER TABLE collect.query_store_trend_hourly RENAME COLUMN dur_wsum TO dur_gone", ct);
+        Exception? failure = null;
+        Assert.Null(await QueryStoreTrendHourlyRead.TryReadAsync(source, ServerId, start, hourNow, DatabaseFilter.Of([]), 60, ex => failure = ex, ct));
+        Assert.Equal(PostgresErrorCodes.UndefinedColumn, Assert.IsType<PostgresException>(failure).SqlState);
         await ExecAsync(connection, "DROP TABLE collect.query_store_trend_hourly", ct);
         Assert.Null(await ReadAsync(source, start, hourNow, ct));
     });

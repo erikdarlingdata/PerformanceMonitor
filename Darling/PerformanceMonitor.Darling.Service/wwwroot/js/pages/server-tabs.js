@@ -2414,14 +2414,14 @@ export function runningJobsEmptyText(ctx) {
 }
 
 /** #7699: the sentence under the Query Store Duration Trend. The line is hourly until routing.raw_from, then one point per collection (#7508),
- *  and nothing on the page said so. The instant is in the browser's zone like the chart's axis, with its day when that is not today. */
+ *  and an hourly point can count an interval twice (#13117). The instant is in the browser's zone like the chart's axis, with its day when that is not today. */
 export function queryStoreSeamCaption(seam) {
   if (!(seam instanceof Date) || isNaN(seam.getTime())) return null;
   const time = seam.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const today = new Date();
   const sameDay = seam.getFullYear() === today.getFullYear() && seam.getMonth() === today.getMonth() && seam.getDate() === today.getDate();
   const at = sameDay ? time : seam.toLocaleDateString([], { month: "short", day: "numeric" }) + ", " + time;
-  return "Hourly averages until " + at + ", then one point per collection.";
+  return "Hourly averages until " + at + ", then one point per collection. A Query Store interval that was collected in more than one hour counts in each of them, so the hourly points can be too high.";
 }
 
 /** The tab's note as a rendered strip, or null. Kept here so the shell has no opinion about its wording. A note can be

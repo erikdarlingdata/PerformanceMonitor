@@ -9,7 +9,6 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
-using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -28,6 +27,9 @@ public static class QueryStoreTrendHourlyRead
 
     /// <summary>The most closed hours read from the interval table. More of them (a fill still running) cost more than today's route.</summary>
     public const int MaxClosedHoursFromIntervalTable = 6;
+
+    /// <summary>A statement of this read gets at most this long, so a slow try does not double the wait before today's route answers.</summary>
+    internal const int MaxStatementSeconds = 15;
 
     /// <summary>One Query Store interval start. The rates are NULL where the covered time is unknown or under 60 seconds.</summary>
     public readonly record struct Point(
@@ -178,13 +180,15 @@ ORDER BY point_time NULLS FIRST";
 
     /// <summary>
     /// The points of [<paramref name="startUtc"/>, <paramref name="endUtc"/>), or null where today's route answers: no table, a start before the
-    /// tables' history, too many hours not built, a row with no interval start, or a failed read. An empty list is a quiet range.
+    /// tables' history, too many hours not built, no index for the hours not built, a row with no interval start, or a failed read, which
+    /// <paramref name="onFailed"/> gets for the caller's log. An empty list is a quiet range.
     /// </summary>
     public static async Task<IReadOnlyList<Point>?> TryReadAsync(
         NpgsqlDataSource dataSource, int serverId, DateTime startUtc, DateTime endUtc, DatabaseFilter databases,
-        int commandTimeoutSeconds, CancellationToken cancellationToken)
+        int commandTimeoutSeconds, Action<Exception>? onFailed, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
+        commandTimeoutSeconds = commandTimeoutSeconds == 0 ? MaxStatementSeconds : Math.Min(commandTimeoutSeconds, MaxStatementSeconds);
 
         try
         {
@@ -202,6 +206,12 @@ ORDER BY point_time NULLS FIRST";
             await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction) { CommandTimeout = commandTimeoutSeconds })
             {
                 await readOnly.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            /* Built in the background after a start. Without it the open hour alone reads every row the interval table holds. */
+            if (!await QueryStoreBackgroundIndexes.IsBuiltAsync(connection, transaction, QueryStoreBackgroundIndexes.WideServerFirstExec, commandTimeoutSeconds, cancellationToken))
+            {
+                return null;
             }
 
             DateTime[] builtHours;
@@ -251,7 +261,7 @@ ORDER BY point_time NULLS FIRST";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Trace.TraceWarning($"#13117 Query Store duration trend read of the hourly interval totals failed, so the older route answers: {ex.GetType().Name}: {ex.Message}");
+            onFailed?.Invoke(ex);
             return null;
         }
     }
