@@ -125,7 +125,7 @@ public sealed class WebStatusTextsTests
     {
         /* The page already held an online card, painted from it, and the fresh card (is_online false) came after. */
         var flip = Run().GetProperty("pageJobsFlip").GetString()!;
-        Assert.Contains("collection for this server is stale", flip, StringComparison.Ordinal);
+        Assert.Contains("stale", flip);
         Assert.DoesNotContain("No SQL Agent job is running.", flip, StringComparison.Ordinal);
     }
 

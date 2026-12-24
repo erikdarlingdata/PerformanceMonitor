@@ -369,7 +369,8 @@ public sealed class FinOpsPagesReadabilityTests
             }
         }
 
-        if (!Descendants(card).OfType<TextBlock>().Any(t => t.Text.Contains("last 24 hours", StringComparison.Ordinal) && t.Text.Contains("whole day", StringComparison.Ordinal)))
+        if (!Descendants(card).OfType<TextBlock>().Select(System.Windows.Automation.AutomationProperties.GetHelpText)
+                .Any(t => t.Contains("last 24 hours", StringComparison.Ordinal) && t.Contains("whole day", StringComparison.Ordinal)))
         {
             found.Add("the card does not say that the badge covers the last 24 hours and each row a whole day");
         }

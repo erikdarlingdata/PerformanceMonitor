@@ -297,7 +297,7 @@ public sealed class AgTopologyCardsTests
 
         var summary = AvailabilityGroupsTab.BuildSummary(AgTopology.BuildCards(replicas, Array.Empty<AgTopologyDatabaseRow>()));
 
-        Assert.Equal("1 group · 2 reporting servers · 2 views", summary);
+        Assert.Equal("1 group, 2 reporting servers, 2 views", summary);
     }
 
     [Fact]

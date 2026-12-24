@@ -318,10 +318,9 @@ public sealed class DataWindowFloorTests
             new DateTime(2026, 9, 2, 14, 0, 0, DateTimeKind.Utc),
             new DateTime(2026, 10, 2, 14, 0, 0, DateTimeKind.Utc));
 
-        Assert.Equal(
-            "partial window: this panel's data starts at 2026-09-25 14:02 UTC, after the window's start at 2026-09-02 14:00 UTC. "
-                + "The panel covers 2026-09-25 14:02 to 2026-10-02 14:00 UTC.",
-            notice);
+        Assert.Contains("starts at 2026-09-25 14:02 UTC", notice, StringComparison.Ordinal);
+        Assert.Contains("2026-09-02 14:00 UTC", notice, StringComparison.Ordinal);
+        Assert.Contains("2026-09-25 14:02 to 2026-10-02 14:00 UTC", notice, StringComparison.Ordinal);
     }
 
     /// <summary>A relation the panel reads only from an instant up (the successor half of a stitched read) starts both

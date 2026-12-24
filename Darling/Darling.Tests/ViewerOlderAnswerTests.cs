@@ -419,12 +419,13 @@ public sealed class ViewerOlderAnswerTests
             return reads[^1].Task;
         });
         var message = (TextBlock)typeof(QueryTagUsageWindow).GetField("_message", Private)!.GetValue(window)!;
-        var hours = (ComboBox)typeof(QueryTagUsageWindow).GetField("_hours", Private)!.GetValue(window)!;
+        var range = (TimeRangePicker)typeof(QueryTagUsageWindow).GetField("_range", Private)!.GetValue(window)!;
+        void Pick(string preset) => Assert.True(range.Select(TimeRangePresets.Find(preset)!));
         ((ComboBox)typeof(QueryTagUsageWindow).GetField("_scope", Private)!.GetValue(window)!).SelectedIndex = 1;
         Assert.Single(reads);
 
-        hours.SelectedIndex = 0;
-        hours.SelectedIndex = 2;
+        Pick("4h");
+        Pick("1w");
         Assert.Single(reads);
         reads[0].SetException(new InvalidOperationException("the older read"));
         await SettleAsync();
@@ -434,7 +435,8 @@ public sealed class ViewerOlderAnswerTests
         reads[1].SetException(new InvalidOperationException("the newest read"));
         await SettleAsync();
         Assert.Contains("the newest read", message.Text, StringComparison.Ordinal);
-        Assert.Equal(2, reads.Count);
+        /* The third one is the picker's note of where the stored data starts. */
+        Assert.Equal(3, reads.Count);
     });
 
     /// <summary>Lets everything already queued on the UI thread run.</summary>

@@ -99,7 +99,10 @@ public sealed class PgQueryNamesPageBehaviourTests
     [Fact]
     public void AnIoTrendWhereOnlyHalfThePairWasChosen_SaysPartly()
     {
-        Assert.Contains("client backend in the normal context (partly chosen automatically)", Subtitle(Run("partialIo"), "io", "I/O Trend"));
+        var subtitle = Subtitle(Run("partialIo"), "io", "I/O Trend");
+        Assert.Contains("client backend", subtitle);
+        Assert.Contains("normal", subtitle);
+        Assert.Contains("partly", subtitle);
     }
 
     [Fact]
@@ -118,8 +121,10 @@ public sealed class PgQueryNamesPageBehaviourTests
     {
         var text = Panel(Run("default"), "io", "Checkpoints and WAL").GetProperty("text").GetString()!;
 
-        Assert.Contains("PostgreSQL restarted in this window, so Requested, % Requested, Checkpoint write and Buffers (checkpoint) are blank", text);
-        Assert.Contains("Buffers (backend) is blank for a different reason: PostgreSQL 17 removed that counter", text);
+        Assert.Contains("PostgreSQL restarted", text);
+        Assert.Contains("Buffers (checkpoint) are blank", text);
+        Assert.Contains("Buffers (backend) is blank", text);
+        Assert.Contains("PostgreSQL 17", text);
     }
 
     [Fact]

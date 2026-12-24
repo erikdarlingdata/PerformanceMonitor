@@ -279,7 +279,7 @@ public sealed class AgTopologyTests
             },
             Array.Empty<AgTopologyDatabaseRow>());
 
-        Assert.Equal("1 group · 2 reporting servers · 2 views", AvailabilityGroupsTab.BuildSummary(cards));
+        Assert.Equal("1 group, 2 reporting servers, 2 views", AvailabilityGroupsTab.BuildSummary(cards));
     }
 
     /* ─────────────────────────── the local marker (V37) ─────────────────────────── */

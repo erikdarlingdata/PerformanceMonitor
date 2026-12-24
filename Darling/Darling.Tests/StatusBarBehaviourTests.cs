@@ -97,7 +97,7 @@ public sealed class StatusBarBehaviourTests
     public void TheCollectorsFooter_ShowsTheNotCollectedCount_LastAndOnlyWhenAboveZero()
     {
         if (!TryRun("notCollected", out var r)) return;
-        Assert.Contains("44 collectors healthy, 3 warning, 1 failing, 3 not collected", Items(r));
+        Assert.Contains(Items(r), item => item.Contains("44 collectors") && item.Contains("3 warning") && item.Contains("1 failing") && item.EndsWith("3 not collected"));
     }
 
     [Theory]

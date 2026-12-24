@@ -229,7 +229,7 @@ public static class DarlingPgLoggingAudit
             Unlocks: "One LOG line per execution that ran longer than the threshold, carrying the duration and "
                      + "the statement text. What this product has instead is pg_stat_statements through "
                      + "get_pg_top_queries: per-shape aggregates that can say a shape averages 200 ms and "
-                     + "never that one execution took 40 seconds at 03:07. The log line is the only record "
+                     + "never that one execution took 40 seconds at 03:07: the log line is the only record "
                      + "of the individual slow execution.",
             Consumer: "SHIPPED - get_pg_log_events with family slow_statement stores one event per statement past the "
                       + "threshold: the duration, database, user, pid and time, the statement with every literal masked "
@@ -318,7 +318,7 @@ public static class DarlingPgLoggingAudit
             row?.Setting, row?.Unit, row?.BootValue, row?.Source, ChangeNeeds(row),
             verdict,
             Unlocks: "One LOG line per temporary file, with its size and the statement that wrote it, "
-                     + "which is per-event spill attribution. What this product has instead is the counter shadow of "
+                     + "per-event spill attribution. What this product has instead is the counter shadow of "
                      + "that: per-database temp_files / temp_bytes deltas (get_pg_database_stats, "
                      + "get_pg_database_trend) and per-shape temp_blks_* from pg_stat_statements "
                      + "(get_pg_top_queries). Between them you can know a database spilled and that a shape "
@@ -468,7 +468,7 @@ public static class DarlingPgLoggingAudit
                            + "run (log_autoanalyze_min_duration) that took longer than its threshold"
                          : "One LOG line per autovacuum or autoanalyze run that took longer than the threshold")
                      + ": pages and tuples removed, buffer hits and misses, read and write rates, WAL usage and "
-                     + "elapsed time, which is what the run cost. What this product has instead is pg_stat_user_tables "
+                     + "elapsed time, what the run cost. What this product has instead is pg_stat_user_tables "
                      + "through get_pg_autovacuum_health: whether autovacuum ran and when, never what it cost, "
                      + "so a run that takes 40 minutes of I/O in the business peak reads as healthy there.",
             Consumer: "SHIPPED - get_pg_log_events with family autovacuum stores one event per completed "
@@ -505,7 +505,7 @@ public static class DarlingPgLoggingAudit
             row?.Setting, row?.Unit, row?.BootValue, row?.Source, ChangeNeeds(row),
             verdict,
             Unlocks: "A LOG line per checkpoint with what it did: buffers written, files synced, write, sync "
-                     + "and total time, WAL distance. This is the cause side of a checkpoint I/O storm, per "
+                     + "and total time, WAL distance, the cause side of a checkpoint I/O storm, per "
                      + "checkpoint. What this product has instead is get_pg_write_stats over the checkpointer "
                      + "counters: timed versus requested and buffers written across a window, never the "
                      + "duration of one checkpoint.",
@@ -542,7 +542,7 @@ public static class DarlingPgLoggingAudit
             Setting,
             row?.Setting, row?.Unit, row?.BootValue, row?.Source, ChangeNeeds(row),
             verdict,
-            Unlocks: "A LOG line per connection as it is received, authenticated and authorized. It is the only "
+            Unlocks: "A LOG line per connection as it is received, authenticated and authorized, the only "
                      + "record of connection churn and of who a FATAL authentication failure was. What this "
                      + "product has instead is pg_stat_database's numbackends, a gauge, and its sessions "
                      + "counter, a cumulative total: neither says who connected when, or that 400 connections "
@@ -577,7 +577,7 @@ public static class DarlingPgLoggingAudit
             Setting,
             row?.Setting, row?.Unit, row?.BootValue, row?.Source, ChangeNeeds(row),
             verdict,
-            Unlocks: "A LOG line per session end with the session's duration, which turns connection "
+            Unlocks: "A LOG line per session end with the session's duration. It is the half that turns connection "
                      + "lines into session lifetimes, so a churning application shows as thousands of "
                      + "two-second sessions rather than as a connection count that looks stable.",
             Consumer: "SHIPPED - get_pg_log_events with family connection stores one event per disconnection "
@@ -596,7 +596,7 @@ public static class DarlingPgLoggingAudit
     /* ───────────────────────── shared pieces ───────────────────────── */
 
     private const string NotInSnapshot =
-        "This setting is not in the stored snapshot, so nothing is claimed about it. It is not inferred from the "
+        "This setting is not in the stored snapshot, so nothing is claimed about it, not inferred from the "
         + "default, not inferred from the major version. get_pg_server_config shows what the snapshot holds.";
 
     /// <summary>

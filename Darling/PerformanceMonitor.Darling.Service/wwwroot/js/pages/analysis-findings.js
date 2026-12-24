@@ -301,9 +301,17 @@ export function readableStory(key) {
   return words ? words[0].toUpperCase() + words.slice(1) : "";
 }
 
-/** The finding's own headline; a story key in words when it has none. Never the raw key. */
+const BAD_ACTOR_KEY = /^BAD_ACTOR_(.+)$/;
+
+/**
+ * The finding's own headline; a story key in words when it has none. Never the raw key. A per-query finding adds its query hash (#13056),
+ * because several of them share one headline. RecommendationCardCore.TitleFor also adds the database: this read returns none, and the card's text names it.
+ */
 export function findingTitle(f) {
-  return (f.advice && f.advice.headline) || readableStory(f.story_path) || f.category_name || f.category || "Finding";
+  const headline = f.advice && f.advice.headline;
+  const query = BAD_ACTOR_KEY.exec(rootKeyOf(f) || pathSegments(f)[0] || "");
+  if (headline && query) return headline + ": query " + query[1];
+  return headline || readableStory(f.story_path) || f.category_name || f.category || "Finding";
 }
 
 /* ─────────────────────────── state ─────────────────────────── */

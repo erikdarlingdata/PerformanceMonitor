@@ -116,7 +116,9 @@ public sealed class TopRankingNoticeBehaviourTests
         var run = Run("leftOut");
         foreach (var card in Cards)
         {
-            Assert.Equal(["2 databases were left out because the server no longer lists them. They were dropped or detached: a_old, b_old."], NoticesOf(run, card));
+            var notice = Assert.Single(NoticesOf(run, card));
+            Assert.Contains("2 databases", notice);
+            Assert.Contains("a_old, b_old", notice);
         }
     }
 

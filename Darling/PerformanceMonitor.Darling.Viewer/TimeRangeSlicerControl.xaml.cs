@@ -162,7 +162,7 @@ public partial class TimeRangeSlicerControl : UserControl
     /// The window came back empty: clears the bars and selection and draws <paramref name="text"/> on the canvas only,
     /// so it never covers the Time Range toggle or the quick-range chips.
     /// </summary>
-    public void ShowEmpty(string text)
+    public void ShowEmpty(string text, string? detail = null)
     {
         _data = new List<TimeSliceBucket>();
         _runs = new List<(int Start, int Count)>();
@@ -175,7 +175,7 @@ public partial class TimeRangeSlicerControl : UserControl
         /* #8197: with a message host the sentence shows once in the grid area and the slicer band goes; without one the slicer still draws it itself. */
         if (EmptyMessage is { } host)
         {
-            host.Text = text;
+            PerformanceMonitor.Ui.EmptyState.SetShortened(host, text, detail);
             host.Visibility = Visibility.Visible;
             Visibility = Visibility.Collapsed;
         }
@@ -221,7 +221,7 @@ public partial class TimeRangeSlicerControl : UserControl
 
         var tb = new TextBlock
         {
-            Text = _emptyText,
+            Text = CollectorWords.InWords(_emptyText),
             FontSize = 12,
             TextAlignment = TextAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
@@ -525,7 +525,8 @@ public partial class TimeRangeSlicerControl : UserControl
         var endDisplay = DisplayZone.Format(UtcAtNorm(_rangeEnd), zone, "yyyy-MM-dd HH:mm");
         var spanHours = (UtcAtNorm(_rangeEnd) - UtcAtNorm(_rangeStart)).TotalHours;
         var spanLabel = spanHours >= 1 ? $"{spanHours:F0}h" : $"{spanHours * 60:F0}m";
-        RangeLabel.Text = $"{startDisplay} → {endDisplay}  ({spanLabel})";
+        /* #12805: a selection that covers the whole loaded window is the page's own range, which the page already states. */
+        RangeLabel.Text = _rangeStart <= 0 && _rangeEnd >= 1.0 ? "" : $"{startDisplay} → {endDisplay}  ({spanLabel})";
     }
 
     // ── Mouse interaction ──

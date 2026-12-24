@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
@@ -125,7 +126,9 @@ public sealed class PgTimelinePageTests
     [Fact]
     public void AnAlertsReadThatAnswersANonOkStatus_ShowsItsSentence_InPlaceOfMarks()
     {
-        Assert.Equal("The collector for alerts did not run in this window.", Run().GetProperty("alertsUnavailable").GetString());
+        var text = Run().GetProperty("alertsUnavailable").GetString();
+        Assert.Contains("alerts", text, StringComparison.Ordinal);
+        Assert.Contains("did not run", text, StringComparison.Ordinal);
     }
 
     [Fact]

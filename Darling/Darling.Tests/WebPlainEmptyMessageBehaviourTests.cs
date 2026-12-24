@@ -117,8 +117,9 @@ public sealed class WebPlainEmptyMessageBehaviourTests
     public void AnExtensionThatNeedsAPreload_SaysSo()
     {
         var shown = Run().GetProperty("extensionRestart").GetProperty("text").GetString()!;
-        Assert.Contains("pg_qualstats is not installed on this server", shown, StringComparison.Ordinal);
-        Assert.Contains("(it needs shared_preload_libraries and a restart)", shown, StringComparison.Ordinal);
+        Assert.Contains("pg_qualstats", shown);
+        Assert.Contains("shared_preload_libraries", shown);
+        Assert.Contains("restart", shown);
     }
 
     [Fact]
@@ -386,7 +387,9 @@ public sealed class WebPlainEmptyMessageBehaviourTests
     [Fact]
     public void TheWaitingTasksChart_SaysWhatAGapMeans()
     {
-        Assert.Contains("A gap means no task was waiting when it was sampled.", Run().GetProperty("waitingChart").GetString()!, StringComparison.Ordinal);
+        var chart = Run().GetProperty("waitingChart").GetString()!;
+        Assert.Contains("no task was waiting", chart, StringComparison.Ordinal);
+        Assert.Contains("nothing was collected", chart, StringComparison.Ordinal);
     }
 
     [Fact]

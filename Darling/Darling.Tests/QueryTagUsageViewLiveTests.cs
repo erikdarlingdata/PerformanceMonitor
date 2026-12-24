@@ -149,7 +149,7 @@ public sealed class QueryTagUsageViewLiveTests
             var result = QueryTagUsageView.Build(data, scope, allServers: true, tagFilter: null);
 
             var plan = result.Tables.Where(t => t.Section == "plan_cache").ToList();
-            Assert.Equal(["Plan cache - srv-one", "Plan cache - srv-two", "Plan cache - all servers"], plan.Select(t => t.Title).ToArray());
+            Assert.Equal(["Plan cache - srv-one", "Plan cache - srv-two", "Plan cache - Fleet"], plan.Select(t => t.Title).ToArray());
             var one = plan[0];
             var two = plan[1];
             var fleet = plan[2];

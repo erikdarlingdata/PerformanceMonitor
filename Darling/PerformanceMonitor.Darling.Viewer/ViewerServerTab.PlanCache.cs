@@ -72,8 +72,13 @@ public partial class ViewerServerTab
         var (startUtc, endUtc) = GetWindowUtc();
         PlanCacheChart.Plot.YLabel("MB");
 
+        if (data.Count == 0)
+        {
+            RefreshEmptyChart(PlanCacheChart, "Plan Cache", "");
+            return;
+        }
+
         double globalMax = 0;
-        if (data.Count > 0)
         {
             var times = data.Select(d => d.CollectionTime.ToOADate()).ToArray();
 

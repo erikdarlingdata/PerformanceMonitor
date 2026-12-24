@@ -121,5 +121,5 @@ public static class QueryTagGrid
 
     /// <summary>The line after an assignment: a write shows on the grid only after the map's next pass.</summary>
     public static string AssignedMessage(QueryTagAssignTarget target, string tagPath) =>
-        $"{target.Display} is assigned to '{tagPath}'. The row shows the tag after the tag map's next pass.";
+        $"{target.Display} is assigned to '{tagPath}'. The row shows the tag after the next tag update.";
 }

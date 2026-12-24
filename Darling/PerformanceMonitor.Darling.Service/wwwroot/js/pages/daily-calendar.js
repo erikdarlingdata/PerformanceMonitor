@@ -31,9 +31,16 @@ const DATA_STATE_LINES = {
   no_run_record: "No collector run is recorded for this day, so its counts may be incomplete.",
   partly_watched: "The collectors ran for only part of this day, so its counts may be too low.",
 };
+const ENGINE_GAP_LINE = "This server's engine does not run every collector behind this day's blocking and deadlock counts.";
+/* The watched part of a partly watched day's note when every gap in it is a collector that the engine does not run. */
+const ONLY_ENGINE_GAPS = /covers only the watched part\. (?:(?:Blocking and deadlocks|Blocking|Deadlocks): This server's engine does not run the \w+ collector, so nothing was watched\. ?)+(?:That is under an hour|$)/;
+
+/** The short line of a day with a note. */
+const dayLine = (row) =>
+  row.data_state === "partly_watched" && ONLY_ENGINE_GAPS.test(row.data_note) ? ENGINE_GAP_LINE : DATA_STATE_LINES[row.data_state] || row.data_note;
 
 /** The note of a day whose counts are not whole measurements, the read's own note behind "More detail", or null for a day without one. */
-export const dayNoteStrip = (row) => (row.data_note ? noticeStripWithDetail(DATA_STATE_LINES[row.data_state] || row.data_note, row.data_note) : null);
+export const dayNoteStrip = (row) => (row.data_note ? noticeStripWithDetail(dayLine(row), row.data_note) : null);
 
 const DAY_MS = 86400000;
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -317,7 +324,7 @@ export function dailyHealthCalendar({ server, initial, read, renderTable, openDa
           /* #6353: after the calendar's today a day has not happened (ISO days compare as text): not "no data", not a collection gap. */
           const future = iso > todayIso;
           const c = future ? { band: "Future", word: "not yet" } : cellOf(row);
-          const tip = future ? iso + " (UTC): not yet. This day has not happened." : iso + " (UTC): " + c.word + (row && row.data_note ? ". " + (DATA_STATE_LINES[row.data_state] || row.data_note) : c.band === "NoData" && !row ? ". No collection recorded for this day." : "");
+          const tip = future ? iso + " (UTC): not yet. This day has not happened." : iso + " (UTC): " + c.word + (row && row.data_note ? ". " + dayLine(row) : c.band === "NoData" && !row ? ". No collection recorded for this day." : "");
           return el("button", {
             type: "button",
             role: "gridcell",

@@ -106,7 +106,7 @@ public partial class ViewerServerTab
         ClientStep(timer, "Memory pressure events chart draw", () => RenderMemoryPressureEventsChart(pressureTask.Result, startUtc, endUtc));
         await ShowMemoryPressureEventsDataStartAsync(MemoryPressureEventsTruncationBanner, pressureDataStartTask, startUtc, pressureTask.Result);
         await Timed(timer, "Memory pressure events engine gap read", ShowEngineGapAsync(MemoryPressureEventsNoDataMessage, "memory_pressure_events", pressureTask.Result.Count));
-        await ShowMemoryPressureWatchedAsync(pressureTask.Result, startUtc, endUtc);
+        await ShowMemoryPressureWatchedAsync(pressureTask.Result, startUtc, endUtc, timer);
         ClientStep(timer, "Memory clerk picker build", () => PopulateMemoryClerkPicker(clerkTypesTask.Result));
 
         /* #11847: the clerk chart (one read, from the picker just built), the Plan Cache sub-tab (under Memory, matching the Dashboard's
@@ -216,13 +216,15 @@ public partial class ViewerServerTab
     /// not a reading, so the state reads n/a there.
     /// </summary>
     internal static string SystemMemoryStateText(string storedState, int engineEdition) =>
-        engineEdition == ServerHardwareScope.AzureSqlDatabaseEngineEdition ? ServerHardwareScope.NotApplicable : storedState;
+        engineEdition == ServerHardwareScope.AzureSqlDatabaseEngineEdition ? ServerHardwareScope.NotApplicable
+            : string.IsNullOrWhiteSpace(storedState) ? "--" : storedState;
 
     /// <summary>
     /// The Memory Overview's memory model. On an Azure SQL Database the collector stores "N/A", which shows as n/a.
     /// </summary>
     internal static string? MemoryModelText(string? model) =>
-        string.Equals(model, "N/A", StringComparison.OrdinalIgnoreCase) ? ServerHardwareScope.NotApplicable : model;
+        string.IsNullOrWhiteSpace(model) ? "--"
+            : string.Equals(model, "N/A", StringComparison.OrdinalIgnoreCase) ? ServerHardwareScope.NotApplicable : model;
 
     /// <summary>
     /// The Overview memory trend (Lite's <c>UpdateMemoryChart</c>): Total Server Memory, Target Memory (dashed), Buffer Pool
@@ -270,6 +272,13 @@ public partial class ViewerServerTab
         ChartStyle.StyleScatter(bpPlot);
         _memoryHover?.Add(bpPlot, "Buffer Pool");
 
+        var planCache = data.Select(d => d.PlanCacheMb / 1024.0).ToArray();
+        var planCachePlot = MemoryChart.Plot.Add.TimeSeries(times, planCache);
+        planCachePlot.LegendText = "Plan Cache";
+        planCachePlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("PlanCache"));
+        ChartStyle.StyleScatter(planCachePlot);
+        _memoryHover?.Add(planCachePlot, "Plan Cache");
+
         /* Memory grants trend line — show zero line when no grant data */
         double[] grantTimes, grantMb;
         if (grantData.Count > 0)
@@ -294,7 +303,7 @@ public partial class ViewerServerTab
         ReapplyAxisColors(MemoryChart);
         MemoryChart.Plot.YLabel("GB");
 
-        var maxVal = MemoryOverviewYMax(totalMem, targetMem, bufferPool, grantMb);
+        var maxVal = MemoryOverviewYMax(totalMem, targetMem, bufferPool, planCache, grantMb);
         SetChartYLimitsWithLegendPadding(MemoryChart, 0, maxVal);
 
         ShowChartLegend(MemoryChart);
@@ -337,13 +346,8 @@ public partial class ViewerServerTab
 
         if (data.Count == 0)
         {
-            foreach (var c in new[] { MemoryGrantSizingChart, MemoryGrantActivityChart })
-            {
-                c.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
-                c.Plot.Axes.SetLimitsX(ChartXStart(c.Plot, rangeStart, rangeEnd), rangeEnd);
-                ReapplyAxisColors(c);
-                c.Refresh();
-            }
+            RefreshEmptyChart(MemoryGrantSizingChart, "Memory Grant Sizing", "");
+            RefreshEmptyChart(MemoryGrantActivityChart, "Memory Grant Activity", "");
             return;
         }
 
@@ -581,14 +585,14 @@ public partial class ViewerServerTab
     /// A pressure chart with no bar says how much of its range was watched (#13021). An engine gap answers first, and the banner does not
     /// repeat the sentence.
     /// </summary>
-    private async Task ShowMemoryPressureWatchedAsync(List<MemoryPressureEventRow> rows, DateTime startUtc, DateTime endUtc)
+    private async Task ShowMemoryPressureWatchedAsync(List<MemoryPressureEventRow> rows, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
         if (PressureRowsDrawn(rows).Count > 0 || MemoryPressureEventsNoDataMessage.Visibility == Visibility.Visible)
         {
             return;
         }
 
-        var unwatched = await UnwatchedSentenceAsync("memory_pressure_events", startUtc, endUtc);
+        var unwatched = await Timed(timer, "Memory pressure watched range read", UnwatchedSentenceAsync("memory_pressure_events", startUtc, endUtc));
         /* A newer load words its own chart. */
         if (unwatched is null || !ReferenceEquals(rows, _pressureRowsShown))
         {
@@ -712,10 +716,7 @@ public partial class ViewerServerTab
             {
                 MemoryClerksTotalText.Text = "--";
                 MemoryClerksTopText.Text = "--";
-                MemoryClerksChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
-                MemoryClerksChart.Plot.Axes.SetLimitsX(ChartXStart(MemoryClerksChart.Plot, xMin, xMax), xMax);
-                ReapplyAxisColors(MemoryClerksChart);
-                MemoryClerksChart.Refresh();
+                RefreshEmptyChart(MemoryClerksChart, "Memory Clerks", "MB");
                 return;
             }
 
@@ -728,6 +729,14 @@ public partial class ViewerServerTab
             var trendsByType = await Timed(timer, "Memory clerk trend read",
                 MemoryReads.ClerkTrends(selected.Select(s => s.DisplayName).ToList(), startUtc, endUtc));
             if (gen != _memoryClerksPickerGen) return;
+
+            if (!selected.Any(s => trendsByType.TryGetValue(s.DisplayName, out var points) && points.Count > 0))
+            {
+                MemoryClerksTotalText.Text = "--";
+                MemoryClerksTopText.Text = "--";
+                RefreshEmptyChart(MemoryClerksChart, "Memory Clerks", "MB");
+                return;
+            }
 
             ClientStep(timer, "Memory clerks chart draw", () =>
             {

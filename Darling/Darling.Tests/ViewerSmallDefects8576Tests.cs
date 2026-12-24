@@ -48,7 +48,7 @@ public sealed class ViewerSmallDefects8576Tests : IDisposable
     [Fact]
     public void TheActiveQueriesHeader_NamesTheCapturesTheGridShows_NotWhatRunsNow()
     {
-        Assert.Equal("Captured queries", ViewerActiveQueriesText.SectionHeader);
+        Assert.Equal("Captured Queries", ViewerActiveQueriesText.SectionHeader);
     }
 
     // ── 3: Generate now on a read-only seat ────────────────────────────────────

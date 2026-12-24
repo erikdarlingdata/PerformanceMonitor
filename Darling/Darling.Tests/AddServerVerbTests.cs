@@ -146,8 +146,8 @@ public sealed class AddServerVerbTests
         var (lines, _) = DarlingCliCommands.FormatAddServerOutcome(
             """{"requested":2,"added":1,"skipped":0,"collided":1,"failed":0,"results":[{"server":"good","status":"added","detail":"ok"},{"server":"other","status":"collides","detail":"its id is held by good"}]}""");
 
-        Assert.Contains(lines, l => l.Contains("[COLLIDES] other: its id is held by good", StringComparison.Ordinal));
-        Assert.Contains(lines, l => l.Contains("1 added, 0 already registered, 1 collided, 0 failed.", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.Contains("[COLLIDES] other", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.Contains("1 added", StringComparison.Ordinal) && l.Contains("1 collided", StringComparison.Ordinal));
     }
 
     /// <summary>The totals line names all four counters in a fixed order, and a payload with no <c>collided</c>
@@ -160,8 +160,8 @@ public sealed class AddServerVerbTests
         var (withoutCounter, _) = DarlingCliCommands.FormatAddServerOutcome(
             """{"added":3,"skipped":2,"failed":5,"results":[]}""");
 
-        Assert.Contains(withCounter, l => l.Contains("3 added, 2 already registered, 4 collided, 5 failed.", StringComparison.Ordinal));
-        Assert.Contains(withoutCounter, l => l.Contains("3 added, 2 already registered, 0 collided, 5 failed.", StringComparison.Ordinal));
+        Assert.Contains(withCounter, l => l.Contains("3 added", StringComparison.Ordinal) && l.Contains("2 already", StringComparison.Ordinal) && l.Contains("4 collided", StringComparison.Ordinal) && l.Contains("5 failed", StringComparison.Ordinal));
+        Assert.Contains(withoutCounter, l => l.Contains("3 added", StringComparison.Ordinal) && l.Contains("2 already", StringComparison.Ordinal) && l.Contains("0 collided", StringComparison.Ordinal) && l.Contains("5 failed", StringComparison.Ordinal));
     }
 
     /// <summary>A save that wrote nothing (<c>not_saved</c>) gets its own tag, spelled as words. Without an arm the

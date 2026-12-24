@@ -412,7 +412,7 @@ export const SERVER_TABS = [
           /* #7571: one row per (time, wait type), so one bar per time with a segment per wait type, not a line through every row. */
           mode: "stacked-bar",
           groupKey: "wait_type",
-          subtitle: "A gap means no task was waiting when it was sampled.",
+          subtitle: "A gap means that no task was waiting, or that nothing was collected.",
           rowsKey: "waiting_tasks",
           xKey: "collection_time",
           series: WAITING_TASK_SERIES,
@@ -699,7 +699,7 @@ export const SERVER_TABS = [
             "queries",
             [...QUERY_STORE_COLUMNS, queryStorePlanColumn(server), queryStoreHistoryColumn(server, w)],
             narrowedLabel(w),
-            "No Query Store rows in this window.",
+            "No interval in this list began in this window.",
             2,
             "truncation_note",
             /* #5094: when whole days came from the daily summary the answer says so (`approximate`), and its note is

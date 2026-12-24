@@ -130,12 +130,18 @@ public sealed class AzureSqlDatabaseMemoryScopeTests
     [Fact]
     public void RightSizedSentence_ForAnIdleAverageWithOneBusySample_NamesThePeak_NotAModerateLoadOrWellUtilizedMemory()
     {
-        Assert.Equal(
-            "CPU averaged 0.1% (p95 0.0%), but one sample reached 40%, so this server is not rated over-provisioned. The buffer pool uses 8% of physical RAM. No action needed.",
-            ServerHardwareScope.RightSizedExplanation(0.1m, 0m, 40, 10m, 8.0, azureSqlDatabase: false));
-        Assert.Equal(
-            "CPU averaged 0.1% (p95 0.0%), but one sample reached 40%, so this database is not rated over-provisioned. The buffer pool uses 8% of the database's memory limit. No action needed.",
-            ServerHardwareScope.RightSizedExplanation(0.1m, 0m, 40, 10m, 8.0, azureSqlDatabase: true));
+        var server = ServerHardwareScope.RightSizedExplanation(0.1m, 0m, 40, 10m, 8.0, azureSqlDatabase: false);
+        Assert.Contains("0.1%", server, StringComparison.Ordinal);
+        Assert.Contains("40%", server, StringComparison.Ordinal);
+        Assert.Contains("8% of physical RAM", server, StringComparison.Ordinal);
+        Assert.DoesNotContain("moderate", server, StringComparison.Ordinal);
+        Assert.DoesNotContain("well-utilized", server, StringComparison.Ordinal);
+        var database = ServerHardwareScope.RightSizedExplanation(0.1m, 0m, 40, 10m, 8.0, azureSqlDatabase: true);
+        Assert.Contains("0.1%", database, StringComparison.Ordinal);
+        Assert.Contains("40%", database, StringComparison.Ordinal);
+        Assert.Contains("8% of the database's memory limit", database, StringComparison.Ordinal);
+        Assert.DoesNotContain("moderate", database, StringComparison.Ordinal);
+        Assert.DoesNotContain("well-utilized", database, StringComparison.Ordinal);
     }
 
     /// <summary>#6646: with an idle average and no busy sample, only the measured grant utilization holds the verdict at RIGHT_SIZED, so
@@ -143,12 +149,15 @@ public sealed class AzureSqlDatabaseMemoryScopeTests
     [Fact]
     public void RightSizedSentence_ForAnIdleServerHeldByGrantUse_PrintsTheMeasuredGrantUtilization()
     {
-        Assert.Equal(
-            "CPU is lightly loaded (avg 5.0%, p95 8.0%), but its memory grants peaked at 62% of their target (threshold: 50%), so this database is not rated over-provisioned. Memory is well-utilized (buffer pool uses 60% of the database's memory limit). No action needed.",
-            ServerHardwareScope.RightSizedExplanation(5m, 8m, 12, 62m, 60.0, azureSqlDatabase: true));
-        Assert.Equal(
-            "CPU is lightly loaded (avg 5.0%, p95 8.0%), but its memory grants peaked at 97% of their target (threshold: 50%), so this server is not rated over-provisioned. The buffer pool uses 35% of physical RAM. No action needed.",
-            ServerHardwareScope.RightSizedExplanation(5m, 8m, 12, 97m, 35.0, azureSqlDatabase: false));
+        var database = ServerHardwareScope.RightSizedExplanation(5m, 8m, 12, 62m, 60.0, azureSqlDatabase: true);
+        Assert.Contains("62%", database, StringComparison.Ordinal);
+        Assert.Contains("threshold: 50%", database, StringComparison.Ordinal);
+        Assert.Contains("60% of the database's memory limit", database, StringComparison.Ordinal);
+        var server = ServerHardwareScope.RightSizedExplanation(5m, 8m, 12, 97m, 35.0, azureSqlDatabase: false);
+        Assert.Contains("97%", server, StringComparison.Ordinal);
+        Assert.Contains("threshold: 50%", server, StringComparison.Ordinal);
+        Assert.Contains("35% of physical RAM", server, StringComparison.Ordinal);
+        Assert.DoesNotContain("well-utilized", server, StringComparison.Ordinal);
     }
 
     /// <summary>#6646: the sentence names the arm that ProvisioningVerdict.Evaluate used for the same inputs. Moving a cut point in

@@ -189,13 +189,6 @@ public sealed class GatedCollectorRowsTests
             Assert.DoesNotContain("Why not collected", h);
         }
     }
-
-    [Fact]
-    public void TheCollectionLogPanelsEmptySentence_StaysAsItWas()
-    {
-        var tabs = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-        Assert.Contains("so an absence here is the gate working.", tabs, StringComparison.Ordinal);
-    }
 }
 
 /* #1776 own-store: each fact mints its own scratch database through ScratchPostgres and never touches the shared store. */

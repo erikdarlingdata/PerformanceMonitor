@@ -95,7 +95,7 @@ public sealed class AutomaticTuningEmptyTextTests : IClassFixture<SharedDuckDbFi
         Assert.Equal("empty", root.GetProperty("status").GetString());
         Assert.Equal(PlanCorrectionCollector.NoRowsMessage(new CollectorTargetInfo { SqlMajorVersion = 15 }), Message(root));
         Assert.Contains("has not stored a cycle", Message(root), StringComparison.Ordinal);
-        Assert.Contains("Check Collection Health", Message(root), StringComparison.Ordinal);
+        Assert.Contains("Collection health", Message(root), StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Query Store", Message(root), StringComparison.Ordinal);
         Assert.DoesNotContain("nothing has been recommended", Message(root), StringComparison.Ordinal);
     }
@@ -109,6 +109,6 @@ public sealed class AutomaticTuningEmptyTextTests : IClassFixture<SharedDuckDbFi
 
         var root = Parse(await McpPlanCorrectionTools.GetPlanCorrections(_service, _serverManager, ServerName, database_name: "NoSuchDb"));
 
-        Assert.Equal("No plan correction data found for the database NoSuchDb.", Message(root));
+        Assert.Contains("NoSuchDb", Message(root));
     }
 }

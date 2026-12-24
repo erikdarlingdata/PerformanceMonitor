@@ -92,12 +92,34 @@ public partial class ViewerServerTab
         await ShowCollectionHealthAsync(
             healthTask.Result, logTask.Result, durationTask.Result, caveatsTask.Result, dataStartTask, startUtc, CollectionLogTruncationBanner,
             _collectionHealthFilterMgr!.UpdateData, _collectionLogFilterMgr!.UpdateData, RenderCollectorDurationChart, ShowCollectionCaveats);
+        CollapseEmptyCollectorColumns(healthTask.Result, runTimesRead: false);
 
         ShowServerConnectionState();
         ShowConnectionFailures(healthTask.Result);
+        AskAlertReadsOnce();
+        /* #12805: the columns the grid shows beside its first rows, read once those are drawn. A failed read leaves them blank. */
+        await Timed(timer, "collector cost read", _dataService.ApplyCollectorCostAsync(_server.ServerId, healthTask.Result));
+        await Timed(timer, "collector run time read", _dataService.ApplyCollectorRunTimesAsync(_server.ServerId, healthTask.Result));
+        _collectionHealthFilterMgr!.UpdateData(healthTask.Result);
+        CollapseEmptyCollectorColumns(healthTask.Result, runTimesRead: true);
         /* #8549: the two reads that follow the join are store reads too, so they are named rather than counted as client work. */
         await Timed(timer, "skipped slots read", ShowSkippedCyclesAsync());
         await Timed(timer, "sweep pressure read", ShowSweepPressureAsync());
+    }
+
+    /// <summary>#12805: Run at, Next run, Run time, Recovered and Read source are hidden while no row fills them, as the web's <c>hideWhenEmpty</c> columns are.
+    /// Before the run times are read, their columns keep the last refresh's state, so they do not blink on every refresh.</summary>
+    private void CollapseEmptyCollectorColumns(IReadOnlyCollection<CollectorHealthRow> rows, bool runTimesRead)
+    {
+        if (runTimesRead)
+        {
+            CollectorRunAtColumn.Visibility = rows.Any(r => r.RunAt is not null) ? Visibility.Visible : Visibility.Collapsed;
+            CollectorNextRunColumn.Visibility = rows.Any(r => r.NextRunUtc is not null) ? Visibility.Visible : Visibility.Collapsed;
+            CollectorRunTimeNoteColumn.Visibility = rows.Any(r => r.SkippedDayNote is not null) ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        CollectorRecoveredColumn.Visibility = rows.Any(r => !string.IsNullOrEmpty(r.RecoveredNote)) ? Visibility.Visible : Visibility.Collapsed;
+        CollectorReadSourceColumn.Visibility = rows.Any(r => !string.IsNullOrEmpty(r.ReadSource)) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>The PostgreSQL role the store holds for this server (<c>servers.is_in_recovery</c>), read with each Collection Health load. Null until read, for a server no connect has reported a role for, and when the read fails, which makes no claim (#12027).</summary>
@@ -125,7 +147,7 @@ public partial class ViewerServerTab
     }
 
     /// <summary>The web's tooltip for "Run all collectors now" while the server is unreachable (collector-run.js OFFLINE_TIP).</summary>
-    internal const string OfflineRunTip = "This server is offline: the service has no connection to it, so a collector run would be skipped. Collection resumes on its own when the server is reachable again.";
+    internal const string OfflineRunTip = "This server is offline, so collector runs are skipped until it is reachable again.";
 
     /// <summary>
     /// #7590: while the service's connect to this server has failed, the tab says collection is waiting on the connection and
@@ -237,7 +259,7 @@ public partial class ViewerServerTab
         }
 
         SweepPressureStatsGrid.ItemsSource = SweepPressurePanel.StatRows(report.Pressure);
-        var rows = SweepPressurePanel.GridRows(report);
+        var rows = SweepPressurePanel.GridRows(report.Heaviest);
         HeaviestCollectorsGrid.ItemsSource = rows;
         SweepPressureNoDataMessage.Text = SweepPressurePanel.NoTimings;
         SweepPressureNoDataMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -358,19 +380,16 @@ public partial class ViewerServerTab
         if (_dataService.IsReadOnly)
         {
             MessageBox.Show(
-                "Purging asks the service to run the retention purge, which it does by running a command: a " +
-                "read-only viewer seat can't enqueue commands. The command is queued in the MONITORING STORE, " +
-                "and the purge only ever deletes from the store, never from a monitored server. Reconnect " +
-                "with a read-write store profile to purge.",
+                "This viewer is read-only, so it can't ask the service to purge. A purge deletes only from the monitoring store, "
+                + "never from a monitored server. Reconnect with a read-write store profile.",
                 "Read-Only Viewer", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
         var confirm = MessageBox.Show(
             "Run the retention purge now?\n\n" +
-            "This permanently deletes collected data older than the configured retention horizons across ALL " +
-            "monitored servers (the purge is fleet-wide over the shared store). It is exactly what the service " +
-            "does automatically once a day. Running it now just does it immediately. This cannot be undone.",
+            "This permanently deletes data older than the retention settings for ALL monitored servers, " +
+            "as the daily purge does. It cannot be undone.",
             "Purge Now", MessageBoxButton.YesNo, MessageBoxImage.Warning);
         if (confirm != MessageBoxResult.Yes)
         {

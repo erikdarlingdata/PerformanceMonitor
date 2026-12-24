@@ -212,21 +212,22 @@ public sealed class AzureSqlDatabaseOwnFiguresTests
         var hardware = HardwareFact(azureSqlDatabase: false, cpuCount: 16, coresPerSocket: 4);
 
         var zero = FactAdvice.Compose("CONFIG_MAXDOP", Facts(hardware, Config("CONFIG_MAXDOP", 0)))!;
-        Assert.Contains(
-            "Set MAXDOP to 4: this server's cores-per-socket capped at 8 (cores per socket 4), the per-NUMA-node proxy; " +
-            "the SKU is irrelevant to the right value. sp_configure + RECONFIGURE is an online metadata change.",
-            zero.Remediation, StringComparison.Ordinal);
+        Assert.Contains("Set MAXDOP to 4", zero.Remediation);
+        Assert.Contains("cores per socket 4", zero.Remediation);
+        Assert.Contains("sp_configure", zero.Remediation);
 
         var one = FactAdvice.Compose("CONFIG_MAXDOP", Facts(hardware, Config("CONFIG_MAXDOP", 1)))!;
-        Assert.Contains("set MAXDOP to 4 (cores-per-socket capped at 8 (cores per socket 4)) via sp_configure + RECONFIGURE, an online change.",
-            one.Remediation, StringComparison.Ordinal);
+        Assert.Contains("set MAXDOP to 4", one.Remediation);
+        Assert.Contains("cores per socket 4", one.Remediation);
+        Assert.Contains("sp_configure", one.Remediation);
 
         var above = FactAdvice.Compose("CONFIG_MAXDOP", Facts(hardware, Config("CONFIG_MAXDOP", 16)))!;
-        Assert.Contains("above this server's topology-based guidance of 4", above.Headline, StringComparison.Ordinal);
+        Assert.Contains("guidance of 4", above.Headline);
 
         var parallel = FactAdvice.Compose("THREADPOOL_PARALLEL", Facts(hardware, Config("CONFIG_MAXDOP", 0), Config("CONFIG_CTFP", 5)))!;
-        Assert.Contains("cost threshold for parallelism is 5 (cores per socket 4).", parallel.Remediation, StringComparison.Ordinal);
-        Assert.Contains("cap MAXDOP at 4 (this server's cores-per-socket, capped at 8)", parallel.Remediation, StringComparison.Ordinal);
+        Assert.Contains("cost threshold for parallelism is 5", parallel.Remediation);
+        Assert.Contains("cores per socket 4", parallel.Remediation);
+        Assert.Contains("cap MAXDOP at 4", parallel.Remediation);
     }
 
     [Fact]

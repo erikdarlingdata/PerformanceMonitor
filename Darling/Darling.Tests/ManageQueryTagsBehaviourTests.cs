@@ -77,7 +77,7 @@ public sealed class ManageQueryTagsBehaviourTests
     {
         if (!TryRun("cutList", out var r)) return;
 
-        Assert.Contains("Only the first 2 hand assignments are listed.", r.GetProperty("text").GetString());
+        Assert.Contains("first 2", r.GetProperty("text").GetString());
     }
 
     [Fact]

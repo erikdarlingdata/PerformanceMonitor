@@ -154,6 +154,7 @@ try {
     const days = [
       { summary_date: "2026-10-03", health_band: "Healthy", data_state: "partly_watched", data_note: "Blocking and deadlocks: Only 08:00 to 09:00 was watched." },
       { summary_date: "2026-10-04", health_band: "NoData", data_state: "no_run_record", data_note: "Deadlocks: Only 10:00 to 10:20 was watched." },
+      { summary_date: "2026-10-05", health_band: "NoData", data_state: "partly_watched", data_note: process.argv[4] },
     ];
     const read = async (tool, params) => ({ kind: "data", data: days.find((d) => d.summary_date === params.summary_date) });
     const root = cal.dailyHealthCalendar({ server: "SRV1", initial: { to_date: "2026-10-21", days, days_missing: [] }, read, nowMs: Date.parse("2026-10-21T08:00:00Z"), firstDow: 0, renderTable: () => new FakeNode("div"), openDay: async () => null });

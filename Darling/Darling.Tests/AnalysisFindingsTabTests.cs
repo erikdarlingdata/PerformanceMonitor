@@ -81,6 +81,16 @@ public sealed class AnalysisFindingsTabTests
         Assert.Contains("badge band-Unknown", classes);
     }
 
+    /// <summary>#13056: findings about different queries share a headline, so each group header names its query, with or without a root fact in the row.</summary>
+    [Fact]
+    public void TwoPerQueryFindings_GiveTwoHeaders_EachNamingItsQuery()
+    {
+        var headers = Strings(Run("perQuery").GetProperty("headers"));
+        Assert.Equal(2, headers.Length);
+        Assert.Contains("0xAAAA", headers[0], StringComparison.Ordinal);
+        Assert.Contains("0xBBBB", headers[1], StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TheFixScript_IsText_InAPre_AndCopyPutsExactlyThatTextOnTheClipboard()
     {
