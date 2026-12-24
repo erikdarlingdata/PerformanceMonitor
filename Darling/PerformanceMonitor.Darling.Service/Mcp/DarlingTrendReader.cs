@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
@@ -1356,6 +1357,19 @@ internal static class DarlingTrendReader
         DarlingMcpReadParameters.AddTimestamp(command, route.RawStartUtc);
         command.Parameters.Add(databases.Parameter());
         return await ReadDurationPointsAsync(command, cancellationToken);
+    }
+
+    /// <summary>#13117: the exact points of <see cref="QueryStoreTrendHourlyRead"/>, or null where the resolved route answers.</summary>
+    public static async Task<List<QueryDurationTrendPoint>?> TryGetQueryStoreIntervalTotalsTrendAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, DatabaseFilter databases, CancellationToken cancellationToken = default)
+    {
+        var points = await QueryStoreTrendHourlyRead.TryReadAsync(postgres, serverId, startUtc, endUtc, databases, McpCommandDeadlines.ReadSeconds, cancellationToken);
+        return points?.Select(p => new QueryDurationTrendPoint(p.IntervalStartUtc, p.DurationMsPerSecond, p.Executions, p.ExecutionsPerSecond)
+        {
+            UnratedCollections = p.DurationMsPerSecond is null ? 1 : 0,
+            PartialCoveredSeconds = p.CoveredSeconds,
+            IntervalEnd = p.IntervalEndUtc,
+        }).ToList();
     }
 
     /// <summary>

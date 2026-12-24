@@ -900,7 +900,7 @@ public sealed class DarlingMcpTrendTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_query_store_duration_trend"), Description("Gets a time-series of Query Store duration and executions per second, summed across every query, each interval counted once, at the hour it ran. not_collected: engine cannot run Query Store. unavailable: never sampled here. empty: quiet on Lite always; on Darling, empty can also be a rollup coverage gap (window predates the corrected rollup, run --backfill-rollups). Only a point that stored no interval end and has no earlier point to rate against has null rates, never 0 (unrated_points, unrated_note says why). window_truncated marks the retention floor, not a page cut. <<GUIDE>> Gets a time-series of Query Store duration per second and executions per second over time, summed across every query. hours_back reaches 2160 (90 days), served from the hourly rollup past the raw tier's four days. Where get_query_duration_trend reads the plan cache and loses everything an eviction or a restart takes with it, this reads Query Store, which persists per interval - so it is the series that survives a failover and the one to reach for when a regression is older than the cache. Each interval is counted once, at the hour the work ran. An interval that overlaps the start of the window is returned whole, so the first point's time can be before the window and its execution_count includes work from before it. A rollup point (an hourly bucket the corrected rollup has materialized) is rated over its bucket width, so every rollup point is rated, the window's first bucket included; a raw point (a Query Store interval placed at its start, or a legacy row at its collection time) is rated over its own stored interval, its end minus its start. Each point carries interval_end, that end (the latest end when databases sharing the start have different interval lengths, null when it stored none; a rollup point leaves interval_end and peak_elapsed_ms_per_second out). A raw point with no stored end (a row collected before the end was recorded, and every legacy row) falls back to the gap since the PREVIOUS point, so only such a point, when it is first in the window and has no previous one to difference against, carries null rates: unknowable, never reported as 0 (unrated_points counts them, unrated_note says why). The newest raw point is usually the Query Store interval still OPEN: it is rated over the time it has covered so far (the newest snapshot that stored one of its rows, less the interval's start), not over its whole length, and it carries partial: true and covered_seconds; a closed interval carries neither. An open interval that had run under 60 seconds when last captured has null rates and counts in unrated_points. The reply is held to the 32,768-byte response budget: when the points do not fit, the NEWEST whole points are kept, oldest first, and budget_truncated is true with a budget_note saying how many of how many points fit and the time of the first point returned (set as_of to that time to read the points before it, or narrow hours_back); the bucket is never widened." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
+    [McpServerTool(Name = "get_query_store_duration_trend"), Description("Gets a time-series of Query Store duration and executions per second, summed across every query, each interval counted once, at the hour it ran. not_collected: engine cannot run Query Store. unavailable: never sampled here. empty: quiet on Lite always; on Darling, empty can also be a rollup coverage gap (window predates the corrected rollup, run --backfill-rollups). Only a point that stored no interval end and has no earlier point to rate against has null rates, never 0 (unrated_points, unrated_note says why). window_truncated marks the retention floor, not a page cut. <<GUIDE>> Gets a time-series of Query Store duration per second and executions per second over time, summed across every query. hours_back reaches 2160 (90 days). source names what answered: interval totals (every point is one interval, counted once) where the store holds them for the whole window, else raw or rollup+raw, where a point before routing.raw_from is an hour of the hourly rollup and an interval collected in two hours counts in both. Where get_query_duration_trend reads the plan cache and loses everything an eviction or a restart takes with it, this reads Query Store, which persists per interval - so it is the series that survives a failover and the one to reach for when a regression is older than the cache. An interval that overlaps the start of the window is returned whole, so the first point's time can be before the window and its execution_count includes work from before it. A rollup point (an hourly bucket the corrected rollup has materialized) is rated over its bucket width, so every rollup point is rated, the window's first bucket included; a raw point (a Query Store interval placed at its start, or a legacy row at its collection time) is rated over its own stored interval, its end minus its start. Each point carries interval_end, that end (the latest end when databases sharing the start have different interval lengths, null when it stored none; a rollup point leaves interval_end and peak_elapsed_ms_per_second out). A raw point with no stored end (a row collected before the end was recorded, and every legacy row) falls back to the gap since the PREVIOUS point, so only such a point, when it is first in the window and has no previous one to difference against, carries null rates: unknowable, never reported as 0 (unrated_points counts them, unrated_note says why). The newest raw point is usually the Query Store interval still OPEN: it is rated over the time it has covered so far (the newest snapshot that stored one of its rows, less the interval's start), not over its whole length, and it carries partial: true and covered_seconds; a closed interval carries neither. An open interval that had run under 60 seconds when last captured has null rates and counts in unrated_points. The reply is held to the 32,768-byte response budget: when the points do not fit, the NEWEST whole points are kept, oldest first, and budget_truncated is true with a budget_note saying how many of how many points fit and the time of the first point returned (set as_of to that time to read the points before it, or narrow hours_back); the bucket is never widened." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
     public static Task<string> GetQueryStoreDurationTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -956,18 +956,23 @@ public sealed class DarlingMcpTrendTools
             */
             var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(postgres, cancellationToken);
             var route = await QueryStoreTrendRouting.ResolveAsync(coverage, postgres, cancellationToken);
-            var points = await DarlingTrendReader.GetQueryStoreDurationTrendAsync(
+            /* #13117: the hourly interval totals count each interval once, so they answer first. The range is then whole: no seam and no unserved head. */
+            var exact = await DarlingTrendReader.TryGetQueryStoreIntervalTotalsTrendAsync(postgres, resolved.ServerId, startUtc, now, databases, cancellationToken);
+            var usesRollup = exact is null && route.UseRollup;
+            var points = exact ?? await DarlingTrendReader.GetQueryStoreDurationTrendAsync(
                 postgres, resolved.ServerId, startUtc, now, route, databases, cancellationToken);
             /* #10320: a window reaching below the floor of a rollup the service is refilling from raw says so instead of naming the verb. */
-            var rebuilding = QueryStoreTrendRouting.UnservedBefore(route, startUtc) is not null
+            var rebuilding = usesRollup && QueryStoreTrendRouting.UnservedBefore(route, startUtc) is not null
                 && await TimescaleSupport.RebuiltRollupRefillPendingAsync(postgres, TimescaleSupport.QueryStoreStatsCorrectedHourlyView, cancellationToken);
-            var disclosure = DescribeQueryStoreRoute(route, points, startUtc, now, rebuilding);
+            var disclosure = exact is null
+                ? DescribeQueryStoreRoute(route, points, startUtc, now, rebuilding)
+                : DescribeIntervalTotals(startUtc, now);
 
             if (points.Count == 0)
             {
                 /* #7010: an empty answer judged its coverage from the rollup's floor, or from nothing on the raw route, so a window before the
                    data read covered. The shared probe answers for the raw route (the rollup's own floor decides a window it served). */
-                if (!route.UseRollup)
+                if (!route.UseRollup && exact is null)
                 {
                     disclosure = await WithStoreCoverageAsync(disclosure, postgres, resolved.ServerName, "query_store_stats", startUtc, now, cancellationToken);
                 }
@@ -996,7 +1001,7 @@ public sealed class DarlingMcpTrendTools
                     (that rank IS the #2736 timeout), or in history only a backfill can materialize. Saying
                     "widen hours_back" here would send the caller in the wrong direction.
                 */
-                if (route.UseRollup && route.RollupFloorUtc is DateTime floor && now <= floor)
+                if (usesRollup && route.RollupFloorUtc is DateTime floor && now <= floor)
                 {
                     /* #10320: while the service refills the rollup from raw, the remedy is the refill's note, the same one the routing block carries. */
                     var remedy = rebuilding
@@ -1047,7 +1052,7 @@ public sealed class DarlingMcpTrendTools
                     read for what it can do (find the most recent samples) and not for what it cannot (reach
                     history nothing has materialized).
                 */
-                if (route.UseRollup && route.RollupFloorUtc is DateTime head && head > startUtc)
+                if (usesRollup && route.RollupFloorUtc is DateTime head && head > startUtc)
                 {
                     var servedWatch = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(postgres, resolved.ServerId, head, now, heldElsewhere: true, cancellationToken);
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus(
@@ -1056,12 +1061,12 @@ public sealed class DarlingMcpTrendTools
                         WithWatch(disclosure, servedWatch), databases, WatchedState(servedWatch)), cancellationToken, startUtc);
                 }
 
-                var watch = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(postgres, resolved.ServerId, startUtc, now, heldElsewhere: route is { UseRollup: true, RollupFloorUtc: not null }, cancellationToken);
+                var watch = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(postgres, resolved.ServerId, startUtc, now, heldElsewhere: exact is not null || route is { UseRollup: true, RollupFloorUtc: not null }, cancellationToken);
                 /* #13018: a range nobody watched, or whose rows are gone, says where this server's history is. The rollup's floor is the store's, not this server's.
                    The history is asked of the whole server, so the sentence names no database. */
                 var quiet = watch.Kind is WatchKind.NotWatched or WatchKind.NotHeld or WatchKind.EveryRunFailed
                     && await RetentionCause.OutsideHistoryAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, startUtc, now, tierFloor: null, fromRaw: !route.UseRollup, watch, cancellationToken) is { } outside
+                        postgres, resolved.ServerId, resolved.DisplayName, startUtc, now, tierFloor: null, fromRaw: exact is null && !route.UseRollup, watch, cancellationToken) is { } outside
                         ? outside
                         : QuietWindowMessage(ScopedServer(resolved.DisplayName, databases), hours_back, "Query Store", watch);
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus("empty", quiet, WithWatch(disclosure, watch), databases, WatchedState(watch)), cancellationToken, startUtc);
@@ -1069,7 +1074,7 @@ public sealed class DarlingMcpTrendTools
 
             var trendReply = SerializeTrend(resolved.DisplayName, hours_back, points, disclosure,
                 await DarlingTrendReader.GetBaselineDiscontinuitiesAsync(postgres, resolved.ServerId, startUtc, now, cancellationToken), databases, queryStoreIntervals: true,
-                rollupBeforeUtc: route.UseRollup ? route.RawStartUtc : null);
+                rollupBeforeUtc: usesRollup ? route.RawStartUtc : null);
 
             /* #11223: a week of hourly points ran past the 32,768-byte response budget with no word of it. The MCP tool keeps the NEWEST points that
                fit, whole points only, and says so (budget_truncated, budget_note with how many of how many fit and the first point returned),
@@ -1407,6 +1412,11 @@ public sealed class DarlingMcpTrendTools
         return JsonSerializer.Serialize(envelope, McpHelpers.JsonOptions);
     }
 
+    /// <summary>#13117: the disclosure of an answer from the hourly interval totals. They cover the whole range, so it has no routing block.</summary>
+    private static TrendDisclosure DescribeIntervalTotals(DateTime windowStartUtc, DateTime windowEndUtc) =>
+        new(QueryStoreTrendHourlyRead.SourceWord, windowStartUtc, windowEndUtc, Truncated: false, "per-interval",
+            "Each point is one Query Store interval at its start, with the interval's final totals counted once.", BucketMinutes: null);
+
     /// <summary>
     /// The routing disclosure get_query_store_duration_trend attaches (#2736): which relation served which region, at which grain, and
     /// what was NOT served when the window reaches below the rollup's materialized floor. The block uses the shared vocabulary (#3541):
@@ -1426,7 +1436,7 @@ public sealed class DarlingMcpTrendTools
 
         /* The tier word and the unserved-head rule are the Storage definitions the viewer's chart title also
            reads (#3653) — QueryStoreTrendRouting.SourceWord / UnservedBefore. The desktop chart may read the interval
-           table where this tool reads the rollup or raw (#13062), and each names its own source. */
+           table where this tool reads raw (#13062), and each names its own source. */
         if (!route.UseRollup)
         {
             return new TrendDisclosure(QueryStoreTrendRouting.SourceWord(route), effectiveStart, windowEndUtc, truncated, "per-interval", null, BucketMinutes: null);

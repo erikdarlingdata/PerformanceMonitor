@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Common;
@@ -57,11 +58,12 @@ public sealed record QueryTrendSeries(List<QueryTrendPoint> Points, RetentionTie
 /// </param>
 /// <param name="RawStartUtc">#13010: where the served rows start when raw or the interval table answered and holds only part of the window, else null.</param>
 /// <param name="FromTable">#13062: the interval table answered. Its points have raw's grain.</param>
+/// <param name="FromIntervalTotals">#13117: the hourly interval totals answered the whole range, each interval counted once. <c>Route</c> is raw-only then: no seam.</param>
 public sealed record QueryStoreTrendSeries(
-    List<QueryTrendPoint> Points, QueryStoreTrendRouting.QueryStoreTrendRoute Route, DateTime EffectiveStartUtc, DateTime? UnservedBeforeUtc, DateTime? RawStartUtc = null, bool FromTable = false)
+    List<QueryTrendPoint> Points, QueryStoreTrendRouting.QueryStoreTrendRoute Route, DateTime EffectiveStartUtc, DateTime? UnservedBeforeUtc, DateTime? RawStartUtc = null, bool FromTable = false, bool FromIntervalTotals = false)
 {
-    /// <summary>What served the chart: <see cref="QueryStoreTrendRouting.SourceWord"/> (<c>rollup+raw</c> / <c>raw</c>), the tool's own words, or the interval table.</summary>
-    public string Source => FromTable ? "interval table" : QueryStoreTrendRouting.SourceWord(Route);
+    /// <summary>What served the chart: <see cref="QueryStoreTrendRouting.SourceWord"/> (<c>rollup+raw</c> / <c>raw</c>), the tool's own words, or the table that answered.</summary>
+    public string Source => FromIntervalTotals ? QueryStoreTrendHourlyRead.SourceWord : FromTable ? "interval table" : QueryStoreTrendRouting.SourceWord(Route);
 
     /// <summary>#13062: an hour of the rollup is drawn. It holds the running total of each interval collected in that hour, so an interval collected in two hours counts in both.</summary>
     public bool CountsStraddlingIntervalsTwice => Route.UseRollup && Points.Count > 0 && Points[0].CollectionTime < Route.RawStartUtc;
@@ -259,7 +261,7 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// The table-routed twin of <see cref="QueryStoreDurationTrendSql"/> (#4310) over <c>query_store_interval_wide</c>.
     /// The table keeps only the latest legacy snapshot per interval, so its points are wrong for a window with a legacy row:
-    /// <c>has_legacy</c> is true then, also below raw's floor (#13062), and the reader discards them. $1 server_id, $2 clamped start, $3/$4 unclamped end, $5 database.
+    /// <c>has_legacy</c> is true then, also below raw's floor (#13062), and the reader discards them. $1 server_id, $2 the plan's read start, $3/$4 unclamped end, $5 database.
     /// The <c>first_execution_time</c> bounds let the unique key filter rows without dropping any (#4605, #5523,
     /// <see cref="QueryStoreIntervalWide.PurgeEdgeMarginSql"/>).
     /// </summary>
@@ -487,15 +489,29 @@ public sealed partial class ViewerDataService
     public static readonly TimeSpan QueryStoreDurationTrendMinWindow = TimeSpan.FromHours(48);
 
     /// <summary>
-    /// Query Store duration trend. The corrected rollup answers where the store has it (#2736): it counts an interval collected in two
-    /// hours twice, and the chart says so (#13062), because the interval table takes seconds per day of a busy server. With no rollup, raw
-    /// answers, or the table for a window of <see cref="QueryStoreDurationTrendMinWindow"/> or one that starts before raw's retention (#4310).
+    /// Query Store duration trend, from the hourly interval totals where they hold the range (#13117). Else the corrected rollup (#2736), which counts an
+    /// interval collected in two hours twice, and the chart says so (#13062). With no rollup, raw or the interval table (#4310).
     /// <paramref name="literalEndUtc"/> is null for an open end.
     /// </summary>
     public async Task<QueryStoreTrendSeries> GetQueryStoreDurationTrendAsync(
         int serverId, DateTime startUtc, DateTime endUtc, IReadOnlyList<string>? databaseNames = null,
         DateTime? literalEndUtc = null, CancellationToken cancellationToken = default)
     {
+        if (await QueryStoreTrendHourlyRead.TryReadAsync(
+                _dataSource, serverId, startUtc, endUtc, DatabaseFilter.Of(databaseNames), ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
+                ViewerReadScope.Effective(cancellationToken)) is { } exact)
+        {
+            /* A chart has nowhere to draw an unknown rate, so an unrated point is left out, as in the reads below. */
+            var drawn = exact.Where(p => p.DurationMsPerSecond is not null).Select(p => new QueryTrendPoint
+            {
+                CollectionTime = p.IntervalStartUtc,
+                Value = p.DurationMsPerSecond!.Value,
+                ExecutionCount = (long)(p.ExecutionsPerSecond ?? 0),
+            }).ToList();
+            var (servedFrom, _) = DurationTrendRouting.DescribeCoverage(drawn.Count > 0 ? drawn[0].CollectionTime : null, startUtc);
+            return new QueryStoreTrendSeries(drawn, QueryStoreTrendRouting.QueryStoreTrendRoute.RawOnly, servedFrom, UnservedBeforeUtc: null, FromIntervalTotals: true);
+        }
+
         var (_, coverage) = await GetRollupAvailabilityAsync(cancellationToken);
         var route = await QueryStoreTrendRouting.ResolveAsync(coverage, _dataSource, cancellationToken);
 
