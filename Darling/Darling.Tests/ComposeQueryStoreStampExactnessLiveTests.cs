@@ -83,10 +83,16 @@ public sealed class ComposeQueryStoreStampExactnessLiveTests
         var compared = counter.Compared;
         var withRows = counter.WithRows;
         var stampText = counter.StampText;
-        var oracleRun = await QueryStoreRankedHarness.RunAsync(connection, QueryStoreRankedHarness.Parse(json), without, QueryStoreRankedHarness.Oracle, ct);
+        var plan = QueryStoreRankedHarness.Parse(json);
+        var oracleRun = await QueryStoreRankedHarness.RunAsync(connection, plan, without, QueryStoreRankedHarness.Oracle, ct);
+        QueryStoreRankedHarness.Comparison? previous = null;
         foreach (var candidate in new[] { QueryStoreRankedHarness.Product, QueryStoreRankedHarness.Oracle })
         {
-            var result = await QueryStoreRankedHarness.CompareAsync(connection, json, withStamp, candidate, without, QueryStoreRankedHarness.Oracle, oracleRun, 0d, ct);
+            /* Only a ranked time series has a single-scan text. Elsewhere both compilers give one statement, which runs once. */
+            var result = previous is not null && previous.CandidateSql == candidate(plan, withStamp).Compiled?.Sql
+                ? previous
+                : await QueryStoreRankedHarness.CompareAsync(connection, json, withStamp, candidate, without, QueryStoreRankedHarness.Oracle, oracleRun, 0d, ct);
+            previous = result;
             compared++;
             withRows += result.OracleRows > 0 ? 1 : 0;
             Assert.True(result.Equal, $"{label} | {json}: {result.Difference}");
@@ -118,6 +124,9 @@ public sealed class ComposeQueryStoreStampExactnessLiveTests
             Assert.Equal(ComposeStampLiveSupport.BuiltHours, await ComposeStampLiveSupport.BuildAllAsync(source, ct, ComposeStampLiveSupport.ClockWithin(hourNow)));
             await ComposeStampLiveSupport.UnbuildNewestTwoAsync(connection, hourNow, ct); /* the tail arm reads the newest two hours (#7762: the build reaches them now) */
             await ComposeStampLiveSupport.AssertPrecisionRowsHaveTeethAsync(connection, ct);
+
+            /* Without statistics the planner picks slow plans for the thousands of statements below. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "ANALYZE");
 
             /* Window A: starts at hourNow - 28 h + 17 min (mid-hour, inside the built run), ends at hourNow - 40 min. The built hours stop at
                hourNow - 3 h, so the rollup answers up to hourNow - 2 h and the rest is the wide-table tail. */

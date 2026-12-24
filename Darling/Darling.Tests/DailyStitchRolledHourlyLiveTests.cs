@@ -77,7 +77,9 @@ public sealed class DailyStitchRolledHourlyLiveTests(DailyStitchRolledHourlyLive
 
         var ct = TestContext.Current.CancellationToken;
 
-        var scratch = await stores.GetAsync(baseConnectionString!, firstBucketHour, legacyLastOffset, ct);
+        var prepared = await stores.GetAsync(baseConnectionString!, firstBucketHour, legacyLastOffset, ct);
+        await using var scratch = await ScratchPostgres.MintAsync(
+            baseConnectionString!, prepared.DatabaseName, $"{nameof(DailyStitchRolledHourlyLiveTests)} rolled {rolledDays}", ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
 
@@ -87,9 +89,12 @@ public sealed class DailyStitchRolledHourlyLiveTests(DailyStitchRolledHourlyLive
 
         /* The successor hourly rolls: its retention drops the buckets older than the roll depth, the successor daily keeps
            the days (it is indefinite). */
-        foreach (var view in SuccessorHourlies)
+        if (rolledDays > 0)
         {
-            await RollToAsync(connection, view, S.AddDays(rolledDays), ct);
+            foreach (var view in SuccessorHourlies)
+            {
+                await RollAsync(connection, view, S.AddDays(rolledDays), ct);
+            }
         }
 
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
@@ -175,8 +180,8 @@ public sealed class DailyStitchRolledHourlyLiveTests(DailyStitchRolledHourlyLive
 
     private static readonly string[] SuccessorHourlies = { TimescaleSupport.QueryStatsIntervalHourlyView, TimescaleSupport.QueryStatsDbIntervalHourlyView };
 
-    /// <summary>One refreshed store per first bucket hour and legacy last day. The roll depth is the only thing a case changes in it,
-    /// and <see cref="RollToAsync"/> sets that from a full copy, so the cases run in any order.</summary>
+    /// <summary>One refreshed store per first bucket hour and legacy last day, which no test opens. Each case rolls a clone of its own:
+    /// the product caches the rollup floors per database, so two roll depths in one database would read the first one's floors.</summary>
     public sealed class RefreshedStores : IAsyncDisposable
     {
         private readonly Dictionary<(int FirstBucketHour, int LegacyLastOffset), ScratchPostgres> _stores = new();
@@ -192,6 +197,12 @@ public sealed class DailyStitchRolledHourlyLiveTests(DailyStitchRolledHourlyLive
             try
             {
                 await PrepareAsync(scratch, firstBucketHour, legacyLastOffset, ct);
+
+                /* A clone needs a source with no session in it, and the launcher starts a scheduler in every open database. */
+                await using var admin = new NpgsqlConnection(baseConnectionString);
+                await admin.OpenAsync(ct);
+                await using var close = new NpgsqlCommand($"ALTER DATABASE \"{scratch.DatabaseName}\" WITH ALLOW_CONNECTIONS false", admin);
+                await close.ExecuteNonQueryAsync(ct);
             }
             catch
             {
@@ -214,7 +225,7 @@ public sealed class DailyStitchRolledHourlyLiveTests(DailyStitchRolledHourlyLive
 
     private static async Task PrepareAsync(ScratchPostgres scratch, int firstBucketHour, int legacyLastOffset, CancellationToken ct)
     {
-        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await using var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Pooling = false }.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
 
@@ -257,12 +268,14 @@ public sealed class DailyStitchRolledHourlyLiveTests(DailyStitchRolledHourlyLive
             await RefreshAsync(connection, view, S, end, ct);
         }
 
-        foreach (var view in SuccessorHourlies)
+        /* A clone can get a scheduler of its own, and the retention jobs would drop the seeded days. */
+        await using (var unschedule = new NpgsqlCommand(
+                         "SELECT count(*) FROM (SELECT alter_job(job_id, scheduled => false) FROM timescaledb_information.jobs WHERE job_id >= 1000) AS j", connection))
         {
-            var table = await MaterializationOfAsync(connection, view, ct);
-            await using var copy = new NpgsqlCommand($"CREATE TABLE public.unrolled_{view} AS SELECT * FROM {table}", connection);
-            await copy.ExecuteNonQueryAsync(ct);
+            await unschedule.ExecuteScalarAsync(ct);
         }
+
+        await ScratchPostgres.StopSchedulerAsync(connection, ct);
     }
 
     /// <summary>One <c>query_stats</c> row per <see cref="DayRows"/> entry for every day in <paramref name="from"/> to
@@ -315,29 +328,23 @@ FROM unnest($4::bigint[], $5::timestamp[], $6::text[], $7::bigint[], $8::bigint[
         await refresh.ExecuteNonQueryAsync(ct);
     }
 
-    private static async Task<string> MaterializationOfAsync(NpgsqlConnection connection, string view, CancellationToken ct)
+    /// <summary>The retention drop: deletes the buckets of <paramref name="view"/>'s materialization older than
+    /// <paramref name="cutoff"/>, so the view's oldest bucket is the first one at or after it.</summary>
+    private static async Task RollAsync(NpgsqlConnection connection, string view, DateTime cutoff, CancellationToken ct)
     {
-        await using var lookup = new NpgsqlCommand(@"
+        string table;
+        await using (var lookup = new NpgsqlCommand(@"
 SELECT materialization_hypertable_schema || '.' || materialization_hypertable_name
 FROM timescaledb_information.continuous_aggregates
-WHERE view_schema = 'collect' AND view_name = $1", connection);
-        lookup.Parameters.AddWithValue(view);
-        return (string)(await lookup.ExecuteScalarAsync(ct))!;
-    }
-
-    /// <summary>The retention drop: leaves <paramref name="view"/>'s materialization with exactly its refreshed buckets at or after
-    /// <paramref name="cutoff"/>, whatever an earlier case left in it.</summary>
-    private static async Task RollToAsync(NpgsqlConnection connection, string view, DateTime cutoff, CancellationToken ct)
-    {
-        var table = await MaterializationOfAsync(connection, view, ct);
-        await using (var clear = new NpgsqlCommand($"DELETE FROM {table}", connection))
+WHERE view_schema = 'collect' AND view_name = $1", connection))
         {
-            await clear.ExecuteNonQueryAsync(ct);
+            lookup.Parameters.AddWithValue(view);
+            table = (string)(await lookup.ExecuteScalarAsync(ct))!;
         }
 
-        await using var fill = new NpgsqlCommand($"INSERT INTO {table} SELECT * FROM public.unrolled_{view} WHERE bucket >= $1", connection);
-        fill.Parameters.AddWithValue(cutoff);
-        Assert.True(await fill.ExecuteNonQueryAsync(ct) > 0, $"{view} has no buckets from {cutoff:yyyy-MM-dd}");
+        await using var delete = new NpgsqlCommand($"DELETE FROM {table} WHERE bucket < $1", connection);
+        delete.Parameters.AddWithValue(cutoff);
+        await delete.ExecuteNonQueryAsync(ct);
     }
 
     /// <summary>One row per day of the stitched relation: the day's group count and its worker time total.</summary>
