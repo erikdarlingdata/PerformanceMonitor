@@ -321,8 +321,9 @@ async function pickers() {
   const { pgConnectionBreakdownPanel, pgTopQueryPanels } = await load("pages", "server-tabs", "pg-activity.js");
   const { queryHeatmapCard } = await load("pages", "query-heatmap.js");
   const { SNAPSHOT_ALL } = await load("pages", "active-snapshots.js");
+  /* The snapshot lies inside the window page() left the slicer on. */
   const empty = globalThis.fetch;
-  const list = { snapshots: [{ collection_time: "2026-10-21T11:00:00", row_count: 1 }], total_snapshot_times: 1 };
+  const list = { snapshots: [{ collection_time: "2026-10-21T03:00:00", row_count: 1 }], total_snapshot_times: 1 };
   globalThis.fetch = async (url) => (String(url).includes("snapshots_only=true") ? { status: 200, ok: true, text: async () => JSON.stringify(list) } : empty(url));
   const flush = async () => { for (let i = 0; i < 25; i++) await new Promise((r) => setTimeout(r, 0)); };
   const all = (n, acc = []) => { acc.push(n); n.children.forEach((c) => all(c, acc)); return acc; };
