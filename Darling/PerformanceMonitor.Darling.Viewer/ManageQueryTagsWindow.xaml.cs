@@ -125,7 +125,8 @@ public partial class ManageQueryTagsWindow : Window
             /* After the tree: setting its items changes the selection. */
             _selected = selectedId is int selected ? Flatten(tree).FirstOrDefault(i => i.Tag.Id == selected) : null;
             NoQueryTagsMessage.Visibility = tree.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            MapText.Text = ManageQueryTagsModel.MapLine(snapshot.State);
+            /* With no tag there is nothing to be up to date. */
+            MapText.Text = tree.Count == 0 ? "" : ManageQueryTagsModel.MapLine(snapshot.State);
             MapText.ToolTip = ManageQueryTagsModel.MapDetail(snapshot.State);
             /* A chosen tag that is gone leaves the box empty, so the save refuses. */
             var ruleTag = (RuleTagBox.SelectedItem as QueryTagRow)?.Id;
