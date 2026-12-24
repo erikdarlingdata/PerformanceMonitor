@@ -28,10 +28,10 @@ const COLUMNS = [
   { key: "physical_reads", label: "Physical Reads", format: "int" },
   { key: "logical_writes", label: "Logical Writes", format: "int" },
   { key: "execution_count", label: "Executions", format: "int" },
-  { key: "io_read_mb", label: "IO Read MB", format: "num2" },
-  { key: "io_write_mb", label: "IO Write MB", format: "num2" },
-  { key: "io_share_pct", label: "IO %", format: "num2" },
-  { key: "io_stall_ms", label: "IO Stall", format: "ms" },
+  { key: "io_read_mb", label: "I/O Read MB", format: "num2" },
+  { key: "io_write_mb", label: "I/O Write MB", format: "num2" },
+  { key: "io_share_pct", label: "I/O %", format: "num2" },
+  { key: "io_stall_ms", label: "I/O Stall", format: "ms" },
 ];
 
 // The count, the window and the truncation all come from the answer.

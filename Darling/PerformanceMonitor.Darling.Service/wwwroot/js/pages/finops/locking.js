@@ -47,7 +47,7 @@ const LOCKING_COLUMNS = [
   { key: "page_lock_wait_ms", label: "Page lock wait", format: "ms", cellClass: heatClass(1) },
   { key: "lock_escalations", label: "Escalations", format: "int" },
   { key: "page_latch_wait_ms", label: "Page latch", format: "ms", cellClass: heatClass(2) },
-  { key: "page_io_latch_wait_ms", label: "Page IO latch", format: "ms", cellClass: heatClass(3) },
+  { key: "page_io_latch_wait_ms", label: "Page I/O latch", format: "ms", cellClass: heatClass(3) },
 ];
 
 const DETAIL_COUNTERS = [

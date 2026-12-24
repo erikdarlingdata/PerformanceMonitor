@@ -396,7 +396,7 @@ export const OBJECT_LOCK_COLUMNS = [
   { key: "page_lock_wait_ms", label: "Page lock wait", format: "ms" },
   { key: "lock_escalations", label: "Escalations", format: "int" },
   { key: "page_latch_wait_ms", label: "Page latch", format: "ms" },
-  { key: "page_io_latch_wait_ms", label: "Page IO latch", format: "ms" },
+  { key: "page_io_latch_wait_ms", label: "Page I/O latch", format: "ms" },
   { key: "total_rows", label: "Rows", format: "int" },
 ];
 

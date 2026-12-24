@@ -21,11 +21,11 @@ export const HEALTH_ENTRY_COLUMNS = [
   { key: "latch_warnings", label: "Latch Warnings", format: "int" },
   { key: "spinlock_backoffs", label: "Spinlock Backoffs", format: "int" },
   { key: "sick_spinlock_type", label: "Sick Spinlock" },
-  { key: "bad_pages_detected", label: "Bad pages", format: "int" },
-  { key: "bad_pages_fixed", label: "Bad pages fixed", format: "int" },
+  { key: "bad_pages_detected", label: "Bad Pages", format: "int" },
+  { key: "bad_pages_fixed", label: "Bad Pages Fixed", format: "int" },
   { key: "is_access_violation_occurred", label: "AV", format: "int" },
   { key: "total_dump_requests", label: "Dumps", format: "int" },
-  { key: "page_faults", label: "Page faults", format: "int" },
+  { key: "page_faults", label: "Page Faults", format: "int" },
 ];
 
 export const SEVERE_ERROR_COLUMNS = [
