@@ -20,7 +20,9 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
           BASE_REF: ${{ github.base_ref }}
         run: |
-          if [ "$HEAD_REF" != "dev" ] && [ "$BASE_REF" == "main" ]; then
-            echo "::error::Pull requests to main are only allowed from dev. Please target the dev branch instead."
+          # #11283: a release gets its own branch, release/<version>, cut from dev. The release pull
+          # request is that branch into main. Until 3.16.0 it was dev into main, and dev is still allowed.
+          if [ "$BASE_REF" == "main" ] && [ "$HEAD_REF" != "dev" ] && [[ "$HEAD_REF" != release/* ]]; then
+            echo "::error::Pull requests to main are only allowed from a release/<version> branch or from dev. Please target the dev branch instead."
             exit 1
           fi
