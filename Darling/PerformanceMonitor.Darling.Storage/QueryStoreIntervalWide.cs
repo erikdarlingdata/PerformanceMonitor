@@ -9,6 +9,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Data;
 using System.Linq;
 using System.Runtime.ExceptionServices;
 using System.Threading;
@@ -991,21 +992,60 @@ FROM (
     private const string RawHoldsAnySql =
         "SELECT EXISTS (SELECT 1 FROM collect.query_store_stats WHERE ($1::integer[] IS NULL OR server_id = ANY($1)) AND collection_time <= $2)";
 
-    /// <summary>Marks an exception that <see cref="ThrowIfRawHoldsNoneAsync"/> has thrown.</summary>
+    /// <summary>Marks an exception that the raw check below has thrown.</summary>
     private const string RawHoldsNoneMark = "PerformanceMonitor.QueryStoreRawHoldsNone";
 
-    /// <summary>
-    /// #13010: rethrows <paramref name="tableFault"/>, a failed table read or source decision, when raw holds none of a window that ends at
-    /// <paramref name="windowEnd"/>, because raw would answer it empty. A window that ends within raw's retention is raw's to answer. An older one
-    /// is too while raw still has a row at or before its end, since a store without raw chunks can keep raw longer. A check that fails rethrows.
-    /// A failure this has thrown before is thrown again with no second check: a decision's failure reaches the reader's own catch as well.
-    /// </summary>
+    /// <summary>#13010: rethrows <paramref name="tableFault"/>, a failed table read, when raw holds none of a window that ends at <paramref name="windowEnd"/>:
+    /// the end is older than raw's retention and raw has no row at or before it. A check that fails rethrows too. A fault thrown here before
+    /// is thrown again with no second check. The caller holds no connection: one that does uses <see cref="ThrowIfRawHoldsNoneOnConnectionAsync"/>.</summary>
     /// <param name="serverIds">The servers the read covers, or null for every server.</param>
-    public static async Task ThrowIfRawHoldsNoneAsync(
+    public static Task ThrowIfRawHoldsNoneAsync(
         Exception tableFault, NpgsqlDataSource store, IReadOnlyCollection<int>? serverIds, DateTime windowEnd, int commandTimeoutSeconds, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(tableFault);
         ArgumentNullException.ThrowIfNull(store);
+        return ThrowIfRawHoldsNoneAsync(tableFault, windowEnd, async () =>
+        {
+            await using var connection = await store.OpenConnectionAsync(cancellationToken);
+            return await RawHoldsAnyAsync(connection, serverIds, windowEnd, commandTimeoutSeconds, cancellationToken);
+        });
+    }
+
+    /// <summary><see cref="ThrowIfRawHoldsNoneAsync(Exception, NpgsqlDataSource, IReadOnlyCollection{int}, DateTime, int, CancellationToken)"/> for a caller
+    /// that still holds its connection, such as after a failed source decision: a second one could wait for a pool that has none left (#13070).</summary>
+    /// <param name="connection">Opened again first when the fault broke it.</param>
+    /// <param name="aborted">The transaction the fault may have aborted, which is rolled back first, or null when there is none to give up.</param>
+    public static Task ThrowIfRawHoldsNoneOnConnectionAsync(
+        Exception tableFault, NpgsqlConnection connection, NpgsqlTransaction? aborted, IReadOnlyCollection<int>? serverIds, DateTime windowEnd,
+        int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        return ThrowIfRawHoldsNoneAsync(tableFault, windowEnd, async () =>
+        {
+            if (aborted is not null && connection.State == ConnectionState.Open)
+            {
+                try
+                {
+                    await aborted.RollbackAsync(cancellationToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException && connection.State != ConnectionState.Open)
+                {
+                    /* The rollback found the connection broken. It is opened again below. */
+                }
+            }
+
+            if (connection.State != ConnectionState.Open)
+            {
+                await connection.CloseAsync();
+                await connection.OpenAsync(cancellationToken);
+            }
+
+            return await RawHoldsAnyAsync(connection, serverIds, windowEnd, commandTimeoutSeconds, cancellationToken);
+        });
+    }
+
+    private static async Task ThrowIfRawHoldsNoneAsync(Exception tableFault, DateTime windowEnd, Func<Task<bool>> rawHoldsAny)
+    {
+        ArgumentNullException.ThrowIfNull(tableFault);
         if (tableFault.Data.Contains(RawHoldsNoneMark))
         {
             ExceptionDispatchInfo.Throw(tableFault);
@@ -1018,12 +1058,7 @@ FROM (
 
         try
         {
-            /* A connection of its own: the failed read's transaction may be aborted. */
-            await using var command = store.CreateCommand(RawHoldsAnySql);
-            command.CommandTimeout = commandTimeoutSeconds;
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = serverIds is null ? DBNull.Value : serverIds.ToArray() });
-            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified) });
-            if (await command.ExecuteScalarAsync(cancellationToken) is true)
+            if (await rawHoldsAny())
             {
                 return;
             }
@@ -1035,6 +1070,15 @@ FROM (
 
         tableFault.Data[RawHoldsNoneMark] = true;
         ExceptionDispatchInfo.Throw(tableFault);
+    }
+
+    private static async Task<bool> RawHoldsAnyAsync(
+        NpgsqlConnection connection, IReadOnlyCollection<int>? serverIds, DateTime windowEnd, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(RawHoldsAnySql, connection) { CommandTimeout = commandTimeoutSeconds };
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = serverIds is null ? DBNull.Value : serverIds.ToArray() });
+        command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified) });
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
     }
 
     /// <summary>The clamp (review D4R H3): the table read's own lower bound AT and ABOVE raw's floor,
@@ -1059,7 +1103,7 @@ FROM (
     /// <param name="DecisionFault">#11559: the faulted decision's exception text. The Viewer passes no logger.</param>
     /// <param name="AppliedThrough">#13005: the server's applied point, when the table serves. A window that ends before it can have intervals
     /// whose row was collected after that end.</param>
-    /// <param name="DecisionError">#13010: the faulted decision's exception, for <see cref="ThrowIfRawHoldsNoneAsync"/>.</param>
+    /// <param name="DecisionError">#13010: the faulted decision's exception, for <see cref="ThrowIfRawHoldsNoneOnConnectionAsync"/>.</param>
     public readonly record struct WideReadPlan(
         bool UseTable,
         DateTime ClampedStart,
@@ -1364,7 +1408,7 @@ FROM (
     /// <see cref="ResolveReadAsync"/> reduced to the gate's answer and the clamp (<see cref="ClampedStart"/>). A caller reading below
     /// raw's floor binds <see cref="WideReadPlan.ReadStart"/> from <see cref="ResolveReadAsync"/> instead.
     /// <paramref name="legacyRows"/> is required: <see cref="LegacyRows.Refuse"/> turns clause 6 on. A failed decision looks like "raw" here,
-    /// so a reader that falls back to raw asks <see cref="ResolveReadAsync"/> and <see cref="ThrowIfRawHoldsNoneAsync"/> (#13010).
+    /// so a reader that falls back to raw asks <see cref="ResolveReadAsync"/> and <see cref="ThrowIfRawHoldsNoneOnConnectionAsync"/> (#13010).
     /// </summary>
     public static async Task<(bool UseTable, DateTime ClampedStart)> ReadsTableAsync(
         NpgsqlConnection connection,
