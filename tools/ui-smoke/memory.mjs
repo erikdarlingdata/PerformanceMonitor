@@ -18,7 +18,7 @@ const AT_ONCE = 3;
 /* A refresh redraws only the panels within a screen height of the window (lazy-panels.js). In a window this tall that is all of them. */
 const VIEWPORT = { width: 1280, height: 6000 };
 /* The Refresh button re-reads only the shell on these routes (app.js isNoPollRoute), so they have nothing to measure. */
-const NOT_REBUILT = ["#/triage", "#/query-tag-usage", "#/store-health"];
+const NOT_REBUILT = ["#/triage", "#/query-tag-usage", "#/store-health", "#/perfcast"];
 
 /** The counts that rose by more than the margin between every two points: [{ check, detail }]. */
 export function rising(samples, points = POINTS) {
