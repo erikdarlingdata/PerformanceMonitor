@@ -255,6 +255,6 @@ out.notes.noNotePair = await notesOf(noteReply({}), START, pair);
 out.notes.noStart = await notesOf(noteReply({ effective_start: null }), START, panel());
 out.notes.startAtWindow = await notesOf(noteReply({ effective_start: iso(NOW - 25 * HOUR) }), START, panel());
 /* The later of two starts: the first plotted point is older than the start the reply names. */
-out.notes.laterStart = await notesOf(noteReply({ effective_start: iso(NOW - HOUR) }), START, panel());
+out.notes.laterStart = await notesOf({ ...tool, effective_start: iso(NOW - HOUR) }, START, panel());
 
 console.log(JSON.stringify(out));
