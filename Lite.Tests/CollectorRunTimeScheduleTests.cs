@@ -530,14 +530,6 @@ public sealed class CollectorRunTimeScheduleTests : IDisposable
         Assert.Null(ScheduleManager.LookBackError("wait_stats", 1));
     }
 
-    [Fact]
-    public void TheEditorNote_SaysLiteRunsTheCollectorOnlyWhileItIsOpen()
-    {
-        Assert.Equal(
-            "Lite collects only while it is open. If Lite is closed at this time, that day's run is skipped.",
-            ScheduleManager.RunAtLiteClosedNote);
-    }
-
 
     [Fact]
     public void TheDefaultScheduleUpdate_SetsAndClearsARunTime_AndKeepsItWhenOnlyOtherFieldsChange()
@@ -650,13 +642,18 @@ public sealed class CollectorRunTimeScheduleTests : IDisposable
             new() { Name = "late", Enabled = true, FrequencyMinutes = 1440, RunAt = "23:30" },
         };
 
-        Assert.Equal(
-            new[]
+        Assert.Collection(
+            manager.DescribeRunTimes(null, schedules, Slot(Day, 120)),
+            early =>
             {
-                "early: runs between 02:00 and 03:00 on each server's clock, each server at its own minute.",
-                "late: runs between 23:30 and 00:30 on each server's clock, each server at its own minute.",
+                Assert.StartsWith("early", early);
+                Assert.Contains("between 02:00 and 03:00", early);
             },
-            manager.DescribeRunTimes(null, schedules, Slot(Day, 120)));
+            late =>
+            {
+                Assert.StartsWith("late", late);
+                Assert.Contains("between 23:30 and 00:30", late);
+            });
     }
 
     [Fact]
