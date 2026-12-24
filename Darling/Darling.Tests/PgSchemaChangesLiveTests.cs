@@ -144,6 +144,98 @@ VALUES (912809, 'appdb', 1, 17, $1, $1)", DarlingMcpTestData.Naive(baseline));
         using var otherDatabase = await AnswerAsync(dataSource, "other", null, 50, 0, ct);
         Assert.Equal("unavailable", otherDatabase.RootElement.GetProperty("status").GetString());
     }
+
+    [Fact]
+    public async Task AFunction_IsFoundByItsNameWithoutArguments_AndAMissNamesTheFilter()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await StoreAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var now = DateTime.UtcNow;
+        await CapturedAsync(connection, now.AddMinutes(-30), ct);
+        await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "pg_schema_changes", now.AddMinutes(-30), now, ct);
+        await ChangeAsync(connection, now.AddMinutes(-9), "appdb", "calc_total(a integer, b other.kind)", "renamed", "public.calc_sum(a integer, b other.kind)", null, null, ct);
+        await ChangeAsync(connection, now.AddMinutes(-8), "appdb", "calc_total_tax(a integer)", "created", null, null, null, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE pg_schema_changes SET object_kind = 'function'");
+
+        foreach (var name in new[] { "calc_total", "public.calc_total", "calc_sum", "public.calc_sum", "calc_total(a integer, b other.kind)" })
+        {
+            using var found = await AnswerAsync(dataSource, null, name, 50, 0, ct);
+            Assert.True(found.RootElement.TryGetProperty("changes", out var _), name);
+            Assert.Equal(new[] { "calc_total(a integer, b other.kind)" }, Names(found.RootElement));
+        }
+
+        using var miss = await AnswerAsync(dataSource, null, "other.calc_total", 50, 0, ct);
+        Assert.Equal("empty", miss.RootElement.GetProperty("status").GetString());
+        Assert.Contains("other.calc_total", miss.RootElement.GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task ARoleIsFoundByItsNameBeforeARename_AndByANameThatHoldsADot()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await StoreAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var now = DateTime.UtcNow;
+        await ChangeAsync(connection, now.AddMinutes(-9), "", "app2", "renamed", "app", null, null, ct);
+        await ChangeAsync(connection, now.AddMinutes(-8), "", "john.smith", "created", null, null, null, ct);
+        await ChangeAsync(connection, now.AddMinutes(-7), "", "jane.jones", "renamed", "jane.smith", null, null, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE pg_schema_changes SET object_kind = 'role', schema_name = ''");
+        await ChangeAsync(connection, now.AddMinutes(-6), "appdb", "smith", "created", null, null, null, ct);
+
+        foreach (var (filter, expected) in new[] { ("app", "app2"), ("app2", "app2"), ("john.smith", "john.smith"), ("jane.smith", "jane.jones") })
+        {
+            using var found = await AnswerAsync(dataSource, null, filter, 50, 0, ct);
+            Assert.True(found.RootElement.TryGetProperty("changes", out var _), filter);
+            Assert.Equal(new[] { expected }, Names(found.RootElement));
+        }
+    }
+
+    [Fact]
+    public async Task ADatabaseNotReadInTheWindow_IsNamed_AndIsNotEmpty()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await StoreAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var now = DateTime.UtcNow;
+        await CapturedAsync(connection, now.AddDays(-3), ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, """
+            INSERT INTO pg_schema_capture_state (server_id, database_name, baseline_at, last_complete_read_at)
+            VALUES (912809, '', $1, $2), (912809, 'gooddb', $1, $2), (912809, 'neverdb', NULL, NULL)
+            """, DarlingMcpTestData.Naive(now.AddDays(-3)), DarlingMcpTestData.Naive(now.AddMinutes(-5)));
+        await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "pg_schema_changes", now.AddDays(-2), now, ct);
+
+        async Task<(string? Status, string[] Unread)> StatusAsync(string? database)
+        {
+            using var answer = await AnswerAsync(dataSource, database, null, 50, 0, ct);
+            var unread = answer.RootElement.GetProperty("hints").TryGetProperty("not_read_completely", out var names)
+                ? names.EnumerateArray().Select(n => n.GetString()!).ToArray() : [];
+            return (answer.RootElement.GetProperty("status").GetString(), unread);
+        }
+
+        Assert.Equal("empty", (await StatusAsync("gooddb")).Status);
+        var failed = await StatusAsync("appdb");
+        Assert.Equal("unavailable", failed.Status);
+        Assert.Equal(new[] { "appdb" }, failed.Unread);
+        var all = await StatusAsync(null);
+        Assert.Equal("unavailable", all.Status);
+        Assert.Equal(new[] { "appdb", "neverdb" }, all.Unread);
+
+        await ChangeAsync(connection, now.AddMinutes(-5), "gooddb", "t", "created", null, null, null, ct);
+        using var rows = await AnswerAsync(dataSource, null, null, 50, 0, ct);
+        Assert.Equal(new[] { "t" }, Names(rows.RootElement));
+        Assert.Equal(2, rows.RootElement.GetProperty("not_read_completely").GetArrayLength());
+    }
+
     [Fact]
     public async Task TheViewerRead_ReturnsTheWindowsRows_AndSaysWhetherAPassHasReadTheServer()
     {
@@ -154,13 +246,13 @@ VALUES (912809, 'appdb', 1, 17, $1, $1)", DarlingMcpTestData.Naive(baseline));
         await using var viewer = new ViewerDataService(scratch.ConnectionString);
 
         var end = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
-        Assert.False((await viewer.GetPgSchemaChangesCoverageAsync(ServerId, ct)).Captured);
+        Assert.False((await viewer.GetPgSchemaChangesCoverageAsync(ServerId, end.AddHours(-1), ct)).Captured);
 
         await CapturedAsync(connection, end.AddDays(-3), ct);
         await ChangeAsync(connection, end.AddHours(-2), "appdb", "outside", "created", null, null, null, ct);
         await ChangeAsync(connection, end.AddMinutes(-10), "appdb", "inside", "altered", null, null, """{"body_changed":true}""", ct);
 
-        var coverage = await viewer.GetPgSchemaChangesCoverageAsync(ServerId, ct);
+        var coverage = await viewer.GetPgSchemaChangesCoverageAsync(ServerId, end.AddHours(-1), ct);
         var row = PgDisplay.SchemaChange(Assert.Single(await viewer.GetPgSchemaChangesAsync(ServerId, end.AddHours(-1), end, cancellationToken: ct)));
 
         Assert.True(coverage.Captured);

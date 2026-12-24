@@ -51,7 +51,7 @@ VALUES (4401, 'drop-counts-server', TRUE);";
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #8691 drop counts test (it mints its own scratch database).");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await MigrateAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(ReadConnectionString(scratch));
 
@@ -150,7 +150,7 @@ VALUES
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #8691 drop counts test (it mints its own scratch database).");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await MigrateAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(ReadConnectionString(scratch));
 
@@ -197,7 +197,7 @@ VALUES (4401, 'query_stats', $1, 1, 0);",
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #8691 drop counts test (it mints its own scratch database).");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await MigrateAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(ReadConnectionString(scratch));
 

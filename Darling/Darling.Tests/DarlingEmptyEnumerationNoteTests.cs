@@ -61,7 +61,7 @@ public sealed class DarlingEmptyEnumerationNoteTests
         var connectionString = System.Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrWhiteSpace(connectionString), "Set DARLING_TEST_PG to a Postgres connection string.");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
         await using (var store = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = "collect,config,public" }.ConnectionString))
         {
             await store.OpenAsync(ct);

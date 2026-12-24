@@ -753,7 +753,7 @@ AND   state_key = '" + Collector + @"';");
             Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
                 "Set DARLING_TEST_PG to a Postgres connection string to run the live #10219 refresh width tests (each mints its own scratch database).");
 
-            var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+            var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
 
             await using (var migrate = new NpgsqlConnection(scratch.ConnectionString))
             {

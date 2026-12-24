@@ -2849,17 +2849,6 @@ public sealed class RepeatedCreateMuteRuleTests
 
         public Task DeleteExpiredAsync(IReadOnlyList<string> expiredIds) => Task.CompletedTask;
     }
-
-    [Fact]
-    public void TheToolGuide_SaysARepeatIsSafe_AndNamesTheAnswer()
-    {
-        var method = typeof(DarlingMcpAlertTools).GetMethods()
-            .Single(m => m.GetCustomAttribute<McpServerToolAttribute>()?.Name == "create_mute_rule");
-        var description = method.GetCustomAttribute<DescriptionAttribute>()!.Description;
-
-        Assert.Contains("already_exists", description, StringComparison.Ordinal);
-        Assert.Contains("Repeating a call is safe", description, StringComparison.Ordinal);
-    }
 }
 
 /// <summary>

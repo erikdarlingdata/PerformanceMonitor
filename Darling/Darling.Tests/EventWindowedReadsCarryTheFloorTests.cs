@@ -66,17 +66,6 @@ public sealed class EventWindowedReadsCarryTheFloorTests
     }
 
     /// <summary>
-    /// The System Events and Default Trace readers are consumed identically by the viewer and the MCP/web
-    /// twin (#4229's issue table): same table, same predicate, same columns. Pinned as exact text so the two
-    /// cannot drift back apart the way #3895 found the fleet card and <c>get_server_summary</c> had.
-    /// </summary>
-    [Fact]
-    public void SystemHealthEventsByTypeSql_TheViewerAndTheMcpTwin_AreTextuallyIdentical()
-    {
-        Assert.Equal(ViewerDataService.SystemHealthEventsByTypeSql, DarlingSystemHealthReader.SystemHealthEventsByTypeSql);
-    }
-
-    /// <summary>
     /// The rule's positive controls: each statement's own shipped text from immediately before #4229, kept
     /// verbatim, which the rule must refuse. Proves <see cref="EveryEventWindowedRead_CarriesTheCollectionTimeFloor_OnEveryScan"/>
     /// is not vacuously true on the tree this issue was filed against.

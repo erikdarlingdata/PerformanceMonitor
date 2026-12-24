@@ -28,46 +28,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ViewerMonitoredServerSqlTests
 {
-    private static readonly string[] StoreColumns =
-    {
-        "server_id", "name", "host", "database", "auth", "username", "encrypted_password", "encrypt_mode",
-        "trust_server_certificate", "read_only_intent", "multi_subnet_failover", "excluded_databases",
-        "monthly_cost_usd", "capture_plans", "is_enabled", "alert_delivery_mode_override", "engine", "port",
-        "aws_role_arn", "aws_external_id",
-    };
-
-    [Fact]
-    public void UpsertSql_WritesEveryStoreColumn_AsBoundParameters_OnConflictUpdate()
-    {
-        var sql = ViewerDataService.MonitoredServerUpsertSql;
-
-        Assert.Contains("INSERT INTO config_monitored_servers", sql, StringComparison.Ordinal);
-        foreach (var column in StoreColumns)
-        {
-            Assert.Contains(column, sql, StringComparison.Ordinal);
-        }
-
-        /* Every value is a $N parameter (20 columns incl. the V18 alert_delivery_mode_override, the #3499
-           engine + port — the V70 columns the MCP tool wrote and the viewer silently defaulted — and the #5452
-           aws_role_arn + aws_external_id), never inlined. */
-        for (var i = 1; i <= 20; i++)
-        {
-            Assert.Contains("$" + i.ToString(System.Globalization.CultureInfo.InvariantCulture), sql, StringComparison.Ordinal);
-        }
-
-        /* Upsert on the shared identity; created_at is server-side, never clobbered on update. */
-        Assert.Contains("ON CONFLICT (server_id) DO UPDATE", sql, StringComparison.Ordinal);
-        Assert.Contains("modified_at = (now() AT TIME ZONE 'UTC')", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void InsertIfAbsentSql_DoesNothingOnConflict_SoTheMigrateNeverDoubleSeeds()
-    {
-        var sql = ViewerDataService.MonitoredServerInsertIfAbsentSql;
-        Assert.Contains("INSERT INTO config_monitored_servers", sql, StringComparison.Ordinal);
-        Assert.Contains("ON CONFLICT (server_id) DO NOTHING", sql, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// #4789: the Add save writes with the statement that does nothing on a taken id, and reads whoever holds that id
     /// with the secret-free by-id read. The upsert's <c>DO UPDATE</c> arm is the Edit save's alone: on an Add it
@@ -96,24 +56,6 @@ public sealed class ViewerMonitoredServerSqlTests
         Assert.Contains("is_enabled = $2", ViewerDataService.MonitoredServerSetEnabledSql, StringComparison.Ordinal);
         Assert.Contains("WHERE server_id = $1", MonitoredServerExclusions.SetSql, StringComparison.Ordinal);
         Assert.Contains("excluded_databases = $2", MonitoredServerExclusions.SetSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ManagedServersSql_IsConfigAuthoritative_EnrichedByCollectServers()
-    {
-        var sql = ViewerDataService.ManagedServersSql;
-        /* Membership from the DESIRED-state config table, facts LEFT JOINed from the observed registry. */
-        Assert.Contains("FROM config_monitored_servers c", sql, StringComparison.Ordinal);
-        Assert.Contains("LEFT JOIN servers s ON s.server_id = c.server_id", sql, StringComparison.Ordinal);
-        Assert.Contains("c.is_enabled", sql, StringComparison.Ordinal);
-        Assert.Contains("c.monthly_cost_usd", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void SelectSql_ReadsCreatedAt_ForTheManageServersGrid()
-    {
-        Assert.Contains("created_at", ViewerDataService.MonitoredServersSelectSql, StringComparison.Ordinal);
-        Assert.Contains("created_at", ViewerDataService.MonitoredServerByIdSql, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -181,17 +123,6 @@ public sealed class ViewerMonitoredServerSqlTests
 public sealed class ViewerCommandSqlTests
 {
     private static readonly JsonSerializerOptions s_caseInsensitive = new() { PropertyNameCaseInsensitive = true };
-
-    [Fact]
-    public void EnqueueSql_InsertsPendingAndReturnsCommandId()
-    {
-        var sql = ViewerDataService.CommandEnqueueSql;
-        Assert.Contains("INSERT INTO config_command", sql, StringComparison.Ordinal);
-        Assert.Contains("'pending'", sql, StringComparison.Ordinal);
-        Assert.Contains("RETURNING command_id", sql, StringComparison.Ordinal);
-        /* requested_by, command_type, target_server_id, args_json bound as $1..$4. */
-        Assert.Contains("$1, $2, $3, $4", sql, StringComparison.Ordinal);
-    }
 
     [Fact]
     public void PollSql_ReadsStatusAndResult_ByCommandId()

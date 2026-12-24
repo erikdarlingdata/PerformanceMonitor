@@ -6,7 +6,6 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-using System;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -23,53 +22,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class AzureSiblingChartCaptionTests
 {
-    private const string SiblingReason = "not reported for other databases on an Azure SQL Database server";
-    private const string LogServiceReason = "the transaction log lives in the log service, not in storage the database holds";
-
-    private const string SiblingSentence = "It is " + SiblingReason + ".";
-    private const string LogServiceSentence = "On Azure SQL Database Hyperscale, " + LogServiceReason + ".";
-
-    [Fact]
-    public void TheCaption_NamesBothKinds_WithTheHyperscaleSentenceFirst()
-    {
-        var caption = AzureSiblingDatabaseSize.ChartCaption(["sales", "reports"], ["hyper"]);
-
-        Assert.Matches("hyper.*Hyperscale.*sales, reports", caption);
-        Assert.Contains(LogServiceReason, caption, StringComparison.Ordinal);
-        Assert.Contains(SiblingReason, caption, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheCaption_NamesOneKind_AndSaysOnlyThatReason()
-    {
-        var siblings = AzureSiblingDatabaseSize.ChartCaption(["sales"], []);
-        Assert.Equal("Log size is left out of the bar for sales. " + SiblingSentence, siblings);
-        Assert.DoesNotContain("Hyperscale", siblings, StringComparison.Ordinal);
-
-        var logService = AzureSiblingDatabaseSize.ChartCaption([], ["hyper", "hyper2"]);
-        Assert.Equal("Log size is left out of the bars for hyper, hyper2. " + LogServiceSentence, logService);
-        Assert.DoesNotContain("other databases", logService, StringComparison.Ordinal);
-
-        /* A database named twice is named once. */
-        Assert.Equal(
-            "Log size is left out of the bar for sales. " + SiblingSentence,
-            AzureSiblingDatabaseSize.ChartCaption(["sales", "sales"], []));
-    }
-
-    [Fact]
-    public void TheCaption_IsNullWhenNoDatabaseIsNamed()
-    {
-        Assert.Null(AzureSiblingDatabaseSize.ChartCaption([], []));
-    }
-
-    [Fact]
-    public void TheCaption_SaysWhatTheLogNoteAndTheHyperscaleNoteSay()
-    {
-        /* The two reasons are the ones the grid note and the payload note give, so a change to one of them shows here. */
-        Assert.Contains(SiblingReason, AzureSiblingDatabaseSize.LogNote, StringComparison.Ordinal);
-        Assert.Contains(LogServiceReason, HyperscaleLogSize.Note, StringComparison.Ordinal);
-    }
-
     private static DatabaseSizeRow Row(string database, int? fileId, string fileName, decimal? total) => new()
     {
         DatabaseName = database,

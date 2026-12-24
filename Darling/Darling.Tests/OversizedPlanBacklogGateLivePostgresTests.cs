@@ -99,7 +99,7 @@ public sealed class OversizedPlanBacklogGateLivePostgresTests
 
         var shape = ShapeList.Single(s => s.Name == shapeName);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await MigrateAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(
             new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString);

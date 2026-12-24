@@ -2247,7 +2247,7 @@ FROM generate_series($3, $3 + $2 - 1) AS n", connection) { CommandTimeout = Setu
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
             "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10320 rebuilt rollup refill tests.");
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, default, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, default);
         var bodySucceeded = false;
         try
         {

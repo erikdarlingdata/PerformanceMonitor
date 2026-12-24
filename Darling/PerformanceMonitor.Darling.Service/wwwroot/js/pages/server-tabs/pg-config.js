@@ -166,13 +166,13 @@ export const PG_SECURITY_COLUMNS = [
   { key: "captured_at", label: "Collected", format: "time", small: true },
 ];
 
-/* #7447: audit_config's PostgreSQL rows. The SQL Server grid (AUDIT_COLUMNS) carries a Suggested column, but a PostgreSQL row
-   has no suggested_value: the recommendation sentence carries the evidence. object_name is set only on the per-table autovacuum
-   row and is blank for the server-level settings. */
+/* #7447: audit_config's PostgreSQL rows. object_name is set only on the per-table autovacuum row and is blank for the
+   server-level settings. */
 export const PG_AUDIT_COLUMNS = [
   { key: "setting", label: "Setting" },
   { key: "status", label: "Status", statusSev: true },
   { key: "current_value", label: "Current" },
+  { key: "suggested_value", label: "Suggested" },
   { key: "object_name", label: "Table", small: true },
   /* #7557: the sentence is worded for an MCP client and names the reads that carry the number. plain says the tab that shows each. */
   { key: "recommendation", label: "Why", wrap: true, plain: true },

@@ -73,7 +73,7 @@ AND   expired_at IS NULL;";
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #8567 backlog bound test (it mints its own scratch database).");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await MigrateAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(ReadConnectionString(scratch));
 
@@ -97,7 +97,7 @@ AND   expired_at IS NULL;";
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #8567 backlog bound test (it mints its own scratch database).");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await MigrateAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(ReadConnectionString(scratch));
 
@@ -150,7 +150,7 @@ AND   expired_at IS NULL;";
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #8567 backlog bound test (it mints its own scratch database).");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await MigrateAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(ReadConnectionString(scratch));
 
@@ -216,7 +216,7 @@ AND   expired_at IS NULL;");
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #8567 backlog bound test (it mints its own scratch database).");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await MigrateAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(ReadConnectionString(scratch));
 
@@ -276,7 +276,7 @@ ORDER BY plan_handle;"))
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #8567 backlog bound test (it mints its own scratch database).");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await MigrateAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(ReadConnectionString(scratch));
 
@@ -368,7 +368,7 @@ VALUES
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #8567 backlog bound test (it mints its own scratch database).");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await MigrateAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(ReadConnectionString(scratch));
 

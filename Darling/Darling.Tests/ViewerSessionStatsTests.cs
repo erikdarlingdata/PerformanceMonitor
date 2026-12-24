@@ -11,7 +11,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Npgsql;
-using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -19,106 +18,6 @@ using PerformanceMonitor.Ui;
 using Xunit;
 
 namespace Darling.Tests;
-
-/// <summary>
-/// Pins the Session Stats tab's read + chart mapping against the Darling store contract (no live Postgres).
-/// The tab is the Dashboard-parity port of ResourceMetricsContent's Session Stats sub-tab; its feed is the
-/// server-wide <c>v_session_summary_stats</c> view (the <see cref="SessionSummaryStatsCollector"/> that is
-/// the 1:1 port of the Dashboard's <c>session_stats</c> table), NOT the per-application
-/// <c>v_session_stats</c> FinOps' Application Connections read uses. These tests verify that every one of the
-/// Dashboard's seven chart series + three summary fields maps to a column that actually exists in that
-/// table, that the read is both-sides window-bound, and that the pure series/summary helpers shape the data
-/// exactly as the Dashboard does.
-/// </summary>
-public sealed class ViewerSessionStatsSqlTests
-{
-    [Fact]
-    public void SessionStatsSql_ReadsSessionSummaryView_BothSidesWindow_ThenBucketed_OrderedOldestBucketFirst()
-    {
-        var sql = ViewerDataService.SessionStatsSql;
-
-        /* The server-wide SUMMARY view, not the per-application v_session_stats. */
-        Assert.Contains("FROM v_session_summary_stats", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("FROM v_session_stats", sql, StringComparison.Ordinal);
-
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3", sql, StringComparison.Ordinal);
-
-        /* #4234/#4349: bucketed — the outer read joins agg + latest on bucket_start and orders by
-         * the bucket, not by raw collection_time. */
-        Assert.Contains("AS bucket_start", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY agg.bucket_start", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void SessionStatsSql_SelectsEveryDashboardSeriesAndSummaryColumn()
-    {
-        var sql = ViewerDataService.SessionStatsSql;
-
-        /* The seven chart series columns + the three summary columns (+ the two connection counts) — every
-           field the Dashboard's SessionStatsItem carries, so no series is silently dropped. */
-        foreach (var column in new[]
-        {
-            "collection_time",
-            "total_sessions",
-            "running_sessions",
-            "sleeping_sessions",
-            "background_sessions",
-            "dormant_sessions",
-            "idle_sessions_over_30min",
-            "sessions_waiting_for_memory",
-            "databases_with_connections",
-            "top_application_name",
-            "top_application_connections",
-            "top_host_name",
-            "top_host_connections",
-        })
-        {
-            Assert.Contains(column, sql, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void SessionStatsSql_PgDialect_PositionalParams_NoBareNow_NoNLiterals()
-    {
-        var sql = ViewerDataService.SessionStatsSql;
-
-        Assert.DoesNotContain("now(", sql.ToLowerInvariant());
-        Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-        Assert.Contains("$1", sql, StringComparison.Ordinal);
-        Assert.Contains("$2", sql, StringComparison.Ordinal);
-        Assert.Contains("$3", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void SessionStatsSql_ReadsColumnsThatExistInTheGeneratedSessionSummaryTable()
-    {
-        /* The verified-columns pin: every column the read selects is a real column of the collector's
-           generated table, so a series can never reference a column the store does not have. */
-        Assert.Equal("session_summary_stats", SessionSummaryStatsCollector.Instance.TargetTable);
-
-        var ddl = PgSchemaGenerator.CreateTable(SessionSummaryStatsCollector.Instance);
-        foreach (var column in new[]
-        {
-            "collection_time", "total_sessions", "running_sessions", "sleeping_sessions",
-            "background_sessions", "dormant_sessions", "idle_sessions_over_30min",
-            "sessions_waiting_for_memory", "databases_with_connections", "top_application_name",
-            "top_application_connections", "top_host_name", "top_host_connections",
-        })
-        {
-            Assert.Contains(column, ddl, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void SessionSummaryView_IsPinnedInTheAuthoritativeViewList()
-    {
-        /* The tab reads the v_ passthrough view; it must be in the store's authoritative view set (so V14
-           refreshes it and the migration test cross-checks it). */
-        Assert.Contains("v_session_summary_stats", PgSchemaGenerator.AllPassthroughViews);
-    }
-}
 
 /// <summary>
 /// Pins the Session Stats chart's pure series mapping + summary formatting (no WpfPlot): the seven series

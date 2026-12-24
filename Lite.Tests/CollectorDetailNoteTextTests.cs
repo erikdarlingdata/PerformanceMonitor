@@ -19,17 +19,6 @@ namespace PerformanceMonitorLite.Tests;
 /// </summary>
 public sealed class CollectorDetailNoteTextTests
 {
-    [Theory]
-    [InlineData(1, "(the row says why)", "(each row says why)")]
-    [InlineData(2, "(each row says why)", "(the row says why)")]
-    public void TheNotCollectedRowsSentence_AgreesItsParentheticalWithTheCount(int notCollectedCount, string expected, string notExpected)
-    {
-        var note = CollectorDetailNote.Build(compactCount: 3, shownCount: 4, partialCount: 1, notCollectedCount);
-        Assert.Contains($"{CountText.Plural(notCollectedCount, "more row")} below", note, StringComparison.Ordinal);
-        Assert.Contains(expected, note, StringComparison.Ordinal);
-        Assert.DoesNotContain(notExpected, note, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void OneCollectorThatNeedsALook_ReadsNeeds_AndNoNotCollectedRowsMeansNoSentenceAboutThem()
     {

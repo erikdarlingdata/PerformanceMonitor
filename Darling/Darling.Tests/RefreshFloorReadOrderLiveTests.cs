@@ -221,7 +221,7 @@ FROM generate_series(1, $2) AS n", connection) { CommandTimeout = SetupTimeoutSe
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
             "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #10830 refresh floor read order tests.");
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, default, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, default);
         var bodySucceeded = false;
         try
         {
