@@ -173,7 +173,7 @@ VALUES (TIMESTAMP '{At(collectionTime)}', {serverId}, 'dbX', 99, 99, 'Regular', 
 
     private static async Task<(ScratchPostgres Scratch, NpgsqlConnection Connection, NpgsqlDataSource Source, DateTime HourNow)> ArrangeAsync(CancellationToken ct, int servers = 3)
     {
-        var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         var connection = await MigratedAsync(scratch, ct);
         var hourNow = ThisHour();
         for (var s = 1; s <= servers; s++)
@@ -344,7 +344,7 @@ WHERE ctid = (SELECT ctid FROM collect.query_store_interval_wide WHERE server_id
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var connection = await MigratedAsync(scratch, ct);
         var bodySucceeded = false;
         try
@@ -428,7 +428,7 @@ SELECT md5(
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var connection = await MigratedAsync(scratch, ct);
         var bodySucceeded = false;
         try
@@ -485,7 +485,7 @@ SELECT md5(
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipReason);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         const string Role = "qs_stamp_reader_5582";
         var connection = await MigratedAsync(scratch, ct);
         var bodySucceeded = false;

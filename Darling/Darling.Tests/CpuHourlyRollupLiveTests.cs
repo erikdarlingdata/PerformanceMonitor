@@ -169,7 +169,7 @@ public sealed class CpuHourlyRollupLiveTests
         var ct = TestContext.Current.CancellationToken;
 
         /* A plain store whose rollup relation holds one hour with a NULL histogram: the reader keeps the hour and gives it no p95. */
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
@@ -308,7 +308,7 @@ public sealed class CpuHourlyRollupLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);
@@ -656,7 +656,7 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{CpuHourlyRollup.SqlServerV
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
         await using var connection = await BuildStoreAtV337WithNoSweepAsync(scratch, ct);
 
         var bodySucceeded = false;
@@ -717,7 +717,7 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{CpuHourlyRollup.SqlServerV
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
         await using var connection = await BuildStoreAtV337WithNoSweepAsync(scratch, ct);
 
         var bodySucceeded = false;
@@ -800,7 +800,7 @@ WHERE user_view_schema = 'collect' AND user_view_name = '{blocked}'", ct);
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
         await using var connection = await BuildStoreAtV337WithNoSweepAsync(scratch, ct);
 
         var bodySucceeded = false;
@@ -894,7 +894,7 @@ WHERE user_view_schema = 'collect' AND user_view_name = '{blocked}'", ct);
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
         await using var connection = await BuildStoreAtV337WithNoSweepAsync(scratch, ct);
 
         var bodySucceeded = false;
@@ -974,7 +974,7 @@ WHERE user_view_schema = 'collect' AND user_view_name = '{blocked}'", ct);
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
         await using var connection = await BuildStoreAtV337WithNoSweepAsync(scratch, ct);
 
         var bodySucceeded = false;
@@ -1083,7 +1083,7 @@ WHERE user_view_schema = 'collect' AND user_view_name = '{view}'", ct);
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), Skip);
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
         await using var connection = await BuildStoreAtV337WithNoSweepAsync(scratch, ct);
 
         var bodySucceeded = false;
@@ -1427,7 +1427,7 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = ANY(@views)", connection);
             fromAggregatePg = await CpuHourlyRollupReader.ReadPostgresAsync(connection, PostgresServerId, H1, H1.AddHours(3), ct);
         }
 
-        await using (var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true))
+        await using (var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct))
         await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
         {
             await connection.OpenAsync(ct);

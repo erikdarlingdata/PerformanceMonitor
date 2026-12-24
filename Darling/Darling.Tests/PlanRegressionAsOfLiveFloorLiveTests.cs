@@ -212,7 +212,7 @@ public sealed class PlanRegressionAsOfLiveFloorLiveTests
 
     private static async Task<Rig> RigAsync(string baseCs, int[] intervalMinutes, int oldestHealthDaysBack, CancellationToken ct)
     {
-        var scratch = await ScratchPostgres.CreateAsync(baseCs, ct, emptyStore: true);
+        var scratch = await ScratchPostgres.CreateAsync(baseCs, ct);
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         try
         {
