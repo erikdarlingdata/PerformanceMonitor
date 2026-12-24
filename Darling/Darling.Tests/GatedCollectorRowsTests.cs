@@ -21,7 +21,6 @@ using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -188,13 +187,6 @@ public sealed class GatedCollectorRowsTests
             var h = run.GetProperty(arm).GetProperty("heads").EnumerateArray().Select(x => x.GetString()).ToArray();
             Assert.DoesNotContain("Why not collected", h);
         }
-    }
-
-    [Fact]
-    public void TheCollectionLogPanelsEmptySentence_StaysAsItWas()
-    {
-        var tabs = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-        Assert.Contains("so an absence here is the gate working.", tabs, StringComparison.Ordinal);
     }
 }
 

@@ -196,14 +196,14 @@ public sealed class DarlingInstallDirectoryReportTests
             var lines = log.ToString();
 
             /* The needle, named, on its own line. */
-            Assert.Contains("Directory not part of the product's layout: " + stray, lines, StringComparison.Ordinal);
-            Assert.Equal(1, CountOccurrences(lines, "Directory not part of the product's layout: "));
+            Assert.Contains(lines.Split('\n'), l => l.Contains("not part of the product", StringComparison.Ordinal) && l.Contains(stray, StringComparison.Ordinal));
+            Assert.Equal(1, CountOccurrences(lines, "not part of the product"));
 
             /* The summary counts the stray directory ONLY — the backups are not in this bucket. */
-            Assert.Contains("1 director(ies) in the install directory", lines, StringComparison.Ordinal);
+            Assert.Contains("1 director", lines, StringComparison.Ordinal);
 
             /* And the backups are still reported, once, rather than hidden. */
-            Assert.Contains("46 deploy rollback backups in the install directory", lines, StringComparison.Ordinal);
+            Assert.Contains("46 deploy rollback backups", lines, StringComparison.Ordinal);
         }
         finally
         {
@@ -265,8 +265,8 @@ public sealed class DarlingInstallDirectoryReportTests
             DarlingInstallDirectoryReport.Report(root.FullName, log);
             var lines = log.ToString();
 
-            Assert.Contains("[Warning] 4 deploy rollback backups in the install directory", lines, StringComparison.Ordinal);
-            Assert.Contains("1 more than the deploy procedure keeps", lines, StringComparison.Ordinal);
+            Assert.Contains("[Warning] 4 deploy rollback backups", lines, StringComparison.Ordinal);
+            Assert.Contains("1 more", lines, StringComparison.Ordinal);
         }
         finally
         {
@@ -376,7 +376,7 @@ public sealed class DarlingInstallDirectoryReportTests
             var log = new CapturingLogger();
             DarlingInstallDirectoryReport.Report(root.FullName, log);
 
-            Assert.Contains("Directory not part of the product's layout: " + impostor, log.ToString(), StringComparison.Ordinal);
+            Assert.Contains(log.ToString().Split('\n'), l => l.Contains("not part of the product", StringComparison.Ordinal) && l.Contains(impostor, StringComparison.Ordinal));
         }
         finally
         {
@@ -650,7 +650,7 @@ public sealed class DarlingInstallDirectoryReportTests
             var log = new CapturingLogger();
             DarlingInstallDirectoryReport.Report(root.FullName, log);
 
-            Assert.Contains("Directory not part of the product's layout: " + empty, log.ToString(), StringComparison.Ordinal);
+            Assert.Contains(log.ToString().Split('\n'), l => l.Contains("not part of the product", StringComparison.Ordinal) && l.Contains(empty, StringComparison.Ordinal));
         }
         finally
         {

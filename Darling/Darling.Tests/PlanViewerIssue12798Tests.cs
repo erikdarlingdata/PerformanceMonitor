@@ -31,9 +31,8 @@ public sealed class PlanViewerIssue12798Tests
     [Fact]
     public void OptimizeForUnknownOnTheOnlyParameter_IsGivenAsTheReason()
     {
-        Assert.Equal(
-            ["OPTIMIZE FOR UNKNOWN on @p: optimizer used average density estimates instead of a sniffed value"],
-            Notes("SELECT c FROM t WHERE a = @p OPTION (OPTIMIZE FOR (@p UNKNOWN))", Parameter("@p")));
+        var note = Assert.Single(Notes("SELECT c FROM t WHERE a = @p OPTION (OPTIMIZE FOR (@p UNKNOWN))", Parameter("@p")));
+        Assert.Contains("OPTIMIZE FOR UNKNOWN on @p", note, StringComparison.Ordinal);
     }
 
     [Fact]

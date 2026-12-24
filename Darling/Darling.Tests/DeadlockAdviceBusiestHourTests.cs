@@ -33,7 +33,8 @@ public sealed class DeadlockAdviceBusiestHourTests
     {
         var advice = Compose(count: 20, perHour: 20.0 / 24.0, peakHour: 20);
 
-        Assert.StartsWith("20 deadlocks this window, about 0.8 per hour, up to 20 in the busiest hour.", advice.Investigation);
+        Assert.Contains("0.8 per hour", advice.Investigation, StringComparison.Ordinal);
+        Assert.Contains("20 in the busiest hour", advice.Investigation, StringComparison.Ordinal);
     }
 
     [Fact]

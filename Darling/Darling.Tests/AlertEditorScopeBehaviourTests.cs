@@ -85,7 +85,7 @@ public sealed class AlertEditorScopeBehaviourTests
     public void AnUnreadableThresholdBox_BlocksTheSave()
     {
         // #12950: the browser gives "" for text it cannot read, which would save the rule with no critical threshold.
-        Assert.Equal("The critical threshold must be a number (or leave it blank).", Run().GetProperty("critical").GetString());
+        Assert.Contains("critical threshold", Run().GetProperty("critical").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]

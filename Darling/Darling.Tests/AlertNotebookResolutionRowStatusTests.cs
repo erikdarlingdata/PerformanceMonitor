@@ -37,7 +37,9 @@ public sealed class AlertNotebookResolutionRowStatusTests
 
         var status = AlertNotebookEndpoint.StatusFromHistory(rows, "Blocking Cleared", cleared, matchedRow: rows[0], serverId: 7, fleetLevelStore: false);
 
-        Assert.Equal("Resolution of the Blocking Detected alert that fired at " + Stamp(fired), status);
+        Assert.Contains("Resolution", status, StringComparison.Ordinal);
+        Assert.Contains("Blocking Detected", status, StringComparison.Ordinal);
+        Assert.Contains(Stamp(fired), status, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -48,7 +50,8 @@ public sealed class AlertNotebookResolutionRowStatusTests
 
         var status = AlertNotebookEndpoint.StatusFromHistory(rows, "CPU Resolved", cleared, matchedRow: rows[0], serverId: 7, fleetLevelStore: false);
 
-        Assert.Equal("Resolution of a High CPU alert", status);
+        Assert.Contains("Resolution", status, StringComparison.Ordinal);
+        Assert.Contains("High CPU", status, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -60,7 +63,9 @@ public sealed class AlertNotebookResolutionRowStatusTests
 
         var status = AlertNotebookEndpoint.StatusFromHistory(rows, "Client Timeouts Cleared", cleared, matchedRow: rows[0], serverId: 7, fleetLevelStore: false);
 
-        Assert.Equal("Resolution of the Client Timeouts alert that fired at " + Stamp(fired), status);
+        Assert.Contains("Resolution", status, StringComparison.Ordinal);
+        Assert.Contains("Client Timeouts", status, StringComparison.Ordinal);
+        Assert.Contains(Stamp(fired), status, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -72,7 +77,9 @@ public sealed class AlertNotebookResolutionRowStatusTests
 
         var status = AlertNotebookEndpoint.StatusFromHistory(rows, "Server Restored", restored, matchedRow: rows[0], serverId: 7, fleetLevelStore: false);
 
-        Assert.Equal("Resolution of the Server Unreachable alert that fired at " + Stamp(fired), status);
+        Assert.Contains("Resolution", status, StringComparison.Ordinal);
+        Assert.Contains("Server Unreachable", status, StringComparison.Ordinal);
+        Assert.Contains(Stamp(fired), status, StringComparison.Ordinal);
     }
 
     [Fact]

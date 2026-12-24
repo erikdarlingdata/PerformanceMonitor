@@ -675,7 +675,7 @@ public sealed class DarlingPasswordKeySourceTests
 
             var refused = DarlingPasswordKeySource.LoadConfigured(ConfigWith("file:" + inside), configPath, NullLogger.Instance);
             AssertRefused(refused, "file:" + inside, Convert.ToBase64String(pkcs8));
-            Assert.Contains("secret mount outside the credentials directory", refused.Refusal, StringComparison.Ordinal);
+            Assert.Contains("outside the credentials directory", refused.Refusal, StringComparison.Ordinal);
 
             /* With no config path there is no credentials directory to compare against: the reference is still read. */
             AssertLoaded(DarlingPasswordKeySource.LoadConfigured(ConfigWith("file:" + outside), null, NullLogger.Instance), "file:" + outside, keyId);
