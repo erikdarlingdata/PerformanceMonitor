@@ -29,32 +29,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ViewerAlertSettingsSqlTests
 {
-    /* The 42 AlertsConfig + AnalysisConfig columns the service reads (StoreConfigProvider.ReadAlertSettingsAsync)
-       — delivery_mode/per_event_max appended in V18 (#1141/#1236), the six long-running-query read knobs + the
-       connection-change notify toggle in V20, the two connection opt-ins in V33 (#1659), and the three
-       Availability Group knobs in V35 (#991).
-
-       This list is the guard against the highest-risk defect class in the alert-settings plumbing: four
-       parallel sequences (this list, the upsert's $N placeholders, the bind order, and the reader ordinals)
-       have to agree, and a mismatch only shows up against a live Postgres. It had stopped at 36 while the
-       store grew to 41, so the five newest columns — every one added since — were unguarded. */
-    private static readonly string[] Columns =
-    {
-        "enabled", "cpu_enabled", "cpu_threshold_percent", "cpu_mode", "blocking_enabled", "blocking_count_threshold",
-        "deadlock_enabled", "deadlock_count_threshold", "poison_wait_enabled", "poison_wait_threshold_ms",
-        "long_running_query_enabled", "long_running_query_threshold_minutes", "tempdb_space_enabled",
-        "tempdb_space_threshold_percent", "low_disk_enabled", "low_disk_threshold_percent", "low_disk_threshold_gb",
-        "long_running_job_enabled", "long_running_job_multiplier", "failed_job_enabled", "failed_job_lookback_minutes",
-        "cooldown_minutes", "excluded_databases", "analysis_enabled", "analysis_interval_minutes",
-        "analysis_notifications_enabled", "analysis_notify_severity", "delivery_mode", "per_event_max",
-        "long_running_query_max_results", "long_running_query_exclude_sp_server_diagnostics",
-        "long_running_query_exclude_wait_for", "long_running_query_exclude_backups",
-        "long_running_query_exclude_misc_waits", "long_running_query_exclude_cdc", "notify_connection_changes",
-        "notify_connection_down_at_startup", "connection_refire_minutes",
-        "notify_ag_health", "ag_lag_alert_seconds", "ag_redo_queue_alert_kb",
-        "ag_disconnect_refire_minutes",
-    };
-
     [Theory]
     [InlineData("Total", "total")]
     [InlineData("SqlOnly", "sql")]
@@ -84,13 +58,6 @@ public sealed class ViewerAlertSettingsSqlTests
 /// <summary>The notification write partial: SQL shape + the DPAPI SMTP blob (never plaintext into Postgres).</summary>
 public sealed class ViewerNotificationSqlTests
 {
-    private static readonly string[] Columns =
-    {
-        "smtp_host", "smtp_port", "smtp_use_ssl", "smtp_username", "smtp_encrypted_password", "smtp_from_address",
-        "smtp_recipients", "email_cooldown_minutes", "teams_url", "teams_proxy", "slack_url", "slack_proxy",
-        "generic_url", "generic_headers", "generic_body_template", "generic_proxy",
-    };
-
     [Fact]
     public void TheProjection_CarriesTheSmtpSettings_ButNoPassword_ItIsSealedAfterwardForTheRowItIsWrittenWith()
     {

@@ -64,15 +64,6 @@ public sealed class NothingReadBandsTests
         Assert.False(CollectorHealthClassifier.ReadNothing(band));
     }
 
-    /* The two decisions, as data, so both tests above read from the same lists the theories enumerate. */
-    private static readonly string[] ReadNothing =
-    [
-        CollectorHealthClassifier.NeverRun,
-        CollectorHealthClassifier.NoPermissions,
-        CollectorHealthClassifier.ExtensionMissing,
-        CollectorHealthClassifier.Stopped,
-    ];
-
     /// <summary>
     /// A null band answers FALSE, not TRUE. Absence of a band is not a claim that nothing was read, and a
     /// caller holding no band at all has to decide that case for itself — <c>DarlingFleetReader</c>'s

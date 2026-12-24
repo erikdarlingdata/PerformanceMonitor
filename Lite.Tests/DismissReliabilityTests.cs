@@ -10,22 +10,19 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// Tests that dismiss operations use batched UPDATEs within transactions
-/// and that the write lock prevents race conditions.
+/// Tests that the write lock prevents race conditions with dismiss operations.
 /// </summary>
 [Collection(global::Lite.Tests.StoreLockRendezvousCollection.Name)]
 public class DismissReliabilityTests : IDisposable
 {
     private readonly string _tempDir;
     private readonly string _dbPath;
-    private readonly TestAlertDataHelper _helper;
 
     public DismissReliabilityTests()
     {
         _tempDir = Path.Combine(Path.GetTempPath(), "LiteTests_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempDir);
         _dbPath = Path.Combine(_tempDir, "test.duckdb");
-        _helper = new TestAlertDataHelper(_dbPath);
     }
 
     public void Dispose()
