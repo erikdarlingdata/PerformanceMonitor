@@ -10,6 +10,7 @@
 # fails CI. It is the durable half of the proof; `roundtrip` is the whole-document half and
 # needs the pre-split revision to compare against.
 
+3.16.0   168  c740c5c220d5cf010569ef7f7cb742e514dcab662cf71021e733b6f4061b94e3
 3.15.0   227  2cd725f5edf54537d9962520c4f2c3f6f2be7b537e79e0baad6dad567beb6b9b
 3.14.0   318  715be354312c89ff2cd0d81412fb019107aaf510a232b5512eb4c39eaa1340be
 3.13.0   726  b29232a3fe1f38a9d24192bc275fd471418b7f5519950be3cf37d6d332a336c1
