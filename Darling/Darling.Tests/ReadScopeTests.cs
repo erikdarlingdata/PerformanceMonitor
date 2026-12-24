@@ -201,7 +201,8 @@ public sealed class ReadScopeTests
     {
         var logger = new CapturingTestLogger();
         await using var postgres = NpgsqlDataSource.Create(RefusedConnectionString);
-        var end = new DateTime(2026, 9, 15, 0, 0, 0, DateTimeKind.Utc);
+        /* A window raw still holds: an older one throws instead (#13010). */
+        var end = LiveClock.Now();
 
         using var scope = ReadScope.Open(logger);
         await Assert.ThrowsAnyAsync<Exception>(() => DarlingDataReader.GetQueryStoreTopWithReachAsync(
@@ -215,7 +216,8 @@ public sealed class ReadScopeTests
     public async Task TheComposeWideGate_OverAnUnreachableStore_NotesGateFailed()
     {
         await using var postgres = NpgsqlDataSource.Create(RefusedConnectionString);
-        var end = new DateTime(2026, 9, 15, 0, 0, 0, DateTimeKind.Utc);
+        /* A window raw still holds: an older one throws instead (#13010). */
+        var end = LiveClock.Now();
 
         using var scope = ReadScope.Open(new CapturingTestLogger());
         var resolution = await ComposePanelRunner.ResolveQueryStoreWideEligibleAsync(

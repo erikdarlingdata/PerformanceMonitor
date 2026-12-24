@@ -179,6 +179,9 @@ public partial class ViewerServerTab
     /// </summary>
     internal sealed record ComparisonRead<T>(DateTime CurrentStart, DateTime CurrentEnd, DateTime BaselineFrom, DateTime BaselineTo, Task<List<T>> Read)
     {
+        /// <summary>#13010: where raw starts, once <see cref="Read"/> is done, when raw answered windows it holds only part of.</summary>
+        public Func<DateTime?>? RawStart { get; init; }
+
         /// <summary>Awaits the read for its fault only, so a read nobody will apply (the grid beside it threw) is not left unobserved.</summary>
         public Task Observe() => ViewerDataService.ObserveAsync(Read);
     }
@@ -235,7 +238,8 @@ public partial class ViewerServerTab
     /// <summary>
     /// #11952: awaits a comparison read. A read that ran past its time limit leaves comparison mode, so the grid beside it shows the
     /// rows it was read with, the status line says the comparison timed out and how to ask again, and the result is null. Any other
-    /// failure propagates to the loader's own "did not load" line.
+    /// failure leaves comparison mode too and propagates to the loader's own "did not load" line. When <paramref name="mine"/> says a
+    /// newer read has the grids, a failure leaves them alone (#13010).
     /// </summary>
     private async Task<List<T>?> AwaitComparisonAsync<T>(ComparisonRead<T> comparison, DataGrid normalGrid, DataGrid comparisonGrid, TextBlock banner, StripGridReads.Ticket mine)
     {
@@ -252,11 +256,23 @@ public partial class ViewerServerTab
                 return null;
             }
 
-            SetComparisonMode(normalGrid, comparisonGrid, banner, active: false, null);
+            DropComparison(normalGrid, comparisonGrid, banner);
             _partialFailureText = $"The comparison timed out after {seconds} s, pick it again to retry.";
             StatusChanged?.Invoke(RefreshedStatus(_server.DisplayName, _partialFailureText, ViewerTimeHelper.RefreshedStamp()));
             return null;
         }
+        catch (Exception ex) when (ex is not OperationCanceledException && mine.IsNewest)
+        {
+            DropComparison(normalGrid, comparisonGrid, banner);
+            throw;
+        }
+    }
+
+    /// <summary>#13010: leaves comparison mode after a failed read and drops the rows, so an earlier comparison never stands under a later banner.</summary>
+    private void DropComparison(DataGrid normalGrid, DataGrid comparisonGrid, TextBlock banner)
+    {
+        SetComparisonMode(normalGrid, comparisonGrid, banner, active: false, null);
+        comparisonGrid.ItemsSource = null;
     }
 
     /// <summary>#11493: <see cref="StartQueryStatsComparison"/> for the Top Procedures grid.</summary>
@@ -314,9 +330,13 @@ public partial class ViewerServerTab
         }
 
         var databases = SelectedDatabaseFilter;
+        DateTime? rawStart = null;
         return new ComparisonRead<QueryStatsComparisonItem>(currentStart, currentEnd, baseline.From, baseline.To, WithWindowLengths(currentStart, currentEnd, baseline, Timed(timer, "comparison read",
             QueriesReadsOverride?.QueryStoreComparison?.Invoke(currentStart, currentEnd, baseline.From, baseline.To)
-            ?? _dataService.GetQueryStoreComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases))));
+            ?? _dataService.GetQueryStoreComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databases, at => rawStart = at, default))))
+        {
+            RawStart = () => rawStart,
+        };
     }
 
     private async Task ApplyQueryStoreComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison, StripGridReads.Ticket mine)
@@ -343,6 +363,11 @@ public partial class ViewerServerTab
 
         /* Release walk V12d: a baseline period the store holds nothing for (Yesterday on a store a few hours old) says so. */
         QueryStoreComparisonBanner.Text = ComparisonBaselineNote.Banner(QueryStoreComparisonBanner.Text, items);
+        if (comparison.RawStart?.Invoke() is { } since)
+        {
+            QueryStoreComparisonBanner.Text += $" · Showing since {BannerTime(since)}";
+        }
+
         QueryStoreComparisonGrid.ItemsSource = items
             .OrderBy(x => x.SortGroup)
             .ThenByDescending(x => x.SortableDurationDelta)

@@ -130,6 +130,8 @@ public sealed class ViewerOlderAnswerTests
 
         internal object? Row => _grid.ItemsSource is IEnumerable rows ? rows.Cast<object>().SingleOrDefault() : null;
 
+        internal string SaysInTheGrid => ((TextBlock)_tab.FindName("QueryStoreComparisonEmptyText")).Text;
+
         internal object? Compared => _comparison.ItemsSource is IEnumerable items ? items.Cast<object>().SingleOrDefault() : null;
     }
 
@@ -261,6 +263,46 @@ public sealed class ViewerOlderAnswerTests
         await SettleAsync();
         Assert.Same(picked, held.Row);
         Assert.Equal(2, held.Reads.Count);
+    });
+
+    /// <summary>#13010: the pick has drawn and waits for its comparison when a load fails and empties the grid.</summary>
+    [Fact]
+    public void AFailedLoad_EndsThePickWhoseRowsItEmptied() => RunThemed(async () =>
+    {
+        var held = new HeldGrid("Query Store");
+        held.CompareWithYesterday();
+        await held.PickAsync(Day.AddHours(5));
+        var picked = held.NewRow();
+        held.Reads[0].Answer(picked);
+        await UntilAsync(() => ReferenceEquals(picked, held.Row));
+
+        var load = await held.LoadAsync(Day);
+        held.Reads[1].Fail(new InvalidOperationException("load"));
+        await Assert.ThrowsAnyAsync<Exception>(() => load);
+        held.Comparisons[0](held.NewItem());
+        await SettleAsync();
+        Assert.Null(held.Row);
+        Assert.Null(held.Compared);
+        Assert.Equal(ViewerServerTab.GridNotLoadedText, held.SaysInTheGrid);
+    });
+
+    [Fact]
+    public void APickThatAnsweredDuringALoad_KeepsItsComparison_WhenTheLoadFails() => RunThemed(async () =>
+    {
+        var held = new HeldGrid("Query Store");
+        held.CompareWithYesterday();
+        await held.PickAsync(Day.AddHours(5));
+        var load = await held.LoadAsync(Day);
+        var (picked, item) = (held.NewRow(), held.NewItem());
+        held.Reads[0].Answer(picked);
+        held.Comparisons[0](item);
+        await UntilAsync(() => ReferenceEquals(item, held.Compared));
+
+        held.Reads[1].Fail(new InvalidOperationException("load"));
+        await Assert.ThrowsAnyAsync<Exception>(() => load);
+        await SettleAsync();
+        Assert.Same(picked, held.Row);
+        Assert.Same(item, held.Compared);
     });
 
     /// <summary>The other two grids empty their strip when its read fails, so only Query Store's strip can keep the pick.</summary>

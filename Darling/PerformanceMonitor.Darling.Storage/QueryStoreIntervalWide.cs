@@ -10,6 +10,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -986,6 +987,56 @@ FROM (
     public static bool StartIsOlderThanRaw(DateTime windowStart, DateTime? utcNow = null) =>
         windowStart < (utcNow ?? DateTime.UtcNow) - TimescaleSupport.RawRetentionSpan;
 
+    /// <summary>$1 server ids, or NULL for every server, $2 the window's end (naive UTC).</summary>
+    private const string RawHoldsAnySql =
+        "SELECT EXISTS (SELECT 1 FROM collect.query_store_stats WHERE ($1::integer[] IS NULL OR server_id = ANY($1)) AND collection_time <= $2)";
+
+    /// <summary>Marks an exception that <see cref="ThrowIfRawHoldsNoneAsync"/> has thrown.</summary>
+    private const string RawHoldsNoneMark = "PerformanceMonitor.QueryStoreRawHoldsNone";
+
+    /// <summary>
+    /// #13010: rethrows <paramref name="tableFault"/>, a failed table read or source decision, when raw holds none of a window that ends at
+    /// <paramref name="windowEnd"/>, because raw would answer it empty. A window that ends within raw's retention is raw's to answer. An older one
+    /// is too while raw still has a row at or before its end, since a store without raw chunks can keep raw longer. A check that fails rethrows.
+    /// A failure this has thrown before is thrown again with no second check: a decision's failure reaches the reader's own catch as well.
+    /// </summary>
+    /// <param name="serverIds">The servers the read covers, or null for every server.</param>
+    public static async Task ThrowIfRawHoldsNoneAsync(
+        Exception tableFault, NpgsqlDataSource store, IReadOnlyCollection<int>? serverIds, DateTime windowEnd, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(tableFault);
+        ArgumentNullException.ThrowIfNull(store);
+        if (tableFault.Data.Contains(RawHoldsNoneMark))
+        {
+            ExceptionDispatchInfo.Throw(tableFault);
+        }
+
+        if (!StartIsOlderThanRaw(windowEnd))
+        {
+            return;
+        }
+
+        try
+        {
+            /* A connection of its own: the failed read's transaction may be aborted. */
+            await using var command = store.CreateCommand(RawHoldsAnySql);
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = serverIds is null ? DBNull.Value : serverIds.ToArray() });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified) });
+            if (await command.ExecuteScalarAsync(cancellationToken) is true)
+            {
+                return;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* Nothing shows that raw holds the window, so the table's fault below is the answer. */
+        }
+
+        tableFault.Data[RawHoldsNoneMark] = true;
+        ExceptionDispatchInfo.Throw(tableFault);
+    }
+
     /// <summary>The clamp (review D4R H3): the table read's own lower bound AT and ABOVE raw's floor,
     /// <c>max(windowStart, rawFloor)</c>; <see cref="ResolveReadAsync"/> extends it below the floor.
     /// Raw chunks drop whole, so bounding the table there returns exactly the raw read's own answer over the
@@ -1008,6 +1059,7 @@ FROM (
     /// <param name="DecisionFault">#11559: the faulted decision's exception text. The Viewer passes no logger.</param>
     /// <param name="AppliedThrough">#13005: the server's applied point, when the table serves. A window that ends before it can have intervals
     /// whose row was collected after that end.</param>
+    /// <param name="DecisionError">#13010: the faulted decision's exception, for <see cref="ThrowIfRawHoldsNoneAsync"/>.</param>
     public readonly record struct WideReadPlan(
         bool UseTable,
         DateTime ClampedStart,
@@ -1018,7 +1070,8 @@ FROM (
         QueryStoreClosedDayRollup.ReadSource? Source = null,
         bool SplitAtEnd = false,
         string? DecisionFault = null,
-        DateTime? AppliedThrough = null)
+        DateTime? AppliedThrough = null,
+        Exception? DecisionError = null)
     {
         /// <summary>Where the table's proven-complete history starts for this read: <see cref="ReadStart"/>
         /// whenever the table serves. NULL when the table does not serve (the gate could not decide), because the
@@ -1310,7 +1363,8 @@ FROM (
     /// <summary>
     /// <see cref="ResolveReadAsync"/> reduced to the gate's answer and the clamp (<see cref="ClampedStart"/>). A caller reading below
     /// raw's floor binds <see cref="WideReadPlan.ReadStart"/> from <see cref="ResolveReadAsync"/> instead.
-    /// <paramref name="legacyRows"/> is required: <see cref="LegacyRows.Refuse"/> turns clause 6 on.
+    /// <paramref name="legacyRows"/> is required: <see cref="LegacyRows.Refuse"/> turns clause 6 on. A failed decision looks like "raw" here,
+    /// so a reader that falls back to raw asks <see cref="ResolveReadAsync"/> and <see cref="ThrowIfRawHoldsNoneAsync"/> (#13010).
     /// </summary>
     public static async Task<(bool UseTable, DateTime ClampedStart)> ReadsTableAsync(
         NpgsqlConnection connection,
@@ -1705,7 +1759,7 @@ FROM (
         {
             logger?.LogWarning(ex, "Query Store wide-table source decision failed for server {ServerId}; reading raw", serverId);
             var fault = $"{ex.GetType().Name}: {ex.Message}" + (ex is PostgresException pg ? $" (SqlState {pg.SqlState})" : "");
-            return new WideReadPlan(false, windowStart, windowStart, null, DecisionFailed: true, DecisionFault: fault);
+            return new WideReadPlan(false, windowStart, windowStart, null, DecisionFailed: true, DecisionFault: fault, DecisionError: ex);
         }
     }
 

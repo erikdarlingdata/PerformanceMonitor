@@ -138,6 +138,25 @@ public sealed class OlderAnswerOrderTests
     }
 
     [Fact]
+    public void AFailedLoadEmptiesTheGrid_UnlessAPickDrewWhileItRan_AndEndsThePickItEmptied()
+    {
+        var reads = new StripGridReads();
+        var pick = reads.BeginPick();
+        var during = reads.BeginLoad(Day, Day.AddDays(1));
+        Assert.True(pick.TakeGrid());
+        Assert.False(during.EmptiesGridAfterFailure());
+        Assert.True(pick.IsNewest);
+
+        Assert.True(reads.BeginLoad(Day, Day.AddDays(1)).EmptiesGridAfterFailure());
+        Assert.False(pick.IsNewest);
+
+        var reading = reads.BeginPick();
+        Assert.True(reads.BeginLoad(Day, Day.AddDays(1)).EmptiesGridAfterFailure());
+        Assert.True(reading.IsNewest);
+        Assert.False(during.EmptiesGridAfterFailure()); // an older load's failure touches nothing
+    }
+
+    [Fact]
     public void AFailureAfterALoadDrewOverAPick_AsksForThePickedRange_OnlyFromTheNewestRead()
     {
         var reads = new StripGridReads();

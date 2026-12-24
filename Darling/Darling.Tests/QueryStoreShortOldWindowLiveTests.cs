@@ -14,7 +14,9 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -51,6 +53,33 @@ public sealed class QueryStoreShortOldWindowLiveTests
             await Scratch.DisposeAsync();
         }
     }
+
+    /// <summary>#13010: the gate still chooses the table, and every read of it fails.</summary>
+    internal const string BrokenRead = "ALTER TABLE collect.query_store_interval_wide RENAME COLUMN avg_duration_us TO avg_duration_us_gone";
+
+    /// <summary>#13010: the gate cannot decide.</summary>
+    internal const string BrokenDecision = "ALTER TABLE collect.query_store_interval_wide_coverage RENAME TO query_store_interval_wide_coverage_gone";
+
+    /// <summary>Each read's answer over the range that ends at <paramref name="end"/>, or the name of what it threw.</summary>
+    internal static async Task<Dictionary<string, string>> AnswersAsync(Dictionary<string, Func<DateTime, Task<string>>> reads, DateTime end)
+    {
+        var answers = new Dictionary<string, string>();
+        foreach (var (name, read) in reads)
+        {
+            try
+            {
+                answers[name] = await read(end);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                answers[name] = ex.GetType().Name;
+            }
+        }
+
+        return answers;
+    }
+
+    internal static string Ids(IEnumerable<long> queryIds) => string.Join(',', queryIds.Order());
 
     /* Six hours ending S + 6 h: day S only, all of it below raw's floor once day S is dropped. */
     private static readonly DateTime OldEnd = S.AddHours(6);
@@ -209,6 +238,95 @@ public sealed class QueryStoreShortOldWindowLiveTests
 
         var after = await ReadAsync();
         Assert.Equal(before.GetProperty("points").GetRawText(), after.GetProperty("points").GetRawText());
+    }
+
+    /// <summary>#13010: a failed table read or source decision is the answer where raw holds none of the range, and raw answers where it holds any of it.</summary>
+    [Theory]
+    [InlineData(BrokenRead)]
+    [InlineData(BrokenDecision)]
+    public async Task AFailedTableRead_ReachesTheCaller_OnlyWhereRawHoldsNoneOfTheRange(string fault)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await SetCoverageSinceAsync(rig, S.AddDays(-20), ct);
+        await WriteAsync(rig, 6, S.AddDays(-2), ct, executions: 1000);
+        await WriteAsync(rig, 6, S.AddHours(3), ct, executions: 1000, avgCpuUs: 4000, intervalId: 601);
+        await ExecAsync(rig, fault, null, ct);
+
+        /* The history read hands its caller null to read raw. */
+        var reads = new Dictionary<string, Func<DateTime, Task<string>>>
+        {
+            ["top"] = async end => Ids((await DarlingDataReader.GetQueryStoreTopWithReachAsync(rig.Postgres, ServerId, S, end, 50, (string?)null, null, null, ct)).Rows.Select(r => r.QueryId)),
+            ["regressions"] = async end => Ids((await DarlingQueryStoreRegressionReader.ReadQueryStoreRegressionsAsync(
+                rig.Postgres, ServerId, S, end, DatabaseFilter.All, 50, S.AddDays(-7), ct)).Rows.Select(r => r.QueryId)),
+            ["history"] = async end => await DarlingMcpQueryStoreHistoryTools.TryReadFromTableAsync(rig.Postgres, ServerId, "qsA", 1, S, end, ct) is null ? "raw" : "table",
+        };
+        /* These two read nothing that BrokenRead takes away. */
+        if (fault == BrokenDecision)
+        {
+            reads["window probe"] = async end => (await DarlingDataReader.QueryStoreWindowHasRowsAsync(rig.Postgres, ServerId, S, end, DatabaseFilter.All, ct)).ToString();
+            reads["custom view panel"] = async end => (await ComposePanelRunner.ResolveQueryStoreWideEligibleAsync(rig.Postgres, null, S, end, end, ct)).Eligible ? "table" : "raw";
+        }
+
+        var held = await AnswersAsync(reads, OldEnd);
+        Assert.Equal("1,2,6", held["top"]);
+        Assert.Equal("True", held.GetValueOrDefault("window probe", "True"));
+        Assert.Equal("2,6", held["regressions"]);
+        Assert.Equal("raw", held["history"]);
+
+        await DropDaySFromRawAsync(rig, ct);
+        Assert.All(await AnswersAsync(reads, OldEnd), answer => Assert.Equal((answer.Key, nameof(PostgresException)), (answer.Key, answer.Value)));
+
+        /* Query 3 is what raw still holds of the longer range. */
+        var part = await AnswersAsync(reads, PartEnd);
+        Assert.Equal("3", part["top"]);
+        Assert.Equal("raw", part["history"]);
+        var tool = JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(rig.Postgres, ServerName, 25, 50, as_of: AsOf(PartEnd), cancellationToken: ct)).RootElement;
+        Assert.Equal("raw", tool.GetProperty("history_source").GetString());
+        Assert.True(tool.GetProperty("window_truncated").GetBoolean());
+        Assert.Equal(S.AddHours(25).AddMinutes(10), DateTime.Parse(tool.GetProperty("effective_start").GetString()!, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal));
+    }
+
+    /// <summary>#13010: a store without raw chunks can keep raw past the usual retention, and raw then still answers for a failed table read.</summary>
+    [Fact]
+    public async Task AFailedTableRead_IsAnsweredFromRaw_WhereAPlainStoreKeepsRawLonger()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct, timescale: false);
+        await ExecAsync(rig, BrokenRead, null, ct);
+
+        var read = await DarlingDataReader.GetQueryStoreTopWithReachAsync(rig.Postgres, ServerId, S, OldEnd, 50, (string?)null, null, null, ct);
+        Assert.Equal("1,2", Ids(read.Rows.Select(r => r.QueryId)));
+    }
+
+    /// <summary>#13010: a plan regression pass over an old range that cannot decide its source says so where raw holds none of the range. Where raw holds it, raw answers.</summary>
+    [Fact]
+    public async Task AFailedPlanRegressionDecision_IsRecorded_OnlyWhereRawHoldsNoneOfTheRange()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await ExecAsync(rig, "ALTER TABLE collect.query_store_interval_latest_coverage RENAME TO query_store_interval_latest_coverage_gone", null, ct);
+
+        async Task<int> UnreadAsync()
+        {
+            var end = DateTime.SpecifyKind(OldEnd, DateTimeKind.Utc);
+            var pass = new AnalysisContext
+            {
+                ServerId = ServerId,
+                ServerName = ServerName,
+                TimeRangeStart = end.AddHours(-4),
+                TimeRangeEnd = end,
+                ServerUtcOffset = TimeSpan.Zero,
+                AsOfUtc = end,
+            };
+            await new PgFactCollector(rig.Postgres).CollectFactsAsync(pass);
+            return pass.CollectionFailures.Count(f => f.IsUnread && f.Read == "CollectPlanRegressionFactsAsync");
+        }
+
+        Assert.Equal(0, await UnreadAsync());
+
+        await DropDaySFromRawAsync(rig, ct);
+        Assert.Equal(1, await UnreadAsync());
     }
 
     /* ---- the store ---------------------------------------------------------------------------------------- */
