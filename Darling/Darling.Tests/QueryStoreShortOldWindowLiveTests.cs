@@ -320,20 +320,21 @@ SELECT CASE WHEN pg_terminate_backend(pg_backend_pid()) AND pg_sleep(1)::text = 
     }
 
     /// <summary>#13010: a plan regression pass over an old range that cannot decide its source says so where raw holds none of the range. Where raw holds it, raw answers.
-    /// The cost read decides on the latest table, the read of failed runs on the wide one.</summary>
+    /// The cost read decides on the latest table, the read of failed runs on the wide one. #13070: a recent range is raw's, also when the failure ended the connection.</summary>
     [Theory]
-    [InlineData("query_store_interval_latest_coverage")]
-    [InlineData("query_store_interval_wide_coverage")]
-    public async Task AFailedPlanRegressionDecision_IsRecorded_OnlyWhereRawHoldsNoneOfTheRange(string coverage)
+    [InlineData("ALTER TABLE collect.query_store_interval_latest_coverage RENAME TO query_store_interval_latest_coverage_gone", false)]
+    [InlineData("ALTER TABLE collect.query_store_interval_wide_coverage RENAME TO query_store_interval_wide_coverage_gone", false)]
+    [InlineData(BrokenConnection, true)]
+    public async Task AFailedPlanRegressionDecision_IsRecorded_OnlyWhereRawHoldsNoneOfTheRange(string fault, bool recent)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var rig = await StartAsync(ct);
-        await ExecAsync(rig, $"ALTER TABLE collect.{coverage} RENAME TO {coverage}_gone", null, ct);
+        await ExecAsync(rig, fault, null, ct);
         await using var store = NpgsqlDataSource.Create(OneConnection(rig));
 
         async Task<int> UnreadAsync()
         {
-            var end = DateTime.SpecifyKind(OldEnd, DateTimeKind.Utc);
+            var end = DateTime.SpecifyKind(recent ? S.AddDays(5).AddHours(6) : OldEnd, DateTimeKind.Utc);
             var pass = new AnalysisContext
             {
                 ServerId = ServerId,
@@ -350,7 +351,7 @@ SELECT CASE WHEN pg_terminate_backend(pg_backend_pid()) AND pg_sleep(1)::text = 
         Assert.Equal(0, await UnreadAsync());
 
         await DropDaySFromRawAsync(rig, ct);
-        Assert.Equal(1, await UnreadAsync());
+        Assert.Equal(recent ? 0 : 1, await UnreadAsync());
     }
 
     /* ---- the store ---------------------------------------------------------------------------------------- */

@@ -270,7 +270,7 @@ public sealed class ViewerQueryStoreShortOldWindowLiveTests
             () => Assert.Equal("2,6", held["regressions"]),
             () => Assert.Equal("1,2,6", held["grid"]),
             () => Assert.Equal("1", held["history"]),
-            () => Assert.NotEqual(nameof(PostgresException), held["comparison"]),
+            () => Assert.DoesNotContain(held["comparison"], new[] { nameof(PostgresException), nameof(InvalidOperationException), nameof(NpgsqlException) }),
             () => Assert.Equal(("True", "True"), (held["slicer"], held.GetValueOrDefault("trend", "True"))));
 
         await DropDaySFromRawAsync(rig, ct);
