@@ -30,7 +30,11 @@ public sealed class WebOverviewHeavyGateBehaviourTests
     private static readonly string[] Small = ["get_cpu_utilization", "get_blocking_trend", "get_deadlock_trend"];
     private static readonly string[] Heavy = [.. Trends, "get_overview_baselines", "get_daily_summary_range"];
 
-    private static JsonElement Run()
+    private static readonly Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-overview-heavy-gate-harness.mjs"));

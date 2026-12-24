@@ -23,7 +23,11 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ViewsListPollBehaviourTests
 {
-    private static JsonElement Run()
+    private static readonly System.Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "views-list-poll-harness.mjs"));

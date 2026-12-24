@@ -25,7 +25,11 @@ public sealed class WebWindowNotHeldBehaviourTests
     private static readonly string[] AllClears =
         ["Nothing held the horizon.", "No holder to list.", "No session held one.", "No sessions to list.", "None reported"];
 
-    private static JsonElement Run()
+    private static readonly Lazy<JsonElement> Harness = new(RunHarness);
+
+    private static JsonElement Run() => Harness.Value;
+
+    private static JsonElement RunHarness()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-window-not-held-harness.mjs"));
