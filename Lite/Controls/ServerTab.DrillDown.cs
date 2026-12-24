@@ -165,7 +165,8 @@ public partial class ServerTab : UserControl
         /* fromDate/toDate are the naive-UTC pair GetDrillWindow built (#4766). The grid read above took them as they
            are (GetTimeRange's custom-range branch) and the banner probe compares against the same UTC collection_time,
            so they go through unconverted, as the slicer handler's e.StartUtc/e.EndUtc do (#4279). */
-        await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, fromDate, toDate);
+        await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, fromDate, toDate, overRows: snapshots.Count > 0);
+        HideBannerSaidByStrip(ActiveQueriesSlicer, ActiveQueriesWindowTruncatedBanner, snapshots.Count);
     }
 
     private async void OnBlockingDrillDown(DateTime time)
@@ -180,6 +181,11 @@ public partial class ServerTab : UserControl
         /* The drill window is the naive-UTC pair GetDrillWindow built (#4766), which the grid read above took as it is: the
            banner follows it, so it stops describing the last range read (#4966). */
         await RefreshCappedGridBannerAsync(QueryWindowRelation.BlockedProcessReports, BlockedProcessReportsWindowTruncatedBanner, fromDate, toDate, bprRead.Rows, LocalDataService.BlockedProcessReportGridCap, BlockedProcessRowTimeUtc, bprRead.CappedSourceStartUtc);
+        /* #12948: the strip carries the grid's empty text, so an empty drill window is worded there. */
+        if (bprRead.Rows.Count == 0)
+        {
+            await LoadBlockingSlicerAsync();
+        }
     }
 
     private async void OnDeadlockDrillDown(DateTime time)
@@ -193,6 +199,10 @@ public partial class ServerTab : UserControl
         _deadlockFilterMgr!.UpdateData(await ParseDeadlocksOffUiThreadAsync(dlr));
         /* Same as OnBlockingDrillDown (#4966): the banner follows the drill window's UTC pair. */
         await RefreshCappedGridBannerAsync(QueryWindowRelation.Deadlocks, DeadlocksWindowTruncatedBanner, fromDate, toDate, dlr, LocalDataService.DeadlockGridCap, DeadlockRowTimeUtc);
+        if (dlr.Count == 0)
+        {
+            await LoadDeadlockSlicerAsync();
+        }
     }
 
     private async void OnHeatmapDrillDown(DateTime bucketTimeUtc)
@@ -215,7 +225,8 @@ public partial class ServerTab : UserControl
         _ = LoadActiveQueriesSlicerAsync();
         /* The heatmap drill's window is the same naive-UTC pair the grid read took (see OnActiveQueriesDrillDown):
            the banner follows it, so it stops describing the last range read (#4953). */
-        await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, fromDate, toDate);
+        await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, fromDate, toDate, overRows: snapshots.Count > 0);
+        HideBannerSaidByStrip(ActiveQueriesSlicer, ActiveQueriesWindowTruncatedBanner, snapshots.Count);
     }
 
     /// <summary>

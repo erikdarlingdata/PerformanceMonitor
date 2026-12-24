@@ -172,4 +172,10 @@ public interface ICollectorSchemaInfo
     /// <see cref="CollectorDefinitionBase{TRow}"/> derives it from the override.
     /// </summary>
     bool WritesQueryTagSightings => false;
+
+    /// <summary>
+    /// Time column whose latest stored value the host reads before building the query, exposed as
+    /// <see cref="CollectorContext.Watermark"/>. Null when the collector needs no watermark.
+    /// </summary>
+    string? WatermarkColumn => null;
 }

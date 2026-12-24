@@ -206,8 +206,10 @@ public sealed class McpWaitTools
 
                 /* #6446: the collector skips the ignored (benign) waits, so only those are never collected; a wait type it would
                    store that had no waiting in the window is empty, not not_collected. The hint stays for a typo. */
+                var watched = await dataService.JudgeWatchedRangeAsync(resolved.ServerId, "wait_stats", trendStart, windowEnd);
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(
-                    TrendPayloads.WaitTrendMiss(wait_type, hours_back, IgnoredWaitTypes.Load(), collected),
+                    TrendPayloads.WaitTrendMiss(wait_type, hours_back, IgnoredWaitTypes.Load(), collected,
+                        watched.Sentence, watched.Kind == WatchKind.NotHeld),
                     dataService, QueryWindowRelation.WaitStats, resolved.ServerId, trendStart, windowEnd, "wait_stats");
             }
 

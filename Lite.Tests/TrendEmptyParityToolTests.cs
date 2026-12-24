@@ -79,7 +79,10 @@ public sealed class TrendEmptyParityToolTests : IClassFixture<SharedDuckDbFixtur
         AssertNeverCollected(await McpMemoryTools.GetMemoryTrend(service, _serverManager, ServerName, 4));
 
         await SeedMemoryAsync(DateTime.UtcNow.AddHours(-48));
-        await SeedRunAsync("memory_stats", DateTime.UtcNow.AddMinutes(-20));
+        for (var minutes = 5; minutes <= 65; minutes += 10)
+        {
+            await SeedRunAsync("memory_stats", DateTime.UtcNow.AddMinutes(-minutes));
+        }
         AssertQuietWindow(await McpMemoryTools.GetMemoryTrend(service, _serverManager, ServerName, 1));
 
         await SeedMemoryAsync(DateTime.UtcNow.AddMinutes(-10));
@@ -103,7 +106,7 @@ public sealed class TrendEmptyParityToolTests : IClassFixture<SharedDuckDbFixtur
         })
         {
             var root = JsonDocument.Parse(payload).RootElement;
-            Assert.Equal("empty", root.GetProperty("status").GetString());
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
             var text = root.GetProperty("message").GetString()!;
             Assert.DoesNotContain("genuinely quiet", text, StringComparison.Ordinal);
             Assert.True(root.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
@@ -118,7 +121,10 @@ public sealed class TrendEmptyParityToolTests : IClassFixture<SharedDuckDbFixtur
         AssertNeverCollected(await McpIoTools.GetFileIoTrend(service, _serverManager, ServerName, 4));
 
         await SeedFileIoAsync(DateTime.UtcNow.AddHours(-48));
-        await SeedRunAsync("file_io_stats", DateTime.UtcNow.AddMinutes(-20));
+        for (var minutes = 5; minutes <= 65; minutes += 10)
+        {
+            await SeedRunAsync("file_io_stats", DateTime.UtcNow.AddMinutes(-minutes));
+        }
         AssertQuietWindow(await McpIoTools.GetFileIoTrend(service, _serverManager, ServerName, 1));
 
         await SeedFileIoAsync(DateTime.UtcNow.AddMinutes(-10));
@@ -134,7 +140,12 @@ public sealed class TrendEmptyParityToolTests : IClassFixture<SharedDuckDbFixtur
         AssertNeverCollected(never);
 
         await SeedQueryAsync(DateTime.UtcNow.AddHours(-48));
-        await SeedRunAsync("query_stats", DateTime.UtcNow.AddMinutes(-20));
+        /* #12948: a quiet window is one the collector ran through to its end. */
+        for (var minutes = 60; minutes >= 0; minutes -= 5)
+        {
+            await SeedRunAsync("query_stats", DateTime.UtcNow.AddMinutes(-minutes));
+        }
+
         var quiet = await McpQueryTools.GetQueryDurationTrend(service, _serverManager, ServerName, 1);
         AssertQuietWindow(quiet);
 

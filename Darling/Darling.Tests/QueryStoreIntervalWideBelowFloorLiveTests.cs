@@ -560,11 +560,11 @@ AND   hypertable_name = 'query_store_stats';";
     private static async Task<long> RunsAsync(Rig rig, DateTime start, DateTime end, CancellationToken ct) =>
         (await DarlingCollectorRunFactsReader.ReadAsync(rig.Postgres, ServerId, "query_store", start, end, ct)).SuccessfulRunsInWindow ?? 0;
 
-    /// <summary>An empty answer for a window that was stored and not read: a cut window without a start. <paramref name="notHeld"/> says whether it
+    /// <summary>The answer for a window that was stored and not read: a cut window without a start. <paramref name="notHeld"/> says whether it
     /// is the sentence that no tier holds the rows.</summary>
     private static async Task AssertWindowNotReadAsync(Rig rig, JsonElement answer, DateTime end, int hours, bool notHeld, CancellationToken ct)
     {
-        Assert.True(answer.GetProperty("status").GetString() == "empty", answer.ToString());
+        Assert.True(answer.GetProperty("status").GetString() == "unavailable", answer.ToString());
         var hints = answer.GetProperty("hints");
         Assert.True(hints.GetProperty("window_truncated").GetBoolean(), answer.ToString());
         Assert.True(hints.GetProperty("effective_start").ValueKind == JsonValueKind.Null, answer.ToString());

@@ -316,6 +316,11 @@ public sealed class DurationTrendDatabaseFilterLiveTests
             await PlantProcedureAsync(connection, ct, serverId, serverName, now.AddHours(-2), A, 3_000);
             await PlantQueryStoreAsync(connection, ct, serverId, serverName, now.AddHours(-2), A, 3_000);
 
+            foreach (var collector in new[] { "query_stats", "procedure_stats", "query_store" })
+            {
+                await WindowFloorLiveHarness.SeedWatchedAsync(connection, serverName, collector, now.AddHours(-50), DateTime.UtcNow, ct);
+            }
+
             var budget = TrendBudget.Mcp(TrendBuckets.DurationMaxPoints);
             var none = Of("NoSuchDatabase");
             var several = Of("NoSuchDatabase", "NoSuchEither");
@@ -400,7 +405,7 @@ public sealed class DurationTrendDatabaseFilterLiveTests
         var ct = TestContext.Current.CancellationToken;
         var serverId = ServerIdHelper.GetDeterministicHashCode(serverName);
         var cleanup = string.Format(System.Globalization.CultureInfo.InvariantCulture, cleanupSql, serverId)
-                      + string.Format(System.Globalization.CultureInfo.InvariantCulture, "; DELETE FROM servers WHERE server_id = {0}", serverId);
+                      + string.Format(System.Globalization.CultureInfo.InvariantCulture, "; DELETE FROM collection_log WHERE server_id = {0}; DELETE FROM servers WHERE server_id = {0}", serverId);
 
         using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(ct);

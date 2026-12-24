@@ -173,12 +173,23 @@ public sealed partial class DarlingMcpDataTools
                read-only Query Store looks like a tool error or a quiet database. The ladder is unchanged; its answer gets one
                more sentence when it is an empty or unavailable status. */
             CollectorRunFacts? ranFacts = null;
+            WatchVerdict? watched = null;
+            /* #12948: the tier that answered decides what is held. The daily summary is read only beside the interval table, inside its plan. */
+            Task<WatchVerdict> JudgeServedAsync() => DarlingMcpWindowNotice.JudgeQueryStoreAsync(
+                postgres, resolved.ServerId, requestedStart, now, heldElsewhere: tablePlan is not null, cancellationToken, tablePlan?.ReadStart);
             async Task<string> EmptyAnswerAsync()
             {
                 /* #5984: a tag that matched nothing is an answer, not a missing collection. */
                 if (tagFilter.Active)
                 {
-                    return McpHelpers.Status(
+                    return await UnwatchedMissAsync(
+                        postgres, resolved.ServerId, resolved.ServerName, "query_store_stats", requestedStart, now,
+                        async () => await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken)
+                            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken),
+                        rolledUp: tablePlan is not null,
+                        $"No Query Store query on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagFilter.Requested}'",
+                        $"The tag filter was applied in SQL before the top-{top} ranking.", cancellationToken, heldFrom: tablePlan?.ReadStart)
+                    ?? McpHelpers.Status(
                         "empty",
                         $"No Query Store query on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))} carries query tag '{tagFilter.Requested}'. The tag filter was applied in SQL before the top-{top} ranking.");
                 }
@@ -197,11 +208,14 @@ public sealed partial class DarlingMcpDataTools
                 var scopeText = databases.Names.Count > 1 ? " for " + DatabaseFilter.ManyDatabasesDescription : null;
                 if ((execution_type != null || module_name != null)
                     && await DarlingDataReader.QueryStoreWindowHasRowsAsync(postgres, resolved.ServerId, requestedStart, now, databases, cancellationToken))
+                {
+                    /* #12948: rows in part of the range do not make the filter's zero true for the part nobody watched. */
+                    var overRuns = await JudgeServedAsync();
                     return module_name is null
                         /* #5094: whole days from the daily summary make a zero here "close, not exact" (a late write the
                            summary missed), so the empty answer carries the same flag as a populated one. */
                         ? McpHelpers.QueryStoreExecutionTypeEmpty(execution_type!, hours_back, scopeName,
-                            read.DailyDaysUsed > 0 ? new { approximate = true, approximation_note = QueryStoreApproximationNote } : null, scopeText)
+                            read.DailyDaysUsed > 0 ? new { approximate = true, approximation_note = QueryStoreApproximationNote } : null, scopeText, overRuns, now)
                         /* The module miss hands back the window it read: "did not run" is a claim about that window,
                            and the raw tier may not reach the whole of the one asked for. */
                         : McpHelpers.QueryStoreModuleEmpty(module_name, execution_type, hours_back, scopeName, truncated, read.DailyDaysUsed > 0
@@ -218,7 +232,8 @@ public sealed partial class DarlingMcpDataTools
                                 effective_start = McpHelpers.FormatEffectiveStart(effectiveStart),
                                 effective_hours_back = Math.Round((now - effectiveStart).TotalHours, 1),
                                 window_truncated = truncated
-                            }, scopeText);
+                            }, scopeText, overRuns, now);
+                }
 
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken)
                     /* #2546: the sentence below GUESSES ("may not be enabled"), and it has to, because the
@@ -241,10 +256,11 @@ public sealed partial class DarlingMcpDataTools
                     /* #9341: the interval table that answered (a database filter has no minimum window, so it asks the gate and often lands
                        on the table) is a tier of its own: its proven-complete history starts at the plan's read start, so the runs counted
                        are the ones inside what it reached, and the raw tier's retention test does not apply to it. */
-                    ?? (read.DailyDaysUsed == 0 && (tablePlan is not null || now - requestedStart <= TimescaleSupport.RawRetentionSpan)
+                    ?? (tablePlan is not null || now - requestedStart <= TimescaleSupport.RawRetentionSpan
                         ? EmptyCollectorRan(
                             ranFacts ??= await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "query_store", tablePlan is null || effectiveStart <= requestedStart ? requestedStart : effectiveStart, now, cancellationToken),
-                            "query_store", hours_back, "Query Store intervals", databases, storedRowsExplanation: McpHelpers.QueryStoreNoIntervalInWindow)
+                            "query_store", hours_back, "Query Store intervals", databases, storedRowsExplanation: McpHelpers.QueryStoreNoIntervalInWindow,
+                            watched: watched = await JudgeServedAsync())
                         : null)
                     ?? McpHelpers.Status(
                         "unavailable",
@@ -272,11 +288,14 @@ public sealed partial class DarlingMcpDataTools
             }
 
             if (rows.Count == 0)
+            {
                 /* #10959: an empty answer from a server whose clock runs ahead still says so: a read that did not move its floor would have
                    dropped the rows that clock puts later than their collection, so a caller reading "nothing" sees why that may be wrong. */
+                var emptyAnswer = await EmptyAnswerAsync();
                 return WithClockAheadNote(await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, await DarlingRuntimePrecondition.WithQueryStoreNotWritingHintAsync(
                     /* #7010: the empty answer carries the window floor under hints (a null floor: the store holds no row in the window). */
-                    WithWindowHints(await EmptyAnswerAsync(), DarlingMcpWindowNotice.Build(coverageFloor, requestedStart, "query_store_stats", emptyAnswer: true), ranFacts, requestedStart, "query_store_stats"), postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken: cancellationToken), cancellationToken, requestedStart), read.ClockAhead, resolved.DisplayName);
+                    WithWindowHints(emptyAnswer, DarlingMcpWindowNotice.Build(coverageFloor, requestedStart, "query_store_stats", emptyAnswer: true), ranFacts, requestedStart, "query_store_stats", watched, now), postgres, resolved.ServerId, resolved.DisplayName, databases, cancellationToken: cancellationToken), cancellationToken, requestedStart), read.ClockAhead, resolved.DisplayName);
+            }
 
             var approximate = read.DailyDaysUsed > 0 && read.DailySpan is not null;
             double Average(double value) => roundAverages ? Math.Round(value, 2) : value;

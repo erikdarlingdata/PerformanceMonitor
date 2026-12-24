@@ -144,10 +144,10 @@ public sealed class DarlingMcpFinOpsToolsTests
         var unknownServer = await DarlingMcpFinOpsTools.GetFinOps(postgres, "high_impact", "no-such-server", cancellationToken: ct);
         Assert.Equal("invalid", DarlingMcpTestData.StatusOf(unknownServer));
 
-        // A server with no query statistics answers empty (or not_collected), never an error.
+        // A server with no query statistics and no logged run answers unavailable (or not_collected), never an error.
         var empty = await DarlingMcpFinOpsTools.GetFinOps(postgres, "high_impact", name, cancellationToken: ct);
         Assert.False(McpHelpers.IsErrorEnvelope(empty), empty);
-        Assert.Contains(DarlingMcpTestData.StatusOf(empty), new[] { "empty", "not_collected" });
+        Assert.Contains(DarlingMcpTestData.StatusOf(empty), new[] { "unavailable", "not_collected" });
     }
 
     /// <summary>

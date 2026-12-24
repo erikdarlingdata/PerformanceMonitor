@@ -263,46 +263,70 @@ public partial class ViewerServerTab
             () => _dataService.GetServiceStartedAsync(), _server.SqlMajorVersion ?? 0);
 
     /// <summary>
+    /// Why an empty surface over a range is not an all-clear (#12948), or null when it is one: the engine gap or named skip first,
+    /// then the judge's sentence. <paramref name="orCollectorName"/> is a second collector whose rows the surface also shows.
+    /// </summary>
+    private async Task<string?> EmptyRangeNoteAsync(string collectorName, DateTime startUtc, DateTime endUtc, string? orCollectorName = null)
+    {
+        var (text, visibility) = await EngineGapStateAsync(collectorName, 0);
+        return visibility == Visibility.Visible ? text : await UnwatchedSentenceAsync(collectorName, startUtc, endUtc, orCollectorName);
+    }
+
+    /// <summary>The judge's sentence for an empty range that was not watched to its end, in the tab's display zone, or null (#12948).</summary>
+    private async Task<string?> UnwatchedSentenceAsync(string collectorName, DateTime startUtc, DateTime endUtc, string? orCollectorName = null) =>
+        (await _dataService.JudgeWatchedRangeAsync(_server.ServerId, collectorName, orCollectorName, startUtc, endUtc, BannerTime)).Sentence;
+
+    /// <summary>
     /// Fills a surface's message element once its data is bound, with what <see cref="EngineGapStateFromRuns"/> says.
     /// </summary>
     /// <param name="keepsOwnEmptyText">Whether the element has its own words for an empty surface with no note
     /// (the Trace Flags grid: "No trace flags are enabled"). The note's sentence replaces them where it applies.</param>
     private async Task ShowEngineGapAsync(TextBlock message, string collectorName, int rowCount, bool keepsOwnEmptyText = false)
     {
-        var (text, visibility) = await EngineGapStateAsync(collectorName, rowCount);
-
         if (!keepsOwnEmptyText)
         {
+            var (text, visibility) = await EngineGapStateAsync(collectorName, rowCount);
             message.Text = text;
             message.Visibility = visibility;
             return;
         }
 
-        if (!_ownNoDataText.ContainsKey(message))
-        {
-            _ownNoDataText[message] = message.Text;
-        }
+        await SetOwnNoDataTextAsync(message, collectorName, rowCount, range: null);
+        message.Visibility = rowCount == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
 
-        var gapShows = visibility == Visibility.Visible;
-        message.Text = gapShows ? text : _ownNoDataText[message];
-        message.Visibility = gapShows || rowCount == 0 ? Visibility.Visible : Visibility.Collapsed;
+    /// <summary>
+    /// <see cref="ShowEngineGapAsync"/> for an event grid read over a range: an empty one says so in its own words only when the
+    /// range was watched to its end (#12948).
+    /// </summary>
+    private async Task ShowEmptyRangeAsync(TextBlock message, string collectorName, int rowCount, DateTime startUtc, DateTime endUtc)
+    {
+        await SetOwnNoDataTextAsync(message, collectorName, rowCount, (startUtc, endUtc));
+        message.Visibility = rowCount == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>The words each change grid's empty-state element started with, so a note that stops applying hands them back.</summary>
     private readonly Dictionary<TextBlock, string> _ownNoDataText = [];
 
     /// <summary>
-    /// For an empty-state element that keeps its own words and its own visibility (the change grids): the note's sentence where
-    /// <see cref="EngineGapStateFromRuns"/> shows one, and the element's own words otherwise.
+    /// For an empty-state element that keeps its own words and its own visibility: the note's sentence where
+    /// <see cref="EngineGapStateFromRuns"/> or, over a <paramref name="range"/>, the judge gives one, and the element's own words otherwise.
     /// </summary>
-    private async Task SetChangesNoDataTextAsync(TextBlock message, string collectorName, int rowCount)
+    private async Task SetOwnNoDataTextAsync(TextBlock message, string collectorName, int rowCount, (DateTime StartUtc, DateTime EndUtc)? range)
     {
-        if (!_ownNoDataText.ContainsKey(message))
+        if (!_ownNoDataText.TryGetValue(message, out var ownText))
         {
-            _ownNoDataText[message] = message.Text;
+            ownText = message.Text;
+            _ownNoDataText[message] = ownText;
+        }
+
+        if (range is { } asked && rowCount == 0)
+        {
+            message.Text = await EmptyRangeNoteAsync(collectorName, asked.StartUtc, asked.EndUtc) ?? ownText;
+            return;
         }
 
         var (text, visibility) = await EngineGapStateAsync(collectorName, rowCount);
-        message.Text = visibility == Visibility.Visible ? text : _ownNoDataText[message];
+        message.Text = visibility == Visibility.Visible ? text : ownText;
     }
 }

@@ -150,7 +150,7 @@ public partial class ViewerServerTab
         var data = dataReadTask.Result;
         ClientStep(timer, "Scheduler Issues grid build", () => _seSchedulerFilterMgr!.UpdateData(data));
         await ShowEventDataStartAsync(SystemEventsTruncationBanner, dataStartTask, "System Events", startUtc, data.Select(r => r.EventTime));
-        await ShowEngineGapAsync(SchedulerIssuesNoDataMessage, "system_health_events", data.Count, keepsOwnEmptyText: true);
+        await ShowEmptyRangeAsync(SchedulerIssuesNoDataMessage, "system_health_events", data.Count, startUtc, endUtc);
         SchedulerIssuesCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "event") : "";
     }
 
@@ -163,7 +163,7 @@ public partial class ViewerServerTab
         var data = dataReadTask.Result;
         ClientStep(timer, "Severe Errors grid build", () => _seSevereErrorFilterMgr!.UpdateData(data));
         await ShowEventDataStartAsync(SystemEventsTruncationBanner, dataStartTask, "System Events", startUtc, data.Select(r => r.EventTime));
-        await ShowEngineGapAsync(SevereErrorsNoDataMessage, "system_health_events", data.Count, keepsOwnEmptyText: true);
+        await ShowEmptyRangeAsync(SevereErrorsNoDataMessage, "system_health_events", data.Count, startUtc, endUtc);
         SevereErrorsCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "event") : "";
     }
 
@@ -176,7 +176,7 @@ public partial class ViewerServerTab
         var data = dataReadTask.Result;
         ClientStep(timer, "Memory Conditions grid build", () => _seMemoryConditionsFilterMgr!.UpdateData(data));
         await ShowEventDataStartAsync(SystemEventsTruncationBanner, dataStartTask, "System Events", startUtc, data.Select(r => r.EventTime));
-        await ShowEngineGapAsync(MemoryConditionsNoDataMessage, "system_health_events", data.Count, keepsOwnEmptyText: true);
+        await ShowEmptyRangeAsync(MemoryConditionsNoDataMessage, "system_health_events", data.Count, startUtc, endUtc);
         MemoryConditionsCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "event") : "";
     }
 
@@ -189,7 +189,7 @@ public partial class ViewerServerTab
         var data = dataReadTask.Result;
         ClientStep(timer, "Memory Broker grid build", () => _seMemoryBrokerFilterMgr!.UpdateData(data));
         await ShowEventDataStartAsync(SystemEventsTruncationBanner, dataStartTask, "System Events", startUtc, data.Select(r => r.EventTime));
-        await ShowEngineGapAsync(MemoryBrokerNoDataMessage, "system_health_events", data.Count, keepsOwnEmptyText: true);
+        await ShowEmptyRangeAsync(MemoryBrokerNoDataMessage, "system_health_events", data.Count, startUtc, endUtc);
         MemoryBrokerCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "event") : "";
     }
 
@@ -202,7 +202,7 @@ public partial class ViewerServerTab
         var data = dataReadTask.Result;
         ClientStep(timer, "Memory Node OOM grid build", () => _seMemoryNodeOomFilterMgr!.UpdateData(data));
         await ShowEventDataStartAsync(SystemEventsTruncationBanner, dataStartTask, "System Events", startUtc, data.Select(r => r.EventTime));
-        await ShowEngineGapAsync(MemoryNodeOomNoDataMessage, "system_health_events", data.Count, keepsOwnEmptyText: true);
+        await ShowEmptyRangeAsync(MemoryNodeOomNoDataMessage, "system_health_events", data.Count, startUtc, endUtc);
         MemoryNodeOomCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "event") : "";
     }
 
@@ -215,7 +215,7 @@ public partial class ViewerServerTab
         var data = dataReadTask.Result;
         ClientStep(timer, "Significant Waits grid build", () => _seSignificantWaitsFilterMgr!.UpdateData(data));
         await ShowEventDataStartAsync(SystemEventsTruncationBanner, dataStartTask, "System Events", startUtc, data.Select(r => r.EventTime));
-        await ShowEngineGapAsync(SignificantWaitsNoDataMessage, "system_health_events", data.Count, keepsOwnEmptyText: true);
+        await ShowEmptyRangeAsync(SignificantWaitsNoDataMessage, "system_health_events", data.Count, startUtc, endUtc);
         SignificantWaitsCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "event") : "";
     }
 
@@ -228,7 +228,7 @@ public partial class ViewerServerTab
         var data = dataReadTask.Result;
         ClientStep(timer, "CPU Tasks grid build", () => _seCpuTasksFilterMgr!.UpdateData(data));
         await ShowEventDataStartAsync(SystemEventsTruncationBanner, dataStartTask, "System Events", startUtc, data.Select(r => r.EventTime));
-        await ShowEngineGapAsync(CpuTasksNoDataMessage, "system_health_events", data.Count, keepsOwnEmptyText: true);
+        await ShowEmptyRangeAsync(CpuTasksNoDataMessage, "system_health_events", data.Count, startUtc, endUtc);
         CpuTasksCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "event") : "";
     }
 
@@ -241,7 +241,7 @@ public partial class ViewerServerTab
         var data = dataReadTask.Result;
         ClientStep(timer, "I/O Issues grid build", () => _seIoIssuesFilterMgr!.UpdateData(data));
         await ShowEventDataStartAsync(SystemEventsTruncationBanner, dataStartTask, "System Events", startUtc, data.Select(r => r.EventTime));
-        await ShowEngineGapAsync(IoIssuesNoDataMessage, "system_health_events", data.Count, keepsOwnEmptyText: true);
+        await ShowEmptyRangeAsync(IoIssuesNoDataMessage, "system_health_events", data.Count, startUtc, endUtc);
         IoIssuesCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "event") : "";
     }
 
@@ -254,7 +254,7 @@ public partial class ViewerServerTab
         var data = dataReadTask.Result;
         ClientStep(timer, "Default Trace grid build", () => _seDefaultTraceFilterMgr!.UpdateData(data));
         await ShowEventDataStartAsync(SystemEventsTruncationBanner, dataStartTask, "Default Trace", startUtc, data.Select(r => r.EventTimeUtc));
-        await ShowEngineGapAsync(DefaultTraceNoDataMessage, "default_trace_events", data.Count, keepsOwnEmptyText: true);
+        await ShowEmptyRangeAsync(DefaultTraceNoDataMessage, "default_trace_events", data.Count, startUtc, endUtc);
         DefaultTraceCountIndicator.Text = data.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(data.Count, "event") : "";
     }
 

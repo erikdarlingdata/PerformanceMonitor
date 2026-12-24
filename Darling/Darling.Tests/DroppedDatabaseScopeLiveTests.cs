@@ -198,18 +198,10 @@ public sealed class DroppedDatabaseScopeLiveTests
         var serverId = ServerIdHelper.GetDeterministicHashCode(serverName);
         await DarlingMcpTestData.RegisterServerAsync(connection, serverId, serverName, ct);
         var now = DarlingMcpTestData.Naive(DateTime.UtcNow);
-        /* The collector has run twice and looked at the window, so the empty page takes the "ran, found nothing" branch. The newest run is
-           5 minutes old: a run at 30 minutes sits on the 30-minute offline threshold and ages past it before the read (#7167 then answers
+        /* The collector has run over the whole week and looked at the window, so the empty page takes the "ran, found nothing" branch. The newest
+           run is minutes old: a run at 30 minutes sits on the 30-minute offline threshold and ages past it before the read (#7167 then answers
            unavailable), and this server is meant to be collecting. */
-        foreach (var minutes in new[] { 5, 90 })
-        {
-            await DarlingMcpTestData.ExecAsync(connection, ct, @"
-INSERT INTO collection_log
-    (log_id, server_id, server_name, collector_name, collection_time,
-     duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
-VALUES ($1, $2, $3, 'procedure_stats', $4, 100, 'SUCCESS', NULL, 1, 80, 20)",
-                CollectionIdGenerator.Next(), serverId, serverName, now.AddMinutes(-minutes));
-        }
+        await WindowFloorLiveHarness.SeedWatchedAsync(connection, serverName, "procedure_stats", now.AddDays(-8), now.AddMinutes(-5), ct);
 
         /* The row those runs stored: a procedure's first sighting has zero deltas, so it is on record and does not rank. */
         await DarlingMcpTestData.ExecAsync(connection, ct,

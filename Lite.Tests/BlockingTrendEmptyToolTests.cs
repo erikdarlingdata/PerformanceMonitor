@@ -112,8 +112,11 @@ public sealed class BlockingTrendEmptyToolTests : IClassFixture<SharedDuckDbFixt
     {
         var service = new LocalDataService(_duckDb);
         /* A run before the window, so the store holds all of it (#12940); it is not one of the window's captures. */
-        await SeedRunAsync("blocked_process_report", DateTime.UtcNow.AddHours(-5));
-        await SeedRunAsync("blocked_process_report", DateTime.UtcNow.AddMinutes(-10));
+        /* Runs every 20 minutes back past the window start, so the whole window was watched (#12948). */
+        for (var minutes = 10; minutes <= 250; minutes += 20)
+        {
+            await SeedRunAsync("blocked_process_report", DateTime.UtcNow.AddMinutes(-minutes));
+        }
         await SeedRunAsync("dmv_blocking_snapshot", DateTime.UtcNow.AddMinutes(-10));
 
         var root = JsonDocument.Parse(
@@ -132,7 +135,7 @@ public sealed class BlockingTrendEmptyToolTests : IClassFixture<SharedDuckDbFixt
         /* "No blocking" means something different across two captures than across two hundred, and the
            caller cannot supply that number itself. */
         var hints = root.GetProperty("hints");
-        Assert.Equal(2, hints.GetProperty("capture_count").GetInt64());
+        Assert.Equal(13, hints.GetProperty("capture_count").GetInt64());
         Assert.Equal(2, hints.GetProperty("captures").GetArrayLength());
     }
 
@@ -145,15 +148,18 @@ public sealed class BlockingTrendEmptyToolTests : IClassFixture<SharedDuckDbFixt
     public async Task DmvOnlyCapture_StillCountsAsHavingLooked()
     {
         var service = new LocalDataService(_duckDb);
-        await SeedRunAsync("dmv_blocking_snapshot", DateTime.UtcNow.AddHours(-5));
-        await SeedRunAsync("dmv_blocking_snapshot", DateTime.UtcNow.AddMinutes(-10));
+        /* Runs every 20 minutes back past the window start, so the whole window was watched (#12948). */
+        for (var minutes = 10; minutes <= 250; minutes += 20)
+        {
+            await SeedRunAsync("dmv_blocking_snapshot", DateTime.UtcNow.AddMinutes(-minutes));
+        }
 
         var root = JsonDocument.Parse(
             await McpBlockingTools.GetBlockingTrend(service, _serverManager, ServerName, 4)).RootElement;
 
         Assert.Equal("empty", root.GetProperty("status").GetString());
         Assert.Contains("genuine all-clear", root.GetProperty("message").GetString()!, StringComparison.Ordinal);
-        Assert.Equal(1, root.GetProperty("hints").GetProperty("capture_count").GetInt64());
+        Assert.Equal(12, root.GetProperty("hints").GetProperty("capture_count").GetInt64());
     }
 
     /// <summary>
@@ -178,8 +184,11 @@ public sealed class BlockingTrendEmptyToolTests : IClassFixture<SharedDuckDbFixt
     public async Task DeadlockTrend_WithItsOwnCapture_IsAGenuineAllClear()
     {
         var service = new LocalDataService(_duckDb);
-        await SeedRunAsync("deadlocks", DateTime.UtcNow.AddHours(-5));
-        await SeedRunAsync("deadlocks", DateTime.UtcNow.AddMinutes(-10));
+        /* Runs every 20 minutes back past the window start, so the whole window was watched (#12948). */
+        for (var minutes = 10; minutes <= 250; minutes += 20)
+        {
+            await SeedRunAsync("deadlocks", DateTime.UtcNow.AddMinutes(-minutes));
+        }
 
         var root = JsonDocument.Parse(
             await McpBlockingTools.GetDeadlockTrend(service, _serverManager, ServerName, 4)).RootElement;
@@ -190,7 +199,7 @@ public sealed class BlockingTrendEmptyToolTests : IClassFixture<SharedDuckDbFixt
         var text = root.GetProperty("message").GetString()!;
         Assert.Contains("genuine all-clear", text, StringComparison.Ordinal);
         Assert.DoesNotContain("EVER", text, StringComparison.Ordinal);
-        Assert.Equal(1, root.GetProperty("hints").GetProperty("capture_count").GetInt64());
+        Assert.Equal(12, root.GetProperty("hints").GetProperty("capture_count").GetInt64());
     }
 
     /// <summary>
@@ -257,7 +266,7 @@ public sealed class BlockingTrendEmptyToolTests : IClassFixture<SharedDuckDbFixt
         var root = JsonDocument.Parse(await McpHealthTools.GetCurrentWaitsTrend(
             service, _serverManager, ServerName, 4, null, as_of: DateTime.UtcNow.AddDays(-5).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture))).RootElement;
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         Assert.True(root.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
         Assert.DoesNotContain("all-clear", root.GetProperty("message").GetString()!, StringComparison.Ordinal);
     }
@@ -286,6 +295,48 @@ VALUES ($1, $2, $3, $4, 55, 'LCK_M_X', 1000)";
             await _seedConn.OpenAsync();
         }
         return _seedConn;
+    }
+
+    /// <summary>#12948: runs that stop two hours into the range are no all-clear for the rest of it.</summary>
+    [Fact]
+    public async Task RunsThatStopPartway_ClaimOnlyWhatWasWatched()
+    {
+        var service = new LocalDataService(_duckDb);
+        foreach (var hour in new[] { 24, 23, 22 })
+        {
+            await SeedRunAsync("deadlocks", DateTime.UtcNow.AddHours(-hour).AddMinutes(1));
+        }
+
+        /* Another collector keeps the server online. */
+        await SeedRunAsync("wait_stats", DateTime.UtcNow.AddMinutes(-1));
+
+        var root = JsonDocument.Parse(
+            await McpBlockingTools.GetDeadlockTrend(service, _serverManager, ServerName, 24)).RootElement;
+
+        var text = root.GetProperty("message").GetString()!;
+        Assert.DoesNotContain("genuine all-clear", text, StringComparison.Ordinal);
+        Assert.Contains(" was watched, and nothing was found in it.", text, StringComparison.Ordinal);
+        Assert.Equal("partly_watched", root.GetProperty("hints").GetProperty("window_state").GetString());
+    }
+
+    /// <summary>#12948: runs that start partway through the range are no all-clear for the start of it, and failed runs are none at all.</summary>
+    [Fact]
+    public async Task RunsThatStartPartway_OrAllFail_ClaimNoAllClear()
+    {
+        var service = new LocalDataService(_duckDb);
+        foreach (var hour in new[] { 3, 2, 1, 0 })
+        {
+            await SeedRunAsync("deadlocks", DateTime.UtcNow.AddHours(-hour).AddMinutes(-1));
+            await SeedRunAsync("waiting_tasks", DateTime.UtcNow.AddHours(-hour).AddMinutes(-1), "ERROR");
+        }
+
+        var late = JsonDocument.Parse(await McpBlockingTools.GetDeadlockTrend(service, _serverManager, ServerName, 24)).RootElement;
+        Assert.Equal("partly_watched", late.GetProperty("hints").GetProperty("window_state").GetString());
+        Assert.DoesNotContain("genuine all-clear", late.GetProperty("message").GetString()!, StringComparison.Ordinal);
+
+        var failed = JsonDocument.Parse(await McpHealthTools.GetCurrentWaitsTrend(service, _serverManager, ServerName, 24, null)).RootElement;
+        Assert.Equal("every_run_failed", failed.GetProperty("hints").GetProperty("window_state").GetString());
+        Assert.DoesNotContain("true negative", failed.GetProperty("message").GetString()!, StringComparison.Ordinal);
     }
 
     /// <summary>A collector run that SUCCEEDED and stored nothing — the row that makes an empty trend

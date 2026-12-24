@@ -645,7 +645,10 @@ public partial class MainWindow : Window
             }
 
             // Initialize data service for overview
-            _dataService = new LocalDataService(_databaseInitializer);
+            _dataService = new LocalDataService(_databaseInitializer)
+            {
+                RegisteredAtUtcLookup = serverId => Mcp.ServerResolver.RegisteredAtUtc(_serverManager, serverId),
+            };
 
             /* #1812: the adapter's snapshot-freshness bound needs the server's EFFECTIVE running_jobs
                cadence. The adapter keys servers by the deterministic int hash; ScheduleManager keys by

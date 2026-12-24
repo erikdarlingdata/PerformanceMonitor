@@ -209,7 +209,7 @@ public sealed class DarlingMcpPgBlockingTools
                     {
                         server = resolved.DisplayName,
                         hours_back,
-                        status = "empty",
+                        status = "unavailable",
                         hints = notice.AsHints(),
                         finding = DarlingMcpWindowNotice.NotHeldFinding(
                             "blocking", "no chain can be shown", captures.CapturesTotal,

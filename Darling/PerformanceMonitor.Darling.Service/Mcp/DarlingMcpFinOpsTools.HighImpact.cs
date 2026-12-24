@@ -47,7 +47,11 @@ public sealed partial class DarlingMcpFinOpsTools
 
         Task<McpWindowNotice> NoticeAsync(bool emptyAnswer) => DarlingMcpWindowNotice.ReadAsync(
             () => DarlingMcpWindowNotice.Probe(postgres, sources, resolved.ServerName, start, now, ct),
-            start, now, "query_stats", emptyAnswer: emptyAnswer, logger: logger, cancellationToken: ct);
+            start, now, "query_stats", emptyAnswer: emptyAnswer, logger: logger, cancellationToken: ct,
+            watched: !emptyAnswer ? null
+                /* #12948: the hourly rollup holds what raw lost, so the runs alone decide. */
+                : route is not null ? () => DarlingMcpWindowNotice.JudgeHeldAsync(postgres, resolved.ServerId, "query_stats", start, now, heldElsewhere: true, ct)
+                : DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, start, now, logger, ct, "query_stats"));
 
         if (rows.Count == 0)
         {
@@ -58,11 +62,12 @@ public sealed partial class DarlingMcpFinOpsTools
             if (await DarlingMcpWindowNotice.NotHeldAsync(
                 postgres, resolved.ServerId, "query_stats", start, now, () => Task.FromResult(noRows), "query stats", "no query can be ranked", ct) is { } notHeld)
             {
-                return McpHelpers.Status("empty", notHeld.Finding, notHeld.Notice.AsHints());
+                return McpHelpers.Status("unavailable", notHeld.Finding, notHeld.Notice.AsHints());
             }
 
             return await DarlingMcpWindowNotice.FinishEmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status("empty",
-                $"No query statistics were collected for this server {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}, so there is nothing to rank.", noRows.AsHints()), noRows, ct, start);
+                $"No query statistics were collected for this server {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}, so there is nothing to rank."
+                + (noRows.WatchSentence is { } unwatched ? " " + unwatched : ""), noRows.AsHints()), noRows, ct, start);
         }
 
         var notice = await NoticeAsync(emptyAnswer: false);

@@ -37,11 +37,68 @@ internal readonly record struct McpWindowNotice(string? EffectiveStart, bool Win
     /// <summary>True for <see cref="Unavailable"/>: the probe failed, so no key and no hint may be written.</summary>
     internal bool IsUnavailable { get; init; }
 
+    /// <summary>What the watched-range rule said (<see cref="WatchVerdict.State"/>, #12948), or null when it was not asked.</summary>
+    internal string? WindowState { get; init; }
+
+    /// <summary>Where the watched part ends when that is before the range's end, else null.</summary>
+    internal string? EffectiveEnd { get; init; }
+
+    /// <summary>The watched-range sentence, or null when the note came from the row floor alone.</summary>
+    internal string? WatchSentence { get; init; }
+
+    /// <summary><see cref="McpHelpers.QuietUnlessCut"/> over this notice.</summary>
+    internal string QuietUnlessCut(string factual, string coveredClaim, string tail = "") =>
+        McpHelpers.QuietUnlessCut(WindowTruncated, EffectiveStart, factual, coveredClaim, tail, WatchSentence);
+
+    /// <summary>
+    /// <see cref="QuietUnlessCut"/> over a finished text whose claim starts right after <paramref name="factualEnd"/> (#12948). A text
+    /// without those words is returned as it is.
+    /// </summary>
+    internal string QuietUnlessCutAfter(string text, string factualEnd)
+    {
+        var at = text.IndexOf(factualEnd, StringComparison.Ordinal);
+        return at < 0 ? text : QuietUnlessCut(factual: text[..(at + factualEnd.Length)], coveredClaim: text[(at + factualEnd.Length)..]);
+    }
+
+    /// <summary>Adds the window keys to hints built by hand: none for a failed probe, the watched-range keys only when it was judged (#12948).</summary>
+    internal void AddTo(IDictionary<string, object?> hints)
+    {
+        if (IsUnavailable) return;
+        hints["effective_start"] = EffectiveStart;
+        if (WindowState is not null) hints["effective_end"] = EffectiveEnd;
+        hints["window_truncated"] = WindowTruncated;
+        if (WindowState is not null) hints["window_state"] = WindowState;
+        hints["truncation_note"] = TruncationNote;
+    }
+
+    /// <summary>
+    /// This empty answer's notice after the watched-range rule (#12948). An all-clear keeps the row floor's own answer. Anything else
+    /// takes the rule's sentence, and its start and end when part of the range was watched.
+    /// </summary>
+    internal McpWindowNotice Judged(WatchVerdict verdict, DateTime windowEnd)
+    {
+        if (verdict.IsAllClear)
+        {
+            if (IsUnavailable) return this;
+            return this with { WindowState = !WindowTruncated ? verdict.State : EffectiveStart is null ? "not_held" : "partly_watched" };
+        }
+
+        var partly = verdict.Kind == WatchKind.PartlyWatched;
+        return new McpWindowNotice(partly ? McpHelpers.FormatEffectiveStart(verdict.FromUtc!.Value) : null, true, verdict.Sentence)
+        {
+            WindowState = verdict.State,
+            WatchSentence = verdict.Sentence,
+            EffectiveEnd = partly && verdict.ToUtc < windowEnd ? McpHelpers.FormatEffectiveStart(verdict.ToUtc!.Value) : null,
+        };
+    }
+
     /// <summary>
     /// The three keys for an <c>empty</c> status, carried under <c>hints</c>: an empty answer over a window the store does not
     /// reach back to is not a true negative. <c>not_collected</c> does not carry them. Null for a failed probe.
     /// </summary>
-    internal object? AsHints() => IsUnavailable ? null : new { effective_start = EffectiveStart, window_truncated = WindowTruncated, truncation_note = TruncationNote };
+    internal object? AsHints() => IsUnavailable ? null : WindowState is null
+        ? new { effective_start = EffectiveStart, window_truncated = WindowTruncated, truncation_note = TruncationNote }
+        : new { effective_start = EffectiveStart, effective_end = EffectiveEnd, window_truncated = WindowTruncated, window_state = WindowState, truncation_note = TruncationNote };
 }
 
 /// <summary>
@@ -52,6 +109,33 @@ internal readonly record struct McpWindowNotice(string? EffectiveStart, bool Win
 /// </summary>
 internal static class DarlingMcpWindowNotice
 {
+    /// <summary>
+    /// The watched-range verdict of a Query Store read that found other runs in the range (#12948). <paramref name="heldElsewhere"/>: the
+    /// interval table or the daily rollup answered. They outlive raw's purge, so such an answer is judged on the collector's runs alone.
+    /// </summary>
+    internal static Task<WatchVerdict> JudgeQueryStoreAsync(
+        NpgsqlDataSource postgres, int serverId, DateTime start, DateTime end, bool heldElsewhere, CancellationToken cancellationToken, DateTime? heldFrom = null) =>
+        JudgeHeldAsync(postgres, serverId, "query_store", start, end, heldElsewhere, cancellationToken, heldFrom);
+
+    /// <summary>
+    /// The verdict for a read that a rollup can serve: with <paramref name="heldElsewhere"/> the runs alone decide, because the rows the raw
+    /// table lost are still in the rollup. <paramref name="heldFrom"/>: where that tier's proven history starts, when the caller knows it.
+    /// </summary>
+    internal static async Task<WatchVerdict> JudgeHeldAsync(
+        NpgsqlDataSource postgres, int serverId, string collector, DateTime start, DateTime end, bool heldElsewhere, CancellationToken cancellationToken, DateTime? heldFrom = null)
+    {
+        try
+        {
+            var range = await CollectorWatchReader.ReadAsync(postgres, serverId, null, collector, start, end, cancellationToken);
+            return range is null ? WatchVerdict.Unknown : (heldElsewhere ? range with { HeldFromUtc = heldFrom ?? range.StartUtc } : range).Judge();
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+        {
+            /* A failed read keeps the unknown verdict, which claims nothing. */
+            return WatchVerdict.Unknown;
+        }
+    }
+
     /// <summary>
     /// The notice for a probe's <paramref name="floor"/> (null: no coverage start). A null floor means NOT covered on an empty answer
     /// (<c>window_truncated</c> true, no <c>effective_start</c>) and covered at the requested start on an answer with rows.
@@ -132,25 +216,68 @@ internal static class DarlingMcpWindowNotice
     /// <see cref="DurationTrendRouting.TruncationSlack"/> skips the probe unless <paramref name="listOnly"/> (an empty windowed
     /// list beside other data). An EMPTY answer is always probed.
     /// <para>A probe failure other than the caller's cancel logs a Warning and answers <see cref="McpWindowNotice.Unavailable"/>,
-    /// so rows already read are not turned into an error.</para>
+    /// so rows already read are not turned into an error. An empty answer still gets the judge's sentence.</para>
+    /// <para><paramref name="watched"/> (#12948) judges an empty answer from the collector's good runs (<see cref="WatchedBy"/>).</para>
     /// </summary>
     internal static async Task<McpWindowNotice> ReadAsync(
         Func<Task<DateTime?>> probe, DateTime requestedStart, DateTime windowEnd, string table, string? tail = null, bool emptyAnswer = false,
         bool listOnly = false, Func<DateTime, string?>? tailFor = null, RetentionBoundary? retentionRemoved = null, string tierWord = "raw", ILogger? logger = null,
-        TimeSpan? slack = null, CancellationToken cancellationToken = default)
+        TimeSpan? slack = null, Func<Task<WatchVerdict>>? watched = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(probe);
+        McpWindowNotice notice;
         try
         {
             var floor = emptyAnswer || listOnly || windowEnd - requestedStart > (slack ?? DurationTrendRouting.TruncationSlack) ? await probe() : null;
-            return Build(floor, requestedStart, table, tail, emptyAnswer, listOnly, tailFor: tailFor, retentionRemoved: retentionRemoved, tierWord: tierWord, slack: slack);
+            notice = Build(floor, requestedStart, table, tail, emptyAnswer, listOnly, tailFor: tailFor, retentionRemoved: retentionRemoved, tierWord: tierWord, slack: slack);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
         {
             logger?.LogWarning(ex, "The coverage probe of {Table} failed; the answer goes without its window-floor notice.", table);
-            return McpWindowNotice.Unavailable;
+            notice = McpWindowNotice.Unavailable;
         }
+
+        /* #12948: judged outside the probe's try, so a failed probe does not take the watched-range sentence with it. */
+        return emptyAnswer && watched is not null ? notice.Judged(await watched(), windowEnd) : notice;
     }
+
+    /// <summary>
+    /// The <c>watched</c> argument of <see cref="ReadAsync"/> for one collector, or for several of which any one can show what the read
+    /// looks for (<see cref="WatchVerdict.Either"/>).
+    /// </summary>
+    internal static Func<Task<WatchVerdict>> WatchedBy(
+        NpgsqlDataSource postgres, string serverName, DateTime start, DateTime end, ILogger? logger, CancellationToken cancellationToken,
+        params string[] collectors) =>
+        async () =>
+        {
+            WatchVerdict? best = null;
+            foreach (var collector in collectors)
+            {
+                var verdict = await CollectorWatchReader.JudgeAsync(
+                    postgres, null, serverName, collector, start, end,
+                    onFailure: ex => logger?.LogWarning(ex, "The watched range of {Collector} could not be read.", collector),
+                    cancellationToken: cancellationToken);
+                best = best is null ? verdict : WatchVerdict.Either(best, verdict);
+            }
+
+            return best ?? WatchVerdict.Unknown;
+        };
+
+    /// <summary><see cref="WatchedBy"/> for the collector a probe source reads, or null when it has none (a rollup, the collection log).</summary>
+    internal static Func<Task<WatchVerdict>>? WatchedBySource(
+        NpgsqlDataSource postgres, DataWindowFloor.Source source, string serverName, DateTime start, DateTime end, ILogger? logger,
+        CancellationToken cancellationToken) =>
+        TestOnlyProbe is null && (source.LogCollectorName ?? source.CollectorName) is { } collector
+            ? WatchedBy(postgres, serverName, start, end, logger, cancellationToken, collector.ToLowerInvariant())
+            : null;
+
+    /// <summary><see cref="WatchedBySource"/> for a collector table.</summary>
+    internal static Func<Task<WatchVerdict>>? WatchedByTable(
+        NpgsqlDataSource postgres, string table, string serverName, DateTime start, DateTime end, ILogger? logger,
+        CancellationToken cancellationToken) =>
+        DataWindowFloor.Source.TryForCollectorTable(table, out var source)
+            ? WatchedBySource(postgres, source, serverName, start, end, logger, cancellationToken)
+            : null;
 
     /// <summary>
     /// The earlier of two instants, a null (nothing to report) giving way to the other; null when both are. Lite's
@@ -174,12 +301,12 @@ internal static class DarlingMcpWindowNotice
     /// </summary>
     internal static Task<McpWindowNotice> ReadEventAsync(
         Func<Task<DateTime?>> probe, DateTime? oldestEventShown, DateTime requestedStart, DateTime windowEnd, string table,
-        bool emptyAnswer = false, ILogger? logger = null, CancellationToken cancellationToken = default)
+        bool emptyAnswer = false, ILogger? logger = null, Func<Task<WatchVerdict>>? watched = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(probe);
         return ReadAsync(
             async () => Earlier(await probe(), oldestEventShown),
-            requestedStart, windowEnd, table, emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken);
+            requestedStart, windowEnd, table, emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken, watched: watched);
     }
 
     /// <summary>
@@ -217,6 +344,8 @@ internal static class DarlingMcpWindowNotice
         node.Remove("effective_start");
         node.Remove("window_truncated");
         node.Remove("truncation_note");
+        node.Remove("effective_end");
+        node.Remove("window_state");
         return node.ToJsonString(McpHelpers.JsonOptions);
     }
 
@@ -235,7 +364,30 @@ internal static class DarlingMcpWindowNotice
         node["effective_start"] = notice.EffectiveStart;
         node["window_truncated"] = notice.WindowTruncated;
         node["truncation_note"] = notice.TruncationNote;
+        if (notice.WindowState is { } state)
+        {
+            node["effective_end"] = notice.EffectiveEnd;
+            node["window_state"] = state;
+        }
+
         KeepTrailingKeysLast(node);
+        return node.ToJsonString(McpHelpers.JsonOptions);
+    }
+
+    /// <summary>
+    /// #12948: an empty <paramref name="answer"/> with the sentence of a <paramref name="verdict"/> that is not an all-clear at the end of its
+    /// <c>message</c>, and that verdict's window keys in <c>hints</c>. An all-clear returns the answer as it was. Lite's twin is
+    /// <c>McpQueryTools.WithWatchSentence</c>.
+    /// </summary>
+    internal static string WithWatchSentence(string answer, WatchVerdict verdict, DateTime windowEnd)
+    {
+        if (verdict.IsAllClear || JsonNode.Parse(answer) is not JsonObject node)
+        {
+            return answer;
+        }
+
+        node["message"] = $"{node["message"]?.GetValue<string>().TrimEnd()} {verdict.Sentence}".TrimStart();
+        node["hints"] = (JsonNode)AttachToHints(node["hints"] as JsonObject ?? new JsonObject(), default(McpWindowNotice).Judged(verdict, windowEnd));
         return node.ToJsonString(McpHelpers.JsonOptions);
     }
 
@@ -261,6 +413,12 @@ internal static class DarlingMcpWindowNotice
         node["effective_start"] = notice.EffectiveStart;
         node["window_truncated"] = notice.WindowTruncated;
         node["truncation_note"] = notice.TruncationNote;
+        if (notice.WindowState is { } state)
+        {
+            node["effective_end"] = notice.EffectiveEnd;
+            node["window_state"] = state;
+        }
+
         KeepTrailingKeysLast(node);
         return node;
     }
@@ -334,13 +492,15 @@ internal static class DarlingMcpWindowNotice
         DateTime? keptFrom = null;
         var notice = await ReadAsync(
             async () => keptFrom = await Probe(postgres, SourceFor(tool), serverName, requestedStart, windowEnd, cancellationToken),
-            requestedStart, windowEnd, table, emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken);
+            requestedStart, windowEnd, table, emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken,
+            watched: WatchedBySource(postgres, SourceFor(tool), serverName, requestedStart, windowEnd, logger, cancellationToken));
         /* One microsecond back keeps the capture at that instant in a count whose start is exclusive. */
         return (notice, keptFrom > requestedStart ? keptFrom.Value.AddTicks(-TimeSpan.TicksPerMicrosecond) : null);
     }
 
-    /// <summary>#12933: true when no part of the window is kept, so nothing found in it is no all-clear.</summary>
-    internal static bool HoldsNothing(McpWindowNotice notice) => notice is { WindowTruncated: true, EffectiveStart: null };
+    /// <summary>#12933: true when no part of the window is kept, so nothing found in it is no all-clear. A judge that could not read
+    /// (#12948, <c>unknown</c>) does not show that the rows are gone.</summary>
+    internal static bool HoldsNothing(McpWindowNotice notice) => notice is { WindowTruncated: true, EffectiveStart: null, WindowState: not "unknown" };
 
     /// <summary>#12933: the finding for a window whose rows are gone while its captures are still logged.</summary>
     internal static string NotHeldFinding(string rowsName, string unknown, long captures, string? sawAny = null) =>
@@ -352,7 +512,8 @@ internal static class DarlingMcpWindowNotice
     /// it, else null. <paramref name="readNotice"/> is asked only when the log shows such runs, so a server that never had rows
     /// keeps the caller's own answer. A run logged without a row count may have stored some. A caller that already read
     /// the run facts of the same window passes them as <paramref name="facts"/>, and the log is not read again.
-    /// <para>Return the answer without <see cref="DarlingServerOfflineNote"/>: it holds for an offline server too, and the offline
+    /// <para>The notice says <c>not_held</c>, so <see cref="McpHelpers.WatchedStatus"/> makes the answer <c>unavailable</c> (#12948).
+    /// Return the answer without <see cref="DarlingServerOfflineNote"/>: it holds for an offline server too, and the offline
     /// sentence for an empty answer says that nothing was recorded.</para>
     /// </summary>
     internal static async Task<(string Finding, McpWindowNotice Notice)?> NotHeldAsync(
@@ -368,7 +529,9 @@ internal static class DarlingMcpWindowNotice
         }
 
         var notice = await readNotice();
-        return HoldsNothing(notice) ? (NotHeldFinding(rowsName, unknown, runs.Value), notice) : null;
+        return HoldsNothing(notice)
+            ? (NotHeldFinding(rowsName, unknown, runs.Value), notice with { WindowState = "not_held" })
+            : null;
     }
 
     private static async Task<long?> ReadRunsWithRowsAsync(
@@ -383,7 +546,7 @@ internal static class DarlingMcpWindowNotice
         return await command.ExecuteScalarAsync(cancellationToken) as long?;
     }
 
-    /// <summary>#12963: <see cref="NotHeldAsync"/> as a tool's whole <c>empty</c> answer with the window keys under <c>hints</c>, or null.</summary>
+    /// <summary>#12963: <see cref="NotHeldAsync"/> as a tool's whole <c>unavailable</c> answer with the window keys under <c>hints</c>, or null.</summary>
     internal static async Task<string?> NotHeldStatusAsync(
         NpgsqlDataSource postgres, string tool, (int ServerId, string ServerName, string DisplayName) resolved, string collector, DateTime start, DateTime end,
         string rowsName, string unknown, ILogger? logger, CancellationToken cancellationToken, CollectorRunFacts? facts = null)
@@ -392,7 +555,7 @@ internal static class DarlingMcpWindowNotice
             postgres, resolved.ServerId, collector, start, end,
             () => ReadForToolAsync(postgres, tool, resolved.ServerName, start, end, emptyAnswer: true, logger, cancellationToken),
             rowsName, unknown, cancellationToken, facts);
-        return notHeld is { } found ? McpHelpers.Status("empty", found.Finding, found.Notice.AsHints()) : null;
+        return notHeld is { } found ? McpHelpers.Status("unavailable", found.Finding, found.Notice.AsHints()) : null;
     }
 
     /// <summary>
@@ -404,7 +567,8 @@ internal static class DarlingMcpWindowNotice
         bool emptyAnswer, ILogger? logger, CancellationToken cancellationToken) =>
         ReadAsync(
             () => Probe(postgres, DataWindowFloor.Source.ForCollectorTable(collectorTable), serverName, requestedStart, windowEnd, cancellationToken),
-            requestedStart, windowEnd, collectorTable, emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken);
+            requestedStart, windowEnd, collectorTable, emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken,
+            watched: WatchedByTable(postgres, collectorTable, serverName, requestedStart, windowEnd, logger, cancellationToken));
 
     /// <summary>A data answer already serialized: without the three window-floor keys when the probe failed, else as is.</summary>
     internal static string Finish(string json, McpWindowNotice notice) =>

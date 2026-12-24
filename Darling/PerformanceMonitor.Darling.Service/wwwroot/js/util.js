@@ -277,6 +277,65 @@ export function plainEmptyStrip(res, line) {
   }
   return el("div", { class: "strip empty plain-empty" }, nodes);
 }
+
+/**
+ * #12948: the text a panel shows in place of its own "nothing happened" sentence, or null when the reply supports that sentence.
+ * `res` is a readTool() result. In order: the message of a reply whose status is not a true negative, the `finding` of an empty reply
+ * with no message that does not say its range was held, and the server's window sentence when the range was not watched to its end. `desc.floorKey` names the arm to read.
+ */
+export function claimBlockedBy(res, desc) {
+  const body = res && res.data && typeof res.data === "object" ? res.data : {};
+  const said = (value) => (typeof value === "string" && value.trim() ? value : null);
+  const status = said(res && res.status) || said(body.status);
+  const message = said(res && res.message) || said(body.message);
+  /* "ok" is data, whatever else the reply carries (#12912). */
+  if (message && status && status !== "empty" && status !== "ok") return message;
+  const hints = (res && res.hints) || body.hints;
+  /* One read can answer for two collectors. `desc.windowKey` names this panel's own window (`{ state, note }`), which alone decides. */
+  const own = desc && desc.windowKey ? getPath(body, desc.windowKey) || getPath(hints, desc.windowKey) : null;
+  if (own && said(own.state)) return own.state === "all_clear" ? null : said(own.note) || UNWATCHED_TEXT;
+  const key = desc && desc.floorKey;
+  const sources = [key ? getPath(body, key) : body, key ? getPath(hints, key) : null, hints];
+  const cut = sources.find((s) => s && typeof s === "object" && ((said(s.window_state) && s.window_state !== "all_clear") || s.window_truncated === true));
+  const finding = status === "empty" && !message ? said(body.finding) : null;
+  if (cut) {
+    /* A finding that already carries the window sentence says more than the sentence alone. One without it can be the read's own all-clear. */
+    const sent = said(cut.truncation_note);
+    return finding && sent && finding.includes(sent) ? finding : windowNoteText(cut) || UNWATCHED_TEXT;
+  }
+  /* A range watched to its end keeps the panel's own sentence. A finding from a reply that does not say so is shown. */
+  const held = sources.some((s) => s && typeof s === "object" && (s.window_state === "all_clear" || s.window_truncated === false));
+  return held ? null : finding;
+}
+
+/* For a reply that says its range was not watched and sends no sentence with it (the store could not be asked). */
+const UNWATCHED_TEXT = "It is not known whether this whole range was watched.";
+const CLAIM_LINE_MAX = 110;
+
+/**
+ * #12948: the strip for claimBlockedBy()'s text. A long text shows its first sentence, or that sentence up to ", so", and the whole
+ * text is behind "More detail". The `watch-claim` class tells renderPanel the window note is already on screen.
+ */
+export function claimStrip(text) {
+  const { short, full } = claimLine(text);
+  const strip = plainEmptyStrip({ message: full }, short);
+  strip.className += " watch-claim";
+  return strip;
+}
+
+/** #12948: claimBlockedBy()'s text as one line of a panel (`short`) and in whole (`full`), its times in the page's clock. */
+export function claimLine(text) {
+  const full = startOfSentence(localizeIsoText(plainText(text)));
+  const first = (/^.+?[.!?](?=\s|$)/s.exec(full) || [full])[0];
+  const lead = first.includes(", so ") ? first.slice(0, first.indexOf(", so ")) + "." : first;
+  return { short: [full, first, lead].find((s) => s.length <= CLAIM_LINE_MAX) || full, full };
+}
+
+/** #12948: claimStrip() for a reply's data body that a panel found nothing in, or null when the panel's own sentence is true. */
+export function dataClaimStrip(data, desc) {
+  const text = claimBlockedBy({ kind: "data", data }, desc);
+  return text ? claimStrip(text) : null;
+}
 /** #6445: the note a page that lists only shows. The advice depends on the store: a managed store refuses postgres.webConnectionString,
     so it says only that this dashboard lists and the Viewer app makes the change; a store you brought yourself also says the web's login
     should be the web role provision-roles.sql creates, never an admin or owner login (#9894). `lists` finishes "so ..." and `toChange`
@@ -965,9 +1024,12 @@ export function rowsUnder(data, key) {
  * ways under `hints`: a cut window (`window_truncated`) with no `effective_start`, or the web's own "no data for this window" answer,
  * which names `effective_start` (where the data starts, after the window) and no `window_truncated`.
  */
+const NOTHING_WATCHED = ["not_watched", "every_run_failed", "not_held", "unknown"];
 function windowNotHeld(body) {
-  const hints = body && body.status === "empty" ? body.hints : null;
+  const hints = body && (body.status === "empty" || body.status === "unavailable") ? body.hints : null;
   if (!hints) return false;
+  /* #12948: a range nobody watched answers "unavailable" and names why in `window_state`. */
+  if (body.status === "unavailable") return NOTHING_WATCHED.includes(hints.window_state);
   if (hints.window_truncated === true) return !hints.effective_start;
   return hints.window_truncated === undefined && typeof hints.effective_start === "string";
 }
@@ -976,6 +1038,9 @@ function windowNotHeld(body) {
    offline server keeps its collected-through sentence). */
 function notHeld(res, body) {
   const note = !body.collected_through_note && body.hints.truncation_note;
+  /* An "unavailable" reply can name a more exact reason than the note, so its own sentence stays in front. */
+  const own = body.status === "unavailable" && typeof body.message === "string" ? body.message : "";
+  if (own && note) return { ...res, notHeld: true, message: own.includes(note) ? res.message : `${res.message} ${plainText(note)}` };
   return { ...res, notHeld: true, message: note ? plainText(note) : res.message };
 }
 
@@ -2304,7 +2369,7 @@ async function classifyResponse(resp) {
   /* #12933: some reads answer "empty" with a finding and no message, which the pages read as data; over a window the store does not hold
      that is an empty answer. */
   if (resp.ok && windowNotHeld(body)) {
-    return notHeld({ kind: "empty", status: "empty", message: "", hints: body.hints, data: body }, body);
+    return notHeld({ kind: "empty", status: body.status, message: "", hints: body.hints, data: body }, body);
   }
 
   if (resp.ok && raw && body === null) {

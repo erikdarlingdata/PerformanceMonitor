@@ -447,6 +447,8 @@ public sealed class DarlingMcpPgPlanQueryIdLiveTests
 
             var seen = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow).AddMinutes(-30);
 
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "pg_plan_capture", DateTime.UtcNow.AddHours(-25), DateTime.UtcNow, ct);
+
             /* 20 expensive shapes — exactly the limit * 10 page the OLD path fetched for limit 2 — and the
                wanted plan 21st, cheaper than all of them. Ranked by total duration it sits one row below
                everything the old path could ever see. */
@@ -568,6 +570,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 3, 'Seeded', $8)",
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_plan_capture WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_plan_capture_readiness WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config_monitored_servers WHERE server_id = $1", ServerId);
