@@ -74,6 +74,7 @@ public sealed class McpWindowMatrixStore : IAsyncLifetime
         ["get_pg_connections"] = "pg_connection_stats",
         ["get_pg_connection_trend"] = "pg_connection_stats",
         ["get_pg_log_events"] = "pg_log_events",
+        ["get_pg_log_summary"] = "pg_log_events",
         ["get_pg_plans"] = "pg_plan_capture",
         ["get_pg_predicate_stats"] = "pg_predicate_stats",
         ["get_pg_query_detail"] = "pg_statement_stats",

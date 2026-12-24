@@ -456,7 +456,8 @@ public static class PgServerLogCsvParser
             RawText: recordText,
             DetailComplete: true,
             Location: location,
-            QueryIdText: queryIdText);
+            QueryIdText: queryIdText,
+            ApplicationName: NullIfEmpty(fields[22]));
 
         return true;
     }

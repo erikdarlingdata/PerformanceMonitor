@@ -2,6 +2,7 @@
    line of JSON: how each choice shifts the window, how rows match, the deltas, NEW and GONE, the sort, and what is drawn when the
    earlier window has no data or a read fails. Then it draws three grids on a stand-in page, refreshes them the way a poll does, forces garbage
    collections, and reports which grids are still in memory and which ones a Compare pick or a drag on the time slicer draws again (#13107).
+   It also drags the slicer while a refresh's reads are out and after a failed refresh (#13124).
    Last, it refreshes the panels that draw themselves again from a picker of their own, and reports whether a pick reaches the page.
        node top-compare-harness.mjs <path to wwwroot/js>
    The whole js tree is copied into a scratch folder beside a package.json that marks it as an ES module (#5279). */
@@ -112,6 +113,7 @@ try {
   };
   out.formats = { up: tc.formatDelta(12.34), down: tc.formatDelta(-4), none: tc.formatDelta(null), zeroBase: tc.deltaPct(5, 0) };
   out.page = await page(tc);
+  out.slices = await slices();
   out.pickers = await pickers();
   console.log(JSON.stringify(out));
 } finally {
@@ -210,23 +212,126 @@ async function page(tc) {
   return r;
 }
 
+/* A ranked card and a tag card under slicers, refreshed as server.js redrawPanels does: cancel the waiting swaps, abort the old signal, build,
+   swap when read. A card's label is its name, the refresh that built it and the span it reads. `hold` keeps new reads out until release(). */
+async function slices() {
+  const load = (...rel) => import(pathToFileURL(path.join(scratch, ...rel)).href);
+  const { el, mount } = await load("util.js");
+  const { setPanelSignal } = await load("panels.js");
+  const { refreshUnit } = await load("refresh-in-place.js");
+  const { rankedCard } = await load("pages", "server-tabs", "shared.js");
+  const { slicedTagCard } = await load("pages", "server-tabs", "sql-queries.js");
+  const flush = async () => { for (let i = 0; i < 25; i++) await new Promise((r) => setTimeout(r, 0)); };
+  const all = (n, acc = []) => { acc.push(n); n.children.forEach((c) => all(c, acc)); return acc; };
+  const answer = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (init && init.signal && init.signal.aborted) throw new DOMException("aborted", "AbortError");
+    if (!String(url).includes("get_query_trend")) return answer(url, init);
+    const trend = [1, 2, 3].map((h) => ({ collection_time: "2026-10-21T0" + h + ":00:00", avg_cpu_ms: h }));
+    return { status: 200, ok: true, text: async () => JSON.stringify({ trend }) };
+  };
+
+  const live = new FakeNode("main");
+  live.isRoot = true;
+  let mode = "ok";
+  let drawn = [];
+  let out = [];
+  const release = () => { out.forEach((s) => s.parentNode && s.parentNode.removeChild(s)); out = []; };
+  const card = (name, picker, w, onRow) => {
+    const node = el("div", { class: "panel card" }, [picker]);
+    node.label = name + ":" + (w.narrowed ? (w.endMs - w.startMs) / 3600000 : w.hours) + "h";
+    drawn.push(node.label);
+    if (mode === "hold") { const strip = el("div", { class: "strip loading" }); node.appendChild(strip); out.push(strip); }
+    if (mode === "fail") node.appendChild(el("div", { class: "strip error", text: "boom" }));
+    if (onRow && name.startsWith("ranked")) {
+      const row = el("tr", { class: "row" });
+      node.appendChild(row);
+      onRow({ query_hash: "0x1", database_name: "d", query_text: "select 1" }, row);
+    }
+    return node;
+  };
+  const end = Date.parse("2026-10-21T12:00:00Z");
+  const cmp = { server: "s", ctx: { hours: 24, label: "last 24 hours", startMs: end - 86400000, endMs: end, rangeKey: "preset:24" } };
+  let batch = null;
+  let cancels = [];
+  let built = 0;
+  const refresh = async (how) => {
+    mode = how;
+    cancels.forEach((c) => c());
+    if (batch) batch.abort();
+    batch = new AbortController();
+    setPanelSignal(batch.signal);
+    const n = built++;
+    const fresh = [
+      rankedCard("queries", (ranking, picker, w, onRow) => card("ranked" + n, picker, w, onRow), cmp),
+      slicedTagCard("querystore", cmp, (picker, w) => card("tag" + n, picker, w)),
+    ];
+    if (live.children.length) cancels = fresh.map((f, i) => refreshUnit(live, live.children[i], f));
+    else mount(live, fresh);
+    await flush();
+  };
+  const find = (name) => all(live).find((n) => n.className === name);
+  const drag = async (from, to) => {
+    drawn = [];
+    const track = find("slicer-track");
+    for (const [type, clientX] of [["pointerdown", from], ["pointermove", to], ["pointerup", to]]) {
+      for (const fn of track.listeners[type]) fn({ target: track, button: 0, clientX });
+    }
+    await flush();
+    return state();
+  };
+  const state = () => "shown " + all(live).filter((n) => n.label).map((n) => n.label).join(" ") + " | drawn " + drawn.sort().join(" ");
+  const land = async () => { mode = "ok"; release(); drawn = []; await flush(); return state(); };
+
+  const r = {};
+  await refresh("ok");
+  await refresh("hold");
+  r.dragDuringRefresh = await drag(500, 750);
+  r.afterSwap = await land();
+  r.dragAfterSwap = await drag(250, 750);
+  await refresh("fail");
+  mode = "ok";
+  r.dragAfterFailedRefresh = await drag(500, 625);
+  find("row").fire("click");
+  await flush();
+  r.overlayAfterFailedRefresh = find("slicer-overlay-note").textContent;
+  for (let i = 0; i < 3; i++) await refresh("ok");
+  await refresh("hold");
+  await refresh("hold");
+  r.dragAfterSupersededRefresh = await drag(500, 750);
+  await land();
+  r.lastDrag = await drag(250, 750);
+  batch.abort();
+  setPanelSignal();
+  mount(live, []);
+  globalThis.fetch = answer;
+  return r;
+}
+
 /* The shipped panels that draw themselves again from a picker of their own, each refreshed twice through refreshUnit. For each picker: whether
    the pick put a new card on the page in place of the old one. */
 async function pickers() {
   const load = (...rel) => import(pathToFileURL(path.join(scratch, ...rel)).href);
   const { el, mount } = await load("util.js");
   const { setPanelSignal } = await load("panels.js");
-  const { refreshUnit } = await load("refresh-in-place.js");
-  const { tagFilteredCard } = await load("pages", "server-tabs", "sql-queries.js");
+  const { refreshUnit, showPage, showRefreshError } = await load("refresh-in-place.js");
+  const { activeQueriesPanel, slicedTagCard, tagFilteredCard } = await load("pages", "server-tabs", "sql-queries.js");
   const { waitingTasksPanel } = await load("pages", "server-tabs", "sql-waits.js");
   const { collectionLogPanel, pickCollector } = await load("pages", "server-tabs", "sql-health.js");
   const { pgConnectionBreakdownPanel, pgTopQueryPanels } = await load("pages", "server-tabs", "pg-activity.js");
   const { queryHeatmapCard } = await load("pages", "query-heatmap.js");
+  const { SNAPSHOT_ALL } = await load("pages", "active-snapshots.js");
+  /* The snapshot lies inside the window page() left the slicer on. */
+  const empty = globalThis.fetch;
+  const list = { snapshots: [{ collection_time: "2026-10-21T03:00:00", row_count: 1 }], total_snapshot_times: 1 };
+  globalThis.fetch = async (url) => (String(url).includes("snapshots_only=true") ? { status: 200, ok: true, text: async () => JSON.stringify(list) } : empty(url));
   const flush = async () => { for (let i = 0; i < 25; i++) await new Promise((r) => setTimeout(r, 0)); };
   const all = (n, acc = []) => { acc.push(n); n.children.forEach((c) => all(c, acc)); return acc; };
   const has = (n, name) => (" " + n.className + " ").includes(" " + name + " ");
 
   const ctx = { hours: 24, label: "last 24 hours" };
+  const end = Date.parse("2026-10-21T12:00:00Z");
+  const sliced = { ...ctx, startMs: end - 86400000, endMs: end, rangeKey: "preset:24" };
   const build = () => [
     tagFilteredCard("longqueries", (picker) => el("div", { class: "panel card" }, [picker])),
     waitingTasksPanel("a", ctx),
@@ -234,10 +339,14 @@ async function pickers() {
     queryHeatmapCard({ server: "a", hours: 24, label: "last 24 hours", columns: [], emptyText: "none" }),
     pgConnectionBreakdownPanel("get_pg_connections", "a", ctx),
     ...pgTopQueryPanels("get_pg_top_queries", "a", ctx),
+    activeQueriesPanel("a", sliced),
+    slicedTagCard("querystore", { server: "a", ctx: sliced }, (picker) => el("div", {}, [picker, waitingTasksPanel("a", ctx)]), true),
   ];
-  const [LONG, WAITING, LOG, HEATMAP, CONNECTIONS, EVICTIONS, SHAPES] = [0, 1, 2, 3, 4, 5, 6];
-  const live = new FakeNode("main");
-  live.isRoot = true;
+  const [LONG, WAITING, LOG, HEATMAP, CONNECTIONS, EVICTIONS, SHAPES, ACTIVE, STORE] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+  const main = new FakeNode("main");
+  main.isRoot = true;
+  const live = new FakeNode("div");
+  showPage(main, "server", [el("h1", {}, []), live]);
   let batch = null;
   const refresh = async () => {
     if (batch) batch.abort();
@@ -273,15 +382,33 @@ async function pickers() {
   r.redrawn["PostgreSQL top queries group"] = await redrawn([EVICTIONS, SHAPES], () => choose(SHAPES, "Group by", "statement"));
 
   /* A refresh whose read failed keeps the old card and says so. A pick that draws the card again takes that line away. */
-  const failed = () => all(live.children[WAITING]).some((n) => has(n, "refresh-error"));
+  const failed = (unit = WAITING) => all(live.children[unit]).some((n) => has(n, "refresh-error"));
   const answer = globalThis.fetch;
-  globalThis.fetch = async () => ({ status: 500, ok: false, text: async () => JSON.stringify({ status: "error", message: "boom" }) });
-  await refresh();
-  globalThis.fetch = answer;
+  const failedRefresh = async () => {
+    globalThis.fetch = async () => ({ status: 500, ok: false, text: async () => JSON.stringify({ status: "error", message: "boom" }) });
+    await refresh();
+    globalThis.fetch = answer;
+  };
+  await failedRefresh();
   r.errorAfterFailedRefresh = failed();
   choose(WAITING, "Monitor statements", "hide");
   await flush();
   r.errorAfterPick = failed();
+
+  /* The same with slots inside slots, beside a panel that is not drawn again and under the page's own line. */
+  const nested = { "Active Queries tag": () => choose(ACTIVE, "Tag", "x"),
+    "Active Queries snapshot": () => choose(ACTIVE, "Snapshot", SNAPSHOT_ALL), "Query Store tag": () => choose(STORE, "Tag", "x"),
+    "Query Store compare": () => choose(STORE, "Compare", "yesterday") };
+  r.nested = {};
+  for (const [name, act] of Object.entries(nested)) {
+    await failedRefresh();
+    showRefreshError(main, "server", "boom");
+    const lines = () => [failed(name.startsWith("Active") ? ACTIVE : STORE), failed(WAITING), main.children.some((n) => has(n, "refresh-error"))].join();
+    const before = lines();
+    act();
+    await flush();
+    r.nested[name] = before + " > " + lines();
+  }
   batch.abort();
   setPanelSignal();
   return r;

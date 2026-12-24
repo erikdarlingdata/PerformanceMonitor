@@ -48,19 +48,24 @@ public sealed class DarlingMcpPgLogEventTools
         [Description("Lowest severity to return, by seriousness: LOG, INFO, NOTICE, WARNING, ERROR, FATAL, PANIC. Default LOG (everything). See the tool's reading guide.")] string? min_severity = null,
         [Description("Maximum events to return. Default 50. The page is truncated when the window holds more; total_events is the window's count.")] int limit = 50,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
+        [Description("Exact SQLSTATE, such as 28P01.")] string? sqlstate = null,
+        [Description("Exact application name.")] string? application = null,
+        [Description("Exact user name.")] string? user = null,
+        [Description("Exact database name.")] string? database = null,
+        [Description(FromDescription)] string? from = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
-        GetPgLogEventsCore(postgres, server_name, hours_back, family, min_severity, limit, as_of, logger, McpResponseBudget.DefaultBytes, cancellationToken);
+        GetPgLogEventsCore(postgres, server_name, hours_back, family, min_severity, limit, as_of, sqlstate, application, user, database, from, logger, McpResponseBudget.DefaultBytes, cancellationToken);
 
     /// <summary>get_pg_log_events with every row of the page (#12829): the web mirror draws them all.</summary>
     internal static Task<string> GetPgLogEventsUncapped(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? family, string? min_severity, int limit, string? as_of,
-        CancellationToken cancellationToken) =>
-        GetPgLogEventsCore(postgres, server_name, hours_back, family, min_severity, limit, as_of, null, null, cancellationToken);
+        string? sqlstate, string? application, string? user, string? database, string? from, CancellationToken cancellationToken) =>
+        GetPgLogEventsCore(postgres, server_name, hours_back, family, min_severity, limit, as_of, sqlstate, application, user, database, from, null, null, cancellationToken);
 
     private static async Task<string> GetPgLogEventsCore(
         NpgsqlDataSource postgres, string? server_name, int hours_back, string? family, string? min_severity, int limit, string? as_of,
-        ILogger? logger, int? responseByteBudget, CancellationToken cancellationToken)
+        string? sqlstate, string? application, string? user, string? database, string? from, ILogger? logger, int? responseByteBudget, CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -95,14 +100,18 @@ public sealed class DarlingMcpPgLogEventTools
                 + "NOTICE, WARNING, ERROR, FATAL, PANIC (ranked by seriousness in that order).");
         }
 
+        var windowStart = windowEnd.AddHours(-hours_back);
+        var fromError = NarrowStart(from, windowEnd, ref windowStart);
+        if (fromError != null) return fromError;
+        var filters = PgLogFilters.From(database, user, application, sqlstate);
+
         try
         {
-            var windowStart = windowEnd.AddHours(-hours_back);
             /* limit + 1 so truncation is OBSERVED from the extra row rather than inferred from the count reaching
                the cap (#3594). */
             var page = await DarlingPgLogEventReader.GetEventsAsync(
                 postgres, resolved.ServerId, windowStart, windowEnd,
-                familyFilter, minRank, limit + 1, cancellationToken);
+                familyFilter, minRank, limit + 1, filters, cancellationToken);
 
             if (page.Rows.Count == 0)
             {
@@ -118,17 +127,9 @@ public sealed class DarlingMcpPgLogEventTools
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken);
                 if (answer is null)
                 {
-                    /* #4966: not_collected and the precondition stay bare; a quiet answer carries the window keys under hints. */
-                    var emptyNotice = await DarlingMcpWindowNotice.ReadEventAsync(
-                        () => DarlingMcpWindowNotice.Probe(postgres, "pg_log_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
-                        null, windowStart, windowEnd, "pg_log_events", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
-                        watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "pg_log_events", resolved.ServerName, windowStart, windowEnd, logger, cancellationToken));
-                    var inTheLast = McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"));
-                    var text = EmptyMessage(familyFilter, minRank, severityLabel, resolved.DisplayName, inTheLast);
-                    /* A severity filter that excludes the family's rows claims nothing about the range, so that text stands. */
-                    var claimsNothing = (familyFilter == PgLogFamilies.Lifecycle && minRank > 1) || (familyFilter == PgLogFamilies.Corruption && minRank > 3);
-                    answer = McpHelpers.Status("empty", claimsNothing ? text : emptyNotice.QuietUnlessCutAfter(text, inTheLast)
-                        + (emptyNotice.WindowTruncated && familyFilter is not (PgLogFamilies.Lifecycle or PgLogFamilies.Corruption) ? CutSettingsNote : string.Empty), emptyNotice.AsHints());
+                    /* #4966: not_collected and the precondition stay bare. */
+                    answer = await EmptyAnswerAsync(
+                        postgres, resolved.ServerName, resolved.DisplayName, windowStart, windowEnd, hours_back, familyFilter, minRank, severityLabel, filters, from, logger, cancellationToken);
                 }
 
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, answer, cancellationToken, windowStart);
@@ -137,13 +138,15 @@ public sealed class DarlingMcpPgLogEventTools
             /* #12049: the analysis beside the page. The slow-statement family's slowest executions, per-statement roll-up and hourly
                trend, and the error family's stored cancels and timeouts counted by reason and database. Each only under its own family
                filter, so an all-family page does not pay for two more reads. */
-            var slowSummary = familyFilter == PgLogFamilies.SlowStatement
+            /* #12817: the analysis blocks count the whole family, so a filtered or narrowed page leaves them out. */
+            var analyze = !filters.Any && string.IsNullOrWhiteSpace(from);
+            var slowSummary = analyze && familyFilter == PgLogFamilies.SlowStatement
                 ? await DarlingPgSlowStatementReader.GetSlowStatementsAsync(postgres, resolved.ServerId, windowStart, windowEnd, 10, cancellationToken)
                 : (DarlingPgSlowStatementReader.SlowStatementSummary?)null;
-            var capped = familyFilter == PgLogFamilies.SlowStatement
+            var capped = analyze && familyFilter == PgLogFamilies.SlowStatement
                 ? await DarlingPgSlowStatementReader.GetCappedAsync(postgres, resolved.ServerId, windowStart, windowEnd, cancellationToken)
                 : (Rows: 0L, Cycles: 0);
-            var cancelReasons = familyFilter == PgLogFamilies.Error
+            var cancelReasons = analyze && familyFilter == PgLogFamilies.Error
                 ? await DarlingPgSlowStatementReader.GetCancelReasonsAsync(postgres, resolved.ServerId, windowStart, windowEnd, 20, cancellationToken)
                 : null;
 
@@ -157,6 +160,8 @@ public sealed class DarlingMcpPgLogEventTools
             var notices = await DarlingMcpWindowNotice.ReadEventPrefixesAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, "pg_log_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
                 rows.Select(r => (DateTime?)r.OccurredAtUtc).ToList(), windowStart, windowEnd, "pg_log_events", logger: logger, cancellationToken: cancellationToken);
+
+            var lastRead = await LogLastReadAsync(postgres, resolved.ServerName, windowStart, windowEnd, logger, cancellationToken);
 
             /* #12049: a slow_statement event carries the statement, up to 4000 characters, and the page, the slowest list and the
                roll-up samples each repeat it, so the reply can run past the 32 KB budget at the default limit. On any page holding a slow_statement row, with or
@@ -190,6 +195,8 @@ public sealed class DarlingMcpPgLogEventTools
                 effective_start = notice.EffectiveStart,
                 window_truncated = notice.WindowTruncated,
                 truncation_note = notice.TruncationNote,
+                log_last_read_at = lastRead,
+                log_last_read_note = LogLastReadNote(lastRead),
                 family = familyFilter,
                 min_severity = severityLabel,
                 status = "events",
@@ -330,6 +337,183 @@ public sealed class DarlingMcpPgLogEventTools
         {
             return McpHelpers.FormatError("get_pg_log_events", ex);
         }
+    }
+
+    private const string FromDescription = "UTC time (ISO 8601) that narrows the window to events after it, up to as_of. Omit for the whole hours_back window.";
+
+    /// <summary>The text a group takes when the log line carried no value for it (stderr without the prefix escape).</summary>
+    internal const string NotInLogLine = "not in the log line";
+
+    [DarlingToolAccess(ToolAccess.Read)]
+    [McpServerTool(Name = "get_pg_log_summary"), Description("Summarizes PostgreSQL log events in the window ending at as_of: events over time by family, and the top errors, applications, users, databases, failed sign-ins (28P01, 28000), lock waits, temp files, checkpoints and autovacuum runs. Each count is of distinct events. Filters are exact matches. get_pg_log_events lists the lines.")]
+    public static async Task<string> GetPgLogSummary(
+        NpgsqlDataSource postgres,
+        [Description("Server name or display name.")] string? server_name = null,
+        [Description("Hours of history to analyze, at most 168. Default 24.")] int hours_back = 24,
+        [Description(McpHelpers.AsOfDescription)] string? as_of = null,
+        [Description("Exact database name.")] string? database = null,
+        [Description("Exact application name.")] string? application = null,
+        [Description("Exact user name.")] string? user = null,
+        [Description("Exact SQLSTATE, such as 28P01.")] string? sqlstate = null,
+        [Description("Groups per top list. Default 10, at most 25.")] int top = 10,
+        [Description("One family: error, connection, lock_wait, temp_file, autovacuum, slow_statement, lifecycle, corruption, checkpoint. Omit for every family.")] string? family = null,
+        [Description(FromDescription)] string? from = null,
+        ILogger? logger = null,
+        CancellationToken cancellationToken = default)
+    {
+        var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
+        if (error != null) return error;
+
+        var validation = DarlingReadWindow.Validate(hours_back, as_of, 168, out var windowEnd);
+        if (validation != null) return validation;
+
+        if (top is < 1 or > 25) return McpHelpers.Refusal("top", $"top {top} is out of range. Use 1 to 25.");
+
+        var familyFilter = string.IsNullOrWhiteSpace(family) ? null : family.Trim().ToLowerInvariant();
+        if (familyFilter is not null && !PgLogFamilies.IsKnown(familyFilter))
+        {
+            return McpHelpers.Refusal("family",
+                $"family '{family}' is not one this pipeline classifies. Known families: "
+                + string.Join(", ", PgLogFamilies.All.Where(f => f != PgLogFamilies.Other)) + ".");
+        }
+
+        var windowStart = windowEnd.AddHours(-hours_back);
+        var fromError = NarrowStart(from, windowEnd, ref windowStart);
+        if (fromError != null) return fromError;
+        var filters = PgLogFilters.From(database, user, application, sqlstate);
+
+        try
+        {
+            var summary = await DarlingPgLogSummaryReader.GetSummaryAsync(
+                postgres, resolved.ServerId, windowStart, windowEnd, familyFilter, filters, top, cancellationToken);
+
+            if (summary.Families.Count == 0)
+            {
+                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, await DarlingEngineCapability.NotCollectedStatusAsync(
+                    postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
+                    ?? await DarlingRuntimePrecondition.StatusAsync(
+                        postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
+                    ?? await EmptyAnswerAsync(
+                        postgres, resolved.ServerName, resolved.DisplayName, windowStart, windowEnd, hours_back, familyFilter, 0, "LOG", filters, from, logger, cancellationToken), cancellationToken, windowStart);
+            }
+
+            var capped = await DarlingPgSlowStatementReader.GetCappedAsync(postgres, resolved.ServerId, windowStart, windowEnd, cancellationToken);
+            var notice = await DarlingMcpWindowNotice.ReadEventAsync(
+                () => DarlingMcpWindowNotice.Probe(postgres, "pg_log_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
+                summary.Families.Min(f => f.First), windowStart, windowEnd, "pg_log_events", logger: logger, cancellationToken: cancellationToken);
+
+            var lastRead = await LogLastReadAsync(postgres, resolved.ServerName, windowStart, windowEnd, logger, cancellationToken);
+
+            static int NotShown<T>(DarlingPgLogSummaryReader.TopList<T> list) => list.Total - list.Rows.Count;
+            static object NamedRow(DarlingPgLogSummaryReader.Named g) => new { name = g.Name ?? NotInLogLine, in_log_line = g.Name is not null, count = g.Count, errors = g.Errors };
+
+            var json = JsonSerializer.Serialize(new
+            {
+                server = resolved.DisplayName,
+                hours_back,
+                effective_start = notice.EffectiveStart,
+                window_truncated = notice.WindowTruncated,
+                truncation_note = notice.TruncationNote,
+                log_last_read_at = lastRead,
+                log_last_read_note = LogLastReadNote(lastRead),
+                status = "summary",
+                window_start = DateTime.SpecifyKind(windowStart, DateTimeKind.Utc),
+                window_end = DateTime.SpecifyKind(windowEnd, DateTimeKind.Utc),
+                step_seconds = (int)summary.Step.TotalSeconds,
+                total_events = summary.Families.Sum(f => f.Count),
+                buckets = summary.Buckets.Select(b => new { time = b.StartUtc, counts = b.Families }),
+                families = summary.Families.Select(f => new { family = f.Name, count = f.Count, first = f.First, last = f.Last }),
+                errors = summary.Errors.Rows.Select(x => new
+                {
+                    sqlstate = x.SqlState ?? NotInLogLine,
+                    in_log_line = x.SqlState is not null,
+                    example_message = McpResponseBudget.Preview(x.ExampleMessage, 300).Text,
+                    count = x.Count,
+                    first = x.First,
+                    last = x.Last,
+                    databases = x.Databases,
+                }),
+                applications = summary.Applications.Rows.Select(NamedRow),
+                users = summary.Users.Rows.Select(NamedRow),
+                databases = summary.Databases.Rows.Select(NamedRow),
+                failed_sign_ins = summary.FailedSignIns.Rows.Select(x => new { user = x.User ?? NotInLogLine, database = x.Database ?? NotInLogLine, count = x.Count, first = x.First, last = x.Last }),
+                failed_sign_ins_note = summary.SignInsNotCountable ? DarlingPgLogSummaryReader.SignInsNotCountableNote : null,
+                lock_waits = summary.LockWaits.Rows.Select(x => new { relation_name = x.Relation ?? NotInLogLine, count = x.Count }),
+                /* One row per statement shape, by rank: the stored statement identity stays inside the store (#4004). */
+                temp_files = summary.TempFiles.Rows.Select((x, i) => new { statement = i + 1, database = x.Database ?? NotInLogLine, count = x.Count, bytes = x.Bytes, last = x.Last }),
+                checkpoints = new { count = summary.Checkpoints },
+                autovacuum = new { runs = summary.AutovacuumRuns.Runs, duration_ms = summary.AutovacuumRuns.DurationMs, pages_removed = summary.AutovacuumRuns.PagesRemoved },
+                other_groups_not_shown = new
+                {
+                    errors = NotShown(summary.Errors),
+                    applications = NotShown(summary.Applications),
+                    users = NotShown(summary.Users),
+                    databases = NotShown(summary.Databases),
+                    failed_sign_ins = NotShown(summary.FailedSignIns),
+                    lock_waits = NotShown(summary.LockWaits),
+                    temp_files = NotShown(summary.TempFiles),
+                },
+                collector_cap_dropped_rows = capped.Rows > 0 ? capped.Rows : (long?)null,
+                collector_cap_note = capped.Rows > 0
+                    ? FormattableString.Invariant($"INCOMPLETE: in {CountText.Plural(capped.Cycles, "collection cycle")} of this window the collector stored only the slowest {PgSlowStatementCap.MaxRowsPerCycle:#,0} slow statements and left out {capped.Rows:#,0}.")
+                    : null,
+            }, McpHelpers.JsonOptions);
+
+            return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return McpHelpers.FormatError("get_pg_log_summary", ex);
+        }
+    }
+
+    /// <summary>When the log was last read, when that is too long before the window's end (<see cref="WatchedRange.Judge"/>), else null (#12817).</summary>
+    private static async Task<DateTime?> LogLastReadAsync(
+        NpgsqlDataSource postgres, string serverName, DateTime windowStart, DateTime windowEnd, ILogger? logger, CancellationToken cancellationToken) =>
+        DarlingMcpWindowNotice.WatchedByTable(postgres, "pg_log_events", serverName, windowStart, windowEnd, logger, cancellationToken) is { } watched
+            ? (await watched()).StoppedAtUtc
+            : null;
+
+    private static string? LogLastReadNote(DateTime? lastRead) =>
+        lastRead is { } at ? FormattableString.Invariant($"The log was last read at {at:yyyy-MM-dd HH:mm:ss} UTC, so later events are missing.") : null;
+
+    /// <summary>Moves <paramref name="windowStart"/> up to <paramref name="from"/>, or returns the refusal for a value that is not a time before the end.</summary>
+    private static string? NarrowStart(string? from, DateTime windowEnd, ref DateTime windowStart)
+    {
+        if (string.IsNullOrWhiteSpace(from)) return null;
+        if (!DateTime.TryParse(from, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var start)
+            || start >= windowEnd)
+        {
+            return McpHelpers.Refusal("from", $"from '{from}' is not a UTC time before the window's end.");
+        }
+
+        if (start > windowStart) windowStart = start;
+        return null;
+    }
+
+    private static string FilteredEmptyNote(PgLogFilters filters, string? from) =>
+        filters.Any || !string.IsNullOrWhiteSpace(from) ? " The filters given match no stored event, so this says nothing about the rest of the log." : string.Empty;
+
+    /// <summary>The <c>empty</c> envelope of both log reads. A range that was not watched to its end loses the all-clear (#12948).</summary>
+    private static async Task<string> EmptyAnswerAsync(
+        NpgsqlDataSource postgres, string serverName, string displayName, DateTime windowStart, DateTime windowEnd, int hoursBack,
+        string? familyFilter, int minRank, string severityLabel, PgLogFilters filters, string? from, ILogger? logger, CancellationToken cancellationToken)
+    {
+        /* #4966: a quiet answer carries the window keys under hints. */
+        var notice = await DarlingMcpWindowNotice.ReadEventAsync(
+            () => DarlingMcpWindowNotice.Probe(postgres, "pg_log_events", serverName, windowStart, windowEnd, cancellationToken),
+            null, windowStart, windowEnd, "pg_log_events", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
+            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "pg_log_events", serverName, windowStart, windowEnd, logger, cancellationToken));
+        var inTheLast = McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"));
+        var text = EmptyMessage(familyFilter, minRank, severityLabel, displayName, inTheLast);
+        /* A severity filter that excludes the family's rows claims nothing about the range, so that text stands. */
+        var claimsNothing = (familyFilter == PgLogFamilies.Lifecycle && minRank > 1) || (familyFilter == PgLogFamilies.Corruption && minRank > 3);
+        var settings = notice.WindowTruncated && familyFilter is not (PgLogFamilies.Lifecycle or PgLogFamilies.Corruption) ? CutSettingsNote : string.Empty;
+        return McpHelpers.Status(
+            "empty",
+            (claimsNothing ? text : notice.QuietUnlessCutAfter(text, inTheLast) + settings) + FilteredEmptyNote(filters, from),
+            notice.AsHints());
     }
 
     /// <summary>

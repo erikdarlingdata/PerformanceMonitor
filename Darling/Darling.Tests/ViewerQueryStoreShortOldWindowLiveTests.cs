@@ -362,6 +362,49 @@ public sealed class ViewerQueryStoreShortOldWindowLiveTests
         Assert.Contains(ViewerServerTab.StraddlingIntervalNote, ViewerServerTab.ShortTrendCoverage(trend, null), StringComparison.Ordinal);
     }
 
+    /// <summary>#13117: the interval table's coverage begins inside the range and raw no longer holds it. The table answers from there, and the chart says where data begins.</summary>
+    [Fact]
+    public async Task Trend_ThatStartsBeforeTheTablesCoverage_SaysWhereDataBegins()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await DropDaySFromRawAsync(rig, ct);
+        await SetCoverageSinceAsync(rig, S.AddHours(5), ct);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+
+        var trend = await viewer.GetQueryStoreDurationTrendAsync(ServerId, S, S.AddHours(30), literalEndUtc: S.AddHours(30), cancellationToken: ct);
+
+        Assert.True(trend.FromTable);
+        Assert.NotEmpty(trend.Points);
+        Assert.NotNull(trend.RawStartUtc);
+        Assert.Contains("Data begins " + ViewerTimeHelper.FormatForDisplay(trend.RawStartUtc.Value, "yyyy-MM-dd HH:mm"), ViewerServerTab.DescribeQueryStoreTrendCoverage(trend), StringComparison.Ordinal);
+    }
+
+    /// <summary>#13117: with the hourly rollup present, the chart and the tool draw the same exact points once the interval totals hold the range.</summary>
+    [Fact]
+    public async Task Trend_FromTheIntervalTotals_CountsAnIntervalOnce_AndEqualsTheTools()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await QueryStoreTrendHourlyReadLiveTests.ArrangeRollupAndTotalsAsync(ct);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+
+        var trend = await viewer.GetQueryStoreDurationTrendAsync(ServerId, S, End, literalEndUtc: End, cancellationToken: ct);
+
+        Assert.True(trend.FromIntervalTotals);
+        Assert.Equal((25 + 6) * 0.8, trend.Points.Sum(p => p.Value) * 3600, 6);
+        foreach (var text in new[] { ViewerServerTab.DescribeQueryStoreTrendCoverage(trend), ViewerServerTab.ShortTrendCoverage(trend, null) })
+        {
+            Assert.DoesNotContain(ViewerServerTab.StraddlingIntervalNote, text, StringComparison.Ordinal);
+            Assert.DoesNotContain("Data begins", text, StringComparison.Ordinal);
+        }
+
+        var tool = await QueryStoreTrendHourlyReadLiveTests.ToolAsync(rig.Postgres, "qs-short-old-window", 6, End, null, ct);
+        Assert.Contains(tool.GetProperty("source").GetString()!, ViewerServerTab.DescribeQueryStoreTrendCoverage(trend), StringComparison.Ordinal);
+        Assert.Equal(
+            trend.Points.Select(p => Math.Round(p.Value, 6)),
+            tool.GetProperty("trend").EnumerateArray().Select(p => Math.Round(p.GetProperty("value").GetDouble(), 6)));
+    }
+
     [Fact]
     public async Task Slicer_KeepsAShortRange_AfterRawDropsIt()
     {

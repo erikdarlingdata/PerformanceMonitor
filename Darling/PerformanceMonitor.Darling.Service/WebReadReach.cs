@@ -188,6 +188,7 @@ internal static class WebReadReach
         ["get_schema_changes"] = List(null),
         ["get_pg_deadlocks"] = List("pg_deadlocks"),
         ["get_pg_log_events"] = List("pg_log_events"),
+        ["get_pg_log_summary"] = List("pg_log_events"),
         ["get_pg_instance_events"] = List("pg_instance_events"),
         ["get_pg_blocking"] = List("pg_blocking"),
         ["get_pg_database_stats"] = List("pg_database_stats"),
