@@ -53,7 +53,8 @@ public static class CardWatchReader
             .Replace("$2", "p.collector_name", StringComparison.Ordinal)
             .Replace("$3", "p.start_at", StringComparison.Ordinal)
             .Replace("$5", "p.gap", StringComparison.Ordinal)}
-        ) AS w(ok_runs, other_runs, lost_runs, first_ok, last_ok, next_ok, rows_stored, hole_count, hole_from, hole_to, typical_minutes, last_other_status, last_other)
+        ) AS w(ok_runs, other_runs, lost_runs, first_ok, last_ok, next_ok, rows_stored, hole_count, hole_from, hole_to, typical_minutes, last_other_status, last_other,
+               first_ok_fresh, next_ok_fresh, fresh_hole_count, fresh_hole_from, fresh_hole_to)
         """;
 
     /// <summary><see cref="CollectorWatchReader.PriorRunSql"/> once per server and collector: $1 server ids, $2 collectors, $3 starts,
@@ -205,7 +206,9 @@ public static class CardWatchReader
                     OkRuns: runs.GetInt64(2), OtherRuns: runs.GetInt64(3), LostRuns: runs.GetInt64(4),
                     HoleCount: runs.GetInt64(9), HoleFromUtc: At(10), HoleToUtc: At(11),
                     TypicalMinutes: runs.IsDBNull(12) ? null : runs.GetDouble(12), HeldFromUtc: startWhenAdded ? starts[key.Item1] : null,
-                    MaxCatchup: CollectorWatchRules.MaxCatchup(key.Item2));
+                    MaxCatchup: CollectorWatchRules.MaxCatchup(key.Item2),
+                    FirstOkFresh: runs.GetBoolean(15), NextOkFresh: runs.GetBoolean(16),
+                    FreshHoleCount: runs.GetInt64(17), FreshHoleFromUtc: At(18), FreshHoleToUtc: At(19));
                 if (!startWhenAdded)
                 {
                     ranges[key] = ranges[key] with

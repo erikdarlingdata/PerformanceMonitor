@@ -20,7 +20,7 @@
  * KnownPatternsPageBehaviourTests. All entry text, the note above all, reaches the DOM through el()/textContent.
  */
 
-import { storeHeaders, el, mount, apiGet, readTool, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, localTime, parseUtc, reportSessionExpired, networkErrorText, browserZoneOrBlank } from "../util.js";
+import { storeHeaders, el, mount, showRefusal, apiGet, readTool, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, localTime, parseUtc, reportSessionExpired, networkErrorText, browserZoneOrBlank } from "../util.js";
 import * as api from "../alerts-api.js";
 
 /** The most characters a note holds (KnownPatternMatcher.MaxNoteLength). The server refuses more; the counter only warns early. */
@@ -259,7 +259,10 @@ function entryRow(e, canEdit) {
 }
 
 function notify(message, isError) {
-  if (live) mount(live.formBox, [form ? formNode() : null, el("div", { class: "strip " + (isError ? "error" : "notice"), text: message })]);
+  if (!live) return;
+  const strip = el("div", { class: "strip " + (isError ? "error" : "notice"), role: isError ? "alert" : "status", text: message });
+  mount(live.formBox, [form ? formNode() : null, strip]);
+  if (isError) showRefusal(strip);
 }
 
 async function remove(e) {
@@ -279,6 +282,12 @@ function openForm(f) {
 function drawForm() {
   if (!live) return;
   mount(live.formBox, form ? formNode() : []);
+}
+
+/** Redraws the form after a refused save and brings the refusal into view (#13014). */
+function drawRefused() {
+  drawForm();
+  if (live && form) showRefusal(form.bannerNode);
 }
 
 function closeForm() {
@@ -328,10 +337,11 @@ function formNode() {
   });
   saveButton = el("button", { class: "btn primary", type: "button", text: "Save", onClick: submit });
   saveButton.disabled = busy;
+  form.bannerNode = form.banner ? el("div", { class: "strip error", role: "alert", "data-role": "refusal", text: form.banner }) : null;
   return el("div", { class: "card mute-form" }, [
     el("h3", { text: form.mode === "create" ? "New known pattern" : "Edit known pattern" }),
     el("div", { class: "meta", text: "An alert that matches ALL filled fields shows this note. Blank fields match anything." }),
-    form.banner ? el("div", { class: "strip error", role: "alert", "data-role": "refusal", text: form.banner }) : null,
+    form.bannerNode,
     labelled("Server", serverSelect()),
     labelled("Metric (blank = any alert)", textInput("metric_name", "Metric", "text")),
     timeRow,
@@ -349,14 +359,15 @@ function formNode() {
 /** True when a time or date box is half-typed. Its value is then "", which would be sent as any time or never, so the refusal is
  *  added under the box without redrawing the form: a redraw would blank what was typed. */
 function halfTyped(boxes) {
-  let found = false;
+  let first = null;
   for (const box of boxes || []) {
     const bad = !!(box.input.validity && box.input.validity.badInput);
-    if (bad && !box.note) box.row.appendChild((box.note = el("span", { class: "mute-rules-field-error", "data-role": "box-refusal" })));
+    if (bad && !box.note) box.row.appendChild((box.note = el("span", { class: "mute-rules-field-error", role: "alert", "data-role": "box-refusal" })));
     if (box.note) box.note.textContent = bad ? box.refusal : "";
-    found = found || bad;
+    if (bad && !first) first = box.note;
   }
-  return found;
+  showRefusal(first);
+  return first !== null;
 }
 
 async function submit() {
@@ -364,7 +375,7 @@ async function submit() {
   const f = form;
   if (halfTyped(f.timeBoxes)) return;
   f.banner = formRefusal(f.values);
-  if (f.banner) return drawForm();
+  if (f.banner) return drawRefused();
   busy = true;
   if (saveButton) saveButton.disabled = true;
   let res;
@@ -383,5 +394,5 @@ async function submit() {
   }
   if (form !== f) return;
   f.banner = res.message;
-  drawForm();
+  drawRefused();
 }

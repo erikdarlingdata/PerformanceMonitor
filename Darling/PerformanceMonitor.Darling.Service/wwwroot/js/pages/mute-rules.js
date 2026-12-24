@@ -25,7 +25,7 @@
  * el()/textContent.
  */
 
-import { storeHash, storeHeaders, el, mount, readTool, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, localTime, reportSessionExpired, networkErrorText, browserZoneOrBlank } from "../util.js";
+import { storeHash, storeHeaders, el, mount, showRefusal, readTool, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, localTime, reportSessionExpired, networkErrorText, browserZoneOrBlank } from "../util.js";
 import * as api from "../alerts-api.js";
 
 /** The editable text scope/pattern fields, in form order, with their labels. `reason` and the expiry follow. */
@@ -378,7 +378,10 @@ function valuesOf(r) {
 }
 
 function notify(message, isError) {
-  if (live) mount(live.formBox, form ? [formNode(), el("div", { class: "strip " + (isError ? "error" : "notice"), text: message })] : [el("div", { class: "strip " + (isError ? "error" : "notice"), text: message })]);
+  if (!live) return;
+  const strip = el("div", { class: "strip " + (isError ? "error" : "notice"), role: isError ? "alert" : "status", text: message });
+  mount(live.formBox, form ? [formNode(), strip] : [strip]);
+  if (isError) showRefusal(strip);
 }
 
 async function toggle(r) {
@@ -408,6 +411,12 @@ function drawForm() {
   mount(live.formBox, form ? formNode() : []);
 }
 
+/** Redraws the form after a refused save and brings the refusal into view (#13014). */
+function drawRefused() {
+  drawForm();
+  if (live && form) showRefusal(form.refusals[0]);
+}
+
 function closeForm() {
   form = null;
   /* Forget the deep link too, so clicking the same alert's Mute link again reopens the form. */
@@ -419,7 +428,16 @@ function closeForm() {
   drawForm();
 }
 
+/** Notes a node that says why the save was refused, in the order the form shows them. */
+function refusal(node) {
+  form.refusals.push(node);
+  return node;
+}
+
 function formNode() {
+  form.refusals = [];
+  const banner = form.banner ? refusal(el("div", { class: "strip error", role: "alert", text: form.banner })) : null;
+  const exists = form.exists ? refusal(existsNode()) : null;
   const fields = TEXT_FIELDS.map((f) => fieldRow(f.key, f.label, "text"));
   fields.push(fieldRow(STARTS, "Starts (local time; blank = at once)", "datetime-local"));
   fields.push(fieldRow(EXPIRY, "Expires (local time; blank = never)", "datetime-local"));
@@ -430,10 +448,10 @@ function formNode() {
     el("h3", { text: form.mode === "create" ? "New mute rule" : "Edit mute rule" }),
     el("div", { class: "meta", text: "Alerts matching ALL filled fields are handled by the action below. Blank fields match anything." }),
     form.fromLink ? el("div", { class: "strip notice", role: "note", text: LINK_FILLED_NOTICE }) : null,
-    form.banner ? el("div", { class: "strip error", text: form.banner }) : null,
-    form.exists ? existsNode() : null,
+    banner,
+    exists,
     ...fields,
-    form.confirmEmpty && empty ? el("div", { class: "strip error", text: EMPTY_CREATE_WARNING }) : null,
+    form.confirmEmpty && empty ? refusal(el("div", { class: "strip error", role: "alert", text: EMPTY_CREATE_WARNING })) : null,
     el("div", { class: "form-actions" }, [
       el("button", { class: "btn primary", type: "button", text: form.confirmEmpty && empty ? "Create anyway" : "Save", onClick: submit }),
       el("button", { class: "btn", type: "button", text: "Cancel", onClick: closeForm }),
@@ -442,7 +460,7 @@ function formNode() {
 }
 
 function existsNode() {
-  return el("div", { class: "strip notice" }, [
+  return el("div", { class: "strip notice", role: "alert" }, [
     el("span", { text: form.exists.message + " " }),
     form.exists.id ? el("button", { class: "btn", type: "button", text: "Go to that rule", onClick: goToExisting }) : null,
   ]);
@@ -505,7 +523,7 @@ function scheduleNode() {
     el("legend", { text: "Repeats (optional)" }),
     el("div", { class: "meta", text: "Mute only inside a daily window. Leave the times blank for a one-off rule. With no day ticked, every day counts. A window that ends before it starts crosses midnight and belongs to the day it starts." }),
     el("div", { class: "mute-days" }, boxes),
-    form.errors[RECUR_DAYS] ? el("span", { class: "mute-rules-field-error", text: form.errors[RECUR_DAYS] }) : null,
+    form.errors[RECUR_DAYS] ? refusal(el("span", { class: "mute-rules-field-error", role: "alert", text: form.errors[RECUR_DAYS] })) : null,
     fieldRow(RECUR_START, "From (daily start, HH:mm)", "time"),
     fieldRow(RECUR_END, "To (daily end, HH:mm)", "time"),
     zoneRow,
@@ -521,7 +539,7 @@ function fieldRow(key, label, type) {
   const row = el("label", { class: "mute-field" }, [
     el("span", { class: "mute-label", text: label }),
     input,
-    form.errors[key] ? el("span", { class: "mute-rules-field-error", text: form.errors[key] }) : null,
+    form.errors[key] ? refusal(el("span", { class: "mute-rules-field-error", role: "alert", text: form.errors[key] })) : null,
   ]);
   if (TIME_BOX_REFUSALS[key]) (form.boxes || (form.boxes = {}))[key] = { input, row, note: null };
   return row;
@@ -537,18 +555,20 @@ const TIME_BOX_REFUSALS = {
 /** True when a time or date box is half-typed. Its value is then "", which would be sent as no time, so the refusal is added
  *  under the box without redrawing the form: a redraw would blank what was typed. */
 function halfTyped() {
-  let found = false;
+  let first = null;
   for (const [key, box] of Object.entries(form.boxes || {})) {
     const bad = !!(box.input.validity && box.input.validity.badInput);
-    if (bad && !box.note) box.row.appendChild((box.note = el("span", { class: "mute-rules-field-error" })));
+    if (bad && !box.note) box.row.appendChild((box.note = el("span", { class: "mute-rules-field-error", role: "alert" })));
     if (box.note) box.note.textContent = bad ? TIME_BOX_REFUSALS[key] : "";
-    found = found || bad;
+    if (bad && !first) first = box.note;
   }
-  return found;
+  showRefusal(first);
+  return first !== null;
 }
 
 async function submit() {
-  if (halfTyped()) return;
+  const f = form;
+  if (!f || halfTyped()) return;
   form.errors = {};
   form.banner = null;
   form.exists = null;
@@ -559,7 +579,7 @@ async function submit() {
     if (body[SERVER_ID] !== undefined && (form.values.server_name || "").trim() !== (form.idName || "")) delete body[SERVER_ID];
     if (isEmptyCreate(body) && !form.confirmEmpty) {
       form.confirmEmpty = true;
-      return drawForm();
+      return drawRefused();
     }
     res = await createRule(body);
   } else {
@@ -568,11 +588,14 @@ async function submit() {
     res = await patchRule(form.id, patch);
   }
   if (res.kind === "ok") {
-    closeForm();
+    if (form === f) closeForm();
     return refreshList(live);
   }
-  if (res.kind === "invalid" && res.field) form.errors[res.field] = res.message;
+  /* The form was closed, or another was opened, while the save was out: the refusal is not about what is on screen now. */
+  if (form !== f) return;
+  /* The server id has no box of its own, so its refusal is the banner. */
+  if (res.kind === "invalid" && res.field && res.field !== SERVER_ID) form.errors[res.field] = res.message;
   else if (res.kind === "exists") form.exists = { id: res.existingId, message: res.message };
   else form.banner = res.message;
-  drawForm();
+  drawRefused();
 }

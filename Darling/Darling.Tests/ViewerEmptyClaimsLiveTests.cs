@@ -278,18 +278,18 @@ public sealed class ViewerEmptyClaimsLiveTests
     /// <summary>#12948: a card judges a server from the day it was added, and a late first run that caught up counts from the start.</summary>
     private static async Task AssertCardStartsAsync(NpgsqlConnection connection, string connectionString, DateTime end, CancellationToken ct)
     {
-        const int Added = 9311, AddedNoRun = 9312, CaughtUp = 9313, SessionLost = 9314, NoRunBefore = 9315, ThresholdOff = 9316;
+        const int Added = 9311, AddedNoRun = 9312, CaughtUp = 9313, SessionLost = 9314, NoRunBefore = 9315, ThresholdOff = 9316, SessionRestarted = 9317;
         await using (var seed = new NpgsqlCommand("""
             WITH s AS (
                 INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
                 SELECT id, 's' || id, 's' || id, TRUE, 16, $1 - make_interval(days => CASE WHEN id IN (9311, 9312) THEN 3 ELSE 30 END), $1
-                FROM generate_series(9311, 9316) AS id
+                FROM generate_series(9311, 9317) AS id
             ), runs AS (
                 SELECT 9311 AS id, h * 60 AS mins, 'SUCCESS' AS status, NULL AS note FROM generate_series(0, 71) AS h
                 UNION ALL
-                SELECT id, m, 'SUCCESS', NULL FROM generate_series(9313, 9316) AS id, generate_series(0, 25, 5) AS m
+                SELECT id, m, 'SUCCESS', CASE WHEN id = 9317 AND m = 25 THEN 'ring_buffer_loss_unknown=1' END FROM generate_series(9313, 9317) AS id, generate_series(0, 25, 5) AS m
                 UNION ALL
-                SELECT id, 80, 'SUCCESS', NULL FROM unnest(ARRAY[9313, 9314, 9316]) AS id
+                SELECT id, 80, 'SUCCESS', NULL FROM unnest(ARRAY[9313, 9314, 9316, 9317]) AS id
                 UNION ALL
                 SELECT 9314, 78, 'SESSION_MISSING', NULL
                 UNION ALL
@@ -312,7 +312,7 @@ public sealed class ViewerEmptyClaimsLiveTests
         }
 
         Assert.Equal(new[] { Added }, await WatchedOverAsync(TimeSpan.FromDays(7), Added, AddedNoRun));
-        Assert.Equal(new[] { CaughtUp }, await WatchedOverAsync(TimeSpan.FromHours(1), CaughtUp, SessionLost, NoRunBefore, ThresholdOff));
+        Assert.Equal(new[] { CaughtUp }, await WatchedOverAsync(TimeSpan.FromHours(1), CaughtUp, SessionLost, NoRunBefore, ThresholdOff, SessionRestarted));
     }
 
     /// <summary>Hourly runs over the day (both ends) for the range screens, and a run every five minutes for the cards' hour.</summary>
