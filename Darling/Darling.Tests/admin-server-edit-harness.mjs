@@ -1284,7 +1284,7 @@ try {
       const line = (author, mine, verdict, comment) => ({ verdict, corrected_verdict: "false_positive", missed_step: "step of " + author, comment, author, mine, recorded_at_utc: "2026-10-01T01:00:00Z" });
       const held = [line("bob", false, "wrong", "bob says")].concat(kind === "own" ? [line("ann", true, "partly", "ann says")] : []);
       state.responder = (method, url) => {
-        if (method === "GET" && url === "/api/investigation-feedback") {
+        if (method === "GET" && url.split("?")[0] === "/api/investigation-feedback") {
           return { status: 200, body: { hours_back: 168, can_record: true, requests_returned: 1, truncated: false, families: [], requests: [{
             request_id: id, server_name: "alpha", family: "blocking", first_metric: "Blocking", opened_at_utc: "2026-10-01T00:00:00Z",
             reported_at_utc: "2026-10-01T00:10:00Z", agent_id: "agent-a", report_verdict: "real", root_cause: "the nightly load blocks", summary: null, feedback: held }] } };

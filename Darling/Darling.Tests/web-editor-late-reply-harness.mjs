@@ -307,7 +307,7 @@ const out = {};
 /* 6. #12989: the preview of a panel on the index candidates read, answered with no candidate. */
 {
   const main = await readPanelEditor();
-  await pick(main, "Read", "get_pg_index_candidates");
+  await pick(main, "Data set", "get_pg_index_candidates");
   const none = { status: "empty", message: "Not read clean: qualstats (see sources).", sources: [{ name: "qualstats", state: "not_collected", reason: "Reason A." }], warnings: [], candidates: [] };
   /* The sample has a candidate, so the table gets its fields. The preview's own read has none. */
   answer(open()[0], { candidates: [{ rank: 1 }] });
