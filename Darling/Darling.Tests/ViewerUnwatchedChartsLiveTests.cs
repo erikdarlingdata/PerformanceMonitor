@@ -23,7 +23,7 @@ namespace Darling.Tests;
 
 /// <summary>#13021: an empty Overview lane, Performance Trends chart or Wait Stats chart claims an empty window only for a range its collector watched.</summary>
 /* #1776 own-store: this fact mints its own scratch database through ScratchPostgres. */
-[Collection("live-postgres")]
+[Collection("application-theme")] // #8395: changes the application-scope theme
 public sealed class ViewerUnwatchedChartsLiveTests
 {
     private const int Watched = 9401;
