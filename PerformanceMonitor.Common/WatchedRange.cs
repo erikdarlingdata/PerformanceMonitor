@@ -45,6 +45,9 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
     /// not unwatched (#13018).</summary>
     public bool OnlyOlderPartUnknown { get; init; }
 
+    /// <summary>The status of the newest run when none succeeded (<see cref="WatchKind.EveryRunFailed"/>), else null (#13055).</summary>
+    public string? LastStatus { get; init; }
+
     /// <summary>The longest gap the sentence names, zero when it names none (#13018).</summary>
     public TimeSpan LongestGap { get; init; }
 
@@ -241,7 +244,7 @@ public sealed record WatchedRange(
 
             return OtherRuns > 0
                 ? new(WatchKind.EveryRunFailed,
-                    $"The {CollectorName} collector ran {CountText.Plural(OtherRuns, "time")} in this range and {(LastOtherStatus == "SUCCESS" ? "no run finished its read (last:" : $"no run succeeded (last: {LastOtherStatus}")} at {time(LastOtherUtc ?? EndUtc)}), so nothing was watched.")
+                    $"The {CollectorName} collector ran {CountText.Plural(OtherRuns, "time")} in this range and {(LastOtherStatus == "SUCCESS" ? "no run finished its read (last:" : $"no run succeeded (last: {LastOtherStatus}")} at {time(LastOtherUtc ?? EndUtc)}), so nothing was watched.") { LastStatus = LastOtherStatus }
                 : new(WatchKind.NotWatched, $"The {CollectorName} collector did not run in this range, so nothing was watched.");
         }
 

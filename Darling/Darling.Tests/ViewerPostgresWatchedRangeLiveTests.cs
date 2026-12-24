@@ -35,7 +35,12 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
 
     private static readonly string[] Collectors = ["pg_database_stats", "pg_statement_stats", "pg_wait_stats", "pg_io_stats", "pg_replication_stats",
         "pg_server_config", "pg_log_events", "pg_deadlocks", "pg_session_states", "pg_xmin_horizon", "pg_autovacuum_stats", "pg_replication_slots",
-        "pg_subscription_stats", "pg_table_bloat_stats", "pg_index_usage_stats", "pg_instance_events", "pg_wait_sampling", "pg_progress", "pg_index_gaps"];
+        "pg_subscription_stats", "pg_table_bloat_stats", "pg_index_usage_stats", "pg_instance_events", "pg_wait_sampling", "pg_progress", "pg_index_gaps",
+        "pg_connection_stats", "pg_lock_stats", "pg_kernel_stats", "pg_predicate_stats", "pg_plan_capture", "pg_wraparound_tables", "pg_sequence_capacity",
+        "pg_disk_usage", "pg_cron_job_runs"];
+
+    /// <summary>#13055: the panels whose own text names the extension or the grant that is missing.</summary>
+    private static readonly string[] SetupNotes = ["PgKernelStatsNote", "PgPredicateStatsNote", "PgCapturedPlansNote", "PgCronJobsNote"];
 
     /// <summary>Each load, its note, the start of the sentence it keeps for a watched range, and whether only Aurora has it.</summary>
     private static readonly (string Load, string Note, string Healthy, bool Aurora)[] Panels =
@@ -61,6 +66,16 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
         ("LoadPgProgressAsync", "PgProgressNote", "No index build, ANALYZE, CLUSTER, base backup or COPY was running", false),
         ("LoadPgIndexGapsAsync", "PgIndexGapsNote", "No duplicate index, overlapping index or foreign key without an index was stored in this window.", false),
         ("LoadPgVacuumAdviceAsync", "PgVacuumAdviceNote", "No vacuum recommendations for this window.", false),
+        ("LoadPgConnectionTrendAsync", "PgConnectionTrendNote", "No connections were captured in this window.", false),
+        ("LoadPgConnectionGroupsAsync", "PgConnectionsNote", "No connections were captured in this window.", false),
+        ("LoadPgLockStatsAsync", "PgLockStatsNote", "No lock sample was taken for this server in this window.", false),
+        ("LoadPgKernelStatsAsync", "PgKernelStatsNote", "No OS CPU figures were collected for this server in this window.", false),
+        ("LoadPgPredicateStatsAsync", "PgPredicateStatsNote", "No predicate statistics were collected for this server in this window.", false),
+        ("LoadPgPlanCaptureAsync", "PgCapturedPlansNote", "No plans have been captured.", false),
+        ("LoadPgVacuumMainAsync", "PgWraparoundTablesNote", "No relation was collected for this server in this window.", false),
+        ("LoadPgSequenceCapacityAsync", "PgSequenceCapacityNote", "No sequence was collected for this server in this window.", false),
+        ("LoadPgDiskUsageAsync", "PgDiskUsageNote", "No disk usage snapshot was collected for this server in this window.", false),
+        ("LoadPgCronJobsAsync", "PgCronJobsNote", "No pg_cron job or finished run was collected for this server in this window.", false),
         ("LoadPgInstanceEventsAsync", "PgInstanceEventsNote", "No control-plane event was stored in this window.", true),
         ("LoadPgWaitStatsAsync", "PgWaitsNote", "No wait time was recorded for this server in this window.", true),
         ("LoadPgWaitTrendAsync", "PgWaitTrendNote", "There is no wait time to chart in this window.", true),
@@ -75,6 +90,8 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
     [InlineData(168, 50, "SUCCESS", 0, 0, "was watched, and nothing was found in it.")]
     [InlineData(24, 100, "ERROR", 0, 0, "no run succeeded")]
     [InlineData(1, 100, "ERROR", 0, 0, "no run succeeded")]
+    [InlineData(24, 100, "EXTENSION_MISSING", 0, 0, "no run succeeded")]
+    [InlineData(24, 100, "PERMISSIONS", 0, 0, "no run succeeded")]
     [InlineData(24, 100, "SUCCESS", 5, 500, "its rows are no longer stored.")]
     public async Task AnEmptyPanel_SaysWhatItsCollectorWatched(int hours, int runsForPercent, string status, int rowsCollected, int endedDaysAgo, string? sentence)
     {
@@ -101,8 +118,8 @@ FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, inte
                 note => Assert.All(panels, panel =>
                 {
                     var text = note(panel.Note);
-                    /* An Aurora server never lists a standby, watched or not. */
-                    if (sentence is null || (aurora && panel.Note == "PgReplicationStatsNote"))
+                    /* An Aurora server never lists a standby, watched or not. A missing extension or grant is in the panel's own text (#13055). */
+                    if (sentence is null || (status is "EXTENSION_MISSING" or "PERMISSIONS" && SetupNotes.Contains(panel.Note)) || (aurora && panel.Note == "PgReplicationStatsNote"))
                     {
                         /* The advice note opens with what the advice is built from. */
                         Assert.StartsWith(panel.Healthy, panel.Note == "PgVacuumAdviceNote" ? text[Math.Max(0, text.Length - panel.Healthy.Length)..] : text, StringComparison.Ordinal);

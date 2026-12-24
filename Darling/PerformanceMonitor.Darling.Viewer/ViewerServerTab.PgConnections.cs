@@ -40,7 +40,7 @@ public partial class ViewerServerTab
         var points = trend.Points;
         var rates = PgDisplay.ConnectionRateLines(points);
         PgConnectionTrendNote.Text = points.Count == 0
-            ? PanelNote("pg_connection_stats", 0, "No connections were captured in this window.")
+            ? await WatchedPanelNoteAsync("pg_connection_stats", 0, "No connections were captured in this window.", startUtc, endUtc, timer)
             : string.Join(" ", new[]
             {
                 PgDisplay.UsableCeilingNote(PgDisplay.UsableCeiling(trend.Ceiling, endUtc)),
@@ -84,7 +84,7 @@ public partial class ViewerServerTab
 
         ClientStep(timer, "PostgreSQL connections grid build", () => PgConnectionsGrid.ItemsSource = PgDisplay.ConnectionRows(groups));
         PgConnectionsNote.Text = groups.Count == 0
-            ? PanelNote("pg_connection_stats", 0, "No connections were captured in this window.")
+            ? await WatchedPanelNoteAsync("pg_connection_stats", 0, "No connections were captured in this window.", startUtc, endUtc, timer)
             : totals?.StateIsRedacted == true ? PgDisplay.ConnectionRedactedNote : "";
     }
 
