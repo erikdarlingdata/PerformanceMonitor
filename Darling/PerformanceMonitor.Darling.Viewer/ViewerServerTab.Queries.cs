@@ -1307,7 +1307,7 @@ public partial class ViewerServerTab
     }
 
     /// <summary>What the Query Store panel says over a window that holds no rows.</summary>
-    internal const string QueryStoreEmptyWindowText = "No Query Store data in the selected time window.";
+    internal const string QueryStoreEmptyWindowText = PerformanceMonitor.Common.McpHelpers.QueryStoreNoIntervalInPanelWindow;
 
     /// <summary>
     /// #8541: follows the Query Store panel saying its window is empty. It asks the store why
