@@ -36,11 +36,24 @@ public partial class ViewerServerTab
     internal static (string Short, string Full) PgRangeNote(WatchVerdict? watched, string shortText, string fullText) =>
         watched?.Sentence is { } sentence ? (sentence, sentence) : (shortText, fullText);
 
-    /// <summary>#12948: <see cref="PanelNoteParts"/> for a panel whose healthy sentence speaks for the whole range.</summary>
+    /// <summary>#13055: no run succeeded and the newest was refused for a missing extension or grant. A panel whose own text names that setup step keeps it.</summary>
+    internal static bool PgSetupIsMissing(WatchVerdict? watched) =>
+        watched is { Kind: WatchKind.EveryRunFailed, LastStatus: "EXTENSION_MISSING" or "PERMISSIONS" };
+
+    /// <summary>#12948: <see cref="PanelNoteParts"/> for a panel whose healthy sentence speaks for the whole range.
+    /// <paramref name="setupInText"/>: the panel's own text names its missing extension or grant (<see cref="PgSetupIsMissing"/>). A range shorter than
+    /// the time between two refused runs holds none of them, so there the hover keeps that text after the sentence.</summary>
     private async Task<PanelNoteText> WatchedPanelNotePartsAsync(
-        string collectorName, int rowCount, string shortText, string fullText, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+        string collectorName, int rowCount, string shortText, string fullText, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer,
+        bool setupInText = false)
     {
-        var (shortNote, fullNote) = PgRangeNote(await PgWatchedAsync(collectorName, rowCount, startUtc, endUtc, timer), shortText, fullText);
+        var watched = await PgWatchedAsync(collectorName, rowCount, startUtc, endUtc, timer);
+        var (shortNote, fullNote) = PgRangeNote(setupInText && PgSetupIsMissing(watched) ? null : watched, shortText, fullText);
+        if (setupInText && watched is { Kind: WatchKind.NotWatched, Sentence: { } sentence })
+        {
+            fullNote = sentence + " " + fullText;
+        }
+
         return PanelNoteParts(collectorName, rowCount, shortNote, fullNote);
     }
 
