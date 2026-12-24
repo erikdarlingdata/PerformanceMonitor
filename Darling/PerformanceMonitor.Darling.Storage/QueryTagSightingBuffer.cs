@@ -23,8 +23,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <see cref="FlushAsync"/> first, and a full buffer (<see cref="SightingBufferCap"/>) flushes at the next append.
 ///
 /// <para>A failed flush is logged and never fails a collection cycle or a map pass. A failure that can pass by itself keeps entries for
-/// the next flush (#13111). Any other drops them (a lost sighting is tagged when its query is seen again). A flush cancelled by a stop puts back what it had not written, and
-/// <see cref="FlushOnShutdownAsync"/> makes one last flush. A flush skips the identities in <see cref="Seen"/>, whose row is complete
+/// the next flush (#13111). Any other drops them (a lost sighting is tagged when its query is seen again). A flush cancelled
+/// by a stop puts back what it had not written, and <see cref="FlushOnShutdownAsync"/> makes one last flush. A flush skips the identities in <see cref="Seen"/>, whose row is complete
 /// and whose stamp is not due (#10224).</para>
 /// </summary>
 public sealed class QueryTagSightingBuffer
