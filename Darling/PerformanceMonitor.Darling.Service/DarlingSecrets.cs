@@ -329,7 +329,7 @@ public static class DarlingSecrets
         if (!server.PgBouncerEncryptedPasswordDeclaredByFile)
         {
             throw new InvalidOperationException(
-                $"{setting}: darling.json does not declare this reference for this server with the same PgBouncer and connection settings.");
+                $"{setting}: darling.json does not declare this reference for this server with the same PgBouncer addresses, user, encrypt mode and trust setting.");
         }
 
         try
