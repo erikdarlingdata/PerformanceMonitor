@@ -30,8 +30,9 @@ namespace PerformanceMonitor.Common
         Purged = 1,
 
         /// <summary>Inside retention but no collector run is recorded for the day: the spine has it from a signal row or
-        /// an alert alone. Zeros are still measurements, so the band stands. The state discloses that the
-        /// collection-error share has no denominator.</summary>
+        /// an alert alone. Zeros are still measurements, so the band stands, unless the run history shows that nobody watched an hour of
+        /// the day (<see cref="DailySummaryWatch.TooShortForVerdict"/>). The state discloses that the collection-error share has no
+        /// denominator.</summary>
         NoRunRecord = 2,
 
         /// <summary>Before the retention horizon, yet some signal source still holds rows for the day (the purge has not
@@ -160,7 +161,10 @@ namespace PerformanceMonitor.Common
                 + ") but " + signalSourcesPresent.ToString(CultureInfo.InvariantCulture) + " of " + SignalSourceCount.ToString(CultureInfo.InvariantCulture)
                 + " signal sources still hold rows for it. The purge has not reached it, or the sources' retentions differ. Non-zero counts are real; a zero may be a measurement or an absence, and the band cannot tell which, so no health verdict is given.",
             DailySummaryDataState.NoRunRecord =>
-                "NO RUN RECORD: no collector run is recorded for this day, so the collection-error share has no denominator and nothing records that the day was fully collected; the day appears because a signal table or the alert log holds rows for it. Inside retention its zeros are measurements, so the band stands on the counts as read.",
+                "NO RUN RECORD: no collector run is recorded for this day, so the collection-error share has no denominator and nothing records that the day was fully collected; the day appears because a signal table or the alert log holds rows for it. "
+                + (watch is { TooShortForVerdict: true }
+                    ? watch.Sentence + " That is under an hour, so a quiet day gets no Healthy band."
+                    : "Inside retention its zeros are measurements, so the band stands on the counts as read."),
             _ => null,
         };
     }
