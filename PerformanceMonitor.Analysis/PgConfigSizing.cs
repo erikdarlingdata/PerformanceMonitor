@@ -56,7 +56,7 @@ public static class PgConfigSizing
             var registry = Find(PgTargetFactKeys.ServerMajorVersion);
             Major = registry is null ? 0 : (int)registry.Value;
             IsAurora = Meta(registry, "is_aurora") > 0;
-            IsManaged = IsAurora || Meta(registry, PgTargetScorer.AzureMonitorKey) > 0;
+            IsAzure = Meta(registry, PgTargetScorer.IsAzureKey) > 0;
             Overcommit = Find(PgTargetFactKeys.ConfigMemoryOvercommit);
             /* Both facts carry the smallest total in the window. */
             Terms = Overcommit ?? Find(PgTargetFactKeys.HostMemoryPressure);
@@ -68,7 +68,7 @@ public static class PgConfigSizing
         public IReadOnlyDictionary<string, Fact> Facts { get; }
         public int Major { get; }
         public bool IsAurora { get; }
-        public bool IsManaged { get; }
+        public bool IsAzure { get; }
         public Fact? Overcommit { get; }
         public Fact? Terms { get; }
         public double? MemoryMb { get; }
@@ -81,8 +81,8 @@ public static class PgConfigSizing
 
     /* The facts do not tell an RDS instance from a self-hosted server, and RDS cannot install system_stats: the second text names both ways. */
     private static PgSizingSuggestion NoMemory(Host host) => new(null, null,
-        host.IsManaged
-            ? "No host memory is stored for this server. Set up the cloud provider's metrics read to size it."
+        host.IsAzure ? "Azure Monitor gives host memory as a percent only, so no value can be sized from it."
+            : host.IsAurora ? "No host memory is stored for this server. Set up the cloud provider's metrics read to size it."
             : "No host memory is stored for this server. To size it, install the system_stats extension, or on a managed service set up the cloud provider's metrics read.",
         false, "host memory");
 
@@ -94,7 +94,7 @@ public static class PgConfigSizing
     {
         var text = Size(mb);
         var group = host.IsAurora ? " On Aurora, set it in the parameter group."
-            : host.IsManaged ? " On Azure, set it in the server parameters." : string.Empty;
+            : host.IsAzure ? " On Azure, set it in the server parameters." : string.Empty;
         return new(text, mb, why + group, true);
     }
 
@@ -138,13 +138,30 @@ public static class PgConfigSizing
         if (host.MemoryMb is not { } memory) return NoMemory(host);
         if (Meta(host.Terms, PgTargetScorer.MemoryAutovacuumMaxWorkersKey) is not { } workers) return Missing("the autovacuum settings");
         /* autovacuum_work_mem has no stored term when it is -1, so each worker takes maintenance_work_mem. */
-        var manyWorkers = Meta(host.Terms, PgTargetScorer.MemoryAutovacuumWorkMemBytesKey) is null && workers > 3;
-        var target = Math.Min(Round(memory / 16), manyWorkers ? 1024 : 2048);
+        var workersTakeIt = Meta(host.Terms, PgTargetScorer.MemoryAutovacuumWorkMemBytesKey) is null;
+        var share = Round(memory / 16);
+        var held = workersTakeIt && workers > 3 && share > 1024;
+        var target = Math.Min(share, held ? 1024 : 2048);
         if (fact.Value >= target / 4) return Fine();
-        return Memory(target,
-            $"Set maintenance_work_mem to {Size(target)}, sized from the host's {Size(Round(memory))} of memory" +
-            (manyWorkers ? $" and held at 1 GB because {N(workers)} autovacuum workers can each take it." : "."),
-            host);
+
+        var why = $"Set maintenance_work_mem to {Size(target)}, sized from the host's {Size(Round(memory))} of memory" +
+            (held ? $" and held at 1 GB because {N(workers)} autovacuum workers can each take it." : ".");
+        if (workersTakeIt)
+        {
+            /* Each byte added here adds one byte per autovacuum worker to the overcommit check's worst case. */
+            if (Meta(host.Overcommit, PgTargetScorer.MemoryOvercommitRatioKey) is not { } ratio)
+                return Missing("the connection and memory settings");
+            var limit = fact.Value + (PgTargetScorer.OvercommitRatioLine - ratio) * memory / Math.Max(1, workers);
+            if (target >= limit)
+            {
+                target = RoundDown(limit - 1);
+                if (target <= fact.Value)
+                    return new(null, null, $"Raising maintenance_work_mem would let the configured memory pass the host's {Size(Round(memory))}, because {N(workers)} autovacuum workers can each take it. Lower work_mem or max_connections first.", true);
+                why = $"Set maintenance_work_mem to {Size(target)}. {N(workers)} autovacuum workers can each take it, so this is the most that fits in the host's {Size(Round(memory))} of memory.";
+            }
+        }
+
+        return Memory(target, why, host);
     }
 
     private static PgSizingSuggestion RandomPageCost(Fact fact, Host host)

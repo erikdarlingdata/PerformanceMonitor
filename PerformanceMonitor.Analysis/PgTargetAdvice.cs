@@ -35,20 +35,19 @@ public static partial class PgTargetAdvice
         ArgumentNullException.ThrowIfNull(factsByKey);
 
         var block = ComposeByKey(rootFactKey, factsByKey);
-        /* shared_buffers and effective_cache_size place the sizing sentence inside their own block. The spill card and the
-           work_mem leaf carry the same remediation. */
+        /* shared_buffers, effective_cache_size and maintenance_work_mem place the sizing sentence inside their own block. The
+           spill and checkpoint cards carry the remediation of the setting they lead to. */
         var sized = rootFactKey switch
         {
             PgTargetFactKeys.TempSpill => PgTargetFactKeys.ConfigWorkMem,
-            PgTargetFactKeys.ConfigMaintWorkMem or PgTargetFactKeys.ConfigRandomPageCost or PgTargetFactKeys.ConfigMaxWalSize
-                or PgTargetFactKeys.ConfigWalCompression or PgTargetFactKeys.ConfigWorkMem => rootFactKey,
+            PgTargetFactKeys.CheckpointPressure => PgTargetFactKeys.ConfigMaxWalSize,
+            PgTargetFactKeys.ConfigRandomPageCost or PgTargetFactKeys.ConfigMaxWalSize or PgTargetFactKeys.ConfigWalCompression
+                or PgTargetFactKeys.ConfigWorkMem => rootFactKey,
             _ => null,
         };
         if (block is null || sized is null) return block;
         /* Appended, so a block's own opening stays first for the audit row's restated-value trim. */
-        var sentence = SizingSentence(factsByKey, sized)
-            ?? (sized == PgTargetFactKeys.ConfigMaintWorkMem ? NoMemorySentence(factsByKey, sized) : null);
-        return sentence is { } why ? block with { Remediation = block.Remediation + " " + why } : block;
+        return SizingSentence(factsByKey, sized) is { } why ? block with { Remediation = block.Remediation + " " + why } : block;
     }
 
     /// <summary>The sizing sentence for a setting that has a value to suggest or sits outside its range.</summary>

@@ -285,7 +285,7 @@ public sealed partial class PgTargetFactCollector : IFactCollector
 
         var facts = new List<Fact>(config);
         await AddDatabaseCounterFactsAsync(context, facts, spillOnly: true);
-        await CollectWriteFactsAsync(context, facts);
+        await AddWriteFactsAsync(context, facts, checkpointOnly: true);
         await CollectIoFactsAsync(context, facts);
         facts.RemoveRange(0, config.Count);
         return facts;
