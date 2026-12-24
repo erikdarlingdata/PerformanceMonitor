@@ -97,6 +97,11 @@ export function mount(container, content) {
   return container;
 }
 
+/** Brings the message of a refused save into view, and scrolls nothing when it is already there (#13014). The keyboard focus stays where it is. */
+export function showRefusal(node) {
+  if (node && typeof node.scrollIntoView === "function") node.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
 /** Collapse whitespace/newlines to single spaces and truncate to `max` chars with an ellipsis. */
 export function truncate(s, max = 120) {
   const flat = String(s == null ? "" : s).replace(/\s+/g, " ").trim();
