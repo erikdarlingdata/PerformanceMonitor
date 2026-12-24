@@ -55,6 +55,28 @@ namespace PerformanceMonitor.Common
 
         /// <summary>xpath <c>data[@name="working_set_delta"]/value</c>, bytes converted to MB (÷1,048,576), rounded to 2 decimal places.</summary>
         public decimal? WorkingSetDeltaMb { get; init; }
+
+        /// <summary>The kind of scheduler problem in words (#12885). Null for a utilization sample, as are the fields below.</summary>
+        public string? Problem { get; init; }
+
+        /// <summary>The <c>opcode</c> text, Begin or End.</summary>
+        public string? Opcode { get; init; }
+
+        public int? NodeId { get; init; }
+
+        public string? Scheduler { get; init; }
+
+        public int? WorkerUtilization { get; init; }
+
+        public long? UserModeTimeMs { get; init; }
+
+        public long? KernelModeTimeMs { get; init; }
+
+        /// <summary><see cref="Problem"/> with " (begin)" or " (end)" as the grids show it. Empty for a sample.</summary>
+        public string ProblemLabel => Problem == null ? ""
+            : string.Equals(Opcode, "Begin", StringComparison.OrdinalIgnoreCase) ? Problem + " (begin)"
+            : string.Equals(Opcode, "End", StringComparison.OrdinalIgnoreCase) ? Problem + " (end)"
+            : Problem;
     }
 
     /// <summary>
