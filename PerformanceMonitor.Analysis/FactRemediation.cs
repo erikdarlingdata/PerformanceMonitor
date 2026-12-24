@@ -625,10 +625,14 @@ public static class FactRemediation
             return null;
 
         if (states.TryGetValue(ForcePlanTargetKey.Of(target), out var found) && found is not null && !found.IsEmpty)
-            return null;
+            return found.ForcedPlansCaptureFailure is null ? null : $"{StateNotReadPrefix} {CaptureNotReadNote(found)}";
 
         return $"{StateNotReadPrefix} unknown: {NoStateRowInLookback}. {CheckBeforeForcing}";
     }
+
+    /// <summary>#13012: the note for a target whose forced state could not be checked against the newest forced-plan capture.</summary>
+    private static string CaptureNotReadNote(ForcePlanTargetState state) =>
+        $"unknown: the newest forced-plan capture was not read ({state.ForcedPlansCaptureFailure}), so whether this or another plan of the query is forced is as old as each plan's last run. {CheckBeforeForcing}";
 
     /// <summary>The comment line that names a target the store's state blocks (#8542) starts with this.</summary>
     public const string NotEligiblePrefix = "-- NOT ELIGIBLE:";
@@ -854,7 +858,7 @@ public static class FactRemediation
         var apcReason = state.ApcStateReason;
 
         /* apc_owns_it — three shapes, one blocker: the engine is doing this, on this plan or on this query.
-           #8628: the two AUTO-forced-row shapes rest on a query_store_stats observation, and the plan_correction
+           #8628: the two AUTO-forced-row shapes rest on a forced-plan observation, and the plan_correction
            state beside it is its own, separate observation. When the plan_correction state is the NEWER one and says
            the engine has backed out (Reverted or Expired) or that the plan it named is not forced, the older AUTO row
            is stale and does not raise the blocker. When the forced-plan row is the newer (or the same age), it decides
@@ -863,7 +867,7 @@ public static class FactRemediation
         {
             blockers.Add(new ForcePlanBlocker(
                 ForcePlanBlockerNames.ApcOwnsIt,
-                $"query_store_stats: plan {target.PlanId} is_forced_plan = true, plan_forcing_type = {state.PlanForcingType} at {Stamp(state.PlanObservedAtUtc)}, automatic plan correction placed this force; a manual force would replace it and remove the engine's revert path"));
+                $"{state.SourceOf(state.PlanObservedAtUtc)}: plan {target.PlanId} is_forced_plan = true, plan_forcing_type = {state.PlanForcingType} at {Stamp(state.PlanObservedAtUtc)}, automatic plan correction placed this force; a manual force would replace it and remove the engine's revert path"));
         }
         else if (apcOnTarget && (Is(apcState, "Verifying") || Is(apcState, "Success")))
         {
@@ -877,7 +881,7 @@ public static class FactRemediation
         {
             blockers.Add(new ForcePlanBlocker(
                 ForcePlanBlockerNames.ApcOwnsIt,
-                $"query_store_stats: plan {otherAuto} of this query is forced with plan_forcing_type = {state.OtherForcedPlanForcingType} at {Stamp(state.OtherForcedPlanObservedAtUtc)}, automatic plan correction is handling this query through a different plan; forcing {target.PlanId} would take it over"));
+                $"{state.SourceOf(state.OtherForcedPlanObservedAtUtc)}: plan {otherAuto} of this query is forced with plan_forcing_type = {state.OtherForcedPlanForcingType} at {Stamp(state.OtherForcedPlanObservedAtUtc)}, automatic plan correction is handling this query through a different plan; forcing {target.PlanId} would take it over"));
         }
         else if (apcOnOther && Is(apcState, "Verifying"))
         {
@@ -891,21 +895,22 @@ public static class FactRemediation
         {
             blockers.Add(new ForcePlanBlocker(
                 ForcePlanBlockerNames.AlreadyForced,
-                $"query_store_stats: plan {target.PlanId} is_forced_plan = true, plan_forcing_type = {state.PlanForcingType ?? "(unknown)"} at {Stamp(state.PlanObservedAtUtc)}, this plan is already forced; there is nothing to force"));
+                $"{state.SourceOf(state.PlanObservedAtUtc)}: plan {target.PlanId} is_forced_plan = true, plan_forcing_type = {state.PlanForcingType ?? "(unknown)"} at {Stamp(state.PlanObservedAtUtc)}, this plan is already forced; there is nothing to force"));
         }
         else if (state.OtherForcedPlanId is long otherManual && !IsAutoForcing(state.OtherForcedPlanForcingType))
         {
             blockers.Add(new ForcePlanBlocker(
                 ForcePlanBlockerNames.AlreadyForced,
-                $"query_store_stats: plan {otherManual} of this query is forced (plan_forcing_type = {state.OtherForcedPlanForcingType ?? "(unknown)"}) at {Stamp(state.OtherForcedPlanObservedAtUtc)}, SQL Server keeps one forced plan per query, so forcing {target.PlanId} silently replaces it; decide that on purpose"));
+                $"{state.SourceOf(state.OtherForcedPlanObservedAtUtc)}: plan {otherManual} of this query is forced (plan_forcing_type = {state.OtherForcedPlanForcingType ?? "(unknown)"}) at {Stamp(state.OtherForcedPlanObservedAtUtc)}, SQL Server keeps one forced plan per query, so forcing {target.PlanId} silently replaces it; decide that on purpose"));
         }
 
         /* forcing_failed_on_this_plan — the counter the alert family pages on, and the engine's own verdict. */
         if (state.ForceFailureCount is > 0)
         {
+            var failureAt = state.ForceFailureObservedAtUtc ?? state.PlanObservedAtUtc;
             blockers.Add(new ForcePlanBlocker(
                 ForcePlanBlockerNames.ForcingFailedOnThisPlan,
-                $"query_store_stats: plan {target.PlanId} force_failure_count = {state.ForceFailureCount}, last_force_failure_reason = {state.LastForceFailureReason ?? "(none recorded)"} at {Stamp(state.PlanObservedAtUtc)}, forcing this plan is already failing on this server"));
+                $"{state.SourceOf(failureAt)}: plan {target.PlanId} force_failure_count = {state.ForceFailureCount}, last_force_failure_reason = {state.LastForceFailureReason ?? "(none recorded)"} at {Stamp(failureAt)}, forcing this plan is already failing on this server"));
         }
         else if (apcOnTarget && (Is(apcState, "Reverted") || Is(apcReason, "ForcingFailed") || !string.IsNullOrEmpty(state.ApcLastGoodPlanForceFailureReason)))
         {
@@ -953,7 +958,7 @@ public static class FactRemediation
 
     /// <summary>
     /// #8628: whether the <c>plan_correction</c> observation is strictly newer than the forced-plan
-    /// (<c>query_store_stats</c>) row and says that row does not hold: the recommendation is <c>Reverted</c>
+    /// row (its stats row or its capture) and says that row does not hold: the recommendation is <c>Reverted</c>
     /// or <c>Expired</c>, or the plan it named is not forced. A forced row with no snapshot time is never
     /// superseded. One predicate for every reader of the gate.
     /// </summary>
@@ -1047,7 +1052,7 @@ public static class FactRemediation
             }
             else
             {
-                note = null;
+                note = state.ForcedPlansCaptureFailure is null ? null : CaptureNotReadNote(state);
             }
 
             var detailed = ForcePlanBlockers(t, state);

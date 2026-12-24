@@ -20,15 +20,17 @@ namespace PerformanceMonitor.Analysis;
 /// <para>Read at read time and never persisted, since forcing and APC state move after the analysis. Each half carries its
 /// snapshot's <c>collection_time</c> to show staleness.</para>
 /// <para>Nullable means "not observed", never "false": <see cref="PlanIsForced"/> is null when the plan had no
-/// <c>query_store_stats</c> row in the lookback (ordinary for a best plan that is not executing). Blockers fire only on observed
-/// values, and an absence is reported as a note.</para>
+/// <c>query_store_stats</c> row in the lookback (ordinary for a best plan that is not executing) and no forced-plan capture
+/// covers it. Blockers fire only on observed values, and an absence is reported as a note.</para>
+/// <para>#13012: where <see cref="ForcedPlansCapturedAtUtc"/> is set, "forced" comes from the database's newest
+/// <c>query_store_forced_plans</c> capture, or from a <c>query_store_stats</c> row newer than it. Lite has no such captures.</para>
 /// <para>Serialized as <c>forcing_state</c>. snake_case by attribute, like <see cref="StructuredRemediation"/>, derived members
 /// too (<c>is_empty</c>, <c>apc_is_on</c>, #7417): the MCP serializer has no naming policy.</para>
 /// </summary>
 public sealed record ForcePlanTargetState(
     /* ---- query_store_stats: the TARGET plan's newest row inside the lookback ---- */
 
-    /// <summary><c>is_forced_plan</c> on the target plan's newest snapshot; null when no row was seen.</summary>
+    /// <summary>Whether the target plan was forced at its newest observation; null when there is none.</summary>
     [property: JsonPropertyName("plan_is_forced")] bool? PlanIsForced,
 
     /// <summary><c>plan_forcing_type</c> (<c>MANUAL</c> / <c>AUTO</c> / <c>NONE</c>) on that snapshot.
@@ -44,7 +46,8 @@ public sealed record ForcePlanTargetState(
     /// <c>last_force_failure_reason_desc</c>, so <c>NONE</c> means no failure.</summary>
     [property: JsonPropertyName("last_force_failure_reason")] string? LastForceFailureReason,
 
-    /// <summary>The <c>collection_time</c> of the target plan's snapshot (naive UTC as stored).</summary>
+    /// <summary>When <see cref="PlanIsForced"/> was observed: the <c>collection_time</c> of the row or the capture it comes from
+    /// (naive UTC as stored).</summary>
     [property: JsonPropertyName("plan_observed_at")] DateTime? PlanObservedAtUtc,
 
     /* ---- query_store_stats: a DIFFERENT plan of the same query that is forced ---- */
@@ -102,6 +105,28 @@ public sealed record ForcePlanTargetState(
 
     [property: JsonPropertyName("enablement_observed_at")] DateTime? EnablementObservedAtUtc)
 {
+    /// <summary>#13012: the time of the newest forced-plan capture of the target's database, null when none was read. A forced plan
+    /// observed at this very time comes from the capture, any other from <c>query_store_stats</c>.</summary>
+    [JsonPropertyName("forced_plans_captured_at"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTime? ForcedPlansCapturedAtUtc { get; init; }
+
+    /// <summary>When <see cref="ForceFailureCount"/> was observed, set only where that is not <see cref="PlanObservedAtUtc"/>: SQL Server
+    /// keeps the count of a plan whose force was removed, so an older row still says it.</summary>
+    [JsonPropertyName("force_failure_observed_at"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTime? ForceFailureObservedAtUtc { get; init; }
+
+    /// <summary>Why the capture read failed (type and SQLSTATE only), null when it did not. The forced state is then as old as each plan's last run.</summary>
+    [JsonIgnore]
+    public string? ForcedPlansCaptureFailure { get; init; }
+
+    /// <summary>The capture stopped at the collector's row cap, so a plan it does not list is not known to be unforced.</summary>
+    [JsonIgnore]
+    public bool ForcedPlansCaptureIsCut { get; init; }
+
+    /// <summary>The table a forced state or failure count observed at <paramref name="observedAtUtc"/> comes from, for evidence text.</summary>
+    internal string SourceOf(DateTime? observedAtUtc) =>
+        observedAtUtc is not null && observedAtUtc == ForcedPlansCapturedAtUtc ? "query_store_forced_plans" : "query_store_stats";
+
     /// <summary>
     /// How far back the state readers look for a target's newest <c>query_store_stats</c> and <c>plan_correction</c> rows,
     /// shared by both SKUs' readers. Wide enough to span the collectors' schedules with margin and narrow enough that a

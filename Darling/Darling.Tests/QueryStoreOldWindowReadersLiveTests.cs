@@ -13,6 +13,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -269,6 +271,154 @@ public sealed class QueryStoreOldWindowReadersLiveTests
             rig.Postgres, "qsA", 5, 50, Server, cancellationToken: ct)).RootElement;
         Assert.Equal("plan_already_forced", Assert.Single(Codes(answer, "blockers")));
     }
+
+    /// <summary>
+    /// #13012: every plan here last ran before the first capture, and its force changed afterwards. Query 5's force moved from plan 50 to plan 51,
+    /// query 6's was removed, and plan 70 of query 7 was forced after its last run. The newest capture at or before as_of decides.
+    /// </summary>
+    [Theory]
+    [InlineData(5, "blocked", "not_blocked", true)]
+    [InlineData(6, "blocked", "not_blocked", false)]
+    [InlineData(7, "not_blocked", "blocked", false)]
+    public async Task PlanForcePrecheck_TakesTheForcedStateFromTheCapture_NotFromThePlansLastRun(long query, string verdictBefore, string verdictAfter, bool otherIsForced)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, query, S.AddHours(1), ct, forced: query != 7);
+        await AddPlanCorrectionAsync(rig, query, S.AddHours(1), "Off", null, ct);
+        await AddCaptureAsync(rig, S.AddHours(2), ct, (5, 50), (6, 60));
+        await AddCaptureAsync(rig, S.AddHours(3), ct, (5, 51), (7, 70));
+
+        foreach (var (asOf, verdict, other) in new[] { (S.AddHours(2.5), verdictBefore, false), (S.AddHours(4), verdictAfter, otherIsForced) })
+        {
+            var answer = await PrecheckAsync(rig, query, 6, asOf, ct);
+            Assert.Equal(verdict, answer.GetProperty("verdict").GetString());
+            Assert.Equal(verdict == "blocked" ? ["plan_already_forced"] : [], Codes(answer, "blockers"));
+            Assert.Equal(other ? ["already_forced"] : [], Codes(answer, "warnings"));
+            Assert.Equal(verdict == "blocked", Forced(answer));
+            Assert.DoesNotContain("forced_plan_capture", Unknown(answer));
+        }
+    }
+
+    /// <summary>#13012: with no capture of the database in the last day, no capture table, or a capture read that fails, the stats rows answer and the
+    /// reply says that the capture is missing. A failed read is also a state that no unattended force may rest on.</summary>
+    [Fact]
+    public async Task PlanForcePrecheck_KeepsTheStatsAnswer_AndSaysSo_WithoutACapture()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, 5, S.AddHours(1), ct, forced: true);
+        await AddPlanCorrectionAsync(rig, 5, S.AddHours(1), "Off", null, ct);
+        await AddCaptureAsync(rig, S.AddHours(-30), ct);
+        await AddCaptureAsync(rig, S.AddHours(2), ct, "qsB");
+
+        foreach (var (change, failed) in new[]
+        {
+            ("SELECT 1", false),
+            ("ALTER TABLE collect.query_store_forced_plans RENAME COLUMN force_failure_count TO renamed", true),
+            ("DROP TABLE collect.query_store_forced_plans CASCADE", false),
+        })
+        {
+            await ExecAsync(rig, change, null, ct);
+            var answer = await PrecheckAsync(rig, 5, 6, S.AddHours(4), ct);
+            Assert.Single(Unknown(answer), "forced_plan_capture");
+            Assert.Equal("plan_already_forced", Assert.Single(Codes(answer, "blockers")));
+            Assert.Equal(failed ? ["state_unavailable"] : [], Codes(answer, "warnings"));
+        }
+    }
+
+    /// <summary>
+    /// #13012: one read over databases with a capture, without one, and with one cut at the collector's row cap. A stats row newer than the capture
+    /// decides over it, and a query has one forced plan, so the later force ends the earlier one.
+    /// </summary>
+    [Fact]
+    public async Task ForcePlanTargetState_TakesTheNewestObservation_PerDatabase()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+
+        /* Older than the capture: 100's failed force was removed, and it keeps its count. 110 to 130 are in databases without a whole capture. */
+        await WriteAsync(rig, 10, S.AddHours(1), ct, forced: true);
+        await ExecAsync(rig, "UPDATE collect.query_store_stats SET force_failure_count = 3 WHERE server_id = @server_id AND query_id = 10", null, ct);
+        await WriteAsync(rig, 11, S.AddHours(1), ct, forced: true);
+        await WriteAsync(rig, 12, S.AddHours(1), ct, forced: true);
+        await ExecAsync(rig, "UPDATE collect.query_store_stats SET database_name = CASE query_id WHEN 11 THEN 'qsB' ELSE 'qsC' END WHERE server_id = @server_id AND query_id IN (11, 12)", null, ct);
+
+        await AddCaptureAsync(rig, S.AddHours(3), ct, (5, 51), (6, 60), (7, 71), (8, 80), (9, 91));
+        await AddCaptureAsync(rig, S.AddHours(3), ct, "qsC", Enumerable.Range(1, 500).Select(static n => (9000L + n, 90000L + n)).ToArray());
+
+        /* Newer than the capture: 50 took the force over, 60 lost it, 71 lost it, and 81 took it over from 80. */
+        await WriteAsync(rig, 5, S.AddHours(4), ct, forced: true);
+        await WriteAsync(rig, 6, S.AddHours(4), ct);
+        await WriteAsync(rig, 7, S.AddHours(4), ct);
+        await WriteAsync(rig, 8, S.AddHours(4), ct, forced: true);
+        await ExecAsync(rig, "UPDATE collect.query_store_stats SET plan_id = plan_id + 1 WHERE server_id = @server_id AND query_id IN (7, 8)", null, ct);
+
+        (string Database, long Query, long Plan, bool? Forced, long? Other, long? Failures)[] expected =
+        [
+            ("qsA", 5, 50, true, null, 0),
+            ("qsA", 6, 60, false, null, 0),
+            ("qsA", 7, 70, false, null, null),
+            ("qsA", 8, 80, false, 81, 0),
+            ("qsA", 9, 90, false, 91, null),
+            ("qsA", 9, 91, true, null, 0),
+            ("qsA", 10, 100, false, null, 3),
+            ("qsB", 11, 110, true, null, 0),
+            ("qsC", 12, 120, true, null, 0),
+            ("qsC", 13, 130, null, null, null),
+        ];
+        var states = await DarlingForcePlanTargetStateReader.ReadAsync(
+            rig.Postgres, ServerId, expected.Select(static e => new ForcePlanTarget(e.Database, e.Query, e.Plan)).ToList(), S.AddHours(5), 60, S.AddHours(5), cancellationToken: ct);
+
+        Assert.Equal(expected, expected.Select(e =>
+        {
+            var state = states[new ForcePlanTargetKey(e.Database, e.Query, e.Plan)];
+            return (e.Database, e.Query, e.Plan, state.PlanIsForced, state.OtherForcedPlanId, state.ForceFailureCount);
+        }).ToArray());
+
+        /* The capture's time stands on what it says, and a row's own time on what the row says. */
+        DateTime? At(long query, long plan) => states[new ForcePlanTargetKey("qsA", query, plan)].PlanObservedAtUtc;
+        Assert.Equal(S.AddHours(3), At(9, 90));
+        Assert.Equal(S.AddHours(4).AddMinutes(10), At(5, 50));
+    }
+
+    /// <summary>#13012: the bot's own read. Plan 50 ran unforced, and the capture shows that plan 51 is forced since. When the capture cannot be read
+    /// the bot stands down too, and the journal's audit read keeps that line as written.</summary>
+    [Fact]
+    public async Task ThePlanForceBot_RefusesAPlan_WhenTheCaptureShowsAnotherForced_OrCannotBeRead()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, 5, S.AddHours(1), ct);
+        await AddPlanCorrectionAsync(rig, 5, S.AddHours(1), "Off", null, ct);
+        await AddCaptureAsync(rig, S.AddHours(3), ct, (5, 51));
+
+        var target = new ForcePlanTarget("qsA", 5, 50);
+        async Task<string[]> BlockersAsync()
+        {
+            var (states, reason) = await new PgPlanForceActionStore(rig.Postgres).TryGetTargetStatesAsync(ServerId, [target], S.AddHours(4), ct);
+            Assert.NotNull(states);
+            var blockers = ForcePlanBotPolicy.Blockers(target, states[ForcePlanTargetKey.Of(target)], reason, enablementIsCollected: true);
+            var detail = ForcePlanBotPolicy.Evidence(blockers);
+            Assert.Equal(detail, PgPlanForceActionStore.SanitizeDetailForAudit(detail));
+            return ForcePlanBotPolicy.Names(blockers).ToArray();
+        }
+
+        Assert.Equal(["already_forced"], await BlockersAsync());
+        await ExecAsync(rig, "ALTER TABLE collect.query_store_forced_plans RENAME COLUMN force_failure_count TO renamed", null, ct);
+        Assert.Equal(["state_unavailable"], await BlockersAsync());
+    }
+
+    private static Task AddCaptureAsync(Rig rig, DateTime at, CancellationToken ct, params (long Query, long Plan)[] forced) =>
+        AddCaptureAsync(rig, at, ct, "qsA", forced);
+
+    /// <summary>One pass of the forced-plan collector over a database: its marker row, then one row per forced plan.</summary>
+    private static Task AddCaptureAsync(Rig rig, DateTime at, CancellationToken ct, string database, params (long Query, long Plan)[] forced) =>
+        ExecAsync(rig, $"""
+            INSERT INTO collect.query_store_forced_plans
+                (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, plan_forcing_type, force_failure_count)
+            VALUES {string.Join(", ", forced.Select(static f => FormattableString.Invariant($"{f.Query}, {f.Plan}, 'MANUAL', 0")).Prepend("NULL, NULL, NULL, NULL").Select(v => $"(1, @at, @server_id, '{Server}', '{database}', {v})"))}
+            """, at, ct);
 
     private static string[] Unknown(JsonElement answer) =>
         answer.GetProperty("unknown").EnumerateArray().Select(static u => u.GetProperty("check").GetString()!).ToArray();

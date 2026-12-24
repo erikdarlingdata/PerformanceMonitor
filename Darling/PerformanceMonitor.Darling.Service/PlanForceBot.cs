@@ -126,7 +126,7 @@ public sealed class PlanForceBot
             return;
         }
 
-        /* The gate's STATE half, read once for the whole pass (#3654). One statement for every candidate
+        /* The gate's STATE half, read once for the whole pass (#3654). One read for every candidate
            rather than one per target — the read is one server's day of query_store_stats hashed on the
            targets, and ten of those where one would do is the shape the per-pass cap exists to prevent.
            Read BEFORE the per-target loop so every target in the pass is judged against the same snapshot;
