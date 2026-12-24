@@ -499,7 +499,7 @@ public partial class ViewerServerTab
         try
         {
             var dataStartTask = _dataService.GetBlockedProcessReportsDataStartAsync(_server.ServerId, e.StartUtc, e.EndUtc);
-            var dataReadTask = Timed(timer, "grid read", _dataService.ReadRecentBlockedProcessReportsAsync(_server.ServerId, e.ReadStartUtc, e.EndUtc, databaseNames: SelectedDatabaseFilter));
+            var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.BlockedProcessPick?.Invoke(e.ReadStartUtc, e.EndUtc) ?? _dataService.ReadRecentBlockedProcessReportsAsync(_server.ServerId, e.ReadStartUtc, e.EndUtc, databaseNames: SelectedDatabaseFilter));
             await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Blocked Process Reports");
             var read = dataReadTask.Result;
             var rows = read.Rows;
@@ -538,7 +538,7 @@ public partial class ViewerServerTab
         try
         {
             var dataStartTask = _dataService.GetDeadlocksDataStartAsync(_server.ServerId, e.StartUtc, e.EndUtc);
-            var dataReadTask = Timed(timer, "grid read", _dataService.GetRecentDeadlocksAsync(_server.ServerId, e.ReadStartUtc, e.EndUtc));
+            var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.DeadlockPick?.Invoke(e.ReadStartUtc, e.EndUtc) ?? _dataService.GetRecentDeadlocksAsync(_server.ServerId, e.ReadStartUtc, e.EndUtc));
             await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Deadlocks");
             var rows = dataReadTask.Result;
             var details = await ParseDeadlocksOffUiThreadAsync(rows);

@@ -328,7 +328,7 @@ public sealed class ViewerOlderAnswerTests
         Assert.Equal(Day.AddDays(2), held.Strip.SelectionStartUtc);
     });
 
-    /// <summary>Both reads fail here, because the store's socket does not exist.</summary>
+    /// <summary>Both reads are held, so the older one fails while the newer pick waits.</summary>
     [Theory]
     [InlineData("OnActiveQueriesSlicerChanged")]
     [InlineData("OnBlockingSlicerChanged")]
@@ -336,6 +336,19 @@ public sealed class ViewerOlderAnswerTests
     public void OnTheOtherStripGrids_OnlyTheNewestPicksFailureIsShown(string pick) => RunThemed(async () =>
     {
         var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        var fail = new List<Action>();
+        Func<DateTime, DateTime, Task<T>> Hold<T>() => (_, _) =>
+        {
+            var read = new TaskCompletionSource<T>();
+            fail.Add(() => read.SetException(new InvalidOperationException("The read failed.")));
+            return read.Task;
+        };
+        tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+        {
+            ActiveQueriesPick = Hold<(int TotalCount, List<ViewerQuerySnapshotRow> Rows)>(),
+            BlockedProcessPick = Hold<ViewerBlockedProcessReportsRead>(),
+            DeadlockPick = Hold<List<ViewerDeadlockRow>>(),
+        };
         var statuses = new List<string>();
         tab.StatusChanged += statuses.Add;
         for (var hour = 0; hour < 2; hour++)
@@ -343,6 +356,12 @@ public sealed class ViewerOlderAnswerTests
             typeof(ViewerServerTab).GetMethod(pick, Private)!.Invoke(tab, [null, new SlicerRangeEventArgs(Day.AddHours(hour), Day.AddHours(hour + 1))]);
         }
 
+        Assert.Equal(2, fail.Count);
+        fail[0]();
+        await SettleAsync();
+        Assert.Empty(statuses);
+
+        fail[1]();
         await UntilAsync(() => statuses.Count > 0);
         await SettleAsync();
         Assert.Single(statuses);

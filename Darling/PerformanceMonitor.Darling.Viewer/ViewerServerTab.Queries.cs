@@ -211,6 +211,10 @@ public partial class ViewerServerTab
         public Func<DateTime, DateTime, Task<List<PlanCorrectionRow>>>? PlanCorrections { get; init; }
         public Func<DateTime, DateTime, Task<DateTime?>>? HeatmapDataStart { get; init; }
         public Func<HeatmapMetric, DateTime, DateTime, Task<HeatmapResult>>? Heatmap { get; init; }
+        /* #13019: the grid reads of a strip pick on three grids outside the Queries sub-tabs above. */
+        public Func<DateTime, DateTime, Task<(int TotalCount, List<ViewerQuerySnapshotRow> Rows)>>? ActiveQueriesPick { get; init; }
+        public Func<DateTime, DateTime, Task<ViewerBlockedProcessReportsRead>>? BlockedProcessPick { get; init; }
+        public Func<DateTime, DateTime, Task<List<ViewerDeadlockRow>>>? DeadlockPick { get; init; }
     }
 
     /// <summary>A test's stand-in for the Queries sub-tabs' reads; null in the product.</summary>
