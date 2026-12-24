@@ -124,18 +124,17 @@ function notify(server) {
   for (const bar of reachableBars(server)) bar.button.disabled = running.has(server);
 }
 
-/* Draw what is known for the server into its bars. */
-function paint(server) {
-  const state = shown.get(server) || { text: "", rows: [] };
-  for (const bar of reachableBars(server)) {
-    bar.status.textContent = state.text;
-    mount(bar.output, state.rows.length ? [VIZ.table({ rows: state.rows }, { rowsKey: "rows", columns: bar.columns })] : []);
-  }
+/* Draw what is known for the server into one bar. */
+function drawBar(bar) {
+  const state = shown.get(bar.server) || { text: "", rows: [] };
+  bar.button.disabled = running.has(bar.server);
+  bar.status.textContent = state.text;
+  mount(bar.output, state.rows.length ? [VIZ.table({ rows: state.rows }, { rowsKey: "rows", columns: bar.columns })] : []);
 }
 
 function say(server, text, rows) {
   shown.set(server, { text, rows: rows || [] });
-  paint(server);
+  reachableBars(server).forEach(drawBar);
 }
 
 /**
@@ -205,10 +204,12 @@ export function activeQueriesLiveBar(server, columns, includeMonitor = false) {
     ]);
     mount(slot, [el("div", { class: "run-row" }, [button, note]), status, output]);
     slot.dataset.status = "ready";
-    barOf.set(slot, { server, built: signal, button, status, output, columns });
+    const bar = { server, built: signal, button, status, output, columns };
+    barOf.set(slot, bar);
+    reachableBars(server);
     barSlots.add(new WeakRef(slot));
-    notify(server);
-    paint(server);
+    /* Only the new bar: a new grid in the bar on the page would lose the reader's scroll position. */
+    drawBar(bar);
   })();
   return slot;
 }

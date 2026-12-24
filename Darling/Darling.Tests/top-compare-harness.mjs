@@ -382,7 +382,12 @@ async function liveBars() {
   strip = null;
   await flush();
   r.afterSwap = state();
-  for (const how of ["ok", "fail", "hold", "hold", "ok"]) await refresh(how);
+  /* A results grid that is drawn again loses its scroll position, so only a new bar on the page may bring a new grid. */
+  const grid = () => all(live).find((n) => n.tag === "table");
+  const gridAfter = async (how) => { const before = grid(); await refresh(how); return how + " " + (grid() === before ? "same" : "new"); };
+  const grids = [];
+  for (const how of ["ok", "fail", "hold", "hold", "ok"]) grids.push(await gridAfter(how));
+  r.gridAfterEachRefresh = grids.join(", ");
   r.keptAfterRefreshes = await inMemory();
   batch.abort();
   /* The cancel function holds the panel it refreshed. */

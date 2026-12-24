@@ -221,6 +221,7 @@ public sealed class WebTopCompareBehaviourTests
                 "readAfterFailedRefresh: button on | " + read + " | select 1",
                 "readWhileRefreshWaits: button on | " + read + " | select 2",
                 "afterSwap: button on | " + read + " | select 2",
+                "gridAfterEachRefresh: ok new, fail same, hold same, hold same, ok new",
                 "keptAfterRefreshes: bar7",
                 "keptAfterLeaving: "),
             string.Join("\n", steps));
