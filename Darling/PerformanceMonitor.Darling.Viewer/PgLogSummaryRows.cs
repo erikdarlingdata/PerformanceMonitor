@@ -27,6 +27,7 @@ internal sealed record PgLogFilterChoice(
         { Family: "temp_file" } => "temp files",
         { SqlState: not null } => $"SQLSTATE {SqlState}",
         { Application: not null } => $"application {Application}",
+        { User: not null, Database: not null, Client: PgLogFilters.NoClient } => $"user {User} on database {Database}, no client address",
         { User: not null, Database: not null, Client: not null } => $"user {User} on database {Database} from {Client}",
         { User: not null, Database: not null } => $"user {User} on database {Database}",
         { User: not null } => $"user {User}",
@@ -87,7 +88,7 @@ internal static class PgLogSummaryRows
             var name = s.User is null && s.Database is null ? NotInLine : $"{s.User ?? NotInLine} on {s.Database ?? NotInLine}";
             name = s.Client is null ? name : $"{name} from {s.Client}";
             return new PgLogSummaryRow("Failed sign-in", name, name, s.Count, null, s.Last,
-                s.User is null || s.Database is null ? null : new PgLogFilterChoice(User: s.User, Database: s.Database, Client: s.Client));
+                s.User is null || s.Database is null ? null : new PgLogFilterChoice(User: s.User, Database: s.Database, Client: s.Client ?? PgLogFilters.NoClient));
         });
         if (summary.SignInsNotCountable)
         {

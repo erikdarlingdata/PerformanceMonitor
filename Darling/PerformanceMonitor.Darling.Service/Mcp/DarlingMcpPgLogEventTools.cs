@@ -53,7 +53,7 @@ public sealed class DarlingMcpPgLogEventTools
         [Description("Exact user name.")] string? user = null,
         [Description("Exact database name.")] string? database = null,
         [Description(FromDescription)] string? from = null,
-        [Description("Exact client address, such as 10.0.0.5 or [local].")] string? client = null,
+        [Description("Exact client address, such as 10.0.0.5 or [local]. [none]: lines without one.")] string? client = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default) =>
         GetPgLogEventsCore(postgres, server_name, hours_back, family, min_severity, limit, as_of, sqlstate, application, user, database, from, client, logger, McpResponseBudget.DefaultBytes, cancellationToken);
@@ -347,7 +347,7 @@ public sealed class DarlingMcpPgLogEventTools
     internal const string NotInLogLine = "not in the log line";
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_pg_log_summary"), Description("Summarizes PostgreSQL log events in the window ending at as_of: events over time by family, and the top errors, applications, users, databases, failed sign-ins (28P01, 28000), lock waits, temp files, checkpoints and autovacuum runs. Each count is of distinct events. Filters are exact matches. get_pg_log_events lists the lines.")]
+    [McpServerTool(Name = "get_pg_log_summary"), Description("Summarizes PostgreSQL log events in the window ending at as_of: counts by time and family, top errors, applications, users, databases, failed sign-ins (28P01, 28000, or an uncoded English sign-in FATAL), lock waits, temp files, checkpoints and autovacuum runs. Counts distinct events. Filters match exactly. get_pg_log_events lists lines.")]
     public static async Task<string> GetPgLogSummary(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -360,7 +360,7 @@ public sealed class DarlingMcpPgLogEventTools
         [Description("Groups per top list. Default 10, at most 25.")] int top = 10,
         [Description("One family: error, connection, lock_wait, temp_file, autovacuum, slow_statement, lifecycle, corruption, checkpoint. Omit for every family.")] string? family = null,
         [Description(FromDescription)] string? from = null,
-        [Description("Exact client address, such as 10.0.0.5 or [local].")] string? client = null,
+        [Description("Exact client address, such as 10.0.0.5 or [local]. [none]: lines without one.")] string? client = null,
         ILogger? logger = null,
         CancellationToken cancellationToken = default)
     {

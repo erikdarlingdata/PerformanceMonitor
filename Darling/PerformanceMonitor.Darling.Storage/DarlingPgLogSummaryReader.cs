@@ -19,6 +19,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <summary>The exact-match filters the log events and their summary share (#12817). A null member does not filter.</summary>
 public readonly record struct PgLogFilters(string? Database = null, string? User = null, string? Application = null, string? SqlState = null, string? Client = null)
 {
+    /// <summary>The <see cref="Client"/> value that keeps only events with no client address stored.</summary>
+    public const string NoClient = "[none]";
+
     public bool Any => Database is not null || User is not null || Application is not null || SqlState is not null || Client is not null;
 
     /// <summary>Blank text is no filter. SQLSTATE codes are stored upper case.</summary>
@@ -93,7 +96,7 @@ public static class DarlingPgLogSummaryReader
        groups alone, by the key of one event each. The sort and group keys compare as COLLATE "C", which is much faster on a
        store with a language locale; the top lists still order ties by the store's own collation. */
     public static readonly string SummarySql = $$"""
-        WITH ev AS MATERIALIZED (
+        WITH distinct_events AS (
             SELECT DISTINCT ON (e.raw_line_hash COLLATE "C")
                 e.raw_line_hash, e.collection_time, e.occurred_at, e.family COLLATE "C" AS family, e.sqlstate COLLATE "C" AS sqlstate, e.database_name COLLATE "C" AS database_name, e.user_name COLLATE "C" AS user_name, e.application_name COLLATE "C" AS application_name,
                 e.relation_name COLLATE "C" AS relation_name, e.statement_fingerprint COLLATE "C" AS statement_fingerprint, e.bytes, e.duration_ms, e.pages_removed,
@@ -113,8 +116,14 @@ public static class DarlingPgLogSummaryReader
             AND   ($6::text IS NULL OR e.user_name = $6)
             AND   ($7::text IS NULL OR e.application_name = $7)
             AND   ($8::text IS NULL OR e.sqlstate = $8)
-            AND   ($11::text IS NULL OR e.client_address = $11)
+            AND   ($11::text IS NULL OR $11 = '{{PgLogFilters.NoClient}}' OR e.client_address = $11)
             ORDER BY e.raw_line_hash COLLATE "C", (e.client_address IS NULL), e.collection_time
+        ),
+        /* "No address" is decided after the dedupe: an event with one copy that has an address has one. */
+        ev AS MATERIALIZED (
+            SELECT d.*
+            FROM distinct_events AS d
+            WHERE $11 IS DISTINCT FROM '{{PgLogFilters.NoClient}}' OR d.client_address IS NULL
         ),
         cube AS MATERIALIZED (
             SELECT GREATEST(CEIL(EXTRACT(EPOCH FROM (occurred_at - $2::timestamp)) / $9)::int - 1, 0) AS bucket,
