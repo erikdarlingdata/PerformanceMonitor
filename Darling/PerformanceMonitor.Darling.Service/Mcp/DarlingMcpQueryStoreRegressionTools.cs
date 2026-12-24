@@ -56,11 +56,8 @@ public sealed class DarlingMcpQueryStoreRegressionTools
             postgres, server_name, hours_back, DatabaseFilter.One(database_name), limit, full_text, as_of, logger, cancellationToken,
             offset, McpResponseBudget.DefaultBytes);
 
-    /// <summary>#11340: the truncation_note sentence for the intervals an as_of read counted from a snapshot collected after as_of. The field
-    /// timer reads this text word for word, so the singular and the plural are fixed forms, not one with "(s)".</summary>
-    internal static string AsOfAfterEndNote(int count) => count == 1
-        ? "1 interval is counted from a snapshot collected after as_of, because the snapshot as of that time is no longer kept, so its figures can include runs after as_of."
-        : $"{count.ToString(System.Globalization.CultureInfo.InvariantCulture)} intervals are counted from a snapshot collected after as_of, because the snapshot as of that time is no longer kept, so their figures can include runs after as_of.";
+    /// <summary>#11340: the truncation_note sentence for the intervals an as_of read counted from a snapshot collected after as_of.</summary>
+    internal static string AsOfAfterEndNote(int count) => QueryStoreRegressionBaseline.AsOfAfterEndNote(count, "as_of");
 
     /// <summary>
     /// #5245: the get_query_store_regressions read over a list of databases. The echoed <c>database_name</c> (<see cref="DatabaseFilter.Describe"/>)

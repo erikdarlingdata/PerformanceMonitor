@@ -279,6 +279,8 @@ export function sectionCard(section, block, onTag, range = "this time range", se
   if (block.window_truncated === true && Number.isInteger(block.backlog_hours_waiting) && block.backlog_hours_waiting > 0 && Number.isInteger(block.hours_left_out) && block.hours_left_out > 0) parts.push(el("div", { class: "muted", text: backlogText(block) }));
   if (edges) parts.push(el("div", { class: "muted", text: edges }));
   else if (block.tier === "hourly" && block.window_end && parseUtc(block.window_end)) parts.push(el("div", { class: "muted", text: "Read from the hourly rollup up to " + localTime(block.window_end) + "." }));
+  /* #13005: a Query Store window in the past says which interval it does not count, also when it has no rows. */
+  if (typeof block.interval_note === "string" && block.interval_note) parts.push(el("div", { class: "muted", text: block.interval_note }));
   if (isUnwatchedBlock(block) && !Array.isArray(block.servers)) {
     parts.push(claimStrip(block.message));
     return el("div", { class: "panel", "data-section": section.name }, parts);

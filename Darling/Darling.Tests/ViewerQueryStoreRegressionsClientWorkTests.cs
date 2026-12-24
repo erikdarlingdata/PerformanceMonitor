@@ -21,7 +21,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #11683: the client work around the Viewer's Query Store Regressions read. The grid has 35 fixed-width columns, so a row that builds every
 /// cell lays out 50 x 35 cells for a window that shows about a third of them: the grid virtualizes its columns. A first open builds the
-/// grid's template and headers, which the load's line names as a step of its own and does while the store reads are in flight. Both tests
+/// grid's template and headers, which the load's line names as a step of its own and does while the store reads are in flight. The tests
 /// read the rendered grid or the load's clock, not the XAML.
 /// </summary>
 [Collection("application-theme")] // #8395: changes the application-scope theme
@@ -95,6 +95,49 @@ public sealed class ViewerQueryStoreRegressionsClientWorkTests
         Assert.True(rowsRealized > 0, "no row was realized");
         Assert.True(cellsInFirstRow > 0 && cellsInFirstRow < columns,
             $"a row built {cellsInFirstRow} cells of the grid's {columns} columns, so the columns outside the window are laid out as well");
+    }
+
+    /// <summary>#13005: the banner carries the read's after-end sentence, alone or after the "Showing since" text, and the next read without one takes it away.</summary>
+    [Fact]
+    public void TheBanner_SaysWhenFiguresCanIncludeRunsAfterTheRange()
+    {
+        /* The count is given as JSON, so the test names the read's field without its constructor. */
+        var late = System.Text.Json.JsonSerializer.Deserialize<ViewerQueryStoreRegressionsRead>("""{"Rows":[],"AfterEndIntervals":2}""")!;
+        var plain = new ViewerQueryStoreRegressionsRead(new List<ViewerQueryStoreRegressionRow>(), null);
+        var shown = new List<string?>();
+        DateTime? since = null;
+        Themed(async () =>
+        {
+            var tab = NewTab();
+            var window = new Window { Content = tab, Width = 1600, Height = 900 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                ((TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = 6;
+                var queries = ((TabControl)tab.FindName("InnerTabs")).Items.OfType<TabItem>().ToList().FindIndex(t => Equals(t.Header, "Queries"));
+                var banner = (TextBlock)tab.FindName("QueryStoreRegressionsTruncationBanner");
+                foreach (var (read, cut) in new[] { (late, false), (plain, false), (plain, true), (late, true) })
+                {
+                    tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+                    {
+                        RegressionsDataStart = (start, _) => Task.FromResult<DateTime?>(cut ? since ??= start.AddDays(-1) : null),
+                        Regressions = (_, _) => Task.FromResult(read),
+                    };
+                    await tab.LoadInnerTabAsync(queries, new ViewerLoadTimer(int.MaxValue));
+                    shown.Add(banner.Visibility == Visibility.Visible ? banner.Text : null);
+                }
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+
+        Assert.NotNull(shown[0]);
+        Assert.Null(shown[1]);
+        Assert.NotNull(shown[2]);
+        Assert.StartsWith(shown[2]!, shown[3], StringComparison.Ordinal);
+        Assert.EndsWith(shown[0]!, shown[3], StringComparison.Ordinal);
     }
 
     [Fact]

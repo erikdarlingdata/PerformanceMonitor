@@ -405,7 +405,7 @@ public sealed class WebTileTruthsTests
     public void TheOverviewTiles_SayNotAvailable_ForAZeroNothingWatched()
     {
         var r = Run();
-        Assert.Equal(["n/a", "n/a"], Strings(r.GetProperty("summaryUnwatched")));
+        Assert.Equal(["--", "--"], Strings(r.GetProperty("summaryUnwatched")));
         Assert.Equal(["0", "0"], Strings(r.GetProperty("summaryWatched")));
     }
 

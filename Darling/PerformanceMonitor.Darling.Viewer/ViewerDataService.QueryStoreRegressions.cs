@@ -19,11 +19,15 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// <summary>The regressions rows with the databases the read left out (#6654), named for the grid's banner.
 /// <see cref="DatabasesLeftOut"/> is null when none were left out.
 /// <para>#6750: <see cref="Source"/> is the tier that answered (<c>interval_table</c> or <c>raw</c>). <see cref="CostBaselineStart"/> and
-/// <see cref="FailureBaselineStart"/> are set only when the table read reached below raw's floor, and the banner then names the cost start.</para></summary>
+/// <see cref="FailureBaselineStart"/> are set only when the table read reached below raw's floor, and the banner then names the cost start.</para>
+/// <para>#13005: <see cref="AfterEndIntervals"/> counts the intervals of a custom range answered from a snapshot collected after its end.</para></summary>
 public sealed record ViewerQueryStoreRegressionsRead(
     List<ViewerQueryStoreRegressionRow> Rows, IReadOnlyList<string>? DatabasesLeftOut,
-    string Source = "raw", DateTime? CostBaselineStart = null, DateTime? FailureBaselineStart = null)
+    string Source = "raw", DateTime? CostBaselineStart = null, DateTime? FailureBaselineStart = null, int AfterEndIntervals = 0)
 {
+    /// <summary>#13005: what the banner adds when figures can include runs after the range, in the words of get_query_store_regressions. Null when none can.</summary>
+    public string? AfterEndNote => AfterEndIntervals > 0 ? QueryStoreRegressionBaseline.AsOfAfterEndNote(AfterEndIntervals, "the end of the range") : null;
+
     /// <summary>#9889: how many regressions passed the read's flags before its cap, as the read counts them beside each row. Null when the read returned no row
     /// or did not carry the count.</summary>
     public long? TotalCount => Rows.Count > 0 ? Rows[0].TotalCount : null;
@@ -149,16 +153,24 @@ public sealed partial class ViewerDataService
     /// <para>#11220: <paramref name="runBlocks"/> and <paramref name="recentBlocks"/> (an arm that takes whole blocks)
     /// name the block parameters from $13, or from $17 on the recent-days form
     /// (<see cref="QueryStoreRegressionBaseline.BlockParameterReferences"/>).</para>
+    /// <para>#13005: <paramref name="splitAtEnd"/> and <paramref name="firstDayCut"/> are the MCP read's as-of form (#11340, #11358). The first-day
+    /// cut's two parameters follow the blocks, and the as-of form adds a last column, the count behind
+    /// <see cref="ViewerQueryStoreRegressionsRead.AfterEndIntervals"/>.</para>
     internal static string BuildQueryStoreRegressionsSql(
-        bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false, bool runBlocks = false, bool recentBlocks = false)
+        bool wide, bool useDailyTotals, bool regularFromLatest = false, bool recentFromDaily = false, bool runBlocks = false, bool recentBlocks = false,
+        bool splitAtEnd = false, bool firstDayCut = false)
     {
         var recentForm = wide && regularFromLatest && recentFromDaily;
         var (runLoose, runBlockStarts, recentLoose, recentBlockStarts) = QueryStoreRegressionBaseline.BlockParameterReferences(
             recentForm ? 17 : 13, runBlocks && useDailyTotals, recentBlocks && recentForm);
+        firstDayCut &= recentForm && splitAtEnd;
+        var (firstDay, firstDayLowStart) = QueryStoreRegressionBaseline.FirstDayParameterReferences(
+            recentForm ? 17 : 13, runBlocks && useDailyTotals, recentBlocks && recentForm, firstDayCut);
         return QueryStoreRegressionBaseline.Bind(
-            QueryStoreRegressionBaseline.Statement(wide, useDailyTotals, regularFromLatest, recentFromDaily, runBlocks: runBlocks, recentBlocks: recentBlocks),
+            QueryStoreRegressionBaseline.Statement(wide, useDailyTotals, regularFromLatest, recentFromDaily, splitAtEnd, runBlocks, recentBlocks, firstDayCut),
             "$5", "$6", "$7", "$8", QueryStoreRegressionsRowCap.ToString(System.Globalization.CultureInfo.InvariantCulture), "$9", "$10", "$11", "$12", "$13", "$14", "$15", "$16",
-            runLooseDays: runLoose, runBlocks: runBlockStarts, recentLooseDays: recentLoose, recentBlocks: recentBlockStarts);
+            runLooseDays: runLoose, runBlocks: runBlockStarts, recentLooseDays: recentLoose, recentBlocks: recentBlockStarts,
+            firstDay: firstDay, firstDayLowStart: firstDayLowStart);
     }
 
     /// <summary>
@@ -195,12 +207,13 @@ public sealed partial class ViewerDataService
     private static readonly string s_recentLiveSql = BuildQueryStoreRegressionsSql(wide: true, useDailyTotals: false, regularFromLatest: true, recentFromDaily: true);
 
     /// <summary>The table form for a resolved baseline plan, as the MCP read's <c>TableSqlFor</c> picks it (#5506).</summary>
-    internal static string QueryStoreRegressionsTableSqlFor(QueryStoreRegressionBaseline.Plan plan) =>
-        /* #11220: an arm that takes whole blocks names the block tokens, so the text is built for the plan's block shape. */
-        QueryStoreRegressionBaseline.TakesRunBlocks(plan) || QueryStoreRegressionBaseline.TakesRecentBlocks(plan)
+    internal static string QueryStoreRegressionsTableSqlFor(QueryStoreRegressionBaseline.Plan plan, bool splitAtEnd = false) =>
+        /* #11220: an arm that takes whole blocks names the block tokens, so the text is built for the plan's block shape. So is an as-of read's (#13005). */
+        splitAtEnd || QueryStoreRegressionBaseline.TakesRunBlocks(plan) || QueryStoreRegressionBaseline.TakesRecentBlocks(plan)
             ? BuildQueryStoreRegressionsSql(wide: true, useDailyTotals: plan.BuiltDayCount > 0, regularFromLatest: plan.RegularFromLatest,
                 recentFromDaily: QueryStoreRegressionBaseline.ReadsRecentDays(plan),
-                runBlocks: QueryStoreRegressionBaseline.TakesRunBlocks(plan), recentBlocks: QueryStoreRegressionBaseline.TakesRecentBlocks(plan))
+                runBlocks: QueryStoreRegressionBaseline.TakesRunBlocks(plan), recentBlocks: QueryStoreRegressionBaseline.TakesRecentBlocks(plan),
+                splitAtEnd: splitAtEnd, firstDayCut: splitAtEnd && QueryStoreRegressionBaseline.CutsFirstDay(plan))
         : QueryStoreRegressionBaseline.ReadsRecentDays(plan)
             ? (plan.BuiltDayCount > 0 ? s_recentDailySql : s_recentLiveSql)
             : plan.RegularFromLatest
@@ -283,7 +296,7 @@ public sealed partial class ViewerDataService
             if (table is { } t)
             {
                 return new ViewerQueryStoreRegressionsRead(t.Rows, DatabasesLeftOut.Distinct(excludedDatabases), "interval_table",
-                    t.BelowRawFloor ? t.CostStart : null, t.BelowRawFloor ? t.FailureStart : null);
+                    t.BelowRawFloor ? t.CostStart : null, t.BelowRawFloor ? t.FailureStart : null, t.AfterEnd);
             }
         }
 
@@ -306,7 +319,7 @@ public sealed partial class ViewerDataService
         await using var command = new NpgsqlCommand(rawSql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds };
         AddQueryStoreRegressionsParameters(command, serverId, startUtc, endUtc, databaseNames, baselineStartUtc, plan, excludedDatabases);
         await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-        return new ViewerQueryStoreRegressionsRead(await ReadQueryStoreRegressionRowsAsync(reader, cancellationToken), DatabasesLeftOut.Distinct(excludedDatabases));
+        return new ViewerQueryStoreRegressionsRead((await ReadQueryStoreRegressionRowsAsync(reader, -1, cancellationToken)).Rows, DatabasesLeftOut.Distinct(excludedDatabases));
     }
 
     /// <summary>
@@ -321,7 +334,7 @@ public sealed partial class ViewerDataService
 
     /// <summary>The table read with where each arm started (#6750), the same binding as the MCP read
     /// (<see cref="QueryStoreRegressionBaseline.ResolveSpansAsync"/>).</summary>
-    private async Task<(List<ViewerQueryStoreRegressionRow> Rows, DateTime CostStart, DateTime FailureStart, bool BelowRawFloor)?> TryReadFromTableAsync(
+    private async Task<(List<ViewerQueryStoreRegressionRow> Rows, DateTime CostStart, DateTime FailureStart, bool BelowRawFloor, int AfterEnd)?> TryReadFromTableAsync(
         int serverId, DateTime startUtc, DateTime endUtc, DateTime? literalEndUtc, IReadOnlyList<string>? databaseNames, DateTime baselineStartUtc, IReadOnlyList<string>? excludedDatabases, DateTime? dataStartUtc, CancellationToken cancellationToken)
     {
         try
@@ -333,9 +346,13 @@ public sealed partial class ViewerDataService
                 await readOnly.ExecuteNonQueryAsync(cancellationToken);
             }
 
+            /* #13005: a custom range raw may have dropped reads the table through its fixed end and each interval collected after it as of that end,
+               as get_query_store_regressions does. The age is the range's own start's: the baseline starts 7 days before it, so by the baseline
+               every custom range would count as old, and one raw still holds would leave raw. */
             var plan = await QueryStoreIntervalWide.ResolveReadAsync(
                 connection, serverId, baselineStartUtc, endUtc, literalEndUtc, QueryStoreIntervalWide.GridWideMinWindow,
-                ViewerCommandDeadlines.CurrentInteractiveReadSeconds, logger: null, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, inTransaction: true);
+                ViewerCommandDeadlines.CurrentInteractiveReadSeconds, logger: null, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken,
+                splitAtLiteralEnd: QueryStoreIntervalWide.StartIsOlderThanRaw(startUtc), inTransaction: true);
             if (!plan.UseTable)
             {
                 return null;
@@ -344,23 +361,21 @@ public sealed partial class ViewerDataService
             /* #6750: each arm's own exact start, as the MCP read binds it. */
             var spans = await QueryStoreRegressionBaseline.ResolveSpansAsync(
                 connection, transaction, serverId, baselineStartUtc, plan, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, null, cancellationToken);
+            /* #5506 step 2: the same measured margin as the MCP read (DarlingQueryStoreRegressionReader.TryGetQueryStoreRegressionsFromTableAsync
+               explains it): the server's longest interval in place of the 26-hour floor, or the 26 hours where it is not known. It is resolved
+               before the plan, from the lowest start the plan can choose, because an as-of plan takes its whole days by it (#11358). */
+            var (edgeMargin, longestSpan, onUtcDayGrid) = await QueryStoreIntervalWide.ResolveEdgeMarginSpanAndGridAsync(
+                connection, serverId, QueryStoreRegressionBaseline.EdgeMarginLookupStart(spans), endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
             var baselinePlan = await QueryStoreRegressionBaseline.ResolveAsync(
                 connection, transaction, serverId, spans.RegularStart, startUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, null, cancellationToken,
-                windowEnd: endUtc, spans: spans, takeBlocks: true);
+                windowEnd: endUtc, spans: spans, anchored: plan.SplitAtEnd, asOfWholeMargin: edgeMargin, takeBlocks: true);
             /* #6750: the cost start the plan chose, as in the MCP read, so the banner and the divisors follow it. */
             spans = QueryStoreRegressionBaseline.WithPlanStart(spans, baselinePlan);
             baselinePlan = QueryStoreRegressionBaseline.WithArmStarts(baselinePlan, spans, plan.ClampedStart, dataStartUtc);
             /* #6750 part 3: as the MCP read, the key table once its backfill has run. */
-            var wideSql = await WithSelfKeysWhenReadyAsync(connection, transaction, QueryStoreRegressionsTableSqlFor(baselinePlan), cancellationToken);
+            var wideSql = await WithSelfKeysWhenReadyAsync(connection, transaction, QueryStoreRegressionsTableSqlFor(baselinePlan, plan.SplitAtEnd), cancellationToken);
 
-            /* #5506 step 2: the same measured margin as the MCP read (DarlingQueryStoreRegressionReader.TryGetQueryStoreRegressionsFromTableAsync
-               explains it): the server's longest interval in place of the 26-hour floor, or the 26 hours where it is not known. */
-            var (edgeMargin, longestSpan, onUtcDayGrid) = await QueryStoreIntervalWide.ResolveEdgeMarginSpanAndGridAsync(
-                connection, serverId, spans.RegularStart < spans.FailureStart ? spans.RegularStart : spans.FailureStart, endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
-            if (edgeMargin < QueryStoreIntervalWide.PurgeEdgeMargin)
-            {
-                wideSql = QueryStoreIntervalWide.WithEdgeMargin(wideSql, QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin));
-            }
+            wideSql = QueryStoreRegressionBaseline.WithMeasuredMargin(wideSql, edgeMargin);
 
             /* #11220: the live arms' floor is the longest interval, as in the MCP read (QueryStoreRegressionBaseline.LiveFloorFor). */
             var liveFloor = QueryStoreRegressionBaseline.LiveFloorFor(longestSpan);
@@ -378,13 +393,25 @@ public sealed partial class ViewerDataService
                 await workMem.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            await using var command = new NpgsqlCommand(wideSql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds };
-            AddQueryStoreRegressionsParameters(command, serverId, startUtc, endUtc, databaseNames, spans.RegularStart, baselinePlan, excludedDatabases, spans.FailureStart);
-            await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
-            var rows = await ReadQueryStoreRegressionRowsAsync(reader, cancellationToken);
+            List<ViewerQueryStoreRegressionRow> rows;
+            int afterEnd;
+            await using (var command = new NpgsqlCommand(wideSql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds })
+            {
+                AddQueryStoreRegressionsParameters(command, serverId, startUtc, endUtc, databaseNames, spans.RegularStart, baselinePlan, excludedDatabases, spans.FailureStart);
+                await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+                (rows, afterEnd) = await ReadQueryStoreRegressionRowsAsync(reader, plan.SplitAtEnd ? QueryStoreRegressionBaseline.AsOfAfterEndOrdinal : -1, cancellationToken);
+            }
+
+            /* #13005: an empty answer has no row to carry the count, as in the MCP read. */
+            if (plan.SplitAtEnd && rows.Count == 0)
+            {
+                afterEnd = await QueryStoreRegressionBaseline.CountAsOfAfterEndAsync(
+                    connection, transaction, serverId, endUtc, DatabaseFilterParameter(databaseNames), edgeMargin, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, null, cancellationToken);
+            }
+
             var clamp = DateTime.SpecifyKind(plan.ClampedStart, DateTimeKind.Unspecified);
             return (rows, baselinePlan.HoursHeldStart ?? spans.RegularStart, baselinePlan.FailureHoursHeldStart ?? spans.FailureStart,
-                spans.RegularStart < clamp || spans.FailureStart < clamp);
+                spans.RegularStart < clamp || spans.FailureStart < clamp, afterEnd);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -432,12 +459,19 @@ public sealed partial class ViewerDataService
     private static double? NullableMs(NpgsqlDataReader reader, int ordinal) =>
         reader.IsDBNull(ordinal) ? null : Convert.ToDouble(reader.GetValue(ordinal));
 
-    /// <summary>Reads the rows of either form of the read: both project the same <see cref="QueryStoreRegressionBaseline.SuffixSql"/>.</summary>
-    private static async Task<List<ViewerQueryStoreRegressionRow>> ReadQueryStoreRegressionRowsAsync(NpgsqlDataReader reader, CancellationToken cancellationToken)
+    /// <summary>Reads the rows of either form of the read: both project the same <see cref="QueryStoreRegressionBaseline.SuffixSql"/>.
+    /// <paramref name="afterEndOrdinal"/> (#13005) is the as-of form's count column, the same on every row, or -1 for a form without it.</summary>
+    private static async Task<(List<ViewerQueryStoreRegressionRow> Rows, int AfterEnd)> ReadQueryStoreRegressionRowsAsync(NpgsqlDataReader reader, int afterEndOrdinal, CancellationToken cancellationToken)
     {
         var rows = new List<ViewerQueryStoreRegressionRow>();
+        var afterEnd = 0;
         while (await reader.ReadAsync(cancellationToken))
         {
+            if (afterEndOrdinal >= 0 && rows.Count == 0)
+            {
+                afterEnd = Convert.ToInt32(reader.GetValue(afterEndOrdinal));
+            }
+
             rows.Add(new ViewerQueryStoreRegressionRow
             {
                 DatabaseName = reader.IsDBNull(0) ? "" : reader.GetString(0),
@@ -479,6 +513,6 @@ public sealed partial class ViewerDataService
             });
         }
 
-        return rows;
+        return (rows, afterEnd);
     }
 }
