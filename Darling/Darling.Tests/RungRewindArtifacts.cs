@@ -1340,23 +1340,23 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V403 (#12816): PostgreSQL security checks, no probe sentinel. The rewind drops the table.
         new(403, null,
             "DROP TABLE IF EXISTS collect.pg_security_checks;"),
-        // V404: the cost columns of pg_instance_cluster, no probe sentinel. The rewind drops them.
-        new(404, null,
-            "ALTER TABLE IF EXISTS collect.pg_instance_cluster DROP COLUMN IF EXISTS instance_class, DROP COLUMN IF EXISTS storage_type, DROP COLUMN IF EXISTS min_acu, DROP COLUMN IF EXISTS max_acu;"),
-        // V405 (#12817): the client address of a log line, no probe sentinel. The rewind drops it.
+        // V405: the cost columns of pg_instance_cluster, no probe sentinel. The rewind drops them.
         new(405, null,
-            "ALTER TABLE IF EXISTS collect.pg_log_events DROP COLUMN IF EXISTS client_address;"),
-        // V406 (#12844): the PgBouncer settings of a server entry, no probe sentinel. The rewind drops them.
+            "ALTER TABLE IF EXISTS collect.pg_instance_cluster DROP COLUMN IF EXISTS instance_class, DROP COLUMN IF EXISTS storage_type, DROP COLUMN IF EXISTS min_acu, DROP COLUMN IF EXISTS max_acu;"),
+        // V406 (#12817): the client address of a log line, no probe sentinel. The rewind drops it.
         new(406, null,
-            "ALTER TABLE IF EXISTS config.config_monitored_servers DROP COLUMN IF EXISTS pgbouncer_addresses, DROP COLUMN IF EXISTS pgbouncer_username, DROP COLUMN IF EXISTS pgbouncer_encrypted_password, DROP COLUMN IF EXISTS pgbouncer_encrypt_mode;"),
-        // V407 (#12875): the two Patroni tables, no probe sentinel. The rewind drops them.
+            "ALTER TABLE IF EXISTS collect.pg_log_events DROP COLUMN IF EXISTS client_address;"),
+        // V407 (#12844): the PgBouncer settings of a server entry, no probe sentinel. The rewind drops them.
         new(407, null,
-            "DROP TABLE IF EXISTS collect.pg_patroni_cluster, collect.pg_patroni_history;"),
-        // V408 (#12875): the Patroni addresses of a server entry, no probe sentinel. The rewind drops them.
+            "ALTER TABLE IF EXISTS config.config_monitored_servers DROP COLUMN IF EXISTS pgbouncer_addresses, DROP COLUMN IF EXISTS pgbouncer_username, DROP COLUMN IF EXISTS pgbouncer_encrypted_password, DROP COLUMN IF EXISTS pgbouncer_encrypt_mode;"),
+        // V408 (#12875): the two Patroni tables, no probe sentinel. The rewind drops them.
         new(408, null,
-            "ALTER TABLE IF EXISTS config.config_monitored_servers DROP COLUMN IF EXISTS patroni_urls;"),
-        // V409 (#12844): the three PgBouncer tables, no probe sentinel. The rewind drops them.
+            "DROP TABLE IF EXISTS collect.pg_patroni_cluster, collect.pg_patroni_history;"),
+        // V409 (#12875): the Patroni addresses of a server entry, no probe sentinel. The rewind drops them.
         new(409, null,
+            "ALTER TABLE IF EXISTS config.config_monitored_servers DROP COLUMN IF EXISTS patroni_urls;"),
+        // V410 (#12844): the three PgBouncer tables, no probe sentinel. The rewind drops them.
+        new(410, null,
             "DROP TABLE IF EXISTS collect.pg_pgbouncer_pools, collect.pg_pgbouncer_stats, collect.pg_pgbouncer_clients;"),
     ];
 

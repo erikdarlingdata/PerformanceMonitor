@@ -9,17 +9,17 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V406: <c>config.config_monitored_servers</c> gains the four PgBouncer settings of a server entry (#12844), nullable, no default
+/// V407: <c>config.config_monitored_servers</c> gains the four PgBouncer settings of a server entry (#12844), nullable, no default
 /// and no backfill, a catalog-only change. NULL means the entry has no PgBouncer set.
 /// </summary>
 public static class PgBouncerSettingColumns
 {
     /// <summary>The store schema version that has these columns.</summary>
-    public const int Version = 406;
+    public const int Version = 407;
 
     /// <summary>The rung's script.</summary>
     public const string MigrationSql = """
-/* V406: the PgBouncer settings of a server entry. The password column is a secret. */
+/* V407: the PgBouncer settings of a server entry. The password column is a secret. */
 ALTER TABLE config.config_monitored_servers
     ADD COLUMN IF NOT EXISTS pgbouncer_addresses text,
     ADD COLUMN IF NOT EXISTS pgbouncer_username text,

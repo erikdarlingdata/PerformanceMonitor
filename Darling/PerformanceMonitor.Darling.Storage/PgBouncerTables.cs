@@ -11,14 +11,14 @@ using PerformanceMonitor.Collectors;
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V409 (#12844): <c>collect.pg_pgbouncer_pools</c>, <c>collect.pg_pgbouncer_stats</c> and
+/// V410 (#12844): <c>collect.pg_pgbouncer_pools</c>, <c>collect.pg_pgbouncer_stats</c> and
 /// <c>collect.pg_pgbouncer_clients</c>. The text comes from <see cref="PgSchemaGenerator"/>, so an upgraded store and a fresh
 /// one share one column order.
 /// </summary>
 public static class PgBouncerTables
 {
     /// <summary>The rung that creates the tables.</summary>
-    public const int Version = 409;
+    public const int Version = 410;
 
     /// <summary>The pools table and its index, in <c>collect</c>.</summary>
     public static readonly string PoolsSql = InCollect(PgBouncerPoolsCollector.Instance);

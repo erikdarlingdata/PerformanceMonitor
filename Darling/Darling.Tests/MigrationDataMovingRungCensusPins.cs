@@ -638,7 +638,7 @@ public sealed class MigrationDataMovingRungCensusPins
             + "every one of them. The two ADD COLUMNs (that one and collect.pg_cpu_utilization.memory_percent) are nullable with no default, so each is catalog-only and "
             + "rewrites no row. Milliseconds, so it does not set the floor and does not move the MigrationLockWaitTimeoutSeconds multiple."),
         new(
-            408,
+            409,
             SetsTheFloor: false,
             "#12875: ADD CONSTRAINT ... CHECK on config.config_monitored_servers validates every existing row, but the table is the server registry, one row per "
             + "monitored server, and the new patroni_urls column is NULL on every one of them. The ADD COLUMN is nullable with no default, so it is catalog-only. "
