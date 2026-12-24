@@ -78,6 +78,12 @@ public partial class ViewerServerTab
     private QueryStoreIntervalWide.WideReadPlan? _queryStoreSlicerPlan;
 
     /// <summary>
+    /// #13010: the number of the newest load or strip pick of the Query Store grid. A pick runs in no <see cref="ViewerReadScope"/>, so a
+    /// newer range does not cancel it, and one that ends late leaves the newer range's grids alone.
+    /// </summary>
+    private int _queryStoreGridReads;
+
+    /// <summary>
     /// Wires the Queries tab from the constructor: the grids' bar-cell maxima hook (<see cref="SetupBarCellMaxes"/>) and each
     /// slicer's RangeChanged handler.
     /// </summary>
@@ -414,6 +420,8 @@ public partial class ViewerServerTab
     private async Task LoadQueryStoreAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
         timer?.Surface = "Queries > Query Store by Duration";
+        var mine = ++_queryStoreGridReads;
+        bool IsNewest() => mine == _queryStoreGridReads;
         var tagFilter = await CurrentQueryTagFilterAsync();
         var floorTask = Timed(timer, "data start", _dataService.GetQueryStoreWindowFloorAsync(_server.ServerId, startUtc, endUtc));
         /* #3953 clause 4: only a genuine custom range is a literal end the gate must honor against
@@ -427,9 +435,9 @@ public partial class ViewerServerTab
         var comparison = StartQueryStoreComparison(startUtc, endUtc, timer);
         try
         {
-            await AwaitGridReadAsync(dataReadTask, floorTask, "Query Store", QueryStoreGrid, QueryStoreTruncationBanner, () => _queryStoreFilterMgr!.UpdateData([]));
-            EmptyState.SetText(QueryStoreGrid, null);
+            await AwaitGridReadAsync(dataReadTask, floorTask, "Query Store", QueryStoreGrid, QueryStoreTruncationBanner, EmptyFailedQueryStoreGrid, IsNewest);
             var (rows, widePlan) = dataReadTask.Result;
+            ClearQueryStoreNotLoadedText();
             _queryStoreFilterMgr!.UpdateData(rows);
             SetDefaultSortIfNone(QueryStoreGrid, "TotalDurationMs", ListSortDirection.Descending);
             /* #8549: the banner names the slicer's start from the source that served the slicer, so it is written once that read has answered. */
@@ -449,16 +457,22 @@ public partial class ViewerServerTab
             UpdateTruncationBanner(QueryStoreTruncationBanner, await DataStartOrNullAsync(floorTask, "Query Store"), startUtc, widePlan: widePlan, slicerPlan: slicerPlan, rangeEndUtc: endUtc);
             await LoadQueryStoreSlicerAsync(startUtc, endUtc, slicerTask, timer);
         }
-        catch
+        catch (Exception ex)
         {
             /* #5555: the grid's own error is the one the user sees, and at once. The slicer read is still observed, so a
                fault in it is not left unobserved, but nothing waits for it. */
             _ = ViewerDataService.ObserveAsync(slicerTask);
             _ = comparison?.Observe();
+            /* #13010: the strip's read failed after the grid's answered, so the comparison on screen is of the range before. */
+            if (ex is not OperationCanceledException && IsNewest() && QueryStoreComparisonGrid.Visibility == Visibility.Visible)
+            {
+                DropComparison(QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner);
+            }
+
             throw;
         }
 
-        await ApplyQueryStoreComparisonAsync(comparison);
+        await ApplyQueryStoreComparisonAsync(comparison, IsNewest);
     }
 
     /// <summary>
@@ -730,19 +744,44 @@ public partial class ViewerServerTab
     /// <summary>#13010: what an emptied grid says when its read failed.</summary>
     internal const string GridNotLoadedText = "This range did not load. The status bar says why.";
 
-    /// <summary>#13010: awaits a grid's read. A failed one empties the grid, so the last range's rows, banner and empty text do not stand for this one.</summary>
-    private static async Task AwaitGridReadAsync(Task read, Task<DateTime?> probe, string surface, DataGrid grid, TextBlock banner, Action clearRows)
+    /// <summary>
+    /// #13010: awaits a grid's read. A failed one empties the grid, so the last range's rows, banner and empty text do not stand for this one.
+    /// When <paramref name="isNewest"/> says a newer read has the grid, a failure leaves it alone.
+    /// </summary>
+    private static async Task AwaitGridReadAsync(
+        Task read, Task<DateTime?> probe, string surface, DataGrid grid, TextBlock banner, Action clearRows, Func<bool>? isNewest = null)
     {
         try
         {
             await AwaitReadWatchingProbeAsync(read, probe, surface);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException && isNewest?.Invoke() != false)
         {
             EmptyState.SetText(grid, GridNotLoadedText);
             clearRows();
             banner.Visibility = Visibility.Collapsed;
             throw;
+        }
+    }
+
+    /// <summary>
+    /// #13010: empties both grids of the Query Store sub-tab. The strip's empty message shares their cell, and <see cref="EmptyState"/>
+    /// draws nothing beside it, so the sentence goes where the comparison's empty text stands.
+    /// </summary>
+    private void EmptyFailedQueryStoreGrid()
+    {
+        _queryStoreFilterMgr!.UpdateData([]);
+        DropComparison(QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner);
+        ShowComparisonEmptyText(QueryStoreComparisonGrid, GridNotLoadedText);
+    }
+
+    /// <summary>#13010: takes <see cref="GridNotLoadedText"/> off the Query Store sub-tab once a read has answered.</summary>
+    private void ClearQueryStoreNotLoadedText()
+    {
+        EmptyState.SetText(QueryStoreGrid, null);
+        if (QueryStoreComparisonEmptyText.Text == GridNotLoadedText)
+        {
+            ShowComparisonEmptyText(QueryStoreComparisonGrid, null);
         }
     }
 
@@ -1136,30 +1175,55 @@ public partial class ViewerServerTab
 
     private async void OnQueryStoreSlicerChanged(object? sender, SlicerRangeEventArgs e)
     {
+        var mine = ++_queryStoreGridReads;
+        bool IsNewest() => mine == _queryStoreGridReads;
         var timer = new ViewerLoadTimer();
         ComparisonRead<QueryStatsComparisonItem>? comparison = null;
         try
         {
             var tagFilter = await CurrentQueryTagFilterAsync();
+            if (!IsNewest())
+            {
+                return;
+            }
+
             var floorTask = _dataService.GetQueryStoreWindowFloorAsync(_server.ServerId, e.StartUtc, e.EndUtc);
             /* #3953 clause 4: a slicer selection is always a literal, user-drawn sub-range, never a preset. */
-            var dataReadTask = Timed(timer, "grid read", _dataService.GetQueryStoreTopQueriesWithReachAsync(_server.ServerId, e.StartUtc, e.EndUtc, databaseNames: SelectedDatabaseFilter, literalEndUtc: e.EndUtc, tags: tagFilter));
+            var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.QueryStoreGrid?.Invoke(e.StartUtc, e.EndUtc) ?? _dataService.GetQueryStoreTopQueriesWithReachAsync(_server.ServerId, e.StartUtc, e.EndUtc, databaseNames: SelectedDatabaseFilter, literalEndUtc: e.EndUtc, tags: tagFilter));
             /* #11493: the comparison read starts beside the grid's, not after it. */
             comparison = StartQueryStoreComparison(e.StartUtc, e.EndUtc);
-            await AwaitGridReadAsync(dataReadTask, floorTask, "Query Store", QueryStoreGrid, QueryStoreTruncationBanner, () => _queryStoreFilterMgr!.UpdateData([]));
-            EmptyState.SetText(QueryStoreGrid, null);
+            await AwaitGridReadAsync(dataReadTask, floorTask, "Query Store", QueryStoreGrid, QueryStoreTruncationBanner, EmptyFailedQueryStoreGrid, IsNewest);
             var (rows, widePlan) = dataReadTask.Result;
+            if (!IsNewest())
+            {
+                _ = comparison?.Observe();
+                return;
+            }
+
+            ClearQueryStoreNotLoadedText();
             _queryStoreFilterMgr!.UpdateData(rows);
+            var floor = await DataStartOrNullAsync(floorTask, "Query Store");
+            if (!IsNewest())
+            {
+                _ = comparison?.Observe();
+                return;
+            }
+
             /* #8549: the interval table can serve a dragged range too, so the banner takes the grid's plan as a range load's does. The
                drag does not re-read the slicer, so the slicer's start is still the one its last read reported. */
-            UpdateTruncationBanner(QueryStoreTruncationBanner, await DataStartOrNullAsync(floorTask, "Query Store"), e.StartUtc, widePlan: widePlan, slicerPlan: _queryStoreSlicerPlan, rangeEndUtc: e.EndUtc);
-            await ApplyQueryStoreComparisonAsync(comparison);
+            UpdateTruncationBanner(QueryStoreTruncationBanner, floor, e.StartUtc, widePlan: widePlan, slicerPlan: _queryStoreSlicerPlan, rangeEndUtc: e.EndUtc);
+            await ApplyQueryStoreComparisonAsync(comparison, IsNewest);
         }
         catch (Exception ex)
         {
             _ = comparison?.Observe();
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries > Query Store by Duration", timer, ex, hasRange: true));
+            var failure = ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries > Query Store by Duration", timer, ex, hasRange: true);
+            /* #13010: an older pick's failure is logged only, because the grid belongs to a newer range. */
+            if (IsNewest())
+            {
+                StatusChanged?.Invoke(failure);
+            }
         }
     }
 

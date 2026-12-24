@@ -282,6 +282,23 @@ public sealed class ViewerQueryStoreShortOldWindowLiveTests
         Assert.Contains(ViewerTimeHelper.FormatForDisplay(rawStart, "yyyy-MM-dd HH:mm"), ViewerServerTab.DescribeQueryStoreTrendCoverage(trend), StringComparison.Ordinal);
     }
 
+    /// <summary>#13010: the probe for where raw starts only words a note, so raw still answers when it fails.</summary>
+    [Fact]
+    public async Task History_IsAnswered_WhenTheProbeForRawsStartFails()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+        async Task<int> RowsAsync() => (await viewer.GetQueryStoreHistoryAsync(ServerId, "qsA", 1, S, End, _ => { }, ct)).Count;
+        Assert.Equal(1, await RowsAsync());
+
+        /* The probe names the collect schema. The history read finds the table on the search path, in either schema. */
+        await ExecAsync(rig, "ALTER TABLE collect.query_store_stats SET SCHEMA config", null, ct);
+        await Assert.ThrowsAsync<PostgresException>(() => viewer.GetQueryStoreWindowFloorAsync(ServerId, S, End, ct));
+
+        Assert.Equal(1, await RowsAsync());
+    }
+
     [Fact]
     public async Task Slicer_KeepsAShortRange_AfterRawDropsIt()
     {

@@ -991,10 +991,14 @@ FROM (
     private const string RawHoldsAnySql =
         "SELECT EXISTS (SELECT 1 FROM collect.query_store_stats WHERE ($1::integer[] IS NULL OR server_id = ANY($1)) AND collection_time <= $2)";
 
+    /// <summary>Marks an exception that <see cref="ThrowIfRawHoldsNoneAsync"/> has thrown.</summary>
+    private const string RawHoldsNoneMark = "PerformanceMonitor.QueryStoreRawHoldsNone";
+
     /// <summary>
     /// #13010: rethrows <paramref name="tableFault"/>, a failed table read or source decision, when raw holds none of a window that ends at
     /// <paramref name="windowEnd"/>, because raw would answer it empty. A window that ends within raw's retention is raw's to answer. An older one
     /// is too while raw still has a row at or before its end, since a store without raw chunks can keep raw longer. A check that fails rethrows.
+    /// A failure this has thrown before is thrown again with no second check: a decision's failure reaches the reader's own catch as well.
     /// </summary>
     /// <param name="serverIds">The servers the read covers, or null for every server.</param>
     public static async Task ThrowIfRawHoldsNoneAsync(
@@ -1002,6 +1006,11 @@ FROM (
     {
         ArgumentNullException.ThrowIfNull(tableFault);
         ArgumentNullException.ThrowIfNull(store);
+        if (tableFault.Data.Contains(RawHoldsNoneMark))
+        {
+            ExceptionDispatchInfo.Throw(tableFault);
+        }
+
         if (!StartIsOlderThanRaw(windowEnd))
         {
             return;
@@ -1024,6 +1033,7 @@ FROM (
             /* Nothing shows that raw holds the window, so the table's fault below is the answer. */
         }
 
+        tableFault.Data[RawHoldsNoneMark] = true;
         ExceptionDispatchInfo.Throw(tableFault);
     }
 

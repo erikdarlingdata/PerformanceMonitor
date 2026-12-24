@@ -1190,7 +1190,7 @@ public sealed partial class ViewerDataService
             {
                 if (plan.DecisionError is { } decisionError)
                 {
-                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
                     LogTableReadFallback("Query Store grid", elapsed, "the source decision failed", null);
                 }
 
@@ -1290,7 +1290,7 @@ public sealed partial class ViewerDataService
                     serverId, startUtc, endUtc, literalEndUtc, top, databaseNames, tags, cancellationToken, useRollups: false);
             }
 
-            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
             LogTableReadFallback("Query Store grid", elapsed, "the interval-table read failed", ex);
             return null;
         }
@@ -1466,14 +1466,29 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// #13010: where raw starts when it holds only part of a window it answers, for a reader whose own text would not say so. Null when raw
-    /// reaches the window's start or holds none of it. A window that starts within raw's retention asks nothing.
+    /// reaches the window's start or holds none of it. A window that starts within raw's retention asks nothing. A failed probe is logged and
+    /// answers null, because it only words a note about rows that raw can still answer.
     /// </summary>
-    private async Task<DateTime?> QueryStoreRawStartInsideAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken) =>
-        QueryStoreIntervalWide.StartIsOlderThanRaw(startUtc)
-        && await GetQueryStoreWindowFloorAsync(serverId, startUtc, endUtc, cancellationToken) is { } floor
-        && RawWindowFloor.IsTruncated(floor, startUtc)
-            ? floor
-            : null;
+    private async Task<DateTime?> QueryStoreRawStartInsideAsync(int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
+    {
+        if (!QueryStoreIntervalWide.StartIsOlderThanRaw(startUtc))
+        {
+            return null;
+        }
+
+        try
+        {
+            return await GetQueryStoreWindowFloorAsync(serverId, startUtc, endUtc, ViewerReadScope.Effective(cancellationToken)) is { } floor
+                && RawWindowFloor.IsTruncated(floor, startUtc)
+                    ? floor
+                    : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("QueryStore", $"The probe for where raw Query Store rows start failed: {ex.Message}");
+            return null;
+        }
+    }
 
     /// <summary>
     /// Query-Store comparison, Lite's <c>GetQueryStoreComparisonAsync</c> ported to Postgres. The join pairs <c>COALESCE</c> with
@@ -1867,7 +1882,7 @@ public sealed partial class ViewerDataService
                 {
                     if (plan.DecisionError is { } decisionError)
                     {
-                        await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, _dataSource, [serverId], end, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+                        await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, _dataSource, [serverId], end, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
                     }
 
                     return (false, start, TimeSpan.Zero, plan.DecisionFailed ? $"the source decision failed ({plan.DecisionFault})" : "the gate says raw");
@@ -1948,7 +1963,7 @@ public sealed partial class ViewerDataService
             LastComparisonTableReadFailure = failure;
             /* #13010: the earlier end decides, because an empty side reads as queries that are new or gone. */
             await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(
-                ex, _dataSource, [serverId], currentEnd < baselineEnd ? currentEnd : baselineEnd, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+                ex, _dataSource, [serverId], currentEnd < baselineEnd ? currentEnd : baselineEnd, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
             ViewerLogger.Debug("QueryStore", $"Query Store comparison: the interval-table read failed ({failure}); reading raw history (#11493)");
             return null;
         }
@@ -2472,7 +2487,7 @@ public sealed partial class ViewerDataService
             {
                 if (plan.DecisionError is { } decisionError)
                 {
-                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
                     LogTableReadFallback("Query Store slicer", elapsed, "the source decision failed", null);
                 }
 
@@ -2541,7 +2556,7 @@ public sealed partial class ViewerDataService
                 return await TryGetQueryStoreSlicerFromTableAsync(serverId, startUtc, endUtc, databaseNames, cancellationToken, useRollups: false);
             }
 
-            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken);
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
             LogTableReadFallback("Query Store slicer", elapsed, "the interval-table read failed", ex);
             return null;
         }

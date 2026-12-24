@@ -151,6 +151,131 @@ public sealed class ViewerQueryStoreRegressionsClientWorkTests
         Assert.False(string.IsNullOrEmpty(status));
     }
 
+    private static object? Call(ViewerServerTab tab, string method, params object?[] args) =>
+        typeof(ViewerServerTab).GetMethod(method, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(tab, args);
+
+    /// <summary>The sentences drawn in the cell of the Query Store grid.</summary>
+    private static List<string> Drawn(ViewerServerTab tab) =>
+        new[] { "QueryStoreEmptyMessage", "QueryStoreComparisonEmptyText" }.Select(name => (TextBlock)tab.FindName(name))
+            .Where(text => text.Visibility == Visibility.Visible && text.Opacity > 0).Select(text => text.Text).ToList();
+
+    /// <summary>#13010: with Compare on, a failed grid, strip or comparison read leaves no comparison rows of the range before it.</summary>
+    [Theory]
+    [InlineData("grid")]
+    [InlineData("strip")]
+    [InlineData("comparison")]
+    public void AFailedRead_LeavesNoEarlierComparison(string failed)
+    {
+        var rows = -1;
+        var shown = Visibility.Visible;
+        List<string> drawn = [];
+        Themed(async () =>
+        {
+            var tab = NewTab();
+            tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+            {
+                /* The strip's read goes to the store, which fails at once. */
+                QueryStoreGrid = (_, _) => failed == "grid"
+                    ? Task.FromException<(List<ViewerQueryStoreRow>, PerformanceMonitor.Darling.Storage.QueryStoreIntervalWide.WideReadPlan?)>(new InvalidOperationException())
+                    : Task.FromResult((new List<ViewerQueryStoreRow> { new() { QueryId = 1, DatabaseName = "SalesDemo" } }, (PerformanceMonitor.Darling.Storage.QueryStoreIntervalWide.WideReadPlan?)null)),
+                QueryStoreComparison = (_, _, _, _) => Task.FromException<List<PerformanceMonitor.Ui.QueryStatsComparisonItem>>(new InvalidOperationException()),
+            };
+            var window = new Window { Content = tab, Width = 1600, Height = 900 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                ((TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = 5;
+                tab.SetCompareSelectionWithoutReload(1);
+                /* The comparison of the range before. */
+                var comparison = (DataGrid)tab.FindName("QueryStoreComparisonGrid");
+                comparison.ItemsSource = new List<PerformanceMonitor.Ui.QueryStatsComparisonItem> { new() { BaselineExecutionCount = 1 } };
+                comparison.Visibility = Visibility.Visible;
+                ((DataGrid)tab.FindName("QueryStoreGrid")).Visibility = Visibility.Collapsed;
+
+                if (failed != "comparison")
+                {
+                    var queries = ((TabControl)tab.FindName("InnerTabs")).Items.OfType<TabItem>().ToList().FindIndex(t => Equals(t.Header, "Queries"));
+                    await tab.LoadInnerTabAsync(queries, new ViewerLoadTimer(int.MaxValue));
+                }
+                else
+                {
+                    var end = new DateTime(2026, 9, 15, 6, 0, 0, DateTimeKind.Utc);
+                    var read = Call(tab, "StartQueryStoreComparison", end.AddHours(-1), end, null);
+                    /* The parameter that says which read is newest is absent where every read is taken as the newest. */
+                    var newest = typeof(ViewerServerTab).GetMethod("ApplyQueryStoreComparisonAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetParameters().Length == 1
+                        ? new object?[] { read }
+                        : [read, (Func<bool>)(() => true)];
+                    await Assert.ThrowsAsync<InvalidOperationException>(() => (Task)Call(tab, "ApplyQueryStoreComparisonAsync", newest)!);
+                }
+
+                (rows, shown, drawn) = (comparison.Items.Count, comparison.Visibility, Drawn(tab));
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+
+        Assert.Equal((0, Visibility.Collapsed), (rows, shown));
+        Assert.Equal(failed == "grid" ? [ViewerServerTab.GridNotLoadedText] : [], drawn);
+    }
+
+    /// <summary>#13010: a strip pick the user gave up on leaves the newer pick's rows and status alone, whether it fails or answers.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnOlderStripPick_ThatEndsLate_LeavesTheNewerRange(bool fails)
+    {
+        long[] before = [], after = [];
+        List<string> statuses = [], drawn = [];
+        Themed(async () =>
+        {
+            static (List<ViewerQueryStoreRow>, PerformanceMonitor.Darling.Storage.QueryStoreIntervalWide.WideReadPlan?) Answer(long queryId) =>
+                ([new ViewerQueryStoreRow { QueryId = queryId, DatabaseName = "SalesDemo" }], null);
+            var tab = NewTab();
+            tab.StatusChanged += statuses.Add;
+            /* Half an hour each: a range this short asks the store for no data start. */
+            var older = new DateTime(2026, 9, 15, 6, 0, 0, DateTimeKind.Utc);
+            var newer = older.AddHours(3);
+            var held = new TaskCompletionSource<(List<ViewerQueryStoreRow>, PerformanceMonitor.Darling.Storage.QueryStoreIntervalWide.WideReadPlan?)>();
+            tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads { QueryStoreGrid = (start, _) => start == older ? held.Task : Task.FromResult(Answer(2)) };
+            var window = new Window { Content = tab, Width = 1600, Height = 900 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                var grid = (DataGrid)tab.FindName("QueryStoreGrid");
+                long[] Ids() => grid.Items.OfType<ViewerQueryStoreRow>().Select(r => r.QueryId).ToArray();
+                async Task SettleAsync() => await tab.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                Call(tab, "OnQueryStoreSlicerChanged", null, new SlicerRangeEventArgs(older, older.AddMinutes(30)));
+                Call(tab, "OnQueryStoreSlicerChanged", null, new SlicerRangeEventArgs(newer, newer.AddMinutes(30)));
+                await SettleAsync();
+                before = Ids();
+                statuses.Clear();
+
+                if (fails)
+                {
+                    held.SetException(new InvalidOperationException());
+                }
+                else
+                {
+                    held.SetResult(Answer(1));
+                }
+
+                await SettleAsync();
+                (after, drawn) = (Ids(), Drawn(tab));
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+
+        Assert.Equal([2L], before);
+        Assert.Equal([2L], after);
+        Assert.Empty(drawn);
+        Assert.Empty(statuses);
+    }
+
     /// <summary>#13005: the banner carries the read's after-end sentence, alone or after the "Showing since" text, and the next read without one takes it away.</summary>
     [Fact]
     public void TheBanner_SaysWhenFiguresCanIncludeRunsAfterTheRange()

@@ -14,7 +14,9 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Analysis;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
@@ -295,6 +297,36 @@ public sealed class QueryStoreShortOldWindowLiveTests
 
         var read = await DarlingDataReader.GetQueryStoreTopWithReachAsync(rig.Postgres, ServerId, S, OldEnd, 50, (string?)null, null, null, ct);
         Assert.Equal("1,2", Ids(read.Rows.Select(r => r.QueryId)));
+    }
+
+    /// <summary>#13010: a plan regression pass over an old range that cannot decide its source says so where raw holds none of the range. Where raw holds it, raw answers.</summary>
+    [Fact]
+    public async Task AFailedPlanRegressionDecision_IsRecorded_OnlyWhereRawHoldsNoneOfTheRange()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await ExecAsync(rig, "ALTER TABLE collect.query_store_interval_latest_coverage RENAME TO query_store_interval_latest_coverage_gone", null, ct);
+
+        async Task<int> UnreadAsync()
+        {
+            var end = DateTime.SpecifyKind(OldEnd, DateTimeKind.Utc);
+            var pass = new AnalysisContext
+            {
+                ServerId = ServerId,
+                ServerName = ServerName,
+                TimeRangeStart = end.AddHours(-4),
+                TimeRangeEnd = end,
+                ServerUtcOffset = TimeSpan.Zero,
+                AsOfUtc = end,
+            };
+            await new PgFactCollector(rig.Postgres).CollectFactsAsync(pass);
+            return pass.CollectionFailures.Count(f => f.IsUnread && f.Read == "CollectPlanRegressionFactsAsync");
+        }
+
+        Assert.Equal(0, await UnreadAsync());
+
+        await DropDaySFromRawAsync(rig, ct);
+        Assert.Equal(1, await UnreadAsync());
     }
 
     /* ---- the store ---------------------------------------------------------------------------------------- */

@@ -232,9 +232,11 @@ public partial class ViewerServerTab
     /// <summary>
     /// #11952: awaits a comparison read. A read that ran past its time limit leaves comparison mode, so the grid beside it shows the
     /// rows it was read with, the status line says the comparison timed out and how to ask again, and the result is null. Any other
-    /// failure propagates to the loader's own "did not load" line.
+    /// failure leaves comparison mode too and propagates to the loader's own "did not load" line. When <paramref name="isNewest"/> says a
+    /// newer read has the grids, a failure leaves them alone (#13010).
     /// </summary>
-    private async Task<List<T>?> AwaitComparisonAsync<T>(ComparisonRead<T> comparison, DataGrid normalGrid, DataGrid comparisonGrid, TextBlock banner)
+    private async Task<List<T>?> AwaitComparisonAsync<T>(
+        ComparisonRead<T> comparison, DataGrid normalGrid, DataGrid comparisonGrid, TextBlock banner, Func<bool>? isNewest = null)
     {
         try
         {
@@ -243,12 +245,29 @@ public partial class ViewerServerTab
         catch (Exception ex) when (ViewerRefreshFailure.IsReadTimeout(ex))
         {
             var seconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-            SetComparisonMode(normalGrid, comparisonGrid, banner, active: false, null);
             _ = ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries", "comparison read", seconds * 1000L, ex, hasRange: true);
+            if (isNewest?.Invoke() == false)
+            {
+                return null;
+            }
+
+            DropComparison(normalGrid, comparisonGrid, banner);
             _partialFailureText = $"The comparison timed out after {seconds} s, pick it again to retry.";
             StatusChanged?.Invoke(RefreshedStatus(_server.DisplayName, _partialFailureText, ViewerTimeHelper.RefreshedStamp()));
             return null;
         }
+        catch (Exception ex) when (ex is not OperationCanceledException && isNewest?.Invoke() != false)
+        {
+            DropComparison(normalGrid, comparisonGrid, banner);
+            throw;
+        }
+    }
+
+    /// <summary>#13010: leaves comparison mode after a failed read and drops the rows, so an earlier comparison never stands under a later banner.</summary>
+    private void DropComparison(DataGrid normalGrid, DataGrid comparisonGrid, TextBlock banner)
+    {
+        SetComparisonMode(normalGrid, comparisonGrid, banner, active: false, null);
+        comparisonGrid.ItemsSource = null;
     }
 
     /// <summary>#11493: <see cref="StartQueryStatsComparison"/> for the Top Procedures grid.</summary>
@@ -309,8 +328,15 @@ public partial class ViewerServerTab
         };
     }
 
-    private async Task ApplyQueryStoreComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison)
+    /// <summary>Draws the comparison, unless <paramref name="isNewest"/> says a newer load or strip pick has the grids (#13010).</summary>
+    private async Task ApplyQueryStoreComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison, Func<bool> isNewest)
     {
+        if (!isNewest())
+        {
+            _ = comparison?.Observe();
+            return;
+        }
+
         if (comparison == null)
         {
             SetComparisonMode(QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner, active: false, null);
@@ -319,8 +345,8 @@ public partial class ViewerServerTab
 
         SetComparisonMode(QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner, active: true, (comparison.BaselineFrom, comparison.BaselineTo));
 
-        var items = await AwaitComparisonAsync(comparison, QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner);
-        if (items is null)
+        var items = await AwaitComparisonAsync(comparison, QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner, isNewest);
+        if (items is null || !isNewest())
         {
             return;
         }
