@@ -381,7 +381,7 @@ CROSS JOIN LATERAL
                 HasCapacityHistory = pg?.HasCapacityHistory ?? false,
                 MemoryMb = m?.TotalMb,
                 BufferPoolMb = m?.BufferPoolMb,
-                GrantedMemoryMb = p.GrantedMb,
+                GrantedMemoryMb = p.ReadAt >= windowStart ? p.GrantedMb : null,
                 MemoryWaiterCount = p.Waiters,
                 MemoryPressureRead = p.ReadAt >= windowStart,
                 MemoryTimeoutCount = p.Timeouts,

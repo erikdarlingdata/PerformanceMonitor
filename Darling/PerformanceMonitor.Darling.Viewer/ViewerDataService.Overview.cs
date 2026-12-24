@@ -583,7 +583,7 @@ LIMIT 1";
             HasCapacityHistory = hasCapacityHistory,
             MemoryMb = memoryMb ?? hostMemoryMb,
             BufferPoolMb = bufferPoolMb,
-            GrantedMemoryMb = grantedMemoryMb,
+            GrantedMemoryMb = memoryPressureRead ? grantedMemoryMb : null,
             MemoryWaiterCount = memoryWaiterCount,
             MemoryPressureRead = memoryPressureRead,
             MemoryTimeoutCount = memoryTimeoutCount,
@@ -864,7 +864,7 @@ public sealed class ServerSummaryItem
     /// <summary>Latest buffer-pool MB (v_memory_stats.buffer_pool_mb) — the "BP" figure in the Memory detail.</summary>
     public double? BufferPoolMb { get; set; }
 
-    /// <summary>Total granted query-memory MB across all pools at the newest grant snapshot — the "QMG" figure.</summary>
+    /// <summary>Total granted query-memory MB across all pools at the newest grant snapshot in the card's window (the "QMG" figure), or null when there is none (#13018).</summary>
     public double? GrantedMemoryMb { get; set; }
 
     /// <summary>Grant waiters at the newest snapshot — the primary resource-semaphore pressure signal.</summary>

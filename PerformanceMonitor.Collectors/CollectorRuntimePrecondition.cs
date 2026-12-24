@@ -671,6 +671,22 @@ public static class CollectorRuntimePrecondition
             serverName, rangeStart, rangeEnd);
 
     /// <summary>
+    /// #13018: a plain read of a range with no rows, on a server whose Query Store history lies outside it. <paramref name="historyStart"/> is where
+    /// the history that can be read starts, or null when unknown. <paramref name="watchSentence"/> is the watched-range sentence, or null.
+    /// </summary>
+    public static string QueryStoreOutsideHistoryMessage(
+        string serverName, DateTime rangeStart, DateTime rangeEnd, DateTime? historyStart, string dataKind, string? watchSentence)
+    {
+        var held = string.Create(
+            CultureInfo.InvariantCulture,
+            $"{serverName} has Query Store history, but none of it falls between {rangeStart:yyyy-MM-dd HH:mm}Z and {rangeEnd:yyyy-MM-dd HH:mm}Z.");
+        var before = historyStart is { } start && start >= rangeEnd
+            ? string.Create(CultureInfo.InvariantCulture, $" This window ends before this server's {dataKind}, which can be read from {start:yyyy-MM-dd HH:mm}Z.")
+            : "";
+        return held + before + (watchSentence is null ? "" : " " + watchSentence);
+    }
+
+    /// <summary>
     /// The explanation when every recorded state says Query Store is not collecting, else null. Null for an empty
     /// snapshot or any READ_WRITE database. The caller passes only the databases its read covered.
     /// </summary>
