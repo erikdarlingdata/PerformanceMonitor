@@ -286,10 +286,12 @@ public sealed class PgSchemaCaptureLiveTests
         var ct = TestContext.Current.CancellationToken;
         await using var rig = await Rig.StartAsync(ct);
         rig.Runner.SchemaBudgetsForTests = (TimeSpan.FromTicks(1), TimeSpan.FromSeconds(60));
-        var read = "SELECT string_agg(database_name, ',' ORDER BY database_name) FROM collect.pg_schema_capture_state WHERE database_name <> ''";
+        var read = "SELECT string_agg(database_name, ',' ORDER BY database_name) FROM collect.pg_schema_capture_state WHERE database_name <> '' AND last_complete_read_at IS NOT NULL";
 
         await rig.PassAsync();
         Assert.Equal(rig.First, await rig.ScalarAsync<string>(read));
+        /* The database that the pass did not reach is known as not read. */
+        Assert.Equal(new[] { rig.Second }, (await DarlingPgSchemaChangesReader.GetCoverageAsync(rig.Store, ServerId, DateTime.UtcNow.AddHours(-1), null, ct)).Unread);
         await rig.PassAsync();
         Assert.Equal(rig.First + "," + rig.Second, await rig.ScalarAsync<string>(read));
     }

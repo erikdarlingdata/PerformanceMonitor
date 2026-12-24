@@ -173,7 +173,7 @@ public sealed class StoreServerPasswordRulesLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
 
         await using (var owner = new NpgsqlConnection(scratch.ConnectionString))
         {
@@ -976,7 +976,7 @@ public sealed class StoreServerPasswordRulesLiveTests
     {
         var connectionString = RequireLivePostgres();
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString, ct);
         await using (var probe = new NpgsqlConnection(scratch.ConnectionString))
         {
             await probe.OpenAsync(ct);

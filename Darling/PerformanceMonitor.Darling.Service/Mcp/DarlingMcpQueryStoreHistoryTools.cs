@@ -364,7 +364,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
             {
                 if (plan.DecisionError is { } decisionError)
                 {
-                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, postgres, [serverId], end, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(decisionError, connection, transaction, [serverId], end, McpCommandDeadlines.ReadSeconds, cancellationToken);
                     ReadScope.Note(ReadFallback.GateFailed);
                 }
 

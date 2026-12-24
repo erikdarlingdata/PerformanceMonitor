@@ -345,6 +345,8 @@ public sealed class QueryTagMapBuilderLiveTests
 
         public int Warnings { get; private set; }
 
+        public string LastWarning { get; private set; } = string.Empty;
+
         public IDisposable? BeginScope<TState>(TState state)
             where TState : notnull => null;
 
@@ -353,7 +355,13 @@ public sealed class QueryTagMapBuilderLiveTests
         public void Log<TState>(
             Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
-            if (logLevel == Microsoft.Extensions.Logging.LogLevel.Warning && Warnings++ == 0)
+            if (logLevel != Microsoft.Extensions.Logging.LogLevel.Warning)
+            {
+                return;
+            }
+
+            LastWarning = formatter(state, exception);
+            if (Warnings++ == 0)
             {
                 _insideTheFirstWarning?.Invoke();
             }
@@ -828,21 +836,79 @@ public sealed class QueryTagMapBuilderLiveTests
     }
 
     [Fact]
-    public async Task AFailedFlush_DropsItsEntries_LogsOnce_AndNeverThrowsOrRetries()
+    public async Task AFlushThatWouldFailAgain_DropsItsEntries_LogsOnce_AndNeverThrowsOrRetries()
     {
-        await using var unreachable = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=x;Database=x;Timeout=1");
-        var log = new RecordingLogger();
-        var ct = TestContext.Current.CancellationToken;
-        var buffer = new QueryTagSightingBuffer(unreachable, log);
-        await buffer.AppendAsync(Server, HashSightings("0xAA", "App"), ct);
-        Assert.Equal(0, log.Warnings);
+        await WithStoreAsync(async env =>
+        {
+            var log = new RecordingLogger();
+            var buffer = new QueryTagSightingBuffer(env.Source, log);
+            await ExecAsync(env, "ALTER TABLE collect.query_tag_sightings RENAME TO query_tag_sightings_gone");
+            await buffer.AppendAsync(Server, HashSightings("0xAA", "App"), env.Ct);
+            Assert.Equal(0, log.Warnings);
 
-        Assert.Equal(0, await buffer.FlushAsync(ct));
+            Assert.Equal(0, await buffer.FlushAsync(env.Ct));
 
-        Assert.Equal(1, log.Warnings);
-        Assert.Equal(0, buffer.Count);
-        Assert.Equal(0, await buffer.FlushAsync(ct));
-        Assert.Equal(1, log.Warnings);
+            Assert.Equal(1, log.Warnings);
+            Assert.Equal(0, buffer.Count);
+            Assert.Equal(0, await buffer.FlushAsync(env.Ct));
+            Assert.Equal(1, log.Warnings);
+        });
+    }
+
+    [Fact]
+    public async Task AFlushThatTimesOut_KeepsItsSightings_AndTheNextFlushWritesEachOnce()
+    {
+        await WithStoreAsync(async env =>
+        {
+            await SightAsync(env, HashSightings("0xAA", "App", text: ""));
+            var log = new RecordingLogger();
+            var buffer = new QueryTagSightingBuffer(env.Source, log, commandTimeoutSeconds: 1);
+            /* The stored row has no text, so this sighting updates it and needs its row lock. */
+            await buffer.AppendAsync(Server, HashSightings("0xAA", "App", "SELECT 2;"), env.Ct);
+            await buffer.AppendAsync(Server, HashSightings("0xBB", "App"), env.Ct);
+
+            await using (var blocker = await env.Source.OpenConnectionAsync(env.Ct))
+            await using (var transaction = await blocker.BeginTransactionAsync(env.Ct))
+            {
+                await using var hold = new NpgsqlCommand("SELECT 1 FROM collect.query_tag_sightings WHERE key = '0xAA' FOR UPDATE", blocker, transaction);
+                Assert.Equal(1, await hold.ExecuteScalarAsync(env.Ct));
+
+                Assert.Equal(0, await buffer.FlushAsync(env.Ct));
+
+                Assert.Equal(2, buffer.Count);
+                Assert.Equal(1, log.Warnings);
+                await transaction.RollbackAsync(env.Ct);
+            }
+
+            Assert.Equal(2, await buffer.FlushAsync(env.Ct));
+
+            Assert.Equal(0, buffer.Count);
+            Assert.Equal(1, log.Warnings);
+            Assert.Equal("0xAA|SELECT 2;,0xBB|SELECT 1;", await ScalarAsync(env, "SELECT string_agg(key || '|' || text_sample, ',' ORDER BY key) FROM collect.query_tag_sightings"));
+        });
+    }
+
+    [Fact]
+    public async Task AFlushThatTimesOut_KeepsHalfTheCap_AndTheWarningSaysHowManyWereKeptAndDropped()
+    {
+        await WithStoreAsync(async env =>
+        {
+            var log = new RecordingLogger();
+            var buffer = new QueryTagSightingBuffer(env.Source, log, cap: 10, commandTimeoutSeconds: 1);
+            await buffer.AppendAsync(Server, Enumerable.Range(1, 8).SelectMany(i => HashSightings("0x0" + i.ToString(CultureInfo.InvariantCulture), "App")).ToList(), env.Ct);
+            Assert.Equal(8, buffer.Count);
+
+            await using var blocker = await env.Source.OpenConnectionAsync(env.Ct);
+            await using var transaction = await blocker.BeginTransactionAsync(env.Ct);
+            await using var hold = new NpgsqlCommand("LOCK TABLE collect.query_tag_sightings IN ACCESS EXCLUSIVE MODE", blocker, transaction);
+            await hold.ExecuteNonQueryAsync(env.Ct);
+
+            Assert.Equal(0, await buffer.FlushAsync(env.Ct));
+
+            Assert.Equal(5, buffer.Count);
+            Assert.Equal(1, log.Warnings);
+            Assert.Equal("53", new string(log.LastWarning.Where(char.IsDigit).ToArray()));
+        });
     }
 
     [Fact]

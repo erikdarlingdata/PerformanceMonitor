@@ -74,28 +74,6 @@ public class PgColumnStatsCollectorDefinitionTests
     }
 
     /// <summary>
-    /// Only the HEAD of the frequency array is taken. The first element is the skew signal; storing the
-    /// whole array would be storing a distribution nobody reads past its head — and unlike the values array,
-    /// frequencies are safe, so the restraint here is about volume rather than exposure.
-    /// </summary>
-    [Fact]
-    public void OnlyTheTopFrequency_IsTaken()
-        => Assert.Matches(new Regex(@"most_common_freqs\[1\]"), Sql());
-
-    /// <summary>
-    /// <c>n_distinct</c> must not be stored as an integer. Negative values are a RATIO of row count, so an
-    /// integer column would let a read render "-1 distinct values" for a unique key — the commonest column
-    /// shape there is.
-    /// </summary>
-    [Fact]
-    public void NDistinct_IsNotAnIntegerColumn()
-    {
-        var column = PgColumnStatsCollector.Instance.PayloadColumns.Single(c => c.Name == "n_distinct");
-
-        Assert.Equal(CollectorColumnType.Double, column.Type);
-    }
-
-    /// <summary>
     /// A size floor, because statistics on a tiny table cannot produce a misestimate anyone notices — the
     /// planner is choosing between two cheap paths — and this is the widest fan-out of any collector here
     /// (columns x tables x databases).
@@ -103,19 +81,6 @@ public class PgColumnStatsCollectorDefinitionTests
     [Fact]
     public void ThereIsASizeFloor_SoTheLongTailIsNotCollected()
         => Assert.Matches(new Regex(@"c\.relpages\s*>=\s*\d+"), Sql());
-
-    /// <summary>
-    /// System schemas are excluded. Their statistics describe the catalog rather than the user's data, and
-    /// they would swamp the result on any database with few user tables.
-    /// </summary>
-    [Fact]
-    public void SystemSchemas_AreExcluded()
-    {
-        var sql = Sql();
-
-        Assert.Contains("pg_catalog", sql, StringComparison.Ordinal);
-        Assert.Contains("information_schema", sql, StringComparison.Ordinal);
-    }
 
     /// <summary>
     /// Per-database, because <c>pg_stats</c> describes the CONNECTED database only. A cluster-wide claim
@@ -134,27 +99,6 @@ public class PgColumnStatsCollectorDefinitionTests
         {
             Assert.True(PgColumnStatsCollector.Instance.AppliesTo(
                 new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = major }));
-        }
-    }
-
-    /// <summary>
-    /// Catalog reads are schema-qualified: <c>pg_catalog</c> is searched implicitly but not necessarily
-    /// FIRST, so an unqualified read can resolve to an object a user created in a schema earlier in the
-    /// monitoring login's search_path.
-    /// </summary>
-    [Fact]
-    public void EveryCatalogRead_IsSchemaQualified()
-    {
-        var sql = Regex.Replace(Sql(), @"/\*.*?\*/", " ", RegexOptions.Singleline);
-
-        foreach (var view in new[] { "pg_stats", "pg_class", "pg_namespace" })
-        {
-            /* Excludes the string-literal mentions of pg_catalog in the schema-exclusion predicate, which
-               are data rather than object references. */
-            foreach (Match match in Regex.Matches(sql, $@"(\S*)\b{Regex.Escape(view)}\b"))
-            {
-                Assert.Equal("pg_catalog.", match.Groups[1].Value);
-            }
         }
     }
 

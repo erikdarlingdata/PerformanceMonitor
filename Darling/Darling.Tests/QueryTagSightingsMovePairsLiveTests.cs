@@ -98,7 +98,7 @@ public sealed class QueryTagSightingsMovePairsLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var store = await OpenStoreAsync(scratch, ct);
 
         /* The due key is seeded by an insert, so the table has taken no update before the sighting whatever the statistics have caught up with. */
@@ -137,7 +137,7 @@ public sealed class QueryTagSightingsMovePairsLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var store = await OpenStoreAsync(scratch, ct);
         int hours = windowHours == 0 ? QueryTagSightingWriter.MinTestWindowHours : windowHours;
         int days = DarlingRetention.QueryTagSightingsRetentionDays(retentionDays, _ => retentionDays);
@@ -266,7 +266,7 @@ public sealed class QueryTagSightingsMovePairsLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var store = await OpenStoreAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         var keys = Enumerable.Range(1, 4)

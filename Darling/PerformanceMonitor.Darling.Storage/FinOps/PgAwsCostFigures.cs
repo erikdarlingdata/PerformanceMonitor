@@ -22,12 +22,12 @@ public sealed record PgAwsCostAnswer(IReadOnlyList<PgAwsCostCheck> Checks, IRead
 /// <summary>Billed I/O over up to 30 days. A period counts when both volume metrics have a point.</summary>
 public sealed record PgAwsIoFacts(double StoredDays, long Periods, double Operations);
 
-/// <summary>The one instance's Performance Insights minutes over the last 7 days, or since a role or class change.</summary>
+/// <summary>The one instance's Performance Insights minutes over the last 7 days, or since a role or class change (or, on Serverless v2, a capacity range change).</summary>
 public sealed record PgAwsCpuFacts(
     double StoredDays, long CpuSamples, double? CpuP95, double? ReclaimableP5Share,
     long CapacitySamples, long MaxLowMinutes, long MinHighMinutes, double? MinHighCpuP95, double? CapacityP10, long AcuSamples);
 
-/// <summary>One reader's 5-minute averages over the last 7 days, or since a role or class change.</summary>
+/// <summary>One reader's highest connection count and highest 5-minute average CPU over the last 7 days, or since a role or class change.</summary>
 public sealed record PgAwsReaderFacts(string Reader, double StoredDays, long Samples, double? MaxConnections, double? MaxCpu);
 
 /// <summary>The four Aurora and RDS cost rules and their texts. Pure: no SQL.</summary>
@@ -48,6 +48,9 @@ public static class PgAwsCostFigures
     /* The words both screens use (#12842). */
     public const string NoFindingsText = "No cost findings.";
     public const string NoEstimateText = "This check gives no estimate";
+
+    /// <summary>The I/O and readers checks on Aurora when the target is an instance endpoint, which stores no cluster roles.</summary>
+    public const string NeedsClusterText = "Add the cluster writer endpoint as a server to get this check.";
 
     public static string CheckLabel(string check) => check switch
     {
@@ -111,24 +114,25 @@ public static class PgAwsCostFigures
             : null;
     }
 
-    public static (PgAwsCostCheck Check, FinOpsRecommendation? Row) Io(PgAwsIoFacts facts, string? storageType, decimal monthly)
+    /// <summary>Billed I/O. Never a finding: the reader has to compare the break-even price with their own.</summary>
+    public static PgAwsCostCheck Io(PgAwsIoFacts facts, string? storageType, decimal monthly)
     {
         var window = Math.Min(facts.StoredDays, IoWindowDays);
         if (string.IsNullOrEmpty(storageType))
         {
-            return (Check(IoCheck, Unavailable, "The storage type is not stored, so there is no answer.", window, null), null);
+            return Check(IoCheck, Unavailable, "The storage type is not stored, so there is no answer.", window, null);
         }
 
         var optimized = string.Equals(storageType, IoOptimizedStorage, StringComparison.Ordinal);
         if (optimized && facts.Periods == 0)
         {
-            return (Check(IoCheck, Unavailable, "There is no billed I/O count for this I/O-Optimized cluster.", window, null), null);
+            return Check(IoCheck, Unavailable, "There is no billed I/O count for this I/O-Optimized cluster.", window, null);
         }
 
         var coverage = Coverage(facts.Periods, window, PeriodsPerDay);
         if (NotEnough(facts.StoredDays, coverage) is { } short_)
         {
-            return (Check(IoCheck, Unavailable, short_, window, coverage), null);
+            return Check(IoCheck, Unavailable, short_, window, coverage);
         }
 
         /* Operations are billed per 5-minute period, so the mean period times 8,640 periods is 30 days. */
@@ -137,28 +141,28 @@ public static class PgAwsCostFigures
 
         if (optimized)
         {
-            return (Check(IoCheck, Info,
+            return Check(IoCheck, Info,
                 $"This I/O-Optimized cluster made about {n} million I/O requests per 30 days. Go back to Standard if I/O would be under about 25% of the Standard bill.",
-                window, coverage), null);
+                window, coverage);
         }
 
         if (millions <= 0)
         {
-            return (Check(IoCheck, Ok, "No billed I/O was recorded.", window, coverage), null);
+            return Check(IoCheck, Ok, "No billed I/O was recorded.", window, coverage);
         }
 
         if (monthly <= 0m)
         {
-            return (Check(IoCheck, Info,
+            return Check(IoCheck, Info,
                 $"Billed I/O is about {n} million requests per 30 days. Set Monthly Cost ($) to the whole cluster's AWS bill to see the break-even rate.",
-                window, coverage), null);
+                window, coverage);
         }
 
         var rate = (IoShareOfBill * (double)monthly / millions);
         var price = rate.ToString(rate < 0.1 ? "0.00##" : "#,##0.00", CultureInfo.InvariantCulture);
-        return (Check(IoCheck, Finding, null, window, coverage), Row("Low",
+        return Check(IoCheck, Info,
             $"Billed I/O is about {n} million requests per 30 days (from {Math.Floor(window).ToString("0", CultureInfo.InvariantCulture)} days). I/O-Optimized usually costs less if you pay over ${price} per million.",
-            "If the I/O rate on your AWS bill is higher, switch to I/O-Optimized."));
+            window, coverage);
     }
 
     /// <summary>The three Serverless v2 capacity rules.</summary>
@@ -193,18 +197,19 @@ public static class PgAwsCostFigures
                 "Lower the minimum in small steps, not under 2 ACU, and watch the buffer cache hit ratio."));
         }
 
-        if (facts.CapacityP10 is double p10 && p10 > MinLowFactor * min)
+        if (min > 0 && facts.CapacityP10 is double p10 && p10 > MinLowFactor * min)
         {
             rows.Add(Row("Low",
                 $"Capacity was over {Acu(p10)} ACU for 90% of 7 days, but the minimum is {Acu(min)} ACU.",
-                $"Raise the minimum toward {Acu(p10 / 2)} ACU, so scaling starts closer to the need."));
+                $"Raise the minimum toward {Acu(AcuStep(p10 / 2))} ACU, so scaling starts closer to the need."));
         }
 
         return (Check(ServerlessCheck, rows.Count > 0 ? Finding : Ok, null, WindowDays, coverage), rows);
     }
 
-    /// <summary>Idle readers. When every reader is idle, the one with the most connections is kept for failover.</summary>
-    public static (PgAwsCostCheck Check, IReadOnlyList<FinOpsRecommendation> Rows) Readers(IReadOnlyList<PgAwsReaderFacts> readers)
+    /// <summary>Idle readers. When every reader is idle, the one with the most connections is kept for failover.
+    /// Only Aurora lets one reader be removed: a Multi-AZ DB cluster on RDS always has two.</summary>
+    public static (PgAwsCostCheck Check, IReadOnlyList<FinOpsRecommendation> Rows) Readers(IReadOnlyList<PgAwsReaderFacts> readers, bool aurora)
     {
         var idle = new List<PgAwsReaderFacts>();
         string? shortMessage = null;
@@ -225,15 +230,15 @@ public static class PgAwsCostFigures
         }
 
         var only = readers.Count == 1;
-        if (!only && idle.Count == readers.Count && idle.Count > 0)
+        if (aurora && !only && idle.Count == readers.Count && idle.Count > 0)
         {
             idle.Remove(idle.OrderByDescending(r => r.MaxConnections).ThenBy(r => r.Reader, StringComparer.Ordinal).First());
         }
 
-        var rows = idle.Select(r => Row(only ? "Low" : "Medium",
-            $"Reader {r.Reader} had at most {Number(r.MaxConnections!.Value)} connections and {Number(r.MaxCpu!.Value)}% CPU over 7 days.",
-            only
-                ? "It is the only failover target, so keep it. You can send reads to it."
+        var rows = idle.Select(r => Row(only || !aurora ? "Low" : "Medium",
+            $"Reader {r.Reader} had at most {Number(r.MaxConnections!.Value)} connections and {Number(r.MaxCpu!.Value)}% CPU (5-minute average) over 7 days.",
+            !aurora ? "Send reads to it. A Multi-AZ DB cluster always has two readers."
+                : only ? "It is the only failover target, so keep it. You can send reads to it."
                 : "If it is not kept for failover, remove it or send reads to it. Keep one reader for failover.")).ToList();
 
         var status = shortMessage != null ? Unavailable : rows.Count > 0 ? Finding : Ok;
@@ -289,6 +294,9 @@ public static class PgAwsCostFigures
     private static string Days(double days) => (Math.Floor(Math.Max(0, days) * 10) / 10).ToString("0.#", CultureInfo.InvariantCulture);
 
     private static string Number(double value) => value.ToString("#,##0.#", CultureInfo.InvariantCulture);
+
+    /// <summary>AWS takes a capacity limit in steps of 0.5 ACU.</summary>
+    private static double AcuStep(double acu) => Math.Ceiling(acu * 2) / 2;
 
     private static string Acu(double value) => value.ToString("#,##0.#", CultureInfo.InvariantCulture);
 }

@@ -384,7 +384,7 @@ WHERE t.server_id = $1;";
 
     /// <summary>
     /// <see cref="ReadsTableAsync"/> with the fault that picked raw, for a reader that asks
-    /// <see cref="QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync"/> before it reads raw (#13010).
+    /// <see cref="QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync"/> before it reads raw (#13010).
     /// </summary>
     public static async Task<(bool UseTable, Exception? DecisionError)> ResolveSourceAsync(
         NpgsqlConnection connection,

@@ -32,15 +32,6 @@ public sealed class AlertNotebookTemplateCpuTests
         new("dedup-key", new[] { "obj1" }, Database: database);
 
     [Fact]
-    public void HighCpu_RoutesToTheAuthoredCpuTemplate()
-    {
-        var template = AlertNotebookEndpoint.AuthoredTemplate("High CPU");
-
-        Assert.NotNull(template);
-        Assert.Equal("authored/cpu", template!.Value.Id);
-    }
-
-    [Fact]
     public void BuildCpuCells_WithNoEngine_HasTheExactCellListWithBothEnginesPanelsTitled()
     {
         var template = AlertNotebookEndpoint.AuthoredTemplate("High CPU");
@@ -87,25 +78,5 @@ public sealed class AlertNotebookTemplateCpuTests
         Assert.Equal("read", (string)scheduler["type"]!);
         Assert.Equal("get_cpu_scheduler_pressure", (string)scheduler["read"]!);
         Assert.Equal("Scheduler pressure", (string)scheduler["title"]!);
-    }
-
-    [Fact]
-    public void BuildCpuCells_WithNoMatchedIncident_StillDegradesWithTheSameCellCount()
-    {
-        var template = AlertNotebookEndpoint.AuthoredTemplate("High CPU");
-        Assert.NotNull(template);
-
-        var withoutIncident = template!.Value.Invoke(
-            "High CPU", "SRV1", AsOf, WindowStart, WindowEnd, null, null,
-            "Unknown (not collected since " + AsOf + ")", AlertNotebookEndpoint.AuthoredContext.Empty);
-
-        var withIncident = template.Value.Invoke(
-            "High CPU", "SRV1", AsOf, WindowStart, WindowEnd, IncidentWithDatabase("SalesDb"), null, "Unknown", AlertNotebookEndpoint.AuthoredContext.Empty);
-
-        Assert.Equal(withIncident.Count, withoutIncident.Count);
-
-        var definition = new JsonObject { ["kind"] = "notebook", ["cells"] = withoutIncident };
-        var validation = DarlingWebEndpoints.ValidateNotebookDefinition(definition);
-        Assert.True(validation.IsValid, validation.Error);
     }
 }

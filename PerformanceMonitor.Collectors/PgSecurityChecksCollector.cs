@@ -36,6 +36,9 @@ public sealed class PgSecurityChecksCollector : PostgresCollectorDefinitionBase<
     internal const string HbaRulesSource =
         "SELECT * FROM pg_catalog.pg_hba_file_rules()";
 
+    /// <summary>Where the sessions come from. A test replaces it to give its own sessions a remote address.</summary>
+    internal const string SessionsSource = "pg_catalog.pg_stat_activity";
+
     public override string Name => "pg_security_checks";
 
     public override string TargetTable => "pg_security_checks";
@@ -52,7 +55,7 @@ public sealed class PgSecurityChecksCollector : PostgresCollectorDefinitionBase<
 
     public override CollectorQuery BuildQuery(CollectorContext context) => new(BuildQueryText(context.Target.PostgresMajorVersion, HbaRulesSource));
 
-    internal static string BuildQueryText(int postgresMajorVersion, string hbaRulesSource)
+    internal static string BuildQueryText(int postgresMajorVersion, string hbaRulesSource, string sessionsSource = SessionsSource)
     {
         /* The rules run inside query_to_xml behind a lazy CASE: EXECUTE is checked when a statement is planned. Hex keeps xml escaping out. */
         var inner = ("SELECT pg_catalog.encode(pg_catalog.convert_to(coalesce(jsonb_agg((to_jsonb(r) - 'options' - 'error') "
@@ -114,12 +117,16 @@ hits (check_name, severity, item, sort_key) AS (
            lpad((1000000000 - u.sessions)::text, 10, '0') || ' ' || coalesce(u.usename, '') || ' ' || coalesce(u.application_name, '') || ' ' || u.client
     FROM (
         SELECT a.usename::text AS usename, a.application_name, host(a.client_addr) AS client, count(*) AS sessions
-        FROM pg_catalog.pg_stat_activity AS a
+        FROM {sessionsSource} AS a
         JOIN pg_catalog.pg_stat_ssl AS s ON s.pid = a.pid AND NOT s.ssl
         WHERE a.datname = current_database()
         AND   a.backend_type = 'client backend'
         AND   a.client_addr IS NOT NULL
         AND   NOT (a.client_addr <<= '127.0.0.0/8'::inet OR a.client_addr = '::1'::inet)
+        /* The monitor's own sessions: the user, application and address of this backend. */
+        AND   NOT EXISTS (SELECT 1 FROM {sessionsSource} AS me
+                          WHERE me.pid = pg_catalog.pg_backend_pid() AND me.usename = a.usename
+                          AND   me.application_name = a.application_name AND me.client_addr = a.client_addr)
         {gss}
         GROUP BY a.usename, a.application_name, a.client_addr
     ) AS u
@@ -158,9 +165,14 @@ checks AS (
            CASE
                WHEN c.check_name LIKE 'hba\_%' AND NOT e.hba_can THEN
                    CASE WHEN e.managed THEN 'The provider manages these rules.'
-                        ELSE 'Grant EXECUTE ON FUNCTION pg_catalog.pg_hba_file_rules() to the monitoring login in this database.' END
+                        ELSE 'Grant EXECUTE ON FUNCTION pg_catalog.pg_hba_file_rules() to the monitoring login in any monitored database.' END
                WHEN c.check_name = 'unencrypted_sessions' AND NOT pg_catalog.pg_has_role(current_user, 'pg_read_all_stats', 'USAGE') THEN
                    'Grant pg_read_all_stats to the monitoring login.'
+               /* A reload rejects a file with an error and keeps the old rules, so a clean file proves nothing about them. */
+               WHEN c.check_name IN ('hba_no_password', 'hba_clear_password', 'hba_md5')
+                    AND EXISTS (SELECT 1 FROM rules WHERE has_error)
+                    AND NOT EXISTS (SELECT 1 FROM hits AS h WHERE h.check_name = c.check_name) THEN
+                   'pg_hba.conf has errors, so the rules in force are unknown.'
            END AS not_visible
     FROM env AS e
     CROSS JOIN (VALUES

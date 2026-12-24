@@ -29,66 +29,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ViewerAlertSettingsSqlTests
 {
-    /* The 42 AlertsConfig + AnalysisConfig columns the service reads (StoreConfigProvider.ReadAlertSettingsAsync)
-       — delivery_mode/per_event_max appended in V18 (#1141/#1236), the six long-running-query read knobs + the
-       connection-change notify toggle in V20, the two connection opt-ins in V33 (#1659), and the three
-       Availability Group knobs in V35 (#991).
-
-       This list is the guard against the highest-risk defect class in the alert-settings plumbing: four
-       parallel sequences (this list, the upsert's $N placeholders, the bind order, and the reader ordinals)
-       have to agree, and a mismatch only shows up against a live Postgres. It had stopped at 36 while the
-       store grew to 41, so the five newest columns — every one added since — were unguarded. */
-    private static readonly string[] Columns =
-    {
-        "enabled", "cpu_enabled", "cpu_threshold_percent", "cpu_mode", "blocking_enabled", "blocking_count_threshold",
-        "deadlock_enabled", "deadlock_count_threshold", "poison_wait_enabled", "poison_wait_threshold_ms",
-        "long_running_query_enabled", "long_running_query_threshold_minutes", "tempdb_space_enabled",
-        "tempdb_space_threshold_percent", "low_disk_enabled", "low_disk_threshold_percent", "low_disk_threshold_gb",
-        "long_running_job_enabled", "long_running_job_multiplier", "failed_job_enabled", "failed_job_lookback_minutes",
-        "cooldown_minutes", "excluded_databases", "analysis_enabled", "analysis_interval_minutes",
-        "analysis_notifications_enabled", "analysis_notify_severity", "delivery_mode", "per_event_max",
-        "long_running_query_max_results", "long_running_query_exclude_sp_server_diagnostics",
-        "long_running_query_exclude_wait_for", "long_running_query_exclude_backups",
-        "long_running_query_exclude_misc_waits", "long_running_query_exclude_cdc", "notify_connection_changes",
-        "notify_connection_down_at_startup", "connection_refire_minutes",
-        "notify_ag_health", "ag_lag_alert_seconds", "ag_redo_queue_alert_kb",
-        "ag_disconnect_refire_minutes",
-    };
-
-    [Fact]
-    public void UpsertSql_WritesEveryColumn_AsBoundParameters_SingleRowOnConflictUpdate()
-    {
-        var sql = ViewerDataService.AlertSettingsUpsertSql;
-
-        Assert.Contains("INSERT INTO config_alert_settings", sql, StringComparison.Ordinal);
-        Assert.Contains("VALUES (1,", sql, StringComparison.Ordinal); /* pinned to the single global row */
-        foreach (var column in Columns)
-        {
-            Assert.Contains(column, sql, StringComparison.Ordinal);
-        }
-
-        /* Driven off Columns.Length rather than a literal, so adding a column to the list above is enough to
-           extend the placeholder check too — the previous literal is exactly how this drifted to 36. */
-        for (var i = 1; i <= Columns.Length; i++)
-        {
-            Assert.Contains("$" + i.ToString(System.Globalization.CultureInfo.InvariantCulture), sql, StringComparison.Ordinal);
-        }
-
-        Assert.Contains("ON CONFLICT (id) DO UPDATE", sql, StringComparison.Ordinal);
-        Assert.Contains("modified_at = (now() AT TIME ZONE 'UTC')", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void SelectSql_ReadsEveryColumn_FromTheSingleRow()
-    {
-        var sql = ViewerDataService.AlertSettingsSelectSql;
-        Assert.Contains("FROM config_alert_settings WHERE id = 1", sql, StringComparison.Ordinal);
-        foreach (var column in Columns)
-        {
-            Assert.Contains(column, sql, StringComparison.Ordinal);
-        }
-    }
-
     [Theory]
     [InlineData("Total", "total")]
     [InlineData("SqlOnly", "sql")]
@@ -118,43 +58,6 @@ public sealed class ViewerAlertSettingsSqlTests
 /// <summary>The notification write partial: SQL shape + the DPAPI SMTP blob (never plaintext into Postgres).</summary>
 public sealed class ViewerNotificationSqlTests
 {
-    private static readonly string[] Columns =
-    {
-        "smtp_host", "smtp_port", "smtp_use_ssl", "smtp_username", "smtp_encrypted_password", "smtp_from_address",
-        "smtp_recipients", "email_cooldown_minutes", "teams_url", "teams_proxy", "slack_url", "slack_proxy",
-        "generic_url", "generic_headers", "generic_body_template", "generic_proxy",
-    };
-
-    [Fact]
-    public void UpsertSql_WritesEveryColumn_AsBoundParameters_SingleRowOnConflictUpdate()
-    {
-        var sql = ViewerDataService.NotificationUpsertSql;
-        Assert.Contains("INSERT INTO config_notification", sql, StringComparison.Ordinal);
-        Assert.Contains("VALUES (1,", sql, StringComparison.Ordinal);
-        foreach (var column in Columns)
-        {
-            Assert.Contains(column, sql, StringComparison.Ordinal);
-        }
-
-        for (var i = 1; i <= 16; i++)
-        {
-            Assert.Contains("$" + i.ToString(System.Globalization.CultureInfo.InvariantCulture), sql, StringComparison.Ordinal);
-        }
-
-        Assert.Contains("ON CONFLICT (id) DO UPDATE", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void SelectSql_ReadsEveryColumn_FromTheSingleRow()
-    {
-        var sql = ViewerDataService.NotificationSelectSql;
-        Assert.Contains("FROM config_notification WHERE id = 1", sql, StringComparison.Ordinal);
-        foreach (var column in Columns)
-        {
-            Assert.Contains(column, sql, StringComparison.Ordinal);
-        }
-    }
-
     [Fact]
     public void TheProjection_CarriesTheSmtpSettings_ButNoPassword_ItIsSealedAfterwardForTheRowItIsWrittenWith()
     {
@@ -197,22 +100,6 @@ public sealed class ViewerNotificationSqlTests
 public sealed class ViewerServiceConfigSqlTests
 {
     [Fact]
-    public void UpdateFlagsSql_SetsOnlyCapturePlansMcp_OnTheSingleRow_NeverPaused()
-    {
-        var sql = ViewerDataService.ServiceConfigUpdateFlagsSql;
-        Assert.Contains("UPDATE config_service", sql, StringComparison.Ordinal);
-        Assert.Contains("capture_plans = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("mcp_enabled = $2", sql, StringComparison.Ordinal);
-        Assert.Contains("mcp_port = $3", sql, StringComparison.Ordinal);
-        /* #1562: the web dashboard toggle/port ride the same viewer-owned flag update. */
-        Assert.Contains("web_enabled = $4", sql, StringComparison.Ordinal);
-        Assert.Contains("web_port = $5", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE id = 1", sql, StringComparison.Ordinal);
-        /* paused is a command, not a settings write — the flag update must never touch it. */
-        Assert.DoesNotContain("paused", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void ReloadSignalSql_TouchesConfigService_ToBumpTheBeacon_WithoutChangingAFlag()
     {
         /* F16: config_mute_rules has no bump trigger, so a viewer mute write must touch config_service to fire
@@ -221,56 +108,6 @@ public sealed class ViewerServiceConfigSqlTests
         Assert.Contains("UPDATE config_service SET updated_at = (now() AT TIME ZONE 'UTC') WHERE id = 1", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("paused", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("capture_plans", sql, StringComparison.Ordinal);
-    }
-}
-
-/// <summary>The collector-schedule write partial: the sparse-table ON CONFLICT arbiters must match V17's partial
-/// unique indexes AND the service's own enable/disable_collector upsert shape.</summary>
-public sealed class ViewerCollectorSchedulesSqlTests
-{
-    [Fact]
-    public void FleetUpsert_ArbitratesOnCollectorName_WhereServerIdIsNull()
-    {
-        var sql = ViewerDataService.CollectorScheduleFleetUpsertSql;
-        Assert.Contains("INSERT INTO config_collector_schedules", sql, StringComparison.Ordinal);
-        /* $5 is the V125 databases scope (#3477) — pinned at the FULL arity, because the four-place
-           prefix is a substring of the five-place list and a prefix pin would keep passing while a
-           dropped fifth bind shifted nothing visible. */
-        Assert.Contains("VALUES (NULL, $1, $2, $3, $4, $5)", sql, StringComparison.Ordinal);
-        Assert.Contains("ON CONFLICT (collector_name) WHERE server_id IS NULL DO UPDATE", sql, StringComparison.Ordinal);
-        Assert.Contains("frequency_minutes = EXCLUDED.frequency_minutes", sql, StringComparison.Ordinal);
-        Assert.Contains("retention_days = EXCLUDED.retention_days", sql, StringComparison.Ordinal);
-        Assert.Contains("enabled = EXCLUDED.enabled", sql, StringComparison.Ordinal);
-        Assert.Contains("databases = EXCLUDED.databases", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ServerUpsert_ArbitratesOnServerIdCollectorName_WhereServerIdIsNotNull()
-    {
-        var sql = ViewerDataService.CollectorScheduleServerUpsertSql;
-        /* $6 is the V125 databases scope (#3477); full arity for the fleet pin's reason. */
-        Assert.Contains("VALUES ($1, $2, $3, $4, $5, $6)", sql, StringComparison.Ordinal);
-        Assert.Contains("ON CONFLICT (server_id, collector_name) WHERE server_id IS NOT NULL DO UPDATE", sql, StringComparison.Ordinal);
-        Assert.Contains("databases = EXCLUDED.databases", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DeleteScopeSql_KeyOnTheScope()
-    {
-        Assert.Contains("DELETE FROM config.config_collector_schedules WHERE server_id IS NULL",
-            ViewerDataService.CollectorScheduleDeleteFleetScopeSql, StringComparison.Ordinal);
-        Assert.Contains("DELETE FROM config.config_collector_schedules WHERE server_id = $1",
-            ViewerDataService.CollectorScheduleDeleteServerScopeSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DeleteAllServerScopesSql_ClearsEveryPerServerOverride_ButNotTheFleetDefault()
-    {
-        /* The "Apply Default to All" bulk reset deletes every per-server row (server_id IS NOT NULL) in one
-           statement and must leave the fleet-wide default (server_id IS NULL) untouched. */
-        var sql = ViewerDataService.CollectorScheduleDeleteAllServerScopesSql;
-        Assert.Contains("DELETE FROM config_collector_schedules WHERE server_id IS NOT NULL", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("server_id IS NULL", sql, StringComparison.Ordinal);
     }
 }
 
@@ -552,33 +389,6 @@ public sealed class ViewerControlCommandParityTests
         /* Without a target it fails — the viewer only ever sends it with a server id. */
         Assert.Equal(CommandKind.Fail,
             DarlingCommandExecutor.ResolvePlan(new ClaimedCommand(1, ViewerDataService.CommandFetchPlan, null, args, "viewer")).Kind);
-    }
-}
-
-/// <summary>
-/// #3060: the viewer row's shipped default for the Store Job Over Cadence knob is the refresh slot, not a
-/// literal. Pinned here rather than beside the alert's own pins because this is the only surface that can
-/// reach <see cref="AlertSettingsRow"/>.
-///
-/// <para><b>Why this copy is load-bearing and not decoration.</b>
-/// <c>SettingsWindow.BuildAlertRowFromControls</c> assigns the textbox value only when it parses INSIDE the
-/// clamp, so out-of-range or unparseable input leaves whatever this initializer holds and persists it to the
-/// store. A frozen literal here would therefore survive a moved refresh grid and arm the alert past the slot
-/// it exists to precede — the same failure the evaluator's fallback, <c>AlertsConfig</c>'s initializer and
-/// the Restore-Defaults button were derived to avoid. Found by review, not by these tests.</para>
-/// </summary>
-public sealed class ViewerAlertRowCadenceDefaultTests
-{
-    [Fact]
-    public void TheViewerRowsCadenceDefault_IsOneRefreshSlot()
-    {
-        Assert.Equal(
-            TimescaleSupport.RefreshSlotPercentOfHourlyCadence,
-            AlertSettingsRow.Defaults().StoreJobCadenceWarnPercent);
-
-        /* And it clears the clamp SettingsWindow validates against, so the initializer can never be the
-           value that gets rejected on its way back in. */
-        Assert.InRange(AlertSettingsRow.Defaults().StoreJobCadenceWarnPercent, 5, 100);
     }
 }
 

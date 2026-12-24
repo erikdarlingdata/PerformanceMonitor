@@ -73,7 +73,7 @@ The list can be empty. A new install starts with `"servers": []`, and you add th
 | Key | Default | Notes |
 |---|---|---|
 | `name` | `""` | Display name; falls back to `host` |
-| `host` | *(required)* | Server/instance to monitor |
+| `host` | *(required)* | Server/instance to monitor. For a PostgreSQL server, the host cannot hold a comma, and a new entry with one is not added. Use one entry for each server, and put the port in `port` |
 | `engine` | `"sqlserver"` | `"sqlserver"` or `"postgres"` (`postgresql` / `pg` / `aurora-postgresql` also accepted). Configuration rather than something probed, because it decides which driver builds the connection string before there is a connection to ask. An omitted or unrecognized value means SQL Server, so every existing `darling.json` keeps its exact present behaviour — see [PostgreSQL targets](postgresql-targets.md#) |
 | `port` | *(driver default)* | PostgreSQL targets on a non-default port. SQL Server carries its port in the host as `host,1433` instead, and that convention is left alone |
 | `database` | *(none)* | Azure SQL Database only: the one database this entry monitors (also part of the server's storage identity). PostgreSQL targets connect to the maintenance database and read cluster-wide catalogs |

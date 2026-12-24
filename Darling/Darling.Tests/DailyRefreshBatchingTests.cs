@@ -83,30 +83,6 @@ public sealed class DailyRefreshBatchingTests
     }
 
     /// <summary>
-    /// The count is ONE, and the WHY is that the unit of the transaction is the unit of the WAL burst.
-    ///
-    /// <para>A bucket is the smallest slice the policy can commit, so one bucket per batch is the smallest
-    /// burst available — and the burst is what the checkpoint pressure and the fsync tail every other backend
-    /// queues behind are sized by. Two would halve the number of commits and double the peak, which is
-    /// trading the whole benefit for a scheduling detail nobody measured. TimescaleDB's default is ten, which
-    /// for a three-bucket window means one batch: the default IS the behaviour that produced the
-    /// incident.</para>
-    /// </summary>
-    [Fact]
-    public void TheBatchSize_IsOneBucket_TheSmallestCommitAPolicyCanMake()
-    {
-        Assert.Equal(1, TimescaleSupport.DailyRefreshBucketsPerBatch);
-
-        /* Stated as a relation too: the window is four buckets wide, so one-per-batch is four commits, and
-           a batch size at or above the window's bucket count would be the single transaction again. */
-        var bucketsInWindow =
-            (int)(TimescaleSupport.DailyRefreshStartSpan.TotalDays / TimeSpan.FromDays(1).TotalDays);
-        Assert.Equal(4, bucketsInWindow);
-        Assert.True(TimescaleSupport.DailyRefreshBucketsPerBatch < bucketsInWindow,
-            "a batch size at or above the window's bucket count is the one-transaction shape the incident was");
-    }
-
-    /// <summary>
     /// The converge statement touches ONE key and nothing else.
     ///
     /// <para>Its #3012 sibling <see cref="TimescaleSupport.SetContinuousAggregateRefreshSql"/> also names

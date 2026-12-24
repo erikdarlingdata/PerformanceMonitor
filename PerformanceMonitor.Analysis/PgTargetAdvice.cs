@@ -34,6 +34,34 @@ public static partial class PgTargetAdvice
         ArgumentNullException.ThrowIfNull(rootFactKey);
         ArgumentNullException.ThrowIfNull(factsByKey);
 
+        var block = ComposeByKey(rootFactKey, factsByKey);
+        /* shared_buffers, effective_cache_size and maintenance_work_mem place the sizing sentence inside their own block. The
+           spill and checkpoint cards carry the remediation of the setting they lead to. */
+        var sized = rootFactKey switch
+        {
+            PgTargetFactKeys.TempSpill => PgTargetFactKeys.ConfigWorkMem,
+            PgTargetFactKeys.CheckpointPressure => PgTargetFactKeys.ConfigMaxWalSize,
+            PgTargetFactKeys.ConfigRandomPageCost or PgTargetFactKeys.ConfigMaxWalSize or PgTargetFactKeys.ConfigWalCompression
+                or PgTargetFactKeys.ConfigWorkMem => rootFactKey,
+            _ => null,
+        };
+        if (block is null || sized is null) return block;
+        /* Appended, so a block's own opening stays first for the audit row's restated-value trim. */
+        return SizingSentence(factsByKey, sized) is { } why ? block with { Remediation = block.Remediation + " " + why } : block;
+    }
+
+    /// <summary>The sizing sentence for a setting that has a value to suggest or sits outside its range.</summary>
+    private static string? SizingSentence(IReadOnlyDictionary<string, Fact> facts, string key) =>
+        PgConfigSizing.Suggest(facts).TryGetValue(key, out var s) && (s.Text is not null || s.OutOfRange)
+            ? s.Why
+            : null;
+
+    /// <summary>The missing host memory sentence, for the settings sized from memory alone.</summary>
+    private static string? NoMemorySentence(IReadOnlyDictionary<string, Fact> facts, string key) =>
+        PgConfigSizing.Suggest(facts).TryGetValue(key, out var s) && s.Missing == "host memory" ? s.Why : null;
+
+    private static AdviceBlock? ComposeByKey(string rootFactKey, IReadOnlyDictionary<string, Fact> factsByKey)
+    {
         if (PgTargetFactKeys.IsPgAnomalyKey(rootFactKey))
             return ComposeAnomaly(rootFactKey, factsByKey);
         if (rootFactKey.StartsWith(PgTargetFactKeys.WaitKeyPrefix, StringComparison.Ordinal))

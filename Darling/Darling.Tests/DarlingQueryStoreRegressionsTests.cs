@@ -100,11 +100,8 @@ public sealed class DarlingQueryStoreRegressionsSurfaceAndSqlTests
     }
 
     /// <summary>
-    /// #4310: the grid keeps its own copy of <c>BaselineLookbackDays</c> (it cannot reference this project)
-    /// and pins it equal to 7 in <c>ViewerQueryStoreRegressionsTests.BaselineLookbackDays_IsSevenDays_SameAsTheMcpReaderAndLite</c>.
-    /// This reader's OWN constant had no such pin — nothing stopped the two copies drifting apart, since
-    /// #4217's fixed-baseline lower bound above depends on this constant's value at the call site rather
-    /// than in the SQL text.
+    /// #4310: #4217's fixed-baseline lower bound above depends on this constant at the call site, not in the SQL text.
+    /// The Viewer and Lite each keep a copy of it, and all three must stay equal.
     /// </summary>
     [Fact]
     public void BaselineLookbackDays_IsSevenDays_SameAsTheViewerAndLite()

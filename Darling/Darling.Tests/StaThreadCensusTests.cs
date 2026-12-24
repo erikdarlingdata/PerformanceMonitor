@@ -40,8 +40,6 @@ public sealed class StaThreadCensusTests
         ["StaTestThread.cs"] = "the host: the one place the shared STA thread is started",
         ["StaTestThreadTests.cs"] = "the host's own tests assert the thread's apartment state",
         ["StaThreadCensusTests.cs"] = "this census names the text it scans for",
-        ["WpfExitSwitchTests.cs"] = "#5598: it needs a WPF STA thread that has ENDED, to time what the process-exit handler does for it; the shared "
-            + "thread never ends. It takes StaTestThread.EnterExclusive() so it cannot overlap a body on the shared thread.",
     };
 
     /// <summary>Anti-vacuity: the suite has well over this many files that use the host, so a scan that stopped seeing them fails.</summary>

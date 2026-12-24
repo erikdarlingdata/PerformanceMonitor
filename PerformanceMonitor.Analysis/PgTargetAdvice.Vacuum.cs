@@ -622,12 +622,20 @@ public static partial class PgTargetAdvice
         if (!facts.TryGetValue(PgTargetFactKeys.ConfigMaintWorkMem, out _))
             return s_maintWorkMemStatic;
 
+        /* A sized value, or the reason a raise is blocked, replaces the advice to raise autovacuum_work_mem. */
+        var block = s_maintWorkMemStatic with
+        {
+            Remediation = SizingSentence(facts, PgTargetFactKeys.ConfigMaintWorkMem) is { } sized
+                ? sized + " Autovacuum workers use this setting unless autovacuum_work_mem is set."
+                : Join(s_maintWorkMemStatic.Remediation, NoMemorySentence(facts, PgTargetFactKeys.ConfigMaintWorkMem)),
+        };
+
         if (facts.TryGetValue(PgTargetFactKeys.AutovacuumBacklog, out var bl) && bl.Severity > 0)
         {
             var table = string.IsNullOrEmpty(bl.ObjectName) ? "the backlogged table" : bl.ObjectName;
             var dead = bl.Metadata.GetValueOrDefault(PgTargetScorer.BacklogDeadTuplesKey);
             var bytesNeeded = dead * 6;
-            return s_maintWorkMemStatic with
+            return block with
             {
                 Headline = $"maintenance_work_mem is being tested by {table}'s {Fmt(dead)} dead tuples",
                 Investigation = s_maintWorkMemStatic.Investigation +
@@ -635,7 +643,7 @@ public static partial class PgTargetAdvice
             };
         }
 
-        return s_maintWorkMemStatic;
+        return block;
     }
 
     /* ── CONFIG_PG_AUTOVACUUM_DISABLED (#3691 step 22, design §3.1): a table that turned autovacuum off and fell

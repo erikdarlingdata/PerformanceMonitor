@@ -6,8 +6,9 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { el, mount } from "../../util.js";
-import { setPanelSignal, getPanelSignal } from "../../panels.js";
+import { el } from "../../util.js";
+import { setPanelSignal, getPanelSignal, drawController } from "../../panels.js";
+import { panelSlot } from "../../refresh-in-place.js";
 import { tablePanel, COLLECTION_LOG_COLUMNS } from "./shared.js";
 
 /* #5227: the collector picked on the Collectors panel, keyed by server at MODULE scope so the 60 s rebuild of the tab
@@ -57,15 +58,13 @@ export function collectionLogStatusBar(status, setStatus) {
 }
 
 export function collectionLogPanel(server, ctx) {
-  const slot = el("div", {}, []);
-  slot.style.display = "contents";
+  const slot = panelSlot();
   const draw = () => {
     const previous = collectionLogDraws.get(server);
     if (previous) previous.abort();
-    const mine = new AbortController();
-    collectionLogDraws.set(server, mine);
     const outer = getPanelSignal();
-    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
+    const mine = drawController(outer);
+    collectionLogDraws.set(server, mine);
     const picked = collectorPick.get(server);
     const status = statusPick.get(server) || null;
     const params = picked ? { server, hours: COLLECTOR_HISTORY_HOURS, limit: 200, collector_name: picked } : { server, hours: ctx.hours, limit: 200 };
@@ -95,10 +94,10 @@ export function collectionLogPanel(server, ctx) {
         (picked ? "No runs of " + picked + " in the last 7 days" : "No collector runs in the selected window") + (status ? " with status " + status : "") + "."
     );
     setPanelSignal(outer);
-    mount(slot, [statusBar, chip, logPanel]);
+    slot.show([statusBar, chip, logPanel]);
   };
   collectionLogRedraw.set(server, draw);
   draw();
-  return slot;
+  return slot.outer;
 }
 

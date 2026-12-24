@@ -1190,7 +1190,7 @@ public sealed partial class ViewerDataService
             {
                 if (plan.DecisionError is { } decisionError)
                 {
-                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(decisionError, connection, transaction, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
                     LogTableReadFallback("Query Store grid", elapsed, "the source decision failed", null);
                 }
 
@@ -1880,12 +1880,13 @@ public sealed partial class ViewerDataService
                     cancellationToken, splitAtLiteralEnd: true, inTransaction: true);
                 if (!plan.UseTable)
                 {
+                    /* A failed decision leaves the transaction aborted, so the other window cannot be read in it: the catch below answers for both. */
                     if (plan.DecisionError is { } decisionError)
                     {
-                        await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, _dataSource, [serverId], end, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+                        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(decisionError);
                     }
 
-                    return (false, start, TimeSpan.Zero, plan.DecisionFailed ? $"the source decision failed ({plan.DecisionFault})" : "the gate says raw");
+                    return (false, start, TimeSpan.Zero, "the gate says raw");
                 }
 
                 var (margin, _) = await QueryStoreIntervalWide.ResolveEdgeMarginAndLongestSpanAsync(
@@ -1961,9 +1962,10 @@ public sealed partial class ViewerDataService
                 ? $"{ex.GetType().Name}: {ex.Message} (SqlState {pg.SqlState})"
                 : $"{ex.GetType().Name}: {ex.Message}";
             LastComparisonTableReadFailure = failure;
-            /* #13010: the earlier end decides, because an empty side reads as queries that are new or gone. */
-            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(
-                ex, _dataSource, [serverId], currentEnd < baselineEnd ? currentEnd : baselineEnd, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+            /* #13010: the earlier end decides, because an empty side reads as queries that are new or gone. The transaction has
+               ended, and the caller still holds the connection (#13070). */
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(
+                ex, connection, aborted: null, [serverId], currentEnd < baselineEnd ? currentEnd : baselineEnd, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
             ViewerLogger.Debug("QueryStore", $"Query Store comparison: the interval-table read failed ({failure}); reading raw history (#11493)");
             return null;
         }
@@ -2487,7 +2489,7 @@ public sealed partial class ViewerDataService
             {
                 if (plan.DecisionError is { } decisionError)
                 {
-                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(decisionError, connection, transaction, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
                     LogTableReadFallback("Query Store slicer", elapsed, "the source decision failed", null);
                 }
 

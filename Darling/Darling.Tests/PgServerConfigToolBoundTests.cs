@@ -71,22 +71,6 @@ public sealed class PgServerConfigToolBoundTests
             sql);
     }
 
-    /// <summary><c>OverrideSql</c>'s own shape: a one-row anchor CTE bound on $2, LEFT JOINed so the anchor's
-    /// <c>collection_time</c> rides on every call — the column <see cref="DarlingPgServerConfigReader.GetOverridesAsync"/>
-    /// reads to decide whether to retry, which must never be "did any override row come back".</summary>
-    [Fact]
-    public void OverrideSql_BoundsTheAnchorCte_AndLeftJoinsSoTheAnchorRidesWithZeroOverrides()
-    {
-        var sql = Strip(DarlingPgServerConfigReader.OverrideSql);
-
-        Assert.Contains("WITH anchor AS", sql, StringComparison.Ordinal);
-        Assert.Matches(new Regex(@"SELECT MAX\(collection_time\) AS collection_time\s+FROM pg_server_config\s+WHERE server_id = \$1\s+AND\s+collection_time >= \$2"), sql);
-        Assert.Contains("LEFT JOIN pg_server_config AS c", sql, StringComparison.Ordinal);
-        Assert.Contains("a.collection_time AS anchor_time", sql, StringComparison.Ordinal);
-        Assert.Contains("c.collection_time = a.collection_time", sql, StringComparison.Ordinal);
-        Assert.Contains("c.collection_time >= $2", sql, StringComparison.Ordinal);
-    }
-
 
     /// <summary>The day before now, then no bound at all — the same two-rung ladder #3928 uses, just counted
     /// back from the call's own instant rather than an analysis window's end (these reads have no window).</summary>

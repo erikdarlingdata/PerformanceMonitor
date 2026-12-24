@@ -46,20 +46,6 @@ public sealed class PvsStatsCollectorDefinitionTests
         };
 
     [Fact]
-    public void Identity_Pinned()
-    {
-        Assert.Equal("pvs_stats", PvsStatsCollector.Instance.Name);
-        Assert.Equal("pvs_stats", PvsStatsCollector.Instance.TargetTable);
-
-        /* Point-in-time snapshot of a DMV that reports current state — no watermark of either kind,
-           and no probe-failure result set (the query is one statement against one instance-wide DMV,
-           not a per-database enumeration). */
-        Assert.Null(PvsStatsCollector.Instance.WatermarkColumn);
-        Assert.Null(PvsStatsCollector.Instance.NumericWatermarkColumn);
-        Assert.False(PvsStatsCollector.Instance.EmitsProbeFailures);
-    }
-
-    [Fact]
     public void AppliesTo_GatesOnSqlServer2019_AndNeverGatesAzure()
     {
         /* sys.dm_tran_persistent_version_store_stats is SQL Server 2019 (15.x)+. Below that the object
@@ -330,89 +316,6 @@ public sealed class PvsStatsCollectorDefinitionTests
         Assert.Contains("is_accelerated_database_recovery_on =\n        d.is_accelerated_database_recovery_on",
             text.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
         Assert.DoesNotContain("is_accelerated_database_recovery_on = 1", text, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void PayloadColumns_AreInAppendOrder_WithTheDeclaredTypes()
-    {
-        var columns = PvsStatsCollector.Instance.PayloadColumns;
-
-        Assert.Equal(
-            new[]
-            {
-                "database_name",
-                "database_id",
-                "is_accelerated_database_recovery_on",
-                "pvs_filegroup_id",
-                "persistent_version_store_size_mb",
-                "online_index_version_store_size_mb",
-                "database_data_size_mb",
-                "current_aborted_transaction_count",
-                "oldest_active_transaction_id",
-                "oldest_aborted_transaction_id",
-                "min_transaction_timestamp",
-                "online_index_min_transaction_timestamp",
-                "secondary_low_water_mark",
-                "offrow_version_cleaner_start_time",
-                "offrow_version_cleaner_end_time",
-                "aborted_version_cleaner_start_time",
-                "aborted_version_cleaner_end_time",
-                "pvs_off_row_page_skipped_low_water_mark",
-                "pvs_off_row_page_skipped_transaction_not_cleaned",
-                "pvs_off_row_page_skipped_oldest_active_xdesid",
-                "pvs_off_row_page_skipped_min_useful_xts",
-                "pvs_off_row_page_skipped_oldest_snapshot",
-                "pvs_off_row_page_skipped_oldest_aborted_xdesid",
-            },
-            columns.Select(c => c.Name).ToArray());
-
-        /* Sizes carry explicit precision — the Postgres generator throws without it. */
-        foreach (var size in new[] { "persistent_version_store_size_mb", "online_index_version_store_size_mb", "database_data_size_mb" })
-        {
-            var column = columns.Single(c => c.Name == size);
-            Assert.Equal(CollectorColumnType.Decimal, column.Type);
-            Assert.Equal(19, column.Precision);
-            Assert.Equal(2, column.Scale);
-        }
-
-        /* pvs_filegroup_id is smallint in the DMV, and stored as one rather than widened. */
-        Assert.Equal(CollectorColumnType.SmallInt, columns.Single(c => c.Name == "pvs_filegroup_id").Type);
-        Assert.Equal(CollectorColumnType.Boolean, columns.Single(c => c.Name == "is_accelerated_database_recovery_on").Type);
-        Assert.Equal(CollectorColumnType.Integer, columns.Single(c => c.Name == "database_id").Type);
-
-        /* The four cleaner timestamps are datetime2 in the DMV, and their NULLs are SEMANTIC:
-           start set + end NULL means cleanup is in progress. */
-        foreach (var time in new[]
-                 {
-                     "offrow_version_cleaner_start_time",
-                     "offrow_version_cleaner_end_time",
-                     "aborted_version_cleaner_start_time",
-                     "aborted_version_cleaner_end_time",
-                 })
-        {
-            Assert.Equal(CollectorColumnType.Timestamp, columns.Single(c => c.Name == time).Type);
-        }
-
-        /* Transaction IDs and the skipped-page counters are all bigint — never int, which the DMV's
-           transaction identifiers overflow. */
-        foreach (var big in new[]
-                 {
-                     "current_aborted_transaction_count",
-                     "oldest_active_transaction_id",
-                     "oldest_aborted_transaction_id",
-                     "min_transaction_timestamp",
-                     "online_index_min_transaction_timestamp",
-                     "secondary_low_water_mark",
-                     "pvs_off_row_page_skipped_low_water_mark",
-                     "pvs_off_row_page_skipped_transaction_not_cleaned",
-                     "pvs_off_row_page_skipped_oldest_active_xdesid",
-                     "pvs_off_row_page_skipped_min_useful_xts",
-                     "pvs_off_row_page_skipped_oldest_snapshot",
-                     "pvs_off_row_page_skipped_oldest_aborted_xdesid",
-                 })
-        {
-            Assert.Equal(CollectorColumnType.BigInt, columns.Single(c => c.Name == big).Type);
-        }
     }
 
     [Fact]

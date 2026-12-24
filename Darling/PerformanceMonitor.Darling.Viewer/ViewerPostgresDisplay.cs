@@ -2604,7 +2604,7 @@ internal static class PgDisplay
         return new SecurityCheckRow
         {
             Check = SecurityCheckName(row.CheckName),
-            State = row.State switch
+            State = (row.State switch
             {
                 "ok" => "OK",
                 "review" => "Review",
@@ -2612,7 +2612,7 @@ internal static class PgDisplay
                 "not_visible" => "Not visible",
                 "not_applicable" => "Does not apply",
                 _ => row.State,
-            },
+            }) + (row.IsOld ? " (old)" : ""),
             Database = row.DatabaseName ?? "",
             Found = read ? row.ItemCount : null,
             Details = SecurityDetails(row),
@@ -2620,7 +2620,8 @@ internal static class PgDisplay
             Severity = row.State switch
             {
                 "warning" or "review" => HealthSeverity.Warning,
-                "ok" => HealthSeverity.Healthy,
+                /* An old OK is no all-clear. */
+                "ok" when !row.IsOld => HealthSeverity.Healthy,
                 _ => HealthSeverity.Unknown,
             },
             Collected = SnapshotTime(captured),
@@ -2796,10 +2797,11 @@ internal static class PgDisplay
 
         var partitionsAdded = Number(detail, "partitions_added") ?? 0;
         var partitionsDropped = Number(detail, "partitions_dropped") ?? 0;
-        /* partition_names is one list, so it names the partitions only when every one of them went the same way. */
-        var names = partitionsAdded > 0 && partitionsDropped > 0 ? new List<string>() : Strings(detail, "partition_names");
-        if (partitionsAdded > 0) parts.Add(Partitions(partitionsAdded, "added", names));
-        if (partitionsDropped > 0) parts.Add(Partitions(partitionsDropped, "dropped", names));
+        /* The stored names are one list: the added partitions first, then the dropped ones, cut at a cap. */
+        var names = Strings(detail, "partition_names");
+        var addedNames = names.Take((int)Math.Min(partitionsAdded, names.Count)).ToList();
+        if (partitionsAdded > 0) parts.Add(Partitions(partitionsAdded, "added", addedNames));
+        if (partitionsDropped > 0) parts.Add(Partitions(partitionsDropped, "dropped", names.Skip(addedNames.Count).ToList()));
 
         if (Number(detail, "bytes_before") is { } before && Number(detail, "bytes_after") is { } after)
         {
