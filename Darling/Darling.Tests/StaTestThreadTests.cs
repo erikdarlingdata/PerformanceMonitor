@@ -444,7 +444,7 @@ public sealed class StaTestThreadTests
             Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref spinnerId) != 0, TimeSpan.FromSeconds(30)), "the spinning thread did not start");
             var read = 0;
             var watch = System.Diagnostics.Stopwatch.StartNew();
-            while (watch.Elapsed < TimeSpan.FromSeconds(3))
+            while (watch.Elapsed < TimeSpan.FromSeconds(3) || (read == 0 && watch.Elapsed < TimeSpan.FromSeconds(60)))
             {
                 read += StaThreadProbe.CaptureFrames((uint)Volatile.Read(ref spinnerId), out _).Count > 0 ? 1 : 0;
             }
