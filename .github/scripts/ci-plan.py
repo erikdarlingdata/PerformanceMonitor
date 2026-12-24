@@ -118,6 +118,14 @@ Rules, in order:
      not C# or web JavaScript changed since, a shared const or enum is part of a file changed since, or the map answers FULL for the
      files changed since.
 
+ 13. Comment-only files (#13084): a .cs, .json or .xaml product file whose content without comments is equal before and after
+     (comment_only_files). Such a file adds the build, the Stage=Guard classes of both suites and the classes whose source names it. It
+     adds no class from the map, the changed symbols or the consts, and none that reads the whole tree or a text pattern: the hourly full
+     suite on dev runs those. The rest of the change plans as it would alone. A new, deleted or renamed file, a test project file, a build
+     or CI input, documentation, a file no area knows and any file the check cannot read plan as rules 1 to 12 say.
+     In a repeat run (rule 12) a comment-only file the earlier run did not have changed adds only the classes that name it. One it did
+     have may have held a code change there, so it counts as any other file changed since.
+
 Standard library only. Run: python -I .github/scripts/ci-plan.py --event pull_request --base dev --files-file FILE
 """
 from __future__ import annotations
@@ -427,6 +435,180 @@ def ready_picks(rules, files: "list[str]", base: str, catalog: dict, selection: 
         return None, f"the map selection failed ({type(exc).__name__}: {str(exc)[:80]})"
 
 
+# ---------------------------------------------------------------------------------------------------------
+# Rule 13 (#13084): which changed files differ in comments only.
+# ---------------------------------------------------------------------------------------------------------
+COMMENT_TYPES = (".cs", ".json", ".xaml")
+# A comment or literal that spans one of these lines may start in text the compiler skips, so the scan cannot be trusted.
+_SPANNED_DIRECTIVE = re.compile(r"^[ \t]*#[ \t]*(?:if|elif|else|endif|region|endregion)\b", re.M)
+# Line ends of C# that the scanner does not know, and the two marks the functions below write.
+_ODD_CHARS = re.compile("\r(?!\n)|[\x00\x01\x85\u2028\u2029]")
+_JSON_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
+# The shipped darling.sample.json has commas before a closing bracket.
+_JSON_LAST_COMMA = re.compile(r'"(?:\\.|[^"\\])*"|(?<=[^\[{,:\s])\s*,(?=\s*[}\]])')
+_XAML_TOKEN = re.compile(r"""<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>|<(?:[^<>"']|"[^"]*"|'[^']*')*>|[^<]+""", re.S)
+
+
+def _cs_content(text: str) -> "tuple[str, list[str]]":
+    """(the code with each literal as a mark and whitespace runs collapsed, the text of each string and char literal)."""
+    code, bodies = _CS.cs_code_and_literals(text)
+    ends: "dict[int, int]" = {}
+    for start, body in bodies:
+        ends[start] = max(ends.get(start, start), start + len(body))
+    out: "list[str]" = []
+    literals: "list[str]" = []
+    i, n = 0, len(text)
+    while i < n:
+        end = ends.get(i, i)
+        if end > i:  # a literal with its interpolation holes: nothing in it is taken for a comment
+            if _SPANNED_DIRECTIVE.search(text, i, end):
+                raise ValueError("a literal spans a directive")
+            literals.append(text[i:end])
+            out.append("\x01")
+            i = end
+        elif code[i] != text[i] and text.startswith("//", i):
+            end = text.find("\n", i)
+            out.append(" ")
+            i = n if end < 0 else end
+        elif code[i] != text[i] and text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            line = text[text.rfind("\n", 0, i) + 1:i]
+            if end < 0 or line.lstrip().startswith("#") or _SPANNED_DIRECTIVE.search(text, i, end):
+                raise ValueError("a comment spans a directive or does not end")
+            out.append(" ")
+            i = end + 2
+        elif code[i] != text[i] and text[i] == "'":  # the scanner blanks a char literal and does not list it
+            end = _CS._rc_char_literal_end(text, i)
+            literals.append(text[i:end])
+            out.append("\x01")
+            i = end
+        else:  # code, whitespace, or the quotes and prefix of a literal ("x" and @"x" differ)
+            out.append(text[i])
+            i += 1
+    # A preprocessor line ends at its line end, so that end is kept.
+    marked = re.sub(r"^[ \t\ufeff]*#[^\n]*", lambda m: m.group(0) + "\x00", "".join(out), flags=re.M)
+    return " ".join(marked.split()), literals
+
+
+def _json_content(text: str) -> str:
+    """The parsed value as text, which keeps apart what Python calls equal (1, 1.0 and true) and keeps repeated keys."""
+    def refuse(word: str):
+        raise ValueError(f"{word} is not JSON")
+    bare = _JSON_TOKEN.sub(lambda m: m.group(0) if m.group(0)[0] == '"' else " ", text.removeprefix("\ufeff"))
+    bare = _JSON_LAST_COMMA.sub(lambda m: m.group(0) if m.group(0)[0] == '"' else " ", bare)
+    return repr(json.loads(bare, object_pairs_hook=lambda pairs: ("object", pairs), parse_float=lambda s: ("float", s),
+                           parse_constant=refuse))
+
+
+def _xaml_content(text: str) -> "tuple[str, list[str]]":
+    """(the markup with each attribute value and CDATA block as a mark and whitespace runs collapsed, the text of each)."""
+    if "xml:space" in text:
+        raise ValueError("whitespace may count")
+    out: "list[str]" = []
+    literals: "list[str]" = []
+
+    def mark(m: "re.Match[str]") -> str:
+        literals.append(m.group(0))
+        return "\x01"
+    at = 0
+    for m in _XAML_TOKEN.finditer(text):
+        if m.start() != at:
+            break
+        at, token = m.end(), m.group(0)
+        if token.startswith("<!--"):
+            out.append(" ")
+        elif token.startswith("<![CDATA["):
+            out.append(mark(m))
+        elif token.startswith("<"):
+            out.append(re.sub(r""""[^"]*"|'[^']*'""", mark, token))
+        else:
+            out.append(token)
+    if at != len(text):
+        raise ValueError("not well formed")
+    return " ".join("".join(out).split()), literals
+
+
+def comment_change(path: str, old: bytes, new: bytes) -> str:
+    """"" when the two versions of a file differ in comments (and whitespace between tokens) only, else one word that says why not.
+    Never raises: a doubt is "unreadable"."""
+    try:
+        read = {".cs": _cs_content, ".json": _json_content, ".xaml": _xaml_content}[os.path.splitext(path)[1]]
+        sides = []
+        for blob in (old, new):
+            text = blob.decode("utf-8")
+            if _ODD_CHARS.search(text):
+                return "unreadable"
+            sides.append(read(text))
+    except Exception:  # a file the rule cannot read plans as any other change
+        return "unreadable"
+    if sides[0] == sides[1]:
+        return ""
+    return "literal" if isinstance(sides[0], tuple) and sides[0][0] == sides[1][0] else "code"
+
+
+def _may_be_comment_only(rules, files: "list[str]") -> "list[str]":
+    """The files rule 13 looks at: the rest (documentation, tests, build and CI inputs, files no area knows) plans as it always did."""
+    out = [f for f in files if f.endswith(COMMENT_TYPES) and not f.startswith((".github/", "tests/", *TEST_TREES.values()))
+           and not _CS._TEST_PROJECT_FILE.search(f) and not keeps_full(f)]
+    skip = set(rules._hits(rules.build["docs"], out)) | set(unknown_paths(rules, out)) if out else set()
+    return [f for f in out if f not in skip]
+
+
+def comment_only_files(rules, event: str, files: "list[str]", root: str = ROOT) -> "frozenset[str]":
+    """The files of the change HEAD^1..HEAD (build_selection's range) that differ in comments only (rule 13). Never raises: a file or a
+    change that cannot be read is not comment only."""
+    def git(*args: str) -> bytes:
+        return subprocess.run(["git", "-C", root, *args], capture_output=True, timeout=120, check=True).stdout
+
+    found: "set[str]" = set()
+    try:
+        if event not in ("pull_request", "push") or len(files) >= FILES_API_CAP or any(f.startswith("unknown/") for f in files):
+            return frozenset()
+        wanted = set(_may_be_comment_only(rules, files))
+        if not wanted:
+            return frozenset()
+        git("rev-parse", "-q", "--verify", "HEAD^2" if event == "pull_request" else "HEAD^1")
+        parts = git("diff", "--raw", "--no-abbrev", "--no-renames", "-z", "HEAD^1", "HEAD").decode("utf-8").split("\0")
+        for head, path in zip(parts[::2], parts[1::2]):
+            old_mode, new_mode, old, new, status = head.lstrip(":").split(" ")
+            if path in wanted and status == "M" and old_mode == new_mode and old_mode.startswith("100"):
+                if not comment_change(path, git("cat-file", "blob", old), git("cat-file", "blob", new)):
+                    found.add(path)
+    except Exception:  # never a reason for a red run
+        return frozenset()
+    return frozenset(found)
+
+
+def _without_files(text: str, files: "frozenset[str]") -> str:
+    """A symbol_diff_text() without the parts and the const source blocks of `files`."""
+    kept, keep, block = [], True, 0
+    for line in text.split("\n"):
+        if block:
+            block -= 1
+        elif line.startswith(_CS._SRC_MARK + "SOURCE "):
+            _word, count, path = line.split(" ", 2)
+            block, keep = int(count), path not in files
+        elif line.startswith("diff --git "):
+            m = re.match(r"diff --git a/(.+?) b/\1$", line.rstrip("\r"))
+            keep = m is None or m.group(1) not in files
+        if keep:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def _comment_picks(catalog: dict, files: "list[str]", readers_of, rules) -> "dict[str, list[str]] | None":
+    """{suite: the Stage=Guard classes, then the classes whose source names one of `files`}, or None when there is no Guard class or the
+    scan fails. No map goes in, so the classes it saw read a file as text stay out."""
+    picks = scripts_only_picks(catalog)
+    if picks is None:
+        return None
+    try:
+        named = _readers(catalog, files, None, readers_of, rules)
+    except Exception:  # the files then plan as any other change
+        return None
+    return {s: list(dict.fromkeys(picks[s] + named[s])) for s in picks}
+
+
 def _settled_reason(event: str, base: str, selection: "dict | None") -> str:
     """Why every area runs whatever the files are (the first two rules of classify), or "" when the files decide. plan() asks it
     first so a run that settles needs no class scan to answer (#11284)."""
@@ -441,12 +623,14 @@ def _settled_reason(event: str, base: str, selection: "dict | None") -> str:
 
 def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | None" = None,
              selection: "dict | None" = None,
-             readers_of: "Callable[[list[str]], dict[str, list[str]]] | None" = None, decide_only: bool = False) -> dict:
+             readers_of: "Callable[[list[str]], dict[str, list[str]]] | None" = None, decide_only: bool = False,
+             comment_only: "frozenset[str]" = frozenset()) -> dict:
     """The areas of one change: {areas, darling_scope, lite_scope, why}. decide_only (#10053): answer only whether the change is
     documentation alone, with no catalog, test-source scan or map read. Any change that is not plain documentation returns every
     area, which is "builds", and a change of documentation plus files no area knows does too (the plan may call that docs-only).
     selection: the nightly map and what the pick reads (#7728, see ready_picks); None leaves that rule off.
-    readers_of: answers {suite: class names} for the quiet files of a change (#9441); None scans the test sources."""
+    readers_of: answers {suite: class names} for the quiet files of a change (#9441); None scans the test sources.
+    comment_only: the files comment_only_files() found (rule 13)."""
     everything = {"areas": "all", "darling_scope": "full", "lite_scope": "full"}
     settled = _settled_reason(event, base, selection)
     if settled:
@@ -460,6 +644,20 @@ def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | 
     quiet: "list[str]" = []
     if decide_only and odd:
         return {**everything, "reason": f"{odd[0]} is a file no area knows, so a build is assumed (decide only)."}
+    comments = [f for f in files if f in comment_only]
+    if comments and not decide_only:
+        cat = catalog if catalog is not None else load_catalog()
+        extra = _comment_picks(cat, comments, readers_of, rules)
+        if extra is not None:
+            what = comments[0] + (f" and {len(comments) - 1} more" if len(comments) > 1 else "")
+            says = f"Only comments changed in {what}: the Guard classes of both suites and the classes that name the file run (#13084)."
+            rest_files = [f for f in files if f not in comment_only]
+            if _all_docs(rules, rest_files) or not rest_files:
+                return {"areas": "classes", "darling_scope": "classes" if extra["darling"] else "none",
+                        "lite_scope": "classes" if extra["lite"] else "none",
+                        "darling_classes": extra["darling"], "lite_classes": extra["lite"], "reason": says}
+            rest = classify(rules, event, base, rest_files, cat, selection, readers_of)
+            return {**_with_classes(rest, cat, extra), "reason": f"{rest['reason']} {says}"}
     # #11437: the compiler settings are read by the build alone. The build runs (any change that is not documentation builds), the
     # Guard classes of both suites and the classes that read the file as text run, and the rest of the change plans as it would alone.
     settings = [f for f in files if f in BUILD_SETTINGS_FILES]
@@ -747,8 +945,10 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
          rules, catalog: "dict | None" = None, draft: bool = False, selection: "dict | None" = None,
          self_test_map: "Callable[[], tuple[object, str]] | None" = None, now=None,
          readers_of: "Callable[[list[str]], dict[str, list[str]]] | None" = None,
-         decide_only: bool = False, repeat: "dict | None" = None) -> "dict[str, str]":
-    """repeat: ci-repeat.py's answer (rule 12), None leaves the rule off.
+         decide_only: bool = False, repeat: "dict | None" = None,
+         comment_only: "frozenset[str]" = frozenset()) -> "dict[str, str]":
+    """comment_only: comment_only_files()'s answer (rule 13), empty leaves the rule off.
+    repeat: ci-repeat.py's answer (rule 12), None leaves the rule off.
     decide_only (#10053): the build jobs ask only `run` and `build`, to start with the plan job and end early on a run that
     builds nothing. It answers them without the catalog, the map or any scan, from the gate and the docs-only rule. `build` is
     the plan's own answer except for one case: documentation plus files no area knows is "true" here, and the plan may say
@@ -771,8 +971,8 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
     # the event and the base alone, so nothing narrows and the class scan waits for the estimate below.
     settled = bool(_settled_reason(event, base, selection))
     if not decide_only and not settled:
-        catalog = catalog if catalog is not None else (load_catalog() if picks_from_map or _may_narrow(files) else None)
-    c = classify(rules, event, base, files, catalog, selection, readers_of, decide_only)
+        catalog = catalog if catalog is not None else (load_catalog() if picks_from_map or comment_only or _may_narrow(files) else None)
+    c = classify(rules, event, base, files, catalog, selection, readers_of, decide_only, comment_only)
     out.update(darling_classes=",".join(c.get("darling_classes", [])), lite_classes=",".join(c.get("lite_classes", [])))
     out.update(areas=c["areas"], leg_areas=c["areas"], darling_scope=c["darling_scope"], lite_scope=c["lite_scope"])
     out["why"] = f"{why} {c['reason']}"
@@ -809,7 +1009,7 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
             out["why"] += " A dev push plans no test legs: the pull request ran them, and the hourly full suite catches the rest (#10785)."
             return out
         if repeat is not None and event == "pull_request":
-            narrowed, note = narrow_repeat(rules, base, files, catalog, selection, repeat, c, readers_of)
+            narrowed, note = narrow_repeat(rules, base, files, catalog, selection, repeat, c, readers_of, comment_only)
             out["repeat_note"] = note
             out["why"] += " " + note
             if narrowed is not None:
@@ -999,7 +1199,7 @@ def _changed_since_picks(rules, base: str, files: "list[str]", changed: "list[st
 
 
 def narrow_repeat(rules, base: str, files: "list[str]", catalog: "dict | None", selection: "dict | None", repeat: dict, c: dict,
-                  readers_of=None) -> "tuple[dict | None, str]":
+                  readers_of=None, comment_only: "frozenset[str]" = frozenset()) -> "tuple[dict | None, str]":
     """(the plan `c` as class lists without the classes an earlier run passed, a sentence for `why`), or (None, the sentence that says
     why every picked class runs): rule 12. Never raises, and every doubt runs more classes."""
     def whole(why: str) -> "tuple[None, str]":
@@ -1017,10 +1217,16 @@ def narrow_repeat(rules, base: str, files: "list[str]", catalog: "dict | None", 
         catalog = catalog if catalog is not None else load_catalog()
         picks: "dict[str, set[str]]" = {"darling": set(), "lite": set()}
         why = ""
-        if changed:
-            picks, why = _changed_since_picks(rules, base, files, changed, catalog, selection, repeat["old_symbols"], readers_of)
+        # Rule 13: only a file the earlier run saw as the base has it is known to differ from that run in comments only.
+        comments = [f for f in changed if f in comment_only and f not in repeat.get("earlier", changed)]
+        moved = [f for f in changed if f not in comments]
+        if moved:
+            picks, why = _changed_since_picks(rules, base, files, moved, catalog, selection, repeat["old_symbols"], readers_of)
             if picks is None:
                 return whole(f"{why} {run_id}")
+        if comments:
+            named = _readers(catalog, comments, None, readers_of, rules)
+            picks = {s: picks[s] | set(named[s]) for s in picks}
         in_tests = _test_file_picks(files, catalog, selection)
         out = {**c, "areas": "classes", "carried": {}}
         count = {"failed": 0, "unfinished": 0, "changed": 0, "tests": 0, "guard": 0}
@@ -1162,13 +1368,15 @@ def parse_labels(text: str) -> "list[str]":
 
 
 def build_selection(map_path: str, map_error: str, root: str = ROOT, event: str = "pull_request",
-                    files: "list[str] | None" = None) -> dict:
+                    files: "list[str] | None" = None, comment_only: "frozenset[str]" = frozenset()) -> dict:
     """The input of ready_picks for a pull request run (#7728): the map file the workflow downloaded, or why there is none, and
     the two things map_select reads from the pull request's own change. The checkout is the pull request's merge commit, so its
     change is `HEAD^1..HEAD`. A dev push (#7819) checks out the pushed commit, whose change against its first parent is the same
     range; pr.yml has already made sure the push is that one commit. A map that cannot be read, or a diff that cannot be read,
     leaves `map` None: the run is FULL. `files` (the change's file list) adds to `named` the classes that measure served MCP tool
-    descriptions when a changed file declares MCP tools (#9779)."""
+    descriptions when a changed file declares MCP tools (#9779).
+    The `comment_only` files (rule 13) are left out of the change."""
+    files = [f for f in files or [] if f not in comment_only]
     out: dict = {"map": None, "error": map_error or "no test map was downloaded", "now": None, "shared_diff": None, "named": None,
                  "compiled": None}
     if not map_path or not os.path.isfile(map_path):
@@ -1188,6 +1396,8 @@ def build_selection(map_path: str, map_error: str, root: str = ROOT, event: str 
         if text is None:
             out["error"] = "the pull request's diff could not be read"
             return out
+        if comment_only:
+            text = _without_files(text, comment_only)
         tokens, _tests = _CS.changed_symbols(text)
         index = _CS.test_file_index(root)
         out["shared_diff"] = text
@@ -1375,8 +1585,10 @@ def main(argv: "list[str]") -> int:
                 fh.write("\n".join(lines) + "\n")
         return 0
     # A pull request and a dev push (#7819) pick their classes from the map; the hourly workflow_dispatch run has no file list.
+    rules = _CS.Rules()
+    comment_only = frozenset() if _settled_reason(args.event, args.base, {}) else comment_only_files(rules, args.event, files)
     if args.event in ("pull_request", "push") and args.map is not None:
-        selection = build_selection(args.map, args.map_error, event=args.event, files=files)
+        selection = build_selection(args.map, args.map_error, event=args.event, files=files, comment_only=comment_only)
     def self_test_map() -> "tuple[object, str]":
         # The map the pull request's download step fetched, or else one fetched here (#7743).
         if selection is not None and isinstance(selection.get("map"), dict):
@@ -1388,7 +1600,7 @@ def main(argv: "list[str]") -> int:
         return (loaded, "") if isinstance(loaded, dict) else (None, "the downloaded test map cannot be read")
 
     out = plan(args.event, args.base, args.head_ref, parse_labels(args.labels), files,
-               _CS.Rules(), selection=selection, self_test_map=self_test_map,
+               rules, selection=selection, self_test_map=self_test_map, comment_only=comment_only,
                repeat=read_repeat(args.repeat) if args.repeat is not None else None)
     if out.get("repeat_note") and args.summary_file:
         with open(args.summary_file, "a", encoding="utf-8", newline="\n") as fh:

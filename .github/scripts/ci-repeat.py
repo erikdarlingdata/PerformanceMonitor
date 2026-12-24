@@ -4,7 +4,7 @@
 Two outputs, both for a pull request into dev only:
   <class-lists-dir>/pr-patch.json  what THIS run tests: for each file of the pull request a hash of its patch against dev. The next
                                    run compares its own patch with it. Uploaded with the class lists (artifact ci-class-lists).
-  repeat.json                      {"use": true, "run_id", "passed", "failed", "changed", "gone", "old_symbols"} read from the newest
+  repeat.json                      {"use": true, "run_id", "passed", "failed", "changed", "gone", "earlier", "old_symbols"} read from the newest
                                    earlier run that finished, or {"use": false, "why": "..."}.
 
 Any missing or unreadable piece is "use": false, and the plan then runs every class it picks. The exit code is always 0.
@@ -255,7 +255,8 @@ def read_run(run: dict, repo: str, pr: str, patch: dict, deadline: float) -> dic
             # A run leaves a quarantined test out, so its class was not tested whole.
             "passed": {s: sorted(passed[s] - failed[s] - quarantined) for s in SUITES},
             "failed": {s: sorted(failed[s]) for s in SUITES},
-            "changed": changed, "gone": sorted(set(was) - set(now)), "old_symbols": old["symbols"]}
+            "changed": changed, "gone": sorted(set(was) - set(now)), "earlier": sorted(was),
+            "old_symbols": old["symbols"]}
 
 
 def find_repeat(args: argparse.Namespace, patch: "dict | None") -> dict:
