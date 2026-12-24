@@ -1,7 +1,7 @@
 /* Runs the pure parts of the Compare picker on the Top Queries, Top Procedures and Query Store grids (#6300) under Node and prints one
    line of JSON: how each choice shifts the window, how rows match, the deltas, NEW and GONE, the sort, and what is drawn when the
    earlier window has no data or a read fails. Then it draws three grids on a stand-in page, refreshes them the way a poll does, forces garbage
-   collections, and reports which grids are still in memory and which ones a Compare pick draws again (#13107).
+   collections, and reports which grids are still in memory and which ones a Compare pick or a drag on the time slicer draws again (#13107).
        node top-compare-harness.mjs <path to wwwroot/js>
    The whole js tree is copied into a scratch folder beside a package.json that marks it as an ES module (#5279). */
 import fs from "node:fs";
@@ -116,12 +116,14 @@ try {
 }
 
 /* Three grids on one page: `near` (a ranked card) and `store` (a tag card under a slicer) are read again on every refresh, `far` (a ranked card)
-   stays as first drawn, as a grid far down the page does. A card's label is its name, the refresh that built it and the Compare pick it shows. */
+   stays as first drawn, as a grid far down the page does. A card's label is its name, the refresh that built it, the Compare pick it shows
+   and "narrowed" when it reads the slicer's window. */
 async function page(tc) {
   const load = (...rel) => import(pathToFileURL(path.join(scratch, ...rel)).href);
   const { el, mount } = await load("util.js");
   const { setPanelSignal } = await load("panels.js");
   const { refreshUnit } = await load("refresh-in-place.js");
+  const { setSlice } = await load("time-slicer.js");
   const { rankedCard } = await load("pages", "server-tabs", "shared.js");
   const { slicedTagCard } = await load("pages", "server-tabs", "sql-queries.js");
   v8.setFlagsFromString("--expose-gc");
@@ -131,17 +133,17 @@ async function page(tc) {
   const live = new FakeNode("main");
   live.isRoot = true;
   const made = [];
-  const card = (name, refresh, picker) => {
+  const card = (name, refresh, picker, w) => {
     const node = el("div", { class: "panel card" }, [picker]);
-    node.label = name + refresh + ":" + tc.comparePick.value;
+    node.label = name + refresh + ":" + tc.comparePick.value + (w.narrowed ? ":narrowed" : "");
     made.push({ name: name + refresh, ref: new WeakRef(node) });
     return node;
   };
   const end = Date.parse("2026-10-21T12:00:00Z");
   const cmp = { server: "a", ctx: { hours: 24, label: "last 24 hours", startMs: end - 86400000, endMs: end, rangeKey: "preset:24" } };
-  const near = (n) => rankedCard("queries", (ranking, picker) => card("near", n, picker), cmp);
-  const far = (n) => rankedCard("procedures", (ranking, picker) => card("far", n, picker), cmp);
-  const store = (n) => slicedTagCard("querystore", cmp, (picker) => card("store", n, picker), true);
+  const near = (n) => rankedCard("queries", (ranking, picker, w) => card("near", n, picker, w), cmp);
+  const far = (n) => rankedCard("procedures", (ranking, picker, w) => card("far", n, picker, w), cmp);
+  const store = (n) => slicedTagCard("querystore", cmp, (picker, w) => card("store", n, picker, w), true);
 
   let batch = null;
   const newBatch = () => { if (batch) batch.abort(); batch = new AbortController(); setPanelSignal(batch.signal); };
@@ -180,6 +182,21 @@ async function page(tc) {
 
   for (const v of ["lastweek", "off", "sameday", "off"]) await pick(v);
   r.keptAfterPicks = await inMemory();
+
+  const beforeDrag = made.length;
+  const track = all(live).find((n) => n.className === "slicer-track");
+  const drag = (type, clientX) => track.listeners[type].forEach((fn) => fn({ target: track, button: 0, clientX }));
+  drag("pointerdown", 500);
+  drag("pointermove", 750);
+  drag("pointerup", 750);
+  await flush();
+  r.shownAfterDrag = shown();
+  r.drawnByDrag = made.slice(beforeDrag).map((m) => m.name).sort();
+
+  const beforeOther = made.length;
+  setSlice("b", "preset:24", { startMs: end - 7200000, endMs: end - 3600000 });
+  await flush();
+  r.drawnByOtherServer = made.slice(beforeOther).map((m) => m.name).sort();
 
   batch.abort();
   setPanelSignal();

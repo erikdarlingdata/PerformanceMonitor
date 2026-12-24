@@ -174,6 +174,17 @@ public sealed class WebTopCompareBehaviourTests
     }
 
     [Fact]
+    public void ADragOnTheTimeSlicerAfterARefresh_RedrawsTheRefreshedGrids_AndAnotherServersSliceRedrawsNone()
+    {
+        var page = Run().GetProperty("page");
+
+        // far0 is drawn again when it comes into view (lazy-panels.js), so the drag leaves it as it is.
+        Assert.Equal(new[] { "near4:off:narrowed", "far0:off", "store4:off:narrowed" }, Names(page, "shownAfterDrag"));
+        Assert.Equal(new[] { "near4", "store4" }, Names(page, "drawnByDrag"));
+        Assert.Empty(Names(page, "drawnByOtherServer"));
+    }
+
+    [Fact]
     public void PicksOnAPageThatIsNotRefreshed_KeepOnlyTheLatestDrawOfEachGrid()
     {
         Assert.Equal(new[] { "far0", "near4", "store4" }, Names(Run().GetProperty("page"), "keptAfterPicks"));
