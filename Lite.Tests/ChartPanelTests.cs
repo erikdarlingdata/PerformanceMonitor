@@ -171,7 +171,7 @@ public sealed class ChartPanelTests
     [Fact]
     public void AnUnwatchedCard_ShowsOneSentenceInWords_AndKeepsTheRestInTheTooltip()
     {
-        const string full = "The wait_stats collector did not run in this range. Check its schedule in Collection Health.";
+        const string full = "The wait_stats collector did not run in this range. Check its schedule in Collection Health, then look at the collection log for the reason.";
         Shown(() => new ChartPanel { Title = "Waits", Content = new WpfPlot() }, panel =>
         {
             var chart = (WpfPlot)panel.Content;
