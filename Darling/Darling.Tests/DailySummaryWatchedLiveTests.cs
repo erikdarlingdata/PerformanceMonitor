@@ -20,7 +20,7 @@ using Xunit;
 
 namespace Darling.Tests;
 
-/// <summary>#13018: a day of the daily summary says which part of it the blocking and deadlock collectors watched, in the tools and in the Viewer.</summary>
+/// <summary>#13018: a day of the daily summary says which part of it the blocking and deadlock collectors watched, in the tools and in the Viewer. #1776 own-store.</summary>
 public sealed class DailySummaryWatchedLiveTests
 {
     private const string Server = "DaysWatchedSrv";
