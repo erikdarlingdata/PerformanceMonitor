@@ -180,7 +180,10 @@ public sealed class ViewerUnwatchedChartsLiveTests
     {
         var tab = new FinOpsTab();
         typeof(FinOpsTab).GetField("_dataService", Private)!.SetValue(tab, data);
-        typeof(FinOpsTab).GetField("_server", Private)!.SetValue(tab, new DarlingServer(id, "s" + id, "s" + id, true, null));
+        typeof(FinOpsTab).GetField("_populatingServers", Private)!.SetValue(tab, true); // the pick starts no load of its own
+        var servers = (System.Windows.Controls.ComboBox)tab.FindName("ServerSelector");
+        servers.ItemsSource = new[] { new DarlingServer(id, "s" + id, "s" + id, true, null) };
+        servers.SelectedIndex = 0;
         await (Task)Call(tab, "LoadFinOpsWaitCategorySummaryAsync")!;
         var message = (System.Windows.Controls.TextBlock)tab.FindName("FinOpsWaitCategorySummaryNoDataMessage");
         if (message.Visibility != Visibility.Visible
