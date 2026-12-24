@@ -13,7 +13,8 @@
    screen reader (the grid is a picture) and for a phone. The read is get_query_heatmap and has not changed. */
 
 import { el, mount, axisTime, localTime, readTool, readErrorStrip, loadingStrip } from "../util.js";
-import { renderPanel, gridTable, getPanelSignal, setPanelSignal } from "../panels.js";
+import { renderPanel, gridTable, getPanelSignal, setPanelSignal, drawController } from "../panels.js";
+import { panelSlot } from "../refresh-in-place.js";
 import { HEATMAP_METRICS, HEATMAP_SHADES, heatmapBinMinutes, HEATMAP_CELL_LIMIT, buildHeatmap, heatmapDrillMs, heatmapCellText, heatmapTimeMs } from "./query-heatmap-model.js";
 
 /* The picks, at module scope so the 60 s rebuild of the tab (a new card every time) keeps them. `view` is null until the reader chooses;
@@ -261,15 +262,13 @@ function metricPicker(onPick) {
  * again with the new `metric`, aborting the read before it. `columns` are the table view's columns, `hours` and `label` the tab's range.
  */
 export function queryHeatmapCard({ server, hours, label, columns, emptyText, emptyLine }) {
-  const slot = el("div", {}, []);
-  slot.style.display = "contents";
+  const slot = panelSlot();
   let drawing = null;
   const draw = () => {
     if (drawing) drawing.abort();
-    const mine = new AbortController();
-    drawing = mine;
     const outer = getPanelSignal();
-    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
+    const mine = drawController(outer);
+    drawing = mine;
     const bin = heatmapBinMinutes(hours);
     /* Defaults are left out so the plain request is the one the table always sent: 5 minute bins, the duration metric. */
     const params = { server, hours, limit: HEATMAP_CELL_LIMIT };
@@ -303,8 +302,8 @@ export function queryHeatmapCard({ server, hours, label, columns, emptyText, emp
       control,
     });
     setPanelSignal(outer);
-    mount(slot, [card]);
+    slot.show([card]);
   };
   draw();
-  return slot;
+  return slot.outer;
 }

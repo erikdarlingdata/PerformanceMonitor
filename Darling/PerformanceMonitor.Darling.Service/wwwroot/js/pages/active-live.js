@@ -101,7 +101,8 @@ export function liveReadOnlyNote(session) {
    read's last words and its lock must outlive the bar that started it: collector-run.js keeps the same state for the same reason. */
 /* Servers with a read in flight, so a rebuilt bar comes up with its button off instead of queueing a second read (the store refuses it with DL409). */
 const running = new Set();
-/* The Run-live-now buttons on the page for each server; a button the rebuild dropped is forgotten the next time something changes. */
+/* The Run-live-now buttons on the page for each server; a button that has left the page is forgotten when the next one is drawn or
+   something changes, because it holds its old bar in memory (#13107). */
 const buttons = new Map();
 /* The status line, result slot and grid columns of the bar that is on the page now, for each server. */
 const bars = new Map();
@@ -118,7 +119,7 @@ function notify(server) {
 }
 
 function track(server, button) {
-  const set = buttons.get(server) || new Set();
+  const set = new Set([...(buttons.get(server) || [])].filter((b) => b.isConnected));
   set.add(button);
   buttons.set(server, set);
   button.disabled = running.has(server);
