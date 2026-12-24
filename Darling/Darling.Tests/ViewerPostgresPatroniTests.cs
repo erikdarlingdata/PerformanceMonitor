@@ -20,6 +20,7 @@ using Xunit;
 namespace PerformanceMonitor.Darling.Tests;
 
 /// <summary>#12875: the rows of the Viewer's Patroni grids.</summary>
+/* #1776 own-store: the live fact mints its own scratch database through ScratchPostgres. */
 [Collection("viewer-time-statics")]
 public sealed class ViewerPostgresPatroniTests
 {

@@ -2985,6 +2985,7 @@ public sealed partial class DarlingWorker
             if (result.ReleasedBecause is { } because)
             {
                 await ReleasePgStandingFamilyAsync(snapshot, metricName, clearedTitle, because);
+                readClock.Restart();
                 return;
             }
 
