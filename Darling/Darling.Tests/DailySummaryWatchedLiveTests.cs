@@ -1,0 +1,106 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Globalization;
+using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
+using Npgsql;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Service.Mcp;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>#13018: a day of the daily summary says which part of it the blocking and deadlock collectors watched, in the tools and in the Viewer.</summary>
+public sealed class DailySummaryWatchedLiveTests
+{
+    private const string Server = "DaysWatchedSrv";
+
+    [Fact]
+    public async Task ADayNobodyWatched_SaysSo_AndAWholeDayKeepsItsAnswer()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the live daily summary watch test.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        /* The days are more than a day apart, so no run of one can catch up on another. */
+        var today = DateTime.UtcNow.Date;
+        var (whole, eightHours, minutes, nobody) = (today.AddDays(-15), today.AddDays(-12), today.AddDays(-9), today.AddDays(-6));
+        await using (var connection = await store.OpenConnectionAsync(ct))
+        {
+            await WindowFloorLiveHarness.SeedServerAsync(connection, Server, today.AddDays(-40), "wait_stats", null, 1, today, ["collection_log"], ct);
+            await WindowFloorLiveHarness.SeedDaysWatchedAsync(connection, Server, whole, whole.AddDays(1).AddMinutes(-1), ct);
+            await WindowFloorLiveHarness.SeedDaysWatchedAsync(connection, Server, eightHours.AddHours(8), eightHours.AddHours(16), ct);
+            await WindowFloorLiveHarness.SeedDaysWatchedAsync(connection, Server, minutes.AddHours(10), minutes.AddHours(10).AddMinutes(15), ct);
+            await WindowFloorLiveHarness.SeedRunAsync(connection, Server, "wait_stats", "SUCCESS", nobody.AddHours(12), ct);
+        }
+
+        static string Iso(DateTime day) => day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var range = WindowFloorLiveHarness.Parse(await DarlingMcpHealthTools.GetDailySummaryRange(store, Server, 30, cancellationToken: ct));
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        var screen = await viewer.GetDailySummaryRangeAsync(ServerIdHelper.GetDeterministicHashCode(Server), today.AddDays(-29), today.AddDays(1), ct);
+
+        foreach (var (day, state, band, part) in new[]
+        {
+            (whole, "collected", "Healthy", null),
+            (eightHours, "partly_watched", "Healthy", "Blocking and deadlocks: Only "),
+            (minutes, "partly_watched", "NoData", "Blocking and deadlocks: Only "),
+            (nobody, "partly_watched", "NoData", "collector did not run in this range"),
+        })
+        {
+            var one = WindowFloorLiveHarness.Parse(await DarlingMcpHealthTools.GetDailySummary(store, Server, Iso(day), cancellationToken: ct));
+            var listed = range.GetProperty("days").EnumerateArray().Single(d => d.GetProperty("summary_date").GetString() == Iso(day));
+            foreach (var answer in new[] { one, listed })
+            {
+                Assert.Equal(state, answer.GetProperty("data_state").GetString());
+                Assert.Equal(band, answer.GetProperty("health_band").GetString());
+                if (part is null)
+                {
+                    Assert.Equal(JsonValueKind.Null, answer.GetProperty("data_note").ValueKind);
+                }
+                else
+                {
+                    Assert.Contains(part, answer.GetProperty("data_note").GetString(), StringComparison.Ordinal);
+                }
+            }
+
+            Assert.Equal(band == "Healthy" ? "No issues detected." : "Too little of this day was watched to call it healthy.",
+                one.GetProperty("reasons").EnumerateArray().Single().GetString());
+
+            var row = screen.Single(r => r.SummaryDate.Date == day);
+            Assert.Equal(band, row.HealthBand.ToString());
+            Assert.Equal(state, DailySummaryRetention.Label(row.DataState));
+            if (part is null)
+            {
+                Assert.Null(row.Watch!.Sentence);
+            }
+            else
+            {
+                Assert.Contains(part, row.Watch!.Sentence, StringComparison.Ordinal);
+                Assert.EndsWith(row.Watch.Sentence!, row.SignalsTooltip, StringComparison.Ordinal);
+            }
+        }
+
+        Assert.Equal(4, range.GetProperty("collected_day_count").GetInt32());
+        Assert.Equal(3, range.GetProperty("partly_watched_day_count").GetInt32());
+
+        /* The day is still being watched, so its end is the reference and not midnight. A day after it is not asked. */
+        var noon = eightHours.AddHours(12);
+        var open = await CardWatchReader.JudgeDaysAsync(
+            store, ServerIdHelper.GetDeterministicHashCode(Server), [whole, eightHours, minutes], noon, 30, cancellationToken: ct);
+        Assert.Equal([whole, eightHours], open.Keys.Order());
+        Assert.Equal(noon, open[eightHours].Deadlocks!.ToUtc);
+        Assert.True(open[whole].IsWhole);
+    }
+}

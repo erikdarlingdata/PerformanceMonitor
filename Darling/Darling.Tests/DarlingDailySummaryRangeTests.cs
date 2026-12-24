@@ -112,6 +112,7 @@ public sealed class DarlingDailySummaryRangeTests
                 the read is that a gap is visible as an ABSENT day rather than as a quiet one.
             */
             await SeedRunAsync(connection, ct, DarlingMcpTestData.TruncateToSeconds(utcNow), "wait_stats", "SUCCESS");
+            await WindowFloorLiveHarness.SeedDaysWatchedAsync(connection, ServerName, today, utcNow, ct);
             await SeedRunAsync(connection, ct, twoDaysAgo.AddHours(12), "wait_stats", "SUCCESS");
             await SeedRunAsync(connection, ct, twoDaysAgo.AddHours(13), "query_store", "ERROR");
 
@@ -153,7 +154,8 @@ public sealed class DarlingDailySummaryRangeTests
             var beforeHistory = JsonDocument.Parse(await DarlingMcpHealthTools.GetDailySummaryRange(
                 dataSource, ServerName, 1, tenDaysAgo.ToString("yyyy-MM-dd"))).RootElement;
 
-            Assert.Equal("empty", beforeHistory.GetProperty("status").GetString());
+            Assert.Equal("unavailable", beforeHistory.GetProperty("status").GetString());
+            Assert.True(beforeHistory.GetProperty("hints").GetProperty("collected_elsewhere").GetBoolean());
             var beforeText = beforeHistory.GetProperty("message").GetString()!;
             Assert.Contains("A day with ANY collection appears here even when every signal was quiet", beforeText, StringComparison.Ordinal);
 

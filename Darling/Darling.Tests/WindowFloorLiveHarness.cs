@@ -67,6 +67,15 @@ FROM collect.servers AS s CROSS JOIN generate_series($3::timestamp, $4::timestam
             name, collector, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to));
     }
 
+    /// <summary>#13018: <see cref="SeedWatchedAsync"/> for the collectors behind a daily summary's blocking and deadlock counts.</summary>
+    public static async Task SeedDaysWatchedAsync(NpgsqlConnection connection, string name, DateTime from, DateTime to, CancellationToken ct)
+    {
+        foreach (var collector in new[] { "blocked_process_report", "dmv_blocking_snapshot", "deadlocks" })
+        {
+            await SeedWatchedAsync(connection, name, collector, from, to, ct);
+        }
+    }
+
     /// <summary>#7167: one run of <paramref name="collector"/> at <paramref name="at"/> with <paramref name="status"/>. An ERROR or PERMISSIONS run is what a server the service cannot reach logs every cycle; a SUCCESS run minutes old is what makes a server collecting, whichever collector a test is about.</summary>
     public static Task SeedRunAsync(NpgsqlConnection connection, string name, string collector, string status, DateTime at, CancellationToken ct, int rows = 0) =>
         DarlingMcpTestData.ExecAsync(connection, ct,

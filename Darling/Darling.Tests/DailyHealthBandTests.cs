@@ -55,6 +55,31 @@ public class DailyHealthBandTests
         Assert.Equal(DailyHealthBand.Healthy, DailyHealthBandCalculator.Classify(Signals()));
     }
 
+    /// <summary>#13018: a quiet day is Healthy only when an hour of it was watched, and a day not watched whole says which part was.</summary>
+    [Theory]
+    [InlineData(24.0, 24.0, 0, DailyHealthBand.Healthy, false)]
+    [InlineData(0.17, 0.17, 0, DailyHealthBand.NoData, true)]
+    [InlineData(8.0, 8.0, 0, DailyHealthBand.Healthy, true)]
+    [InlineData(0.17, 0.17, 480, DailyHealthBand.Critical, true)]
+    [InlineData(24.0, null, 0, DailyHealthBand.Healthy, true)]
+    public void ADayIsHealthy_OnlyWhenAnHourOfItWasWatched(double blockingHours, double? deadlockHours, long deadlocks, DailyHealthBand band, bool saysSo)
+    {
+        var start = new DateTime(2026, 7, 1, 0, 0, 0, DateTimeKind.Utc);
+        WatchVerdict Verdict(double? hours) => hours switch
+        {
+            null => new(WatchKind.EveryRunFailed, "No run succeeded."),
+            >= 24 => new(WatchKind.AllClear, null, start, start.AddDays(1)),
+            { } h => new(WatchKind.PartlyWatched, "Only a part was watched.", start, start.AddHours(h)),
+        };
+        var watch = new DailySummaryWatch(Verdict(blockingHours), Verdict(deadlockHours));
+        var signals = Signals(deadlocks: deadlocks, window: Day) with { TooLittleWatched = watch.TooShortForVerdict };
+
+        Assert.Equal(band, DailyHealthBandCalculator.Classify(signals));
+        Assert.Equal(saysSo, watch.Sentence is not null);
+        Assert.Equal(saysSo ? DailySummaryDataState.PartlyWatched : DailySummaryDataState.Collected,
+            DailySummaryRetention.WithWatch(DailySummaryDataState.Collected, watch));
+    }
+
     /// <summary>
     /// Each remaining Critical trigger alone, over a finished 24-hour day (#3539 A2 made every count
     /// trigger window-aware, so the window is declared): severe memory pressure on presence; sustained

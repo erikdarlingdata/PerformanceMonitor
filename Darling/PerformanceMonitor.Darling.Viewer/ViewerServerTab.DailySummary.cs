@@ -59,6 +59,7 @@ public partial class ViewerServerTab
             TotalWaitSeconds = r.TotalWaitTimeSec,
             UniqueQueries = r.UniqueQueries,
             PeakBlockMs = r.MaxBlockDurationMs,
+            WatchSentence = r.Watch?.Sentence,
         }).ToList());
     }
 
