@@ -227,13 +227,14 @@ public sealed class QueryStoreIntervalBoundedReadPruningLiveTests
                 "integer, timestamp, timestamp, integer, text[], text, text, date, date, integer",
                 $"1, '{Lit(edge)}'::timestamp, '{Lit(end)}'::timestamp, 10, NULL::text[], NULL::text, NULL::text, '{Lit(spanStart)}'::date, '{Lit(spanEnd)}'::date, 50",
                 new[] { new Bounds(edge - purge, spanStart + slack), new Bounds(spanEnd - purge, end + slack) }),
-            /* The viewer's duration trend: arm 1 (interval_start_time_utc) and arm 2 (legacy rows, $4 is the window end). */
+            /* The viewer's duration trend: arm 1 (interval_start_time_utc, a day lower for an interval that began before the window) and
+               arm 2 (legacy rows, $4 is the window end). */
             new ReadCase(
                 "viewer duration trend table read", ViewerDataService.QueryStoreDurationTrendTableSql, "integer, timestamp, timestamp, timestamp, text[]",
                 $"1, {f}, {t}, {t}, NULL::text[]",
                 new[]
                 {
-                    new Bounds(from - QueryStoreIntervalWide.IntervalStartSlack, to + QueryStoreIntervalWide.IntervalStartFirstExecMargin),
+                    new Bounds(from.AddDays(-1) - QueryStoreIntervalWide.IntervalStartSlack, to + QueryStoreIntervalWide.IntervalStartFirstExecMargin),
                     new Bounds(from - purge, to + slack),
                 }),
             new ReadCase(

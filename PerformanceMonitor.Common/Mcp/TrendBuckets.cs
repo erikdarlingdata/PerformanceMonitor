@@ -147,6 +147,10 @@ internal static class TrendBuckets
     /// <summary><c>get_memory_grants</c> with <c>chart: true</c> (#6299): about 250 bytes a point, one per resource pool per bucket.</summary>
     public const int MemoryGrantChartMaxPoints = 1000;
 
+    /// <summary>The MCP auto-sizing target of that chart over two or more pools (#12829): total points that stay under
+    /// <see cref="McpResponseBudget.DefaultBytes"/>. One pool keeps <see cref="McpPointBudget"/>.</summary>
+    public const int MemoryGrantMcpMultiPoolAutoPoints = 90;
+
     /// <summary><c>get_perfmon_trend</c>: about 140 bytes a point.</summary>
     public const int PerfmonMaxPoints = 1800;
 
@@ -320,8 +324,8 @@ internal static class TrendBuckets
             "hours_back",
             $"{CountText.Plural(hoursBack, "hour")} across {seriesCount} series is up to {PointsFor(windowMinutes, MaxBucketMinutes, seriesCount).ToString(CultureInfo.InvariantCulture)} points even at the widest bucket ({MaxBucketMinutes} minutes), over this read's {budget.MaxPoints.ToString(CultureInfo.InvariantCulture)}-point cap, so no bucket_minutes can serve it. {narrowHint}");
 
-    /// <summary>The points an automatic width serves when it could not meet the auto target (the widest bucket still holds more
-    /// than <paramref name="autoTarget"/>), else null (#7877). The payload names the miss instead of claiming the target.</summary>
+    /// <summary>The most points an automatic width can serve when even the widest bucket may hold more than <paramref name="autoTarget"/>,
+    /// else null (#7877). An upper bound worked out before the read: the payload counts the points it holds (#12988).</summary>
     public static int? PointsOverTarget(int hoursBack, int bucketMinutes, int seriesCount, int autoTarget, bool requested)
     {
         if (requested)
@@ -449,9 +453,12 @@ internal static class TrendBuckets
         + "min_dop and max_dop are the extremes across the plans that ran in the bucket, query_plan_hash is null when more than one plan ran in it, and plan_count counts its distinct plans. "
         + Sizing(requested, budgetPoints);
 
-    /// <summary>The closing sentence the notes share: where the width came from, and how to ask for another.</summary>
-    public static string Sizing(bool requested, int budgetPoints, int? pointsOverTarget = null) =>
-        pointsOverTarget is int served
+    /// <summary>The closing sentence the notes share: where the width came from, and how to ask for another.
+    /// <paramref name="servedAtWidest"/> is the reply's point count when the window forced the widest bucket, else null (#12988).</summary>
+    public static string Sizing(bool requested, int budgetPoints, int? servedAtWidest = null) =>
+        servedAtWidest <= budgetPoints
+            ? $"The width is the widest bucket ({MaxBucketMinutes} minutes), chosen for this window's length and number of series. Narrow hours_back for finer points."
+        : servedAtWidest is int served
             ? $"The width is the widest bucket ({MaxBucketMinutes} minutes), and even that could not bring this answer near {budgetPoints.ToString("N0", CultureInfo.InvariantCulture)} points: it serves {served.ToString("N0", CultureInfo.InvariantCulture)}. Narrow hours_back for fewer points."
         : requested
             ? "The width is the bucket_minutes you passed."

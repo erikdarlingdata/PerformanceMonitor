@@ -73,7 +73,7 @@ public sealed class DarlingQueryStoreRegressionsSurfaceAndSqlTests
             .Select(x => (x.Name!, x.HasDefaultValue))
             .ToArray();
 
-        Assert.Equal(new[] { "server_name", "hours_back", "database_name", "limit", "full_text", "as_of" }, p.Select(x => x.Item1).ToArray());
+        Assert.Equal(new[] { "server_name", "hours_back", "database_name", "limit", "full_text", "as_of", "offset" }, p.Select(x => x.Item1).ToArray());
         Assert.All(p, x => Assert.True(x.Item2, $"{x.Item1} must be optional"));
     }
 
@@ -237,6 +237,7 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
                 rather than by deleting rows between assertions.
             */
             await SeedAsync(connection, ct, baseNow.AddHours(-40), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 2);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_store", baseNow.AddHours(-25), baseNow, ct);
 
             var noRecent = Root(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, ServerName, 2));
             Assert.Equal("empty", noRecent.GetProperty("status").GetString());
@@ -515,6 +516,7 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
             Assert.False(never.TryGetProperty("hints", out _));
 
             await SeedAsync(connection, ct, baseNow.AddHours(-40), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 2);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_store", baseNow.AddHours(-25), baseNow, ct);
 
             /* Nothing in the last two hours: the recent side is missing. The baseline still starts 40 hours back, inside it. */
             var noRecent = Root(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, ServerName, 2));
@@ -568,6 +570,7 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
             var baseNow = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
             await SeedAsync(connection, ct, baseNow.AddHours(-40), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 2);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_store", baseNow.AddHours(-25), baseNow, ct);
             await SeedAsync(connection, ct, baseNow.AddMinutes(-30), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 1);
 
             var miss = Root(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, ServerName, 24, "NoSuchDb"));
@@ -593,7 +596,7 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
     /// <summary>
     /// #5015: a filter whose database has captures in the baseline and none in the window is a missing recent side FOR THAT
     /// DATABASE, not the all-clear: the server-wide probe saw both sides (another database wrote the window), and no query of
-    /// the filtered database was compared. It words the server-wide "nothing collected IN the last N hour(s)" answer,
+    /// the filtered database was compared. It words the server-wide "nothing collected in the last N hour(s)" answer,
     /// naming the database.
     /// </summary>
     [Fact]
@@ -623,7 +626,7 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
             Assert.Equal("empty", noRecent.GetProperty("status").GetString());
             var noRecentText = noRecent.GetProperty("message").GetString()!;
             Assert.Contains("database_name 'AppDb'", noRecentText, StringComparison.Ordinal);
-            Assert.Contains("nothing of it collected IN the last 24 hours", noRecentText, StringComparison.Ordinal);
+            Assert.Contains("nothing of it collected in the last 24 hours", noRecentText, StringComparison.Ordinal);
             Assert.Contains("NOT the all-clear", noRecentText, StringComparison.Ordinal);
             Assert.DoesNotContain("this is the all-clear", noRecentText, StringComparison.Ordinal);
 
@@ -708,6 +711,7 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
             await SeedAsync(connection, ct, baseNow.AddDays(-9), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 3);
             await SeedAsync(connection, ct, baseNow.AddDays(-3), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 2);
             await SeedAsync(connection, ct, baseNow.AddMinutes(-30), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 1);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_store", baseNow.AddHours(-25), baseNow, ct);
 
             var clear = Root(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, ServerName, 24));
             Assert.Equal("empty", clear.GetProperty("status").GetString());
@@ -735,6 +739,7 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
             await SeedAsync(connection, ct, baseNow.AddDays(-9), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 3);
             await SeedAsync(connection, ct, baseNow.AddDays(-3), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 2);
             await SeedAsync(connection, ct, baseNow.AddMinutes(-30), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 1);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_store", baseNow.AddHours(-25), baseNow.AddMinutes(-5), ct);
             await SeedRunAsync(connection, ct, "SUCCESS", baseNow.AddMinutes(-2), null);
             await SeedRunAsync(connection, ct, "PERMISSIONS", baseNow.AddMinutes(-1), "VIEW DATABASE STATE permission was denied.");
 
@@ -758,6 +763,7 @@ public sealed class DarlingQueryStoreRegressionsLiveTests
             await SeedAsync(connection, ct, asOf.AddDays(-9), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 3);
             await SeedAsync(connection, ct, asOf.AddDays(-3), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 2);
             await SeedAsync(connection, ct, asOf.AddMinutes(-30), 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 1);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_store", asOf.AddHours(-25), asOf, ct);
             await SeedRunAsync(connection, ct, "SUCCESS", baseNow.AddMinutes(-2), null);
             await SeedRunAsync(connection, ct, "PERMISSIONS", baseNow.AddMinutes(-1), "VIEW DATABASE STATE permission was denied.");
             var asOfText = asOf.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);

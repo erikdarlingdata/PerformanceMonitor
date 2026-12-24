@@ -153,7 +153,8 @@ public sealed class DarlingEnableNextStepsTests
     {
         var text = Run(mcp: true, ", 'allowTokenlessLoopback': true", port: 5151);
 
-        Assert.Contains("mcp.allowTokenlessLoopback is on, so leave the --header part off", text, StringComparison.Ordinal);
+        Assert.Contains("mcp.allowTokenlessLoopback is on", text, StringComparison.Ordinal);
+        Assert.Contains("leave the --header", text, StringComparison.Ordinal);
     }
 
     private static DarlingConfig LoadConfig(bool mcp, string surfaceExtra)

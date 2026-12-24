@@ -71,6 +71,13 @@ public partial class ServerTab : UserControl
     private async System.Threading.Tasks.Task RefreshSystemHealthChartsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var data = await Task.Run(() => SafeQueryAsync(() => _dataService.GetSystemHealthAsync(_serverId, hoursBack, fromDate, toDate)));
+        /* #13043: eight empty charts read as an all-clear, so a range that was not watched to its end says so instead. */
+        string? unwatched = null;
+        if (data.Count == 0)
+        {
+            var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+            unwatched = await TrendUnwatchedAsync("system_health_events", startUtc, endUtc);
+        }
 
         DateTime rangeStart, rangeEnd;
         if (fromDate.HasValue && toDate.HasValue)
@@ -121,25 +128,26 @@ public partial class ServerTab : UserControl
         SetYUnit(CpuComparisonChart, "%");
         KeepPlottedInView(CpuComparisonChart, rangeStart, rangeEnd);
 
-        ShowSystemHealthChartsNote();
+        ShowSystemHealthChartsNote(unwatched);
     }
 
     /// <summary>
-    /// On an Azure SQL Database, where the system_health_events collector does not run, the charts are hidden and the note shows
-    /// in their place. Elsewhere the charts show.
+    /// On an Azure SQL Database, where the system_health_events collector does not run, and over an empty range that was not
+    /// watched to its end (<paramref name="unwatched"/>, #13043), the charts are hidden and the note shows in their place.
+    /// Elsewhere the charts show.
     /// </summary>
-    private void ShowSystemHealthChartsNote()
+    private void ShowSystemHealthChartsNote(string? unwatched)
     {
-        var gap = SystemHealthGapNote(_server.DisplayName, _isAzureSqlDatabase);
-        foreach (var (note, charts) in new (TextBlock, Grid)[]
+        var note = SystemHealthGapNote(_server.DisplayName, _isAzureSqlDatabase) ?? unwatched;
+        foreach (var (message, charts) in new (TextBlock, Grid)[]
                  {
                      (CorruptionEventsNoDataMessage, CorruptionEventsCharts),
                      (ContentionEventsNoDataMessage, ContentionEventsCharts),
                  })
         {
-            note.Text = gap ?? "";
-            note.Visibility = gap is null ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
-            charts.Visibility = gap is null ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+            EmptyState.SetMessage(message, note ?? "");
+            message.Visibility = note is null ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
+            charts.Visibility = note is null ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
         }
     }
 

@@ -10,6 +10,7 @@ const [pagePath, scenario] = process.argv.slice(-2);
 const source = fs.readFileSync(pagePath, "utf8").replace(/^import .*;[ \t]*\r?$/gm, "").replace(/^export /gm, "");
 if (/^import /m.test(source)) throw new Error("mute-rules.js layout changed: the harness cannot strip a multi-line import");
 
+const metricNames = fs.readFileSync(path.join(path.dirname(pagePath), "..", "metric-names.js"), "utf8").replace(/^export /gm, "");
 const ctxSource = fs.readFileSync(path.join(path.dirname(pagePath), "..", "mute-context.js"), "utf8").replace(/^export /gm, "");
 let expiredCalls = 0;
 let nextResponse = { status: 200, text: "" };
@@ -19,9 +20,14 @@ const context = vm.createContext({
   fetch: async () => ({ status: nextResponse.status, text: async () => nextResponse.text }),
   reportSessionExpired: () => { expiredCalls++; },
   browserZoneOrBlank: () => Intl.DateTimeFormat().resolvedOptions().timeZone || "", /* util.js, same body */
+  showRefusal() {},
   storeHeaders: (h) => h, /* util.js: adds X-Darling-Store behind a front door (#6840); a store is not behind one */
+  el: (tag, attrs = {}, children = []) => ({
+    tag, attrs: { ...attrs }, setAttribute(k, v) { this.attrs[k] = v; }, value: attrs.value, textContent: attrs.text || "", children: children.filter(Boolean),
+    appendChild(c) { this.children.push(c); }, addEventListener() {},
+  }),
 });
-vm.runInContext(source + "\nglobalThis.__p = { TEXT_FIELDS, actionOf, scheduleOf, scheduleCell, valuesOf, formToCreateBody, buildPatch, isEmptyCreate, interpretWrite, EMPTY_CREATE_WARNING, send, closeForm, parsePrefill, openForm: (f) => { form = { errors: {}, ...f }; }, setLast: (v) => { lastPrefillQuery = v; }, getLast: () => lastPrefillQuery };", context);
+vm.runInContext(metricNames + "\n" + source + "\nglobalThis.__p = { openShipped: (f) => { openForm(f); return form.values; }, TEXT_FIELDS, actionOf, scheduleOf, scheduleCell, valuesOf, formToCreateBody, buildPatch, isEmptyCreate, interpretWrite, EMPTY_CREATE_WARNING, send, closeForm, parsePrefill, openForm: (f) => { form = { errors: {}, ...f }; }, setLast: (v) => { lastPrefillQuery = v; }, getLast: () => lastPrefillQuery, fieldRow, submit };", context);
 const ctx2 = vm.createContext({});
 vm.runInContext(ctxSource + "\nglobalThis.__c = { mutePrefillParams, parseDetailContext };", ctx2);
 const c = ctx2.__c;
@@ -44,19 +50,24 @@ const alertRow = (over) => ({ server_id: 7, server_name: "Display Name", stored_
 const scenarios = {
   bodies: () => ({
     engine: bodyFor(alertRow({})),
-    engineDetail: bodyFor(alertRow({ detail_text: "  Database: Sales\n  Wait Type: LCK_M_X" })),
+    engineDetail: bodyFor(alertRow({ metric_name: "Long-Running Query", detail_text: "  Database: Sales\n  Wait Type: LCK_M_X" })),
     self: bodyFor(alertRow({ server_id: 0, server_name: "Display", stored_server_name: "Monitor Store", metric_name: "Disk Pressure" })),
   }),
   prefill: () => ({
     engine: j(c.mutePrefillParams(alertRow({}))),
     self: j(c.mutePrefillParams(alertRow({ server_id: 0, server_name: "Display", stored_server_name: "Monitor Store", metric_name: "Disk Pressure" }))),
     oldPayload: j(c.mutePrefillParams(alertRow({ stored_server_name: undefined }))),
-    detail: j(c.mutePrefillParams(alertRow({ detail_text: "Alert\n  Database: Sales\n  Wait Type: LCK_M_X\n  Job Name: Nightly\n  Blocked Query: SELECT 1\nFROM t\n  Other: x" }))),
+    detail: j(c.mutePrefillParams(alertRow({ metric_name: "Unlisted Alert", detail_text: "Alert\n  Database: Sales\n  Wait Type: LCK_M_X\n  Job Name: Nightly\n  Blocked Query: SELECT 1\nFROM t\n  Other: x" }))),
     custom: j(c.mutePrefillParams(alertRow({ metric_name: "Custom:abc", detail_text: "  Database: master" }))),
-    longQuery: c.mutePrefillParams(alertRow({ detail_text: "  Query: " + "q".repeat(300) })).query_text_pattern.length,
+    longQuery: c.mutePrefillParams(alertRow({ metric_name: "Long-Running Query", detail_text: "  Query: " + "q".repeat(300) })).query_text_pattern.length,
     parsed: j(p.parsePrefill("?server_id=7&server_name=stored-host&metric_name=High%20CPU")),
     body: j(p.formToCreateBody(p.parsePrefill("?server_id=7&server_name=stored-host&metric_name=High%20CPU"))),
   }),
+  /* #12952: the pattern fields "Mute this alert" fills for each metric, from a detail text that holds all five. */
+  prefillByMetric: () => Object.fromEntries(JSON.parse(process.env.MUTE_METRICS).map((metric_name) => {
+    const params = c.mutePrefillParams(alertRow({ metric_name, detail_text: "Alert\n  Database: Sales\n  Wait Type: LCK_M_X\n  Job Name: Nightly\n  Client Application: App\n  Query: SELECT 1" }));
+    return [metric_name, Object.keys(params).filter((k) => k.endsWith("_pattern") && params[k] !== null)];
+  })),
   /* #6286: a link fills only the fields the app's own links send; reason, external source, start and expiry are ignored. */
   linkPrefill: () => {
     const query = "?server_id=7&server_name=stored-host&metric_name=High%20CPU&database_pattern=Sales&wait_type_pattern=LCK_M_X"
@@ -85,6 +96,52 @@ const scenarios = {
     p.openForm({ mode: "create", values: {} });
     p.closeForm();
     return { last: p.getLast() };
+  },
+  /* #12805: the end a form starts with, in hours from now: a new rule, one from a link, an edited rule with no end, and what a
+     cleared box sends. */
+  newRuleEnd: () => {
+    const hours = (v) => (v ? Math.round((new Date(v).getTime() - Date.now()) / 360000) / 10 : v);
+    const cleared = p.openShipped({ mode: "create", values: { metric_name: "High CPU" } });
+    cleared.expires_at_utc = "";
+    return {
+      fresh: hours(p.openShipped({ mode: "create", values: {} }).expires_at_utc),
+      link: hours(p.openShipped({ mode: "create", values: p.parsePrefill("?metric_name=High%20CPU"), fromLink: true }).expires_at_utc),
+      edited: p.openShipped({ mode: "edit", id: "r1", original, values: p.valuesOf(original) }).expires_at_utc,
+      cleared: j(p.formToCreateBody(cleared)),
+    };
+  },
+  metricChoices: () => {
+    p.openForm({ mode: "create", values: {} });
+    const row = p.fieldRow("metric_name", "Metric", "text");
+    const list = row.children.find((n) => n.tag === "datalist" && n.attrs.id === row.children[1].attrs.list);
+    return { choices: list ? list.children.map((o) => o.attrs.value) : [] };
+  },
+  untouchedTimes: () => {
+    const rule = { ...original, starts_at_utc: "2026-08-01T10:15:12.0000000Z", expires_at_utc: "2026-08-02T14:30:47.0000000Z" };
+    const form = p.valuesOf(rule);
+    return {
+      reasonOnly: j(p.buildPatch(rule, { ...form, reason: "now quiet" })),
+      changedEnd: j(p.buildPatch(rule, { ...form, expires_at_utc: "2026-08-03T09:00" })),
+    };
+  },
+  halfTypedDailyStart: async () => {
+    let sent = 0;
+    context.fetch = async () => { sent++; return { status: 400, text: async () => "{}" }; };
+    p.openForm({ mode: "edit", id: "r1", original: expiring, values: formOf({}) });
+    const row = p.fieldRow("recur_start", "From (daily start, HH:mm)", "time");
+    row.children[1].validity = { badInput: true };
+    await p.submit();
+    return { sent, message: row.children[2] ? row.children[2].textContent : null };
+  },
+  halfTypedEnd: async () => {
+    let sent = 0;
+    context.fetch = async () => { sent++; return { status: 400, text: async () => "{}" }; };
+    p.openForm({ mode: "edit", id: "r1", original: expiring, values: formOf({}) });
+    const row = p.fieldRow("expires_at_utc", "Expires (local time; blank = never)", "datetime-local");
+    row.children[1].validity = { badInput: true };
+    await p.submit();
+    await p.submit();
+    return { sent, message: row.children[2] ? row.children[2].textContent : null };
   },
   patch: () => ({
     onlyChanged: j(p.buildPatch(original, formOf({ reason: "now quiet", expires_at_utc: "" }))),

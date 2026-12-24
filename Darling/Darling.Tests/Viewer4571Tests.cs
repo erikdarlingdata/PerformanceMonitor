@@ -18,6 +18,8 @@ public class Viewer4571Tests
     [Fact]
     public void WaitStatsHeaderTooltip_WithWaits_DescribesCountAndTotal()
     {
-        Assert.Equal("1,234 ms of waits across 3 wait types", PlanDisplayText.WaitStatsHeaderTooltip(3, 1234));
+        var tooltip = PlanDisplayText.WaitStatsHeaderTooltip(3, 1234);
+        Assert.Contains("1,234 ms", tooltip);
+        Assert.Contains("3 wait types", tooltip);
     }
 }

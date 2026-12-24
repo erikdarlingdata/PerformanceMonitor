@@ -116,7 +116,7 @@ public partial class ManageTagsWindow : Window
            content tree), so it cannot drift as buttons are added. */
         if (dataService.IsReadOnly)
         {
-            Title += ", read-only seat (tag editing needs the admin connection)";
+            Title += ": read-only connection, editing tags needs the admin connection";
             if (Content is FrameworkElement root)
             {
                 root.IsEnabled = false;
@@ -218,6 +218,11 @@ public partial class ManageTagsWindow : Window
         }
 
         TagTree.ItemsSource = nodes;
+        NoTagsMessage.Visibility = nodes.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (reselect is null)
+        {
+            MembersHeader.Text = nodes.Count == 0 ? "No tags yet, so there is nothing to assign servers to." : "Select a tag to assign servers";
+        }
 
         _selectedNode = reselect;
         UpdateButtons();
@@ -459,16 +464,10 @@ public partial class ManageTagsWindow : Window
 
     private void ServerFilterBox_TextChanged(object sender, TextChangedEventArgs e) => RefreshMembers();
 
-    private async void NewRoot_Click(object sender, RoutedEventArgs e)
-    {
-        var name = PromptName("New Tag", "Tag name:");
-        if (name is not null)
-        {
-            await CreateTagAsync(name, parentId: null);
-        }
-    }
+    private void NewRoot_Click(object sender, RoutedEventArgs e) =>
+        PromptName("New Tag", "Tag name:", "", name => CreateTagAsync(name, parentId: null));
 
-    private async void NewChild_Click(object sender, RoutedEventArgs e)
+    private void NewChild_Click(object sender, RoutedEventArgs e)
     {
         if (_selectedNode is null)
         {
@@ -482,53 +481,52 @@ public partial class ManageTagsWindow : Window
             return;
         }
 
-        var name = PromptName("New Child Tag", $"New tag under ‘{_selectedNode.Tag.Name}’:");
-        if (name is not null)
-        {
-            await CreateTagAsync(name, _selectedNode.Tag.Id);
-        }
+        var parentId = _selectedNode.Tag.Id;
+        PromptName("New Child Tag", $"New tag under ‘{_selectedNode.Tag.Name}’:", "", name => CreateTagAsync(name, parentId));
     }
 
-    private async Task CreateTagAsync(string name, int? parentId)
+    /// <summary>Null when the tag was created, else what to show in the prompt.</summary>
+    private async Task<string?> CreateTagAsync(string name, int? parentId)
     {
         try
         {
             await _dataService.CreateServerTagAsync(name, parentId);
             ChangedAny = true;
             await ReloadTagsAsync();
+            return null;
         }
         catch (Exception ex)
         {
             ViewerLogger.Error("ManageTags", "Create tag failed", ex);
-            MessageBox.Show(this, $"Could not create the tag: {ex.Message}", "Manage Tags",
-                MessageBoxButton.OK, MessageBoxImage.Error);
+            return $"Could not create the tag: {ex.Message}";
         }
     }
 
-    private async void Rename_Click(object sender, RoutedEventArgs e)
+    private void Rename_Click(object sender, RoutedEventArgs e)
     {
         if (_selectedNode is null)
         {
             return;
         }
 
-        var name = PromptName("Rename Tag", "New name:", _selectedNode.Tag.Name);
-        if (name is null || name == _selectedNode.Tag.Name)
-        {
-            return;
-        }
+        var renamedId = _selectedNode.Tag.Id;
+        PromptName("Rename Tag", "New name:", _selectedNode.Tag.Name, name => RenameTagAsync(renamedId, name));
+    }
 
+    /// <summary>Null when the tag was renamed, else what to show in the prompt.</summary>
+    private async Task<string?> RenameTagAsync(int renamedId, string name)
+    {
         try
         {
-            await _dataService.RenameServerTagAsync(_selectedNode.Tag.Id, name);
+            await _dataService.RenameServerTagAsync(renamedId, name);
             ChangedAny = true;
             await ReloadTagsAsync();
+            return null;
         }
         catch (Exception ex)
         {
             ViewerLogger.Error("ManageTags", "Rename tag failed", ex);
-            MessageBox.Show(this, $"Could not rename the tag: {ex.Message}", "Manage Tags",
-                MessageBoxButton.OK, MessageBoxImage.Error);
+            return $"Could not rename the tag: {ex.Message}";
         }
     }
 
@@ -640,11 +638,9 @@ public partial class ManageTagsWindow : Window
         return ids.Count;
     }
 
-    private string? PromptName(string title, string prompt, string initial = "")
-    {
-        var dialog = new TagNameDialog(title, prompt, initial) { Owner = this };
-        return dialog.ShowDialog() == true ? dialog.TagName : null;
-    }
+    /* The prompt stays open until the write is saved, so a refused name can be corrected in place. */
+    private void PromptName(string title, string prompt, string initial, Func<string, Task<string?>> save) =>
+        new TagNameDialog(title, prompt, initial) { Owner = this, Save = save }.ShowDialog();
 
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
 }

@@ -20,9 +20,10 @@
  * The alerts row is get_alert_history for this server (#12339), the engine-neutral alert log; each mark names the alert and its severity.
  */
 import { el, mount, axisTime, windowFromHours, readToolWithinKeptHistory, keptWindowStrip, emptyStrip, readErrorStrip } from "../../util.js";
+import { firstSentence } from "../../plain-text.js";
 import { clipToSpan, sharedDomain } from "../overview-strips.js";
 import { buildTimeline, brushWindow, TIMELINE_READ_PARAMS } from "./pg-timeline-model.js";
-import { gapThresholdMs, splitAtGaps } from "../../chart-gaps.js";
+import { gapThresholdMs, splitAtGaps, xTickIntervals } from "../../chart-gaps.js";
 import { tablePanel, withPgQueryLinks, panelShell } from "./shared.js";
 import { PG_TOP_QUERY_COLUMNS } from "./pg-activity.js";
 
@@ -71,11 +72,11 @@ export function drawTimeline(model, domain, width, onBrush) {
   root.style.touchAction = "pan-y";
   const chars = Math.max(20, Math.floor(plotW / 6.5));
 
-  const sentence = (g, text, cx, cy) => {
+  const sentence = (g, text, cx, cy, hover) => {
     const none = svg("text", { class: "strip-none", x: cx, y: cy, "text-anchor": "middle" });
-    none.textContent = clip(text, chars);
+    none.textContent = clip(text.length > chars ? firstSentence(text) : text, chars);
     const full = svg("title");
-    full.textContent = text;
+    full.textContent = hover || text;
     none.appendChild(full);
     g.appendChild(none);
   };
@@ -92,16 +93,17 @@ export function drawTimeline(model, domain, width, onBrush) {
     const all = shown.flatMap((c) => c.shown.filter((p) => p.t >= domain.from && p.t <= domain.to).map((p) => p.v));
     if (!all.length) {
       /* The read's sentence stands in for the chart: never a zero line. A strip with points only outside the zoomed axis says so too. */
-      sentence(g, s.note || "No samples in this part of the window.", plotL + plotW / 2, py0 + PLOT_H / 2 + 4);
+      sentence(g, s.note || "No samples in this part of the window.", plotL + plotW / 2, py0 + PLOT_H / 2 + 4, s.status);
       root.appendChild(g);
       return;
     }
     const yMax = s.max != null ? s.max : niceMax(Math.max(...all) * 1.05);
     const y = (v) => py0 + PLOT_H - ((v - s.min) / (yMax - s.min || 1)) * PLOT_H;
     const top1 = svg("text", { x: plotL - 6, y: py0 + 9, "text-anchor": "end", class: "axis" });
-    top1.textContent = fmtNum(yMax);
+    const fmtAxis = s.format || fmtNum;
+    top1.textContent = fmtAxis(yMax);
     const bot = svg("text", { x: plotL - 6, y: py0 + PLOT_H, "text-anchor": "end", class: "axis" });
-    bot.textContent = fmtNum(s.min);
+    bot.textContent = fmtAxis(s.min);
     g.appendChild(top1);
     g.appendChild(bot);
     let legend = plotL;
@@ -138,7 +140,7 @@ export function drawTimeline(model, domain, width, onBrush) {
     g.appendChild(svg("line", { class: "grid-line", x1: plotL, x2: plotR, y1: top + ROW_H, y2: top + ROW_H }));
     const inView = r.markers.filter((m) => m.t >= domain.from && m.t <= domain.to);
     if (!inView.length) {
-      sentence(g, r.note || "None in this part of the window.", plotL + plotW / 2, top + ROW_H - 8);
+      sentence(g, r.note || "None in this part of the window.", plotL + plotW / 2, top + ROW_H - 8, r.status);
     } else {
       for (const m of inView) {
         const tick = svg("rect", { x: x(m.t) - 1, y: top + 16, width: 2, height: ROW_H - 18, fill: r.color, opacity: 0.9 });
@@ -152,11 +154,12 @@ export function drawTimeline(model, domain, width, onBrush) {
   });
 
   const axisG = svg("g", { class: "axis" });
-  const ticks = Math.max(2, Math.min(8, Math.floor(plotW / 90)));
+  const label = (t) => axisTime(new Date(t), span > 36 * 3600000);
+  const ticks = Math.min(8, xTickIntervals(plotW, [domain.from, domain.from + span / 2, domain.to].map(label)));
   for (let i = 0; i <= ticks; i++) {
-    const t = domain.from + (span * i) / ticks;
+    const t = domain.from + (ticks ? (span * i) / ticks : 0);
     const lab = svg("text", { x: x(t), y: axisTop + 15, "text-anchor": i === 0 ? "start" : i === ticks ? "end" : "middle" });
-    lab.textContent = axisTime(new Date(t), span > 36 * 3600000);
+    lab.textContent = label(t);
     axisG.appendChild(lab);
   }
   root.appendChild(axisG);
@@ -271,7 +274,7 @@ export function fillPgTimeline(body, server, ctx, tools) {
 
 /** The Timeline tab's one panel: the strips and marker rows for `server` (see fillPgTimeline). */
 export function pgTimelinePanel(server, ctx, tools) {
-  const { panel, body } = panelShell("PostgreSQL timeline", ctx.label + ", drag across the strips to see the top queries for that range", 2, tools.server, null, null, null, "line");
+  const { panel, body } = panelShell("PostgreSQL Timeline", "drag across a strip for its top queries", 2, tools.server, null, null, null, "line");
   fillPgTimeline(body, server, ctx, tools);
   return panel;
 }

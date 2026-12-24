@@ -670,7 +670,7 @@ public sealed class PerfmonRegroupLiveTests
         var held = ChunkOfDay(await ReadChunksAsync(connection, ct), 1);
         await using var holder = await HoldLockAsync(scratch.ConnectionString, held.Name, ct);
         var logger = new CapturingTestLogger();
-        var drain = NewDrain(scratch.ConnectionString, logger, TimeSpan.Zero, new List<TimeSpan>(), statementTimeoutSeconds: 2, lockTimeoutOverride: LockTimeoutFarAboveTheCap);
+        var drain = NewDrain(scratch.ConnectionString, logger, TimeSpan.Zero, new List<TimeSpan>(), statementTimeoutSecondsFor: TwoSecondCapOn(held.Name), lockTimeoutOverride: LockTimeoutFarAboveTheCap);
         var first = await RunDetailedBoundedAsync(drain, 60, ct);
         await holder.ReleaseAsync(ct);
 
@@ -995,7 +995,7 @@ public sealed class PerfmonRegroupLiveTests
 
     private static PerfmonRegroupDrain NewDrain(
         string connectionString, CapturingTestLogger logger, TimeSpan minPause, List<TimeSpan> pauses,
-        int statementTimeoutSeconds = TimescaleSupport.PerfmonRegroupStatementTimeoutSeconds,
+        Func<string, int>? statementTimeoutSecondsFor = null,
         Func<NpgsqlConnection, Microsoft.Extensions.Logging.ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>>? readCandidates = null,
         TimeSpan? lostWorkThreshold = null,
         string? lockTimeoutOverride = null) =>
@@ -1011,7 +1011,7 @@ public sealed class PerfmonRegroupLiveTests
                 pauses.Add(pause);
                 return Task.CompletedTask;
             },
-            statementTimeoutSeconds, readCandidates, lostWorkThreshold, lockTimeoutOverride);
+            statementTimeoutSecondsFor, readCandidates, lostWorkThreshold, lockTimeoutOverride);
 
     /// <summary>A drain whose hook holds <paramref name="held"/> (ROW EXCLUSIVE on <paramref name="holder"/>) from the end of its decompress, so the
     /// compress half finds it busy, and records every chunk whose decompress committed. The lock timeout is short and the compress retries are close
@@ -1025,7 +1025,7 @@ public sealed class PerfmonRegroupLiveTests
                 return connection;
             },
             logger: logger, reachDays: 30, minPause: TimeSpan.Zero, delay: (pause, token) => Task.CompletedTask,
-            statementTimeoutSeconds: TimescaleSupport.PerfmonRegroupStatementTimeoutSeconds, readCandidates: null, lostWorkThreshold: null,
+            readCandidates: null, lostWorkThreshold: null,
             lockTimeoutOverride: "300ms", readAggregateCandidates: null,
             afterDecompress: async chunk =>
             {
@@ -1047,7 +1047,7 @@ public sealed class PerfmonRegroupLiveTests
                 return connection;
             },
             logger: logger, reachDays: 30, minPause: TimeSpan.Zero, delay: (pause, token) => Task.CompletedTask,
-            statementTimeoutSeconds: TimescaleSupport.PerfmonRegroupStatementTimeoutSeconds, readCandidates: null, lostWorkThreshold: null,
+            readCandidates: null, lostWorkThreshold: null,
             lockTimeoutOverride: "300ms", readAggregateCandidates: null,
             afterDecompress: afterDecompress, compressRetryDelay: TimeSpan.FromMilliseconds(50));
 

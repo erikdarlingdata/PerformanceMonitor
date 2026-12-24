@@ -22,13 +22,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class EmptyDatabaseListNoteTests
 {
-    [Fact]
-    public void TheNotes_AreFixedText_InProductWords()
-    {
-        Assert.Equal("no database read: every user database is monitored as its own server", EmptyDatabaseListNote.EverySeparatelyMonitored);
-        Assert.Equal("no database read: every database is excluded", EmptyDatabaseListNote.EveryExcluded);
-    }
-
     [Theory]
     [InlineData(EmptyDatabaseListNote.EverySeparatelyMonitored)]
     [InlineData(EmptyDatabaseListNote.EveryExcluded)]

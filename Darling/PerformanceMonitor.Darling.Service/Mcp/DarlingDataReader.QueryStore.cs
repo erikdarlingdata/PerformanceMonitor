@@ -523,10 +523,11 @@ internal static partial class DarlingDataReader
     private const int QueryStoreTopTableMinSchemaVersion = 145;
 
     /// <summary>First half of the grid's tier choice (#3953), shared with Query Store History (#5234): schema 145 or later
-    /// and a window of at least <see cref="QueryStoreTopMinWindow"/>. The second half is
+    /// and a window of at least <see cref="QueryStoreTopMinWindow"/>, or a shorter one that starts before raw's retention (#12998,
+    /// <see cref="QueryStoreIntervalWide.MayReadTable"/>). The second half is
     /// <see cref="QueryStoreIntervalWide.ResolveReadAsync"/>.</summary>
     internal static bool QueryStoreTopMayReadTable(DateTime startUtc, DateTime endUtc) =>
-        StorageVersion.SchemaVersion >= QueryStoreTopTableMinSchemaVersion && endUtc - startUtc >= QueryStoreTopMinWindow;
+        StorageVersion.SchemaVersion >= QueryStoreTopTableMinSchemaVersion && QueryStoreIntervalWide.MayReadTable(startUtc, endUtc, QueryStoreTopMinWindow);
 
     /// <summary>
     /// First half of the tier choice of <c>get_query_store_top</c> and its window probe (#8570): every database needs
@@ -538,7 +539,7 @@ internal static partial class DarlingDataReader
         databases.IsAll ? QueryStoreTopMayReadTable(startUtc, endUtc) : StorageVersion.SchemaVersion >= QueryStoreTopTableMinSchemaVersion;
 
     /// <summary>The shortest window the gate lets <see cref="QueryStoreTopMayReadTableFor"/>'s reads take from the interval
-    /// table: <see cref="QueryStoreTopMinWindow"/> for every database, none for a read that names its databases.</summary>
+    /// table while raw still holds its start: <see cref="QueryStoreTopMinWindow"/> for every database, none for a read that names its databases.</summary>
     internal static TimeSpan QueryStoreTopTableMinWindow(DatabaseFilter databases) =>
         databases.IsAll ? QueryStoreTopMinWindow : TimeSpan.Zero;
 
@@ -602,8 +603,8 @@ internal static partial class DarlingDataReader
     {
     #pragma warning restore CA1068
         /* Review D4R H1: the window check first, before the gate's own round trips even open: a read over every database
-           under QueryStoreTopMinWindow can only land on raw (UseTable's clause 5), so it skips the second connection, the
-           transaction, ReadSourceInputsSql and PlainTableFloorSql. A read that names its databases has no minimum window
+           under QueryStoreTopMinWindow that raw still holds can only land on raw (UseTable's clause 5), so it skips the second
+           connection, the transaction, ReadSourceInputsSql and PlainTableFloorSql. A read that names its databases has no minimum window
            (QueryStoreTopMayReadTableFor), so it always asks the gate. */
         if (QueryStoreTopMayReadTableFor(startUtc, endUtc, databases))
         {
@@ -673,7 +674,7 @@ internal static partial class DarlingDataReader
     /// <summary>
     /// #3953: the gate and table read for the MCP/web top-queries surface, on one connection in one read-only REPEATABLE READ
     /// transaction so both see the same snapshot. Null (never an empty list) when the gate says raw, since an empty table result is a
-    /// valid answer. A fault at any step also returns null, cancellation excepted.
+    /// valid answer. A fault at any step also returns null, cancellation excepted, and is thrown when raw holds none of the window (#13010).
     /// </summary>
     private static async Task<(List<QueryStoreRow> Rows, QueryStoreIntervalWide.WideReadPlan Plan, int DailyDays, (DateOnly Start, DateOnly EndExclusive)? DailySpan, (string Source, string Reason) Statement, TimeSpan? ClockAhead)?> TryGetQueryStoreTopFromTableAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int top, DatabaseFilter databases,
@@ -698,8 +699,9 @@ internal static partial class DarlingDataReader
                 McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, inTransaction: true);
             if (!plan.UseTable)
             {
-                if (plan.DecisionFailed)
+                if (plan.DecisionError is { } decisionError)
                 {
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, postgres, [serverId], endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
                     ReadScope.Note(ReadFallback.GateFailed);
                 }
 
@@ -845,6 +847,7 @@ internal static partial class DarlingDataReader
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, postgres, [serverId], endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
             ReadScope.NoteFallback(gateDecided ? ReadFallback.FallbackRaw : ReadFallback.GateFailed, "#3953 MCP top-queries table read", ex);
             return null;
         }
@@ -1099,7 +1102,8 @@ internal static partial class DarlingDataReader
 
     /// <summary>
     /// <see cref="QueryStoreWindowHasRowsAsync"/>'s gate and table tiers, the steps of <see cref="TryGetQueryStoreTopFromTableAsync"/>
-    /// in its order on one read-only REPEATABLE READ transaction. Null when the gate says raw or anything but a cancellation faults.
+    /// in its order on one read-only REPEATABLE READ transaction. Null when the gate says raw or anything but a cancellation faults,
+    /// which is thrown when raw holds none of the window (#13010).
     /// </summary>
     private static async Task<bool?> TryQueryStoreWindowHasRowsFromTableAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, DatabaseFilter databases, CancellationToken cancellationToken)
@@ -1123,8 +1127,9 @@ internal static partial class DarlingDataReader
                 McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, inTransaction: true);
             if (!plan.UseTable)
             {
-                if (plan.DecisionFailed)
+                if (plan.DecisionError is { } decisionError)
                 {
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, postgres, [serverId], endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
                     ReadScope.Note(ReadFallback.GateFailed);
                 }
 
@@ -1167,6 +1172,7 @@ internal static partial class DarlingDataReader
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, postgres, [serverId], endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
             ReadScope.NoteFallback(gateDecided ? ReadFallback.FallbackRaw : ReadFallback.GateFailed, "#8570 MCP Query Store window probe table read", ex);
             return null;
         }

@@ -316,20 +316,20 @@ SELECT
 {ringBufferFrom}
 OPTION(RECOMPILE);
 
-/* #6868: a count of 0 shreds like NULL. A Managed Instance never moves it off 0, so 0 = 0 would skip forever. */
-SET @shred_needed =
-    CASE
-        WHEN @execution_count IS NULL OR @execution_count = 0 THEN 1
-        WHEN @last_execution_count IS NULL THEN 1
-        WHEN @execution_count <> @last_execution_count THEN 1
-        ELSE 0
-    END;
-
 /* #8146: the position fragments. The session row (created, dropped, limit) is read on EVERY run, gated or not, so a
    run that skips the shred still measures what the session dropped; the header comes from the shredded target below. */
 {RingBufferXml.PositionDeclareSql}
 
 SET @ring_position_session = N'{XeSessionName}';
+
+{sessionPositionSql}
+
+/* #12812: skip only the same count in the same session (XeShredGate). */
+SET @shred_needed =
+    CASE
+        WHEN {XeShredGate.UnchangedSql} THEN 0
+        ELSE 1
+    END;
 
 IF @shred_needed = 1
 BEGIN
@@ -356,8 +356,6 @@ BEGIN
         ring_xml = @ring_xml
     WHERE @ring_xml IS NOT NULL;
 END;
-
-{sessionPositionSql}
 
 SELECT
     x.event_time,
@@ -841,7 +839,8 @@ OPTION(RECOMPILE);
 gate_result:
 
 SELECT
-    execution_count = @execution_count,
+    /* #12812: a read the target gave no text for stores no count. */
+    execution_count = CASE WHEN @shred_needed = 1 AND @ring_text IS NULL THEN NULL ELSE @execution_count END,
     gated = CASE WHEN @shred_needed = 1 THEN CONVERT(bit, 0) ELSE CONVERT(bit, 1) END,
     /* #6441: whether SQL Server truncated the ring buffer's XML (all NULL when the gate skipped the read). */
     {RingBufferXml.TruncationColumnsSql},
@@ -886,6 +885,7 @@ IF OBJECT_ID(N'tempdb..#bpr') IS NOT NULL DROP TABLE #bpr;";
         {
             new("@cutoff_time", cutoffTime, CollectorParameterType.DateTime2),
             new("@last_execution_count", lastExecutionCount, CollectorParameterType.BigInt),
+            new("@last_created", XeShredGate.ReadLastCreated(context.State, context.CurrentDatabaseName), CollectorParameterType.DateTime2),
         });
     }
 
@@ -1099,11 +1099,8 @@ OUTER APPLY
             }
             else
             {
-                if (!reader.IsDBNull(0))
-                {
-                    context.StagedItemState[XeShredGate.KeyFor(context.CurrentDatabaseName)] =
-                        XeShredGate.ToStateValue(reader.GetInt64(0));
-                }
+                var observation = RingBufferObservation.Read(reader, 5);
+                XeShredGate.StageCount(context, reader.IsDBNull(0) ? null : reader.GetInt64(0), observation.Created is not null);
 
                 context.Measure(ShredGatedMeasurement, !reader.IsDBNull(1) && reader.GetBoolean(1) ? 1 : 0);
 
@@ -1112,7 +1109,7 @@ OUTER APPLY
 
                 /* #8146: what the ring buffer evicted and the session dropped since the last run, gated run included. */
                 var truncated = reader.FieldCount > 2 && !reader.IsDBNull(2) && reader.GetBoolean(2);
-                RingBufferLossAccounting.Apply(context, RingBufferObservation.Read(reader, 5), truncated);
+                RingBufferLossAccounting.Apply(context, observation, truncated);
             }
         }
 

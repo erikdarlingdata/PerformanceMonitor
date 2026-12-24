@@ -139,7 +139,7 @@ grants AS (
    universe (latest_dbs). The snapshot's time is not known when the statement is planned (it comes from each server's own newest row), so
    no chunk can be dropped at plan time: every reference to the hypertable plans every chunk of the size history, and the ones above the
    newest snapshot are only skipped while it runs. This read used to name the table three times (the newest time, then the totals and the
-   databases each joined back on that time), 133 chunks each on a store with 133 days of history. FETCH FIRST 1 ROW WITH TIES returns every row
+   databases each joined back on that time), 133 chunks each on a store with 133 days of history. FETCH FIRST (SELECT 1) ROWS WITH TIES returns every row
    that ties the newest collection_time of the server, which is exactly the rows an equality on that time returned, from one reference. The
    per-server LATERAL keeps the descent through the (server_id, collection_time) index, newest chunk first, as the old probe did. */
 latest_size AS MATERIALIZED (
@@ -154,7 +154,8 @@ latest_size AS MATERIALIZED (
         FROM v_database_size_stats d
         WHERE d.server_id = s.server_id
         ORDER BY d.collection_time DESC
-        FETCH FIRST 1 ROW WITH TIES
+        /* #12831: a limit the planner knows is pushed into a compressed chunk's sort, which then fails on WITH TIES. */
+        FETCH FIRST (SELECT 1) ROWS WITH TIES
     ) AS newest
 ),
 storage_totals AS (

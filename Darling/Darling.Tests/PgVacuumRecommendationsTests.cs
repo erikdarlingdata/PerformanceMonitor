@@ -141,29 +141,29 @@ public sealed class PgVacuumRecommendationsTests
 
         /* Analyze runs are not vacuum runs: a table with only those has no log basis. */
         var analyzeOnly = new[] { new PgVacuumRecommendations.LogRun(true, 100, null, null) };
-        foreach (var without in new[] { Build([Table()]).Basis, Build([Table(runs: analyzeOnly)]).Basis })
+        foreach (var without in new[] { Build([Table()]), Build([Table(runs: analyzeOnly)]) })
         {
-            Assert.StartsWith("statistics views only", without, StringComparison.Ordinal);
-            Assert.Contains("log_autovacuum_min_duration is off or higher than every run", without, StringComparison.Ordinal);
+            Assert.StartsWith("statistics views only", without.Basis, StringComparison.Ordinal);
+            Assert.Contains("log_autovacuum_min_duration is off or higher than every run", without.Limits, StringComparison.Ordinal);
         }
     }
 
-    /// <summary>#12504: a log read the store did not answer leaves the tables without runs, and the basis says the read failed. A read that answered with no runs keeps the no-runs reason.</summary>
+    /// <summary>#12504: a log read the store did not answer leaves the tables without runs, and the limits say the read failed. A read that answered with no runs keeps the no-runs reason.</summary>
     [Fact]
     public void AFailedLogRead_GivesTheReadFailedSentence_AndAnEmptyAnsweredReadKeepsTheNoRunsOne()
     {
-        var failed = Build([Table()], logReadFailed: true).Basis;
+        var failed = Build([Table()], logReadFailed: true).Limits;
         Assert.Contains(PgVacuumRecommendations.LogReadFailedReason, failed, StringComparison.Ordinal);
         Assert.DoesNotContain(PgVacuumRecommendations.NoLogRunsReason, failed, StringComparison.Ordinal);
 
-        var answeredEmpty = Build([Table()]).Basis;
+        var answeredEmpty = Build([Table()]).Limits;
         Assert.Contains(PgVacuumRecommendations.NoLogRunsReason, answeredEmpty, StringComparison.Ordinal);
         Assert.DoesNotContain(PgVacuumRecommendations.LogReadFailedReason, answeredEmpty, StringComparison.Ordinal);
 
         /* No table meets the bar, so no log read was asked for: the bar sentence stands and the failure is not named. */
-        var noTable = Build(logReadFailed: true).Basis;
-        Assert.Contains(PgVacuumRecommendations.NoBehindTablesNote, noTable, StringComparison.Ordinal);
-        Assert.DoesNotContain(PgVacuumRecommendations.LogReadFailedReason, noTable, StringComparison.Ordinal);
+        var noTable = Build(logReadFailed: true);
+        Assert.Contains(PgVacuumRecommendations.NoBehindTablesNote, noTable.Basis, StringComparison.Ordinal);
+        Assert.DoesNotContain(PgVacuumRecommendations.LogReadFailedReason, noTable.Basis + noTable.Limits, StringComparison.Ordinal);
     }
 
     /// <summary>#12485: the log is asked about the tables that meet the bar for advice only. With none, the basis names the bar and does not blame the log or its logging threshold. A table over its trigger in 2 samples, or with 9,999 live rows, is under the bar.</summary>
@@ -181,12 +181,12 @@ public sealed class PgVacuumRecommendationsTests
 
     /// <summary>#12485: a table behind its trigger with no vacuum run in the log keeps the reason the log may be unread or under its threshold.</summary>
     [Fact]
-    public void WithATableBehindAndNoLogRun_TheBasisKeepsTheLogReason()
+    public void WithATableBehindAndNoLogRun_TheLimitsKeepTheLogReason()
     {
-        foreach (var basis in new[] { Build([Table()]).Basis, Build([Table(), Table(table: "lines", behind: 1)]).Basis })
+        foreach (var result in new[] { Build([Table()]), Build([Table(), Table(table: "lines", behind: 1)]) })
         {
-            Assert.Contains(PgVacuumRecommendations.NoLogRunsReason, basis, StringComparison.Ordinal);
-            Assert.DoesNotContain(PgVacuumRecommendations.NoBehindTablesNote, basis, StringComparison.Ordinal);
+            Assert.Contains(PgVacuumRecommendations.NoLogRunsReason, result.Limits, StringComparison.Ordinal);
+            Assert.DoesNotContain(PgVacuumRecommendations.NoBehindTablesNote, result.Basis, StringComparison.Ordinal);
         }
     }
 
@@ -428,7 +428,7 @@ public sealed class PgVacuumRecommendationsTests
 
         var without = Build(indexPhase: null);
         Assert.False(without.ProgressCollected);
-        Assert.Contains("not stored", without.Basis, StringComparison.Ordinal);
+        Assert.Contains("not stored", without.Limits, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -109,7 +109,7 @@ public sealed class CollectionHealthDetachedSweepPressureTests
     {
         foreach (var (name, schedule) in CollectorScheduleDefaults.All)
         {
-            var byName = name is "query_store" or "plan_correction" or "pg_wait_sampling" or "schema_objects" or "column_stats";
+            var byName = name is "query_store" or "plan_correction" or "pg_wait_sampling" or "schema_objects" or "pg_schema_changes" or "column_stats";
             var effective = CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(schedule.FrequencyMinutes);
             var expectedInPass = !byName && effective < 1440;
 

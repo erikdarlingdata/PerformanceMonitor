@@ -25,8 +25,8 @@ public partial class ServerTab
     /// database, so the banner must not say it is on the server.
     /// </summary>
     internal static string LongQueriesDisabledText(bool isAzureSqlDatabase) =>
-        "The long-query completion trace is OFF for this server. It is opt-in because a completion trace adds overhead "
-        + "on busy servers. Turn it on in Settings → Collector Schedules → Edit (Default or per-server), then tick "
+        "The long-query completion trace is off for this server because it adds load on busy servers. "
+        + "Turn it on in Settings → Collector Schedules → Edit (Default or per-server), then tick "
         + "the 'long_query_completions' Enabled box. "
         + LongQueryCompletionsCollector.SessionScopeSentence(isAzureSqlDatabase);
 
@@ -74,14 +74,13 @@ public partial class ServerTab
 
     private async Task RefreshLongQueriesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
-        LongQueriesDisabledWarning.Text = LongQueriesDisabledText(_isAzureSqlDatabase);
+        EmptyState.SetShortened(LongQueriesDisabledWarning, LongQueriesDisabledText(_isAzureSqlDatabase), null);
         var traceEnabled = _isLongQueryTraceEnabled();
         LongQueriesDisabledWarning.Visibility = traceEnabled
             ? Visibility.Collapsed
             : Visibility.Visible;
-        /* The banner above the grid says the trace is off and where its switch is, so the grid's own empty text does not say it
-           again (#8307): with the trace on or off it reads as the grid of a trace with nothing in the window. */
-        EmptyState.SetText(LongQueryCompletionsGrid, LongQueriesEmptyText.Text(traceEnabled: true));
+        /* The banner says the trace is off and where its switch is, so an empty grid shows no second message then (#8307, #12805). */
+        EmptyState.SetText(LongQueryCompletionsGrid, traceEnabled ? LongQueriesEmptyText.Text(traceEnabled: true) : "");
 
         var includeMonitor = LongQueriesIncludeMonitorCheckBox.IsChecked == true;
         try
@@ -94,7 +93,14 @@ public partial class ServerTab
             /* View-only DESCENDING-by-duration sort — never flips the reader's chronological ORDER BY. */
             SetDefaultSortIfNone(LongQueryCompletionsGrid, "DurationMicroseconds", ListSortDirection.Descending);
             var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-            await RefreshCappedGridBannerAsync(QueryWindowRelation.LongQueryCompletions, LongQueriesWindowTruncatedBanner, windowStart, windowEnd, task.Result, LocalDataService.LongQueryGridCap, LongQueryRowTimeUtc);
+            Task<PerformanceMonitor.Common.WatchVerdict?> BannerAsync() =>
+                RefreshCappedGridBannerAsync(QueryWindowRelation.LongQueryCompletions, LongQueriesWindowTruncatedBanner, windowStart, windowEnd, task.Result, LocalDataService.LongQueryGridCap, LongQueryRowTimeUtc);
+            /* With the trace off the banner speaks and the grid stays silent. */
+            if (traceEnabled)
+                await ShowEmptyGridWatchedAsync(LongQueryCompletionsGrid, LongQueriesWindowTruncatedBanner, "long_query_completions", task.Result.Count, LongQueriesEmptyText.Text(traceEnabled: true), BannerAsync,
+                    () => LossSentenceAsync("long_query_completions", LongQueriesEmptyText.Text(traceEnabled: true), windowStart, windowEnd));
+            else
+                await BannerAsync();
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {

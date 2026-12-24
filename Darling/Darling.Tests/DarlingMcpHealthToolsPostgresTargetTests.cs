@@ -78,6 +78,8 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
                 CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now), id, name, "pg_database_stats", "SUCCESS", 42, 100);
         }
 
+        await WindowFloorLiveHarness.SeedDaysWatchedAsync(connection, SqlServerName, now.Date, now, ct);
+
         foreach (var json in new[]
         {
             await DarlingMcpHealthTools.GetServerSummary(postgres, PgServerName, cancellationToken: ct),

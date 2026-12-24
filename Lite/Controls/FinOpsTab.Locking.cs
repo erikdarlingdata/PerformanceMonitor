@@ -182,8 +182,8 @@ public partial class FinOpsTab : UserControl
         AddLockingDetailRow(LockingDetailCounters, "Lock Escalations", row.IndexLockPromotionCount.ToString("N0"));
         AddLockingDetailRow(LockingDetailCounters, "Page Latch Wait Count", row.PageLatchWaitCount.ToString("N0"));
         AddLockingDetailRow(LockingDetailCounters, "Page Latch Wait (ms)", row.PageLatchWaitInMs.ToString("N0"));
-        AddLockingDetailRow(LockingDetailCounters, "Page IO Latch Wait Count", row.PageIoLatchWaitCount.ToString("N0"));
-        AddLockingDetailRow(LockingDetailCounters, "Page IO Latch Wait (ms)", row.PageIoLatchWaitInMs.ToString("N0"));
+        AddLockingDetailRow(LockingDetailCounters, "Page I/O Latch Wait Count", row.PageIoLatchWaitCount.ToString("N0"));
+        AddLockingDetailRow(LockingDetailCounters, "Page I/O Latch Wait (ms)", row.PageIoLatchWaitInMs.ToString("N0"));
 
         ShowLockingView(LockingLevel.Detail);
     }

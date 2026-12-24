@@ -538,6 +538,7 @@ AND   ca.user_view_name = '{view}'";
             (DateTime? Skipped, DateTime From) outcome = (clampedTo, fromUtc);
             if (fromUtc < toUtc)
             {
+                await TimescaleSupport.ForgetQueryStoreDailyCopyCheckFromAsync(connection, fromUtc, cancellationToken);
                 var run = await RefreshUnclampedAsync(
                     connection, view, fromUtc, toUtc, force, disclosure, cancellationToken, concurrentRefreshAttempts, budgetLeft, concurrentWait,
                     floorFrom);

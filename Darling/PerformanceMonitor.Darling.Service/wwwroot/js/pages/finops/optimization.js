@@ -13,7 +13,7 @@
 
 import { VIZ } from "../../panels.js";
 import { planColumn } from "../plan-viewer.js";
-import { el, mount, loadingStrip, emptyStrip, captionStrip, noticeStrip, readErrorStrip, errorStrip, readTool, applyFormat } from "../../util.js";
+import { el, mount, loadingStrip, emptyStrip, dataClaimStrip, captionStrip, noticeStrip, readErrorStrip, errorStrip, readTool, applyFormat } from "../../util.js";
 import { gatedEmptyStrip, gatedSections } from "./gate.js";
 import { finopsWindowControl } from "./window.js";
 import { checkLines, checkedTable, displayRow } from "./recommendations.js";
@@ -49,19 +49,19 @@ export const WAIT_COLUMNS = [
   { key: "pct_of_total", label: "% of total", format: "num1" },
   { key: "top_wait_type", label: "Top wait type" },
   { key: "top_wait_time_ms", label: "Top wait", format: "ms" },
-  { key: "est_cost_usd", label: "Est. cost share ($)", format: "num2" },
+  { key: "est_cost_usd", label: "Est. Cost ($)", format: "num2" },
 ];
 
 const QUERY_COLUMNS = [
   { key: "database_name", label: "Database", name: true },
   { key: "query_preview", label: "Query preview", valueList: false },
   { key: "total_cpu_ms", label: "Total CPU", format: "ms" },
-  { key: "avg_cpu_ms_per_exec", label: "Avg CPU/exec (ms)", format: "num2" },
+  { key: "avg_cpu_ms_per_exec", label: "CPU/exec (ms)", format: "num2" },
   { key: "total_reads", label: "Total reads", format: "int" },
-  { key: "avg_reads_per_exec", label: "Avg reads/exec", format: "int" },
+  { key: "avg_reads_per_exec", label: "Reads/exec", format: "int" },
   { key: "executions", label: "Executions", format: "int" },
   { key: "has_plan", label: "Has plan", format: "bool" },
-  { key: "est_cost_usd", label: "Est. cost share ($)", format: "num2" },
+  { key: "est_cost_usd", label: "Est. Cost ($)", format: "num2" },
 ];
 
 export const GRANT_COLUMNS = [
@@ -130,7 +130,7 @@ function sectionView(title, s, columns, emptyText, notice, isCaveat) {
     // #7402: a count or a window is a quiet caption. A cut list or a shortened window is a caveat and stays yellow.
     content = [captionStrip(notice(section), section.truncated === true || (isCaveat ? isCaveat(section) : false)), VIZ.table(section, { rowsKey: "rows", columns, emptyText })];
   } else if (section.status === "empty") {
-    content = [emptyStrip(emptyText)];
+    content = [dataClaimStrip(section) || emptyStrip(emptyText)];
   } else {
     content = [noticeStrip(section.message ?? "This section was not collected.")];
   }
@@ -160,7 +160,7 @@ export const tab = {
         if (aws) {
           const checks = aws.checks || [];
           const rows = (aws.recommendations || []).map((r) => displayRow(r, true));
-          return mount(body, el("div", { class: "finops-section" }, [el("h3", { text: "AWS cost" }), ...checkLines(checks), ...checkedTable(checks, rows)]));
+          return mount(body, el("div", { class: "finops-section" }, [el("h3", { text: "AWS Cost" }), ...checkLines(checks), ...checkedTable(checks, rows)]));
         }
         mount(body, [
           noticeStrip(costLine(data)),

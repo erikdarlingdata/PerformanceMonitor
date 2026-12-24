@@ -559,11 +559,20 @@ public sealed class CustomAlertEvaluator
         var context = new ComposeRunContext(
             new[] { storageName }, start, nowUtc, ComposeRunContext.NoVariables, rollups, nowUtc, coverage, UnregisteredServers: unregistered, ScopeByResolvedIds: true);
 
-        var (compiled, compileError) = ComposeCompiler.Compile(definition.Plan, context);
+        /* #12845: a saved rule with a groupBy has one row per group. It compiles as a ranked panel that keeps every group, and the
+           outer select returns the value of the one group the rule's operator puts first. */
+        var grouped = definition.Plan.GroupBy.Count > 0;
+        var plan = grouped ? definition.Plan with { Mode = PanelMode.Ranked, TopN = int.MaxValue } : definition.Plan;
+        var (compiled, compileError) = ComposeCompiler.Compile(plan, context);
         if (compileError is not null || compiled is null)
         {
             logger?.LogWarning("Custom alert metric failed to compile: {Error}", compileError);
             return null;
+        }
+
+        if (grouped)
+        {
+            compiled = compiled with { Sql = $"SELECT value FROM (\n{compiled.Sql}\n) AS grouped ORDER BY {definition.GroupOrderSql()} LIMIT 1" };
         }
 
         /* A sweep and a backtest resolve the ids once per server and pass them (resolvedServerIds), so a rule's read is one autocommit
@@ -695,6 +704,16 @@ public sealed class CustomAlertEvaluator
         IReadOnlyList<int>? resolvedServerIds = null)
     {
         if (definition.LabelBy is not { } dimension)
+        {
+            return null;
+        }
+
+        /* #12845: the label read ranks every row of the scope. On a grouped rule that is the checked group's row only when the
+           aggregate and the operator point the same way, so otherwise the fire names nothing. */
+        var sameDirection = definition.Plan.Aggregate == ComposeAggregate.Max
+            ? definition.Op is CustomAlertOp.GreaterThan or CustomAlertOp.GreaterOrEqual
+            : definition.Op is CustomAlertOp.LessThan or CustomAlertOp.LessOrEqual;
+        if (definition.Plan.GroupBy.Count > 0 && !sameDirection)
         {
             return null;
         }
@@ -1060,7 +1079,7 @@ public sealed class CustomAlertEvaluator
         var broken = new List<CustomAlertRuleHealthIssue>();
         foreach (var row in rows)
         {
-            var (definition, error) = CustomAlertRuleDefinition.TryParse(row.DefinitionJson, enforcePerfmonRate: false);
+            var (definition, error) = CustomAlertRuleDefinition.TryParse(row.DefinitionJson, enforceWriteRules: false);
             if (error is not null || definition is null)
             {
                 broken.Add(new CustomAlertRuleHealthIssue(

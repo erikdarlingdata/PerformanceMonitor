@@ -93,11 +93,12 @@ public static class DurationTrendRouting
     /// <summary>
     /// What a series covers, which is what the caller is told (#2353): the first served point, or the requested start when nothing
     /// came back. <c>Truncated</c> is true only on a non-empty series whose head sits more than <see cref="TruncationSlack"/> after
-    /// the requested start. An empty series reports coverage through the caller's empty branch.
+    /// the requested start. A first point stamped before the start covers it (#13035), so coverage begins at the start.
+    /// An empty series reports coverage through the caller's empty branch.
     /// </summary>
     public static (DateTime EffectiveStartUtc, bool Truncated) DescribeCoverage(DateTime? firstPointUtc, DateTime startUtc)
         => firstPointUtc is DateTime first
-            ? (first, first > startUtc + TruncationSlack)
+            ? (first < startUtc ? startUtc : first, first > startUtc + TruncationSlack)
             : (startUtc, false);
 
     /// <summary>

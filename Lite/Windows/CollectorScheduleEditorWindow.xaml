@@ -5,11 +5,13 @@
         Height="600" Width="900"
         MinHeight="400" MinWidth="700"
         ResizeMode="CanResizeWithGrip"
+        Closing="Window_Closing"
         WindowStartupLocation="CenterOwner"
         Icon="/EDD.ico"
         Background="{DynamicResource BackgroundBrush}">
     <Grid Margin="16">
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
@@ -22,7 +24,7 @@
             <TextBlock x:Name="HeaderText" Text="Collector Schedules" FontSize="16" FontWeight="Bold"
                        Foreground="{DynamicResource ForegroundBrush}"/>
             <TextBlock x:Name="SubHeaderText" FontSize="12"
-                       Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0"/>
+                       Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
         </StackPanel>
 
         <!-- Preset + Use Default -->
@@ -58,27 +60,48 @@
             </StackPanel>
         </Grid>
 
+        <!-- #6768, #12805: the filter is on the grid's view only, so Save, Reset to Defaults, the presets and Copy from still act on
+             every row, shown or not. -->
+        <DockPanel Grid.Row="2" Margin="0,0,0,6" LastChildFill="False">
+            <Label Content="_Find:" Target="{Binding ElementName=FilterBox}" Padding="0" VerticalAlignment="Center" Margin="0,0,8,0"
+                   Foreground="{DynamicResource ForegroundBrush}"/>
+            <TextBox x:Name="FilterBox" Width="220" VerticalAlignment="Center"
+                     TextChanged="Filter_Changed" KeyDown="FilterBox_KeyDown"
+                     ToolTip="Show only collectors whose name contains this text. Press Escape to clear it."/>
+            <CheckBox x:Name="DisabledOnlyCheckBox" Content="_Disabled only" VerticalAlignment="Center" Margin="16,0,0,0"
+                      Foreground="{DynamicResource ForegroundBrush}"
+                      Checked="Filter_Changed" Unchecked="Filter_Changed"
+                      ToolTip="Show only collectors that are turned off"/>
+            <TextBlock x:Name="NoMatchText" Text="No collectors match the filter." Visibility="Collapsed" VerticalAlignment="Center"
+                       Margin="16,0,0,0" FontSize="11" FontStyle="Italic" Foreground="{DynamicResource ForegroundMutedBrush}"/>
+            <Button x:Name="ResetDefaultsButton" DockPanel.Dock="Right" Content="_Reset to Defaults" Click="ResetDefaults_Click"
+                    ToolTip="Replace the current values with the built-in default frequencies and retention, and clear every run time"/>
+        </DockPanel>
+
         <!-- Schedule DataGrid -->
-        <DataGrid Grid.Row="2" x:Name="ScheduleGrid"
+        <DataGrid Grid.Row="3" x:Name="ScheduleGrid"
                   AutoGenerateColumns="False" IsReadOnly="False"
                   CanUserAddRows="False" CanUserDeleteRows="False"
                   SelectionMode="Single"
                   Background="Transparent" BorderThickness="0"
                   HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                  CellEditEnding="ScheduleGrid_CellEditEnding"
                   RowEditEnding="ScheduleGrid_RowEditEnding">
             <DataGrid.Columns>
                 <DataGridCheckBoxColumn Header="Enabled" Binding="{Binding Enabled, UpdateSourceTrigger=PropertyChanged}" Width="65"/>
                 <DataGridTextColumn Header="Collector" Binding="{Binding Name}" Width="160" IsReadOnly="True"/>
-                <DataGridTextColumn Header="Frequency (min)" Binding="{Binding FrequencyMinutes, UpdateSourceTrigger=LostFocus}" Width="110"/>
-                <DataGridTextColumn Header="Look back (days)" Binding="{Binding RetentionDays, UpdateSourceTrigger=LostFocus}" Width="110"/>
-                <DataGridTextColumn Header="Run at (HH:MM)" Binding="{Binding RunAt, UpdateSourceTrigger=LostFocus}" Width="110"/>
+                <DataGridTextColumn Header="Every (min)" Binding="{Binding FrequencyMinutes, UpdateSourceTrigger=LostFocus}" Width="110"/>
+                <DataGridTextColumn x:Name="LookBackColumn" Header="Look back (days)" Binding="{Binding RetentionDays, UpdateSourceTrigger=LostFocus}" Width="110"/>
+                <DataGridTextColumn x:Name="RunAtColumn" Header="Run at (HH:MM)" Binding="{Binding RunAt, UpdateSourceTrigger=LostFocus}" Width="110"/>
                 <DataGridTextColumn Header="Schedule" Binding="{Binding FrequencyDisplay}" SortMemberPath="FrequencyMinutes" Width="140" IsReadOnly="True"/>
                 <DataGridTextColumn Header="Description" Binding="{Binding Description}" Width="*" IsReadOnly="True"/>
             </DataGrid.Columns>
         </DataGrid>
 
         <!-- Status text + the delta cadence cap (text set in code from the shared gap-policy constants) -->
-        <StackPanel Grid.Row="3" Margin="0,8,0,0">
+        <StackPanel Grid.Row="4" Margin="0,8,0,0">
+            <TextBlock FontSize="11" TextWrapping="Wrap" Margin="0,0,0,4" Foreground="{DynamicResource ForegroundMutedBrush}"
+                       Text="Every 0 collects once on server load. Changes apply at the next collection cycle."/>
             <TextBlock x:Name="StatusText" FontSize="11" FontStyle="Italic"
                        Foreground="{DynamicResource ForegroundMutedBrush}"/>
             <TextBlock x:Name="DeltaBoundText" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"
@@ -94,9 +117,14 @@
         </StackPanel>
 
         <!-- Buttons -->
-        <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
-            <Button Content="_Save" Click="SaveButton_Click" Style="{StaticResource AccentButton}" Margin="0,0,8,0"/>
-            <Button Content="_Cancel" Click="CancelButton_Click" IsCancel="True"/>
-        </StackPanel>
+        <DockPanel Grid.Row="5" Margin="0,12,0,0" LastChildFill="False">
+            <Button x:Name="ApplyDefaultToAllButton" DockPanel.Dock="Left" Content="_Apply Default to All Servers"
+                    Click="ApplyDefaultToAll_Click"
+                    ToolTip="Remove every server's custom schedule so they all follow the default schedule"/>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="SaveButton" Content="_Save" Click="SaveButton_Click" Style="{StaticResource AccentButton}" Margin="0,0,8,0"/>
+                <Button Content="_Cancel" Click="CancelButton_Click" IsCancel="True"/>
+            </StackPanel>
+        </DockPanel>
     </Grid>
 </Window>

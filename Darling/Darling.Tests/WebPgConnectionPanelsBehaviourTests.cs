@@ -51,7 +51,7 @@ public sealed class WebPgConnectionPanelsBehaviourTests
 
             var states = normal.GetProperty("charts").GetProperty("Connections by State");
             Assert.Contains("Usable ceiling", Labels(states));
-            Assert.Equal(97, states.GetProperty("points")[0].GetProperty("usable_ceiling").GetInt32());
+            Assert.Equal(12, states.GetProperty("points")[0].GetProperty("usable_ceiling").GetInt32());
             Assert.Equal(["New sessions/min"], Labels(normal.GetProperty("charts").GetProperty("New Sessions per Minute")));
 
             var grid = normal.GetProperty("breakdown").GetString()!;

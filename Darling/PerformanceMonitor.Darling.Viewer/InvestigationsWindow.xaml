@@ -48,12 +48,12 @@
                         <ComboBox x:Name="RequestStateFilter" Width="120" SelectedIndex="0"
                                   AutomationProperties.Name="Request state filter"
                                   SelectionChanged="RequestStateFilter_SelectionChanged">
-                            <ComboBoxItem Content="All"/>
-                            <ComboBoxItem Content="open"/>
-                            <ComboBoxItem Content="claimed"/>
-                            <ComboBoxItem Content="reported"/>
-                            <ComboBoxItem Content="closed"/>
-                            <ComboBoxItem Content="expired"/>
+                            <ComboBoxItem Content="All states"/>
+                            <ComboBoxItem Content="Open" Tag="open"/>
+                            <ComboBoxItem Content="Claimed" Tag="claimed"/>
+                            <ComboBoxItem Content="Reported" Tag="reported"/>
+                            <ComboBoxItem Content="Closed" Tag="closed"/>
+                            <ComboBoxItem Content="Expired" Tag="expired"/>
                         </ComboBox>
                         <Button Content="Re_fresh" Width="80" Height="26" Margin="8,0,0,0" Click="Refresh_Click"/>
                     </StackPanel>
@@ -67,10 +67,11 @@
                             <DataGridTextColumn Header="Opened" Binding="{Binding OpenedDisplay}" Width="150" SortMemberPath="OpenedAtUtc"/>
                             <DataGridTextColumn Header="Server" Binding="{Binding ServerName}" Width="*"/>
                             <DataGridTextColumn Header="Family" Binding="{Binding Family}" Width="110"/>
+                            <DataGridTextColumn Header="Metric" Binding="{Binding FirstMetric}" Width="130"/>
                             <DataGridTextColumn Header="State" Binding="{Binding State}" Width="70"/>
                             <DataGridTextColumn Header="Alerts" Binding="{Binding AlertCount}" Width="50"/>
                             <DataGridTextColumn Header="Claimed by" Binding="{Binding ClaimedBy}" Width="100"/>
-                            <DataGridTextColumn Header="Lease" Binding="{Binding LeaseDisplay}" SortMemberPath="LeaseUntilUtc" Width="80"/>
+                            <DataGridTextColumn Header="Lease until" Binding="{Binding LeaseDisplay}" SortMemberPath="LeaseUntilUtc" Width="80"/>
                             <DataGridTextColumn Header="Claims" Binding="{Binding ClaimsDisplay}" SortMemberPath="ClaimCount" Width="55"/>
                             <DataGridTextColumn Header="Expires" Binding="{Binding ExpiresDisplay}" Width="150" SortMemberPath="ExpiresAtUtc"/>
                             <DataGridTextColumn Header="Verdict" Binding="{Binding Verdict}" Width="90"/>
@@ -114,8 +115,9 @@
 
                     <StackPanel x:Name="CloseRequestPanel" Grid.Row="2" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,8,0,0">
                         <TextBlock Text="Reason:" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                        <TextBox x:Name="CloseReasonBox" Width="420" MaxLength="500" AutomationProperties.Name="Close reason"/>
+                        <TextBox x:Name="CloseReasonBox" Width="420" AutomationProperties.Name="Close reason"/>
                         <Button Content="_Close Request" Width="110" Height="26" Margin="8,0,0,0" Click="CloseRequest_Click"/>
+                        <TextBlock x:Name="CloseReasonLimitText" VerticalAlignment="Center" Margin="8,0,0,0" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     </StackPanel>
                 </Grid>
             </TabItem>
@@ -158,7 +160,7 @@
                             <DataGridTextColumn Header="Reported" Binding="{Binding Reported}" Width="80"/>
                             <DataGridTextColumn Header="With feedback" Binding="{Binding WithFeedback}" Width="100"/>
                             <DataGridTextColumn Header="Marked wrong" Binding="{Binding MarkedWrong}" Width="100"/>
-                            <DataGridTextColumn Header="Agent said false positive" Binding="{Binding AgentFalsePositives}" Width="160"/>
+                            <DataGridTextColumn Header="False positives (agent)" Binding="{Binding AgentFalsePositives}" Width="160"/>
                             <DataGridTextColumn Header="False positives after feedback" Binding="{Binding FalsePositives}" Width="190"/>
                         </DataGrid.Columns>
                     </DataGrid>
@@ -203,23 +205,25 @@
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
                         <WrapPanel Grid.Row="0" Orientation="Horizontal">
                             <TextBlock Text="The report was:" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                            <ComboBox x:Name="FeedbackVerdictBox" Width="90" SelectedIndex="0" AutomationProperties.Name="Feedback verdict">
-                                <ComboBoxItem Content="right"/>
-                                <ComboBoxItem Content="partly"/>
-                                <ComboBoxItem Content="wrong"/>
+                            <ComboBox x:Name="FeedbackVerdictBox" Width="110" SelectedIndex="0" AutomationProperties.Name="Feedback verdict">
+                                <ComboBoxItem Content="Right" Tag="right"/>
+                                <ComboBoxItem Content="Partly right" Tag="partly"/>
+                                <ComboBoxItem Content="Wrong" Tag="wrong"/>
                             </ComboBox>
-                            <TextBlock Text="It should have said:" VerticalAlignment="Center" Margin="12,0,6,0"/>
+                            <TextBlock Text="The verdict should be:" VerticalAlignment="Center" Margin="12,0,6,0"/>
                             <ComboBox x:Name="FeedbackCorrectedBox" Width="150" SelectedIndex="0" AutomationProperties.Name="Corrected verdict">
-                                <ComboBoxItem Content="(keep the report's verdict)"/>
-                                <ComboBoxItem Content="real"/>
-                                <ComboBoxItem Content="false_positive"/>
-                                <ComboBoxItem Content="needs_person"/>
+                                <ComboBoxItem Content="Keep the report's verdict"/>
+                                <ComboBoxItem Content="Real" Tag="real"/>
+                                <ComboBoxItem Content="False positive" Tag="false_positive"/>
+                                <ComboBoxItem Content="Needs a person" Tag="needs_person"/>
                             </ComboBox>
-                            <TextBlock Text="Step the agent missed:" VerticalAlignment="Center" Margin="12,0,6,0"/>
-                            <TextBox x:Name="FeedbackMissedBox" MinWidth="200" Width="300" MaxLength="4000" AutomationProperties.Name="Missed step"/>
+                            <TextBlock Text="What the agent missed:" VerticalAlignment="Center" Margin="12,0,6,0"/>
+                            <TextBox x:Name="FeedbackMissedBox" MinWidth="200" Width="300" AutomationProperties.Name="Missed step"/>
+                            <TextBlock x:Name="FeedbackMissedLimitText" VerticalAlignment="Center" Margin="8,0,0,0" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                         </WrapPanel>
                         <Grid Grid.Row="1" Margin="0,6,0,0">
                             <Grid.ColumnDefinitions>
@@ -227,9 +231,10 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBox Grid.Column="0" x:Name="FeedbackCommentBox" MinHeight="44" MaxHeight="90" TextWrapping="Wrap" AcceptsReturn="True"
-                                     VerticalScrollBarVisibility="Auto" MaxLength="4000" AutomationProperties.Name="Feedback comment"/>
-                            <Button Grid.Column="1" Content="Save Fee_dback" Width="110" Height="26" Margin="8,0,0,0" VerticalAlignment="Top" Click="SaveFeedback_Click"/>
+                                     VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Feedback comment"/>
+                            <Button Grid.Column="1" Content="Record Fee_dback" Width="110" Height="26" Margin="8,0,0,0" VerticalAlignment="Top" Click="SaveFeedback_Click"/>
                         </Grid>
+                        <TextBlock x:Name="FeedbackCommentLimitText" Grid.Row="2" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     </Grid>
                 </Grid>
             </TabItem>
@@ -248,7 +253,7 @@
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <TextBlock Grid.Row="0" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,8"
-                               Text="Only approved notes that have not expired reach a brief. An agent's proposed note waits here until a person approves or rejects it; a note you write is approved as written."/>
+                               Text="Only approved, unexpired notes reach a brief." ToolTip="An agent's proposed note waits here until a person approves or rejects it. A note you write is approved as written."/>
                     <DataGrid Grid.Row="1" x:Name="NotesGrid" Style="{StaticResource DarkGrid}" CanUserDeleteRows="False" SelectionMode="Single">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="State" Binding="{Binding State}" Width="70"/>
@@ -269,6 +274,7 @@
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
                         <StackPanel Grid.Row="0" Orientation="Horizontal">
                             <TextBlock Text="Server:" VerticalAlignment="Center" Margin="0,0,6,0"/>
@@ -279,10 +285,11 @@
                             <TextBox x:Name="NoteDaysBox" Width="50" Text="90" AutomationProperties.Name="Note lifetime in days"/>
                         </StackPanel>
                         <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,6,0,0">
-                            <TextBox x:Name="NoteTextBox" Width="760" Height="54" TextWrapping="Wrap" AcceptsReturn="True" MaxLength="2000"
+                            <TextBox x:Name="NoteTextBox" Width="760" Height="54" TextWrapping="Wrap" AcceptsReturn="True"
                                      AutomationProperties.Name="Note text"/>
                             <Button Content="_Write Note" Width="100" Height="26" Margin="8,0,0,0" VerticalAlignment="Top" Click="WriteNote_Click"/>
                         </StackPanel>
+                        <TextBlock x:Name="NoteLimitText" Grid.Row="2" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     </Grid>
                 </Grid>
             </TabItem>
@@ -291,13 +298,26 @@
                 <Grid Margin="8">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="160"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <TextBlock Grid.Row="0" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,8"
-                               Text="What your agent should know about this environment: the fleet's profile, then the server's or its tag's. The brief states it as written. Darling enforces only the route limits; a profile is guidance, not a limit. Save a blank profile to remove it."/>
-                    <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,6">
+                               Text="What your agent should know about the fleet and this server." ToolTip="The fleet's profile, then the server's or its tag's. The brief states it as written. A profile is guidance. Darling enforces only the route limits. Save a blank profile to remove it."/>
+                    <Grid Grid.Row="1" Margin="0,0,0,8">
+                        <DataGrid x:Name="ProfilesGrid" Style="{StaticResource DarkGrid}" IsReadOnly="True" SelectionMode="Single"
+                                  AutomationProperties.Name="Environment profiles" PreviewMouseLeftButtonUp="ProfilesGrid_Click">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Scope" Binding="{Binding Scope}" Width="200"/>
+                                <DataGridTextColumn Header="Profile" Binding="{Binding FirstLine}" Width="*"/>
+                                <DataGridTextColumn Header="Saved" Binding="{Binding SavedDisplay}" Width="150" SortMemberPath="SavedAtUtc"/>
+                                <DataGridTextColumn Header="By" Binding="{Binding By}" Width="120"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Grid>
+                    <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,6">
                         <TextBlock Text="Scope:" VerticalAlignment="Center" Margin="0,0,6,0"/>
                         <ComboBox x:Name="ProfileScopeBox" Width="260" DisplayMemberPath="Label"
                                   AutomationProperties.Name="Profile scope"
@@ -305,17 +325,23 @@
                         <TextBlock x:Name="ProfileModifiedText" VerticalAlignment="Center" Margin="12,0,0,0"
                                    Foreground="{DynamicResource ForegroundMutedBrush}"/>
                     </StackPanel>
-                    <TextBox Grid.Row="2" x:Name="ProfileTextBox" TextWrapping="Wrap" AcceptsReturn="True" MaxLength="4000"
+                    <TextBox Grid.Row="3" x:Name="ProfileTextBox" TextWrapping="Wrap" AcceptsReturn="True"
                              VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Profile text"/>
-                    <StackPanel x:Name="SaveProfilePanel" Grid.Row="3" Orientation="Horizontal" Margin="0,8,0,0">
+                    <StackPanel x:Name="SaveProfilePanel" Grid.Row="4" Orientation="Horizontal" Margin="0,8,0,0">
                         <Button Content="_Save Profile" Width="100" Height="26" Click="SaveProfile_Click"/>
+                        <TextBlock x:Name="ProfileLimitText" VerticalAlignment="Center" Margin="8,0,0,0" Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                    </StackPanel>
+                    <StackPanel x:Name="ProfileTheirsPanel" Grid.Row="4" Margin="0,8,0,0" Visibility="Collapsed">
+                        <TextBlock Text="The saved text:" Margin="0,0,0,4"/>
+                        <TextBox x:Name="ProfileTheirsBox" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="140"
+                                 VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Saved profile text"/>
                     </StackPanel>
                 </Grid>
             </TabItem>
-            <TabItem Header="A_gent changes">
+            <TabItem Header="A_gent Changes">
                 <local:AgentChangesTab x:Name="AgentChangesView"/>
             </TabItem>
-            <TabItem Header="Server ac_tions">
+            <TabItem Header="Server Ac_tions">
                 <local:ServerActionsTab x:Name="ServerActionsView"/>
             </TabItem>
         </TabControl>

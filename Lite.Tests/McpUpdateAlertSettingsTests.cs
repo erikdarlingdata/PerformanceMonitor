@@ -192,6 +192,7 @@ public sealed class McpUpdateAlertSettingsTests : IDisposable
     [InlineData("""{"cpu":{"threshold_percent":90.5}}""", "cpu.threshold_percent")]
     [InlineData("""{"cpu":{"mode":"half"}}""", "cpu.mode")]
     [InlineData("""{"cpu":{"enabled":"yes"}}""", "cpu.enabled")]
+    [InlineData("""{"long_running_query":{"max_results":1001}}""", "long_running_query.max_results")]
     [InlineData("""{"cooldown_minutes":0}""", "cooldown_minutes")]
     [InlineData("""{"cooldown_minutes":121}""", "cooldown_minutes")]
     [InlineData("""{"delivery":{"cooldown_minutes":500}}""", "delivery.cooldown_minutes")]

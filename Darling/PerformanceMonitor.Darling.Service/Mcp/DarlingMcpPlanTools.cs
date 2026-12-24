@@ -41,15 +41,19 @@ public sealed class DarlingMcpPlanTools
         "parameters; memory_grant; top_operators by operators_ranked_by, with operators_returned / total_operators / truncated. " +
         "actual_* are null, not 0, without runtime stats. " +
         "<<GUIDE>> " +
-        "Analyzes a stored execution plan captured from query stats by query_hash. Use after get_top_queries_by_cpu to understand why a query is expensive. Returns warnings (one entry per distinct finding, count being its copies; warning_count entries, warning_occurrences copies; over the 32 KB reply budget the lowest-severity entries are left off, flagged by budget_truncated and budget_note), missing indexes (column lists, the optimizer's statement-scoped impact estimate labelled impact_basis, and create_statement, the optimizer's suggested CREATE INDEX for this statement: corroboration for a statement already measured slow, never a diagnosis, and every row carries the fixed caveat, the estimate is per-statement, an index is a per-table commitment with write cost and regression risk for other plans, so test it), parameters, memory grants, and top_operators, a stated cut of the operators_cap most expensive operators per statement, with operators_returned / total_operators / truncated, ranked by operators_ranked_by: measured self_elapsed_ms (the operator's own time, its children's time excluded, null on an exchange, whose elapsed is time waiting on its neighbours rather than work, so it ranks after every operator with an own time) when the plan has runtime statistics, otherwise the optimizer's cost_percent estimate. On an estimated plan, an operator whose own cost cannot be told (its subtree cost is capped at the statement cost, or a child's is) is not ranked by cost: not_ranked_cost_unknown lists it with the reason, and a top_operators row carries a cost_note when its cost_percent of 0 is no measurement. In top_operators, estimated_rows is the optimizer's estimate for one execution and actual_rows is the total across every execution, so set actual_rows beside expected_rows, the estimate times actual_executions on the inner side of a Nested Loops join and the estimate itself everywhere else; expected_rows and actual_executions are null without runtime statistics. Each statement also lists statistics_loaded: the statistics the optimizer loaded while compiling the statement (OptimizerStatsUsage; the plan does not say which drove the estimates), most-modified first, capped at statistics_cap, with modification_count, table_rows, modified_percent, stale_at_compile (true when modification_count passed the SQL Server 2016+ automatic update threshold at compatibility level 130 or higher, using the plan's table cardinality n: 500 when n is 500 or less, otherwise the smaller of 500 + 0.2 x n and sqrt(1000 x n): a lead about the statistic's state at compile, not a cause of the estimate or plan shape; approximate, since SQL Server measures rows at the statistic's last update and temp tables use other thresholds, and compatibility levels below 130 use 500 + 20% of the rows; null when table_rows is null), last_update (server local time) and sampling_percent as of compile; statistics_status says recorded, not_in_plan or no_query_plan.")]
+        "Analyzes a stored execution plan captured from query stats by query_hash. Use after get_top_queries_by_cpu to understand why a query is expensive. Returns warnings (one entry per distinct finding, count being its copies; warning_count entries, warning_occurrences copies; a statement over the 32 KB reply budget by itself leaves off its lowest-severity entries, flagged by budget_truncated and budget_note), missing indexes (column lists, the optimizer's statement-scoped impact estimate labelled impact_basis, and create_statement, the optimizer's suggested CREATE INDEX for this statement: corroboration for a statement already measured slow, never a diagnosis, and every row carries the fixed caveat, the estimate is per-statement, an index is a per-table commitment with write cost and regression risk for other plans, so test it), parameters, memory grants, and top_operators, a stated cut of the operators_cap most expensive operators per statement, with operators_returned / total_operators / truncated, ranked by operators_ranked_by: measured self_elapsed_ms (the operator's own time, its children's time excluded, null on an exchange, whose elapsed is time waiting on its neighbours rather than work, so it ranks after every operator with an own time) when the plan has runtime statistics, otherwise the optimizer's cost_percent estimate. On an estimated plan, an operator whose own cost cannot be told (its subtree cost is capped at the statement cost, or a child's is) is not ranked by cost: not_ranked_cost_unknown lists it with the reason, and a top_operators row carries a cost_note when its cost_percent of 0 is no measurement. In top_operators, estimated_rows is the optimizer's estimate for one execution and actual_rows is the total across every execution, so set actual_rows beside expected_rows, the estimate times actual_executions on the inner side of a Nested Loops join and the estimate itself everywhere else; expected_rows and actual_executions are null without runtime statistics. Each statement also lists statistics_loaded: the statistics the optimizer loaded while compiling the statement (OptimizerStatsUsage; the plan does not say which drove the estimates), most-modified first, capped at statistics_cap, with modification_count, table_rows, modified_percent, stale_at_compile (true when modification_count passed the SQL Server 2016+ automatic update threshold at compatibility level 130 or higher, using the plan's table cardinality n: 500 when n is 500 or less, otherwise the smaller of 500 + 0.2 x n and sqrt(1000 x n): a lead about the statistic's state at compile, not a cause of the estimate or plan shape; approximate, since SQL Server measures rows at the statistic's last update and temp tables use other thresholds, and compatibility levels below 130 use 500 + 20% of the rows; null when table_rows is null), last_update (server local time) and sampling_percent as of compile; statistics_status says recorded, not_in_plan or no_query_plan. When not every statement fits, they are paged, those with warnings or missing indexes first (severity, then benefit), then by estimated_cost, listed in plan order with statement_ordinal; pass next_statement_offset back as statement_offset.")]
     public static async Task<string> AnalyzeQueryPlan(
         NpgsqlDataSource postgres,
         [Description("The query_hash value from get_top_queries_by_cpu.")] string query_hash,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Optional database name to disambiguate the same query_hash across databases. Omit for the most recently captured plan.")] string? database_name = null,
+        [Description("Statements to skip, most important first (a page start). Default 0; use next_statement_offset when the reply has one. It counts in the latest plan, which can change between calls.")] int statement_offset = 0,
         AnalyzerConfig? analyzerConfig = null,
         CancellationToken cancellationToken = default)
     {
+        if (RefuseStatementOffset(statement_offset) is { } refusal)
+            return refusal;
+
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
 
@@ -67,7 +71,7 @@ public sealed class DarlingMcpPlanTools
             // Server Context card can see cost threshold/max memory/database. Non-fatal (null on a miss or a
             // read failure) — the analyzer then falls back to its Info branch.
             var metadata = await DarlingServerMetadataReader.ReadAsync(postgres, resolved.ServerId, database_name, cancellationToken);
-            return AnalyzeFilteredPlan(xml, resolved.DisplayName, "query_stats", query_hash, analyzerConfig, metadata, cancellationToken);
+            return AnalyzeFilteredPlan(xml, resolved.DisplayName, "query_stats", query_hash, analyzerConfig, metadata, cancellationToken, statementOffset: statement_offset);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -84,14 +88,18 @@ public sealed class DarlingMcpPlanTools
         "<<GUIDE>> " +
         "Analyzes a stored execution plan captured from procedure stats by sql_handle. " +
         "Use after get_top_procedures_by_cpu to understand why a procedure is expensive. " +
-        "Returns warnings (one entry per distinct finding, count being its copies; warning_count entries, warning_occurrences copies; over the 32 KB reply budget the lowest-severity entries are left off, flagged by budget_truncated and budget_note), missing indexes (column lists, the optimizer's statement-scoped impact estimate labelled impact_basis, and create_statement, the optimizer's suggested CREATE INDEX for this statement: corroboration for a statement already measured slow, never a diagnosis, and every row carries the fixed caveat, the estimate is per-statement, an index is a per-table commitment with write cost and regression risk for other plans, so test it), parameters, memory grants, and top_operators, a stated cut of the operators_cap most expensive operators per statement, with operators_returned / total_operators / truncated, ranked by operators_ranked_by: measured self_elapsed_ms (the operator's own time, its children's time excluded, null on an exchange, whose elapsed is time waiting on its neighbours rather than work, so it ranks after every operator with an own time) when the plan has runtime statistics, otherwise the optimizer's cost_percent estimate. On an estimated plan, an operator whose own cost cannot be told (its subtree cost is capped at the statement cost, or a child's is) is not ranked by cost: not_ranked_cost_unknown lists it with the reason, and a top_operators row carries a cost_note when its cost_percent of 0 is no measurement. In top_operators, estimated_rows is the optimizer's estimate for one execution and actual_rows is the total across every execution, so set actual_rows beside expected_rows, the estimate times actual_executions on the inner side of a Nested Loops join and the estimate itself everywhere else; expected_rows and actual_executions are null without runtime statistics. Each statement also lists statistics_loaded: the statistics the optimizer loaded while compiling the statement (OptimizerStatsUsage; the plan does not say which drove the estimates), most-modified first, capped at statistics_cap, with modification_count, table_rows, modified_percent, stale_at_compile (true when modification_count passed the SQL Server 2016+ automatic update threshold at compatibility level 130 or higher, using the plan's table cardinality n: 500 when n is 500 or less, otherwise the smaller of 500 + 0.2 x n and sqrt(1000 x n): a lead about the statistic's state at compile, not a cause of the estimate or plan shape; approximate, since SQL Server measures rows at the statistic's last update and temp tables use other thresholds, and compatibility levels below 130 use 500 + 20% of the rows; null when table_rows is null), last_update (server local time) and sampling_percent as of compile; statistics_status says recorded, not_in_plan or no_query_plan. Accepts task mode (MCP Tasks): a client that sends the Tasks extension gets a task handle at once and reads this same result with tasks/get, or stops the work with tasks/cancel. Any other client gets the result in the call.")]
+        "Returns warnings (one entry per distinct finding, count being its copies; warning_count entries, warning_occurrences copies; a statement over the 32 KB reply budget by itself leaves off its lowest-severity entries, flagged by budget_truncated and budget_note), missing indexes (column lists, the optimizer's statement-scoped impact estimate labelled impact_basis, and create_statement, the optimizer's suggested CREATE INDEX for this statement: corroboration for a statement already measured slow, never a diagnosis, and every row carries the fixed caveat, the estimate is per-statement, an index is a per-table commitment with write cost and regression risk for other plans, so test it), parameters, memory grants, and top_operators, a stated cut of the operators_cap most expensive operators per statement, with operators_returned / total_operators / truncated, ranked by operators_ranked_by: measured self_elapsed_ms (the operator's own time, its children's time excluded, null on an exchange, whose elapsed is time waiting on its neighbours rather than work, so it ranks after every operator with an own time) when the plan has runtime statistics, otherwise the optimizer's cost_percent estimate. On an estimated plan, an operator whose own cost cannot be told (its subtree cost is capped at the statement cost, or a child's is) is not ranked by cost: not_ranked_cost_unknown lists it with the reason, and a top_operators row carries a cost_note when its cost_percent of 0 is no measurement. In top_operators, estimated_rows is the optimizer's estimate for one execution and actual_rows is the total across every execution, so set actual_rows beside expected_rows, the estimate times actual_executions on the inner side of a Nested Loops join and the estimate itself everywhere else; expected_rows and actual_executions are null without runtime statistics. Each statement also lists statistics_loaded: the statistics the optimizer loaded while compiling the statement (OptimizerStatsUsage; the plan does not say which drove the estimates), most-modified first, capped at statistics_cap, with modification_count, table_rows, modified_percent, stale_at_compile (true when modification_count passed the SQL Server 2016+ automatic update threshold at compatibility level 130 or higher, using the plan's table cardinality n: 500 when n is 500 or less, otherwise the smaller of 500 + 0.2 x n and sqrt(1000 x n): a lead about the statistic's state at compile, not a cause of the estimate or plan shape; approximate, since SQL Server measures rows at the statistic's last update and temp tables use other thresholds, and compatibility levels below 130 use 500 + 20% of the rows; null when table_rows is null), last_update (server local time) and sampling_percent as of compile; statistics_status says recorded, not_in_plan or no_query_plan. When not every statement fits, they are paged, those with warnings or missing indexes first (severity, then benefit), then by estimated_cost, listed in plan order with statement_ordinal; pass next_statement_offset back as statement_offset. Accepts task mode (MCP Tasks): a client that sends the Tasks extension gets a task handle at once and reads this same result with tasks/get, or stops the work with tasks/cancel. Any other client gets the result in the call.")]
     public static async Task<string> AnalyzeProcedurePlan(
         NpgsqlDataSource postgres,
         [Description("The sql_handle value from get_top_procedures_by_cpu.")] string sql_handle,
         [Description("Server name or display name.")] string? server_name = null,
+        [Description("Statements to skip, most important first (a page start). Default 0; use next_statement_offset when the reply has one. It counts in the latest plan, which can change between calls.")] int statement_offset = 0,
         AnalyzerConfig? analyzerConfig = null,
         CancellationToken cancellationToken = default)
     {
+        if (RefuseStatementOffset(statement_offset) is { } refusal)
+            return refusal;
+
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
 
@@ -108,7 +116,7 @@ public sealed class DarlingMcpPlanTools
             // #4530: one store read per call so rule 38 can see the server's edition/MAXDOP. No database
             // name is available for a procedure looked up by sql_handle alone, so Database stays null (#4597).
             var metadata = await DarlingServerMetadataReader.ReadAsync(postgres, resolved.ServerId, cancellationToken: cancellationToken);
-            return AnalyzeFilteredPlan(xml, resolved.DisplayName, "procedure_stats", sql_handle, analyzerConfig, metadata, cancellationToken);
+            return AnalyzeFilteredPlan(xml, resolved.DisplayName, "procedure_stats", sql_handle, analyzerConfig, metadata, cancellationToken, statementOffset: statement_offset);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -120,16 +128,20 @@ public sealed class DarlingMcpPlanTools
     [McpServerTool(Name = "analyze_query_store_plan"), Description(
         "Analyzes a stored Query Store execution plan by database name and query ID. " +
         "Use after get_query_store_top to understand why a query is expensive. " +
-        "Returns warnings (one entry per distinct finding, count being its copies; warning_count entries, warning_occurrences copies; over the 32 KB reply budget the lowest-severity entries are left off, flagged by budget_truncated and budget_note), missing indexes (column lists, the optimizer's statement-scoped impact estimate labelled impact_basis, and create_statement, the optimizer's suggested CREATE INDEX for this statement: corroboration for a statement already measured slow, never a diagnosis, and every row carries the fixed caveat, the estimate is per-statement, an index is a per-table commitment with write cost and regression risk for other plans, so test it), parameters, memory grants, and top_operators, a stated cut of the operators_cap most expensive operators per statement, with operators_returned / total_operators / truncated, ranked by operators_ranked_by: measured self_elapsed_ms (the operator's own time, its children's time excluded, null on an exchange, whose elapsed is time waiting on its neighbours rather than work, so it ranks after every operator with an own time) when the plan has runtime statistics, otherwise the optimizer's cost_percent estimate. On an estimated plan, an operator whose own cost cannot be told (its subtree cost is capped at the statement cost, or a child's is) is not ranked by cost: not_ranked_cost_unknown lists it with the reason, and a top_operators row carries a cost_note when its cost_percent of 0 is no measurement. In top_operators, estimated_rows is the optimizer's estimate for one execution and actual_rows is the total across every execution, so set actual_rows beside expected_rows, the estimate times actual_executions on the inner side of a Nested Loops join and the estimate itself everywhere else; expected_rows and actual_executions are null without runtime statistics. Each statement also lists statistics_loaded: the statistics the optimizer loaded while compiling the statement (OptimizerStatsUsage; the plan does not say which drove the estimates), most-modified first, capped at statistics_cap, with modification_count, table_rows, modified_percent, stale_at_compile (true when modification_count passed the SQL Server 2016+ automatic update threshold at compatibility level 130 or higher, using the plan's table cardinality n: 500 when n is 500 or less, otherwise the smaller of 500 + 0.2 x n and sqrt(1000 x n): a lead about the statistic's state at compile, not a cause of the estimate or plan shape; approximate, since SQL Server measures rows at the statistic's last update and temp tables use other thresholds, and compatibility levels below 130 use 500 + 20% of the rows; null when table_rows is null), last_update (server local time) and sampling_percent as of compile; statistics_status says recorded, not_in_plan or no_query_plan.")]
+        "Returns warnings (one entry per distinct finding, count being its copies; warning_count entries, warning_occurrences copies; a statement over the 32 KB reply budget by itself leaves off its lowest-severity entries, flagged by budget_truncated and budget_note), missing indexes (column lists, the optimizer's statement-scoped impact estimate labelled impact_basis, and create_statement, the optimizer's suggested CREATE INDEX for this statement: corroboration for a statement already measured slow, never a diagnosis, and every row carries the fixed caveat, the estimate is per-statement, an index is a per-table commitment with write cost and regression risk for other plans, so test it), parameters, memory grants, and top_operators, a stated cut of the operators_cap most expensive operators per statement, with operators_returned / total_operators / truncated, ranked by operators_ranked_by: measured self_elapsed_ms (the operator's own time, its children's time excluded, null on an exchange, whose elapsed is time waiting on its neighbours rather than work, so it ranks after every operator with an own time) when the plan has runtime statistics, otherwise the optimizer's cost_percent estimate. On an estimated plan, an operator whose own cost cannot be told (its subtree cost is capped at the statement cost, or a child's is) is not ranked by cost: not_ranked_cost_unknown lists it with the reason, and a top_operators row carries a cost_note when its cost_percent of 0 is no measurement. In top_operators, estimated_rows is the optimizer's estimate for one execution and actual_rows is the total across every execution, so set actual_rows beside expected_rows, the estimate times actual_executions on the inner side of a Nested Loops join and the estimate itself everywhere else; expected_rows and actual_executions are null without runtime statistics. Each statement also lists statistics_loaded: the statistics the optimizer loaded while compiling the statement (OptimizerStatsUsage; the plan does not say which drove the estimates), most-modified first, capped at statistics_cap, with modification_count, table_rows, modified_percent, stale_at_compile (true when modification_count passed the SQL Server 2016+ automatic update threshold at compatibility level 130 or higher, using the plan's table cardinality n: 500 when n is 500 or less, otherwise the smaller of 500 + 0.2 x n and sqrt(1000 x n): a lead about the statistic's state at compile, not a cause of the estimate or plan shape; approximate, since SQL Server measures rows at the statistic's last update and temp tables use other thresholds, and compatibility levels below 130 use 500 + 20% of the rows; null when table_rows is null), last_update (server local time) and sampling_percent as of compile; statistics_status says recorded, not_in_plan or no_query_plan. When not every statement fits, they are paged, those with warnings or missing indexes first (severity, then benefit), then by estimated_cost, listed in plan order with statement_ordinal; pass next_statement_offset back as statement_offset.")]
     public static async Task<string> AnalyzeQueryStorePlan(
         NpgsqlDataSource postgres,
         [Description("The database_name from get_query_store_top.")] string database_name,
         [Description("The query_id from get_query_store_top.")] long query_id,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Optional plan_id to pin one specific compiled plan. Omit for the most recently captured plan for the query.")] long? plan_id = null,
+        [Description("Statements to skip, most important first (a page start). Default 0; use next_statement_offset when the reply has one. It belongs to one plan: pass plan_id to keep it.")] int statement_offset = 0,
         AnalyzerConfig? analyzerConfig = null,
         CancellationToken cancellationToken = default)
     {
+        if (RefuseStatementOffset(statement_offset) is { } refusal)
+            return refusal;
+
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
 
@@ -166,7 +178,7 @@ public sealed class DarlingMcpPlanTools
                 queryHash = null;
             }
 
-            return AnalyzeFilteredPlan(xml, resolved.DisplayName, "query_store", identifier, analyzerConfig, metadata, cancellationToken, queryHash);
+            return AnalyzeFilteredPlan(xml, resolved.DisplayName, "query_store", identifier, analyzerConfig, metadata, cancellationToken, queryHash, statementOffset: statement_offset);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -197,9 +209,10 @@ public sealed class DarlingMcpPlanTools
         "<<GUIDE>> " +
         "Analyzes raw showplan XML directly. Use when you have plan XML from any source " +
         "(clipboard, file, another tool). " +
-        "Returns warnings (one entry per distinct finding, count being its copies; warning_count entries, warning_occurrences copies; over the 32 KB reply budget the lowest-severity entries are left off, flagged by budget_truncated and budget_note), missing indexes (column lists, the optimizer's statement-scoped impact estimate labelled impact_basis, and create_statement, the optimizer's suggested CREATE INDEX for this statement: corroboration for a statement already measured slow, never a diagnosis, and every row carries the fixed caveat, the estimate is per-statement, an index is a per-table commitment with write cost and regression risk for other plans, so test it), parameters, memory grants, and top_operators, a stated cut of the operators_cap most expensive operators per statement, with operators_returned / total_operators / truncated, ranked by operators_ranked_by: measured self_elapsed_ms (the operator's own time, its children's time excluded, null on an exchange, whose elapsed is time waiting on its neighbours rather than work, so it ranks after every operator with an own time) when the plan has runtime statistics, otherwise the optimizer's cost_percent estimate. On an estimated plan, an operator whose own cost cannot be told (its subtree cost is capped at the statement cost, or a child's is) is not ranked by cost: not_ranked_cost_unknown lists it with the reason, and a top_operators row carries a cost_note when its cost_percent of 0 is no measurement. In top_operators, estimated_rows is the optimizer's estimate for one execution and actual_rows is the total across every execution, so set actual_rows beside expected_rows, the estimate times actual_executions on the inner side of a Nested Loops join and the estimate itself everywhere else; expected_rows and actual_executions are null without runtime statistics. Each statement also lists statistics_loaded: the statistics the optimizer loaded while compiling the statement (OptimizerStatsUsage; the plan does not say which drove the estimates), most-modified first, capped at statistics_cap, with modification_count, table_rows, modified_percent, stale_at_compile (true when modification_count passed the SQL Server 2016+ automatic update threshold at compatibility level 130 or higher, using the plan's table cardinality n: 500 when n is 500 or less, otherwise the smaller of 500 + 0.2 x n and sqrt(1000 x n): a lead about the statistic's state at compile, not a cause of the estimate or plan shape; approximate, since SQL Server measures rows at the statistic's last update and temp tables use other thresholds, and compatibility levels below 130 use 500 + 20% of the rows; null when table_rows is null), last_update (server local time) and sampling_percent as of compile; statistics_status says recorded, not_in_plan or no_query_plan.")]
+        "Returns warnings (one entry per distinct finding, count being its copies; warning_count entries, warning_occurrences copies; a statement over the 32 KB reply budget by itself leaves off its lowest-severity entries, flagged by budget_truncated and budget_note), missing indexes (column lists, the optimizer's statement-scoped impact estimate labelled impact_basis, and create_statement, the optimizer's suggested CREATE INDEX for this statement: corroboration for a statement already measured slow, never a diagnosis, and every row carries the fixed caveat, the estimate is per-statement, an index is a per-table commitment with write cost and regression risk for other plans, so test it), parameters, memory grants, and top_operators, a stated cut of the operators_cap most expensive operators per statement, with operators_returned / total_operators / truncated, ranked by operators_ranked_by: measured self_elapsed_ms (the operator's own time, its children's time excluded, null on an exchange, whose elapsed is time waiting on its neighbours rather than work, so it ranks after every operator with an own time) when the plan has runtime statistics, otherwise the optimizer's cost_percent estimate. On an estimated plan, an operator whose own cost cannot be told (its subtree cost is capped at the statement cost, or a child's is) is not ranked by cost: not_ranked_cost_unknown lists it with the reason, and a top_operators row carries a cost_note when its cost_percent of 0 is no measurement. In top_operators, estimated_rows is the optimizer's estimate for one execution and actual_rows is the total across every execution, so set actual_rows beside expected_rows, the estimate times actual_executions on the inner side of a Nested Loops join and the estimate itself everywhere else; expected_rows and actual_executions are null without runtime statistics. Each statement also lists statistics_loaded: the statistics the optimizer loaded while compiling the statement (OptimizerStatsUsage; the plan does not say which drove the estimates), most-modified first, capped at statistics_cap, with modification_count, table_rows, modified_percent, stale_at_compile (true when modification_count passed the SQL Server 2016+ automatic update threshold at compatibility level 130 or higher, using the plan's table cardinality n: 500 when n is 500 or less, otherwise the smaller of 500 + 0.2 x n and sqrt(1000 x n): a lead about the statistic's state at compile, not a cause of the estimate or plan shape; approximate, since SQL Server measures rows at the statistic's last update and temp tables use other thresholds, and compatibility levels below 130 use 500 + 20% of the rows; null when table_rows is null), last_update (server local time) and sampling_percent as of compile; statistics_status says recorded, not_in_plan or no_query_plan. When not every statement fits, they are paged, those with warnings or missing indexes first (severity, then benefit), then by estimated_cost, listed in plan order with statement_ordinal; pass next_statement_offset back as statement_offset.")]
     public static string AnalyzePlanXml(
         [Description("Raw showplan XML content.")] string plan_xml,
+        [Description("Statements to skip, most important first (a page start). Default 0; use next_statement_offset when the reply has one.")] int statement_offset = 0,
         AnalyzerConfig? analyzerConfig = null,
         CancellationToken cancellationToken = default)
     {
@@ -216,7 +229,7 @@ public sealed class DarlingMcpPlanTools
             // #4348: the caller's XML has no stored-plan read to filter it, so AnalyzeFilteredPlan runs the statement
             // filter before the analysis lifts parameter values and statement text out of it into fields the JSON sweep
             // cannot pair.
-            return AnalyzeFilteredPlan(plan_xml, null, "xml", null, analyzerConfig, null, cancellationToken);
+            return AnalyzeFilteredPlan(plan_xml, null, "xml", null, analyzerConfig, null, cancellationToken, statementOffset: statement_offset);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -242,12 +255,12 @@ public sealed class DarlingMcpPlanTools
         try
         {
             var xml = await DarlingStoredPlanReader.GetQueryStatsPlanXmlByHashAsync(
-                postgres, resolved.ServerId, query_hash, database_name, maxOutputChars: PlanXmlOutputChars, cancellationToken: cancellationToken);
+                postgres, resolved.ServerId, query_hash, database_name, maxOutputChars: OutputChars, cancellationToken: cancellationToken);
             if (string.IsNullOrEmpty(xml))
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_stats", cancellationToken)
                     ?? McpHelpers.Status("unavailable", $"No stored plan found for query_hash '{query_hash}'{DbSuffix(database_name)}.");
 
-            return McpHelpers.Truncate(xml, PlanXmlOutputChars) ?? "No plan XML available.";
+            return McpHelpers.Truncate(xml, OutputChars) ?? "No plan XML available.";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -272,7 +285,7 @@ public sealed class DarlingMcpPlanTools
         try
         {
             var xml = await DarlingStoredPlanReader.GetQueryStorePlanTextAsync(
-                postgres, resolved.ServerId, database_name, query_id, plan_id, maxOutputChars: PlanXmlOutputChars, cancellationToken: cancellationToken);
+                postgres, resolved.ServerId, database_name, query_id, plan_id, maxOutputChars: OutputChars, cancellationToken: cancellationToken);
             if (string.IsNullOrEmpty(xml))
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_store", cancellationToken)
                     ?? await QueryStoreNotCollectedAsync(postgres, resolved.ServerId, database_name, query_id, plan_id, cancellationToken)
@@ -280,7 +293,7 @@ public sealed class DarlingMcpPlanTools
                         "unavailable",
                         $"No stored Query Store plan found for query_id {query_id} in database '{database_name}'{PlanSuffix(plan_id)}.");
 
-            return McpHelpers.Truncate(xml, PlanXmlOutputChars) ?? "No plan XML available.";
+            return McpHelpers.Truncate(xml, OutputChars) ?? "No plan XML available.";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -306,12 +319,12 @@ public sealed class DarlingMcpPlanTools
         try
         {
             var xml = await DarlingStoredPlanReader.GetProcedurePlanXmlBySqlHandleAsync(
-                postgres, resolved.ServerId, sql_handle, maxOutputChars: PlanXmlOutputChars, cancellationToken: cancellationToken);
+                postgres, resolved.ServerId, sql_handle, maxOutputChars: OutputChars, cancellationToken: cancellationToken);
             if (string.IsNullOrEmpty(xml))
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "procedure_stats", cancellationToken)
                     ?? McpHelpers.Status("unavailable", $"No stored plan found for sql_handle '{sql_handle}'.");
 
-            return McpHelpers.Truncate(xml, PlanXmlOutputChars) ?? "No plan XML available.";
+            return McpHelpers.Truncate(xml, OutputChars) ?? "No plan XML available.";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -361,14 +374,14 @@ public sealed class DarlingMcpPlanTools
         try
         {
             var xml = await DarlingStoredPlanReader.GetQuerySnapshotPlanXmlAsync(
-                postgres, resolved.ServerId, collectionTimeUtc, session_id, request_id, live, maxOutputChars: PlanXmlOutputChars, cancellationToken: cancellationToken);
+                postgres, resolved.ServerId, collectionTimeUtc, session_id, request_id, live, maxOutputChars: OutputChars, cancellationToken: cancellationToken);
             if (string.IsNullOrEmpty(xml))
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "query_snapshots", cancellationToken)
                     ?? McpHelpers.Status(
                         "unavailable",
                         $"No stored {(live ? "live " : "")}plan found for session_id {session_id} (request_id {request_id}) at collection_time '{collection_time}'.");
 
-            return McpHelpers.Truncate(xml, PlanXmlOutputChars) ?? "No plan XML available.";
+            return McpHelpers.Truncate(xml, OutputChars) ?? "No plan XML available.";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -380,13 +393,28 @@ public sealed class DarlingMcpPlanTools
     /// Where the <c>get_*_plan_xml</c> tools cut a plan (500 KB, the "Truncated at 500KB" in their descriptions). #4348: the same
     /// number goes to the stored-plan read so the statement filter stops walking a very large plan.
     /// </summary>
-    private const int PlanXmlOutputChars = 512_000;
+    internal const int PlanXmlOutputChars = 512_000;
+
+    /* #12805: the web tree is built from the whole plan. Set only around a web read, never by an MCP call. */
+    private static readonly AsyncLocal<bool> WholePlan = new();
+    private static int OutputChars => WholePlan.Value ? int.MaxValue : PlanXmlOutputChars;
+
+    /// <summary>Runs a <c>get_*_plan_xml</c> read with the 500 KB cut off.</summary>
+    internal static async Task<string> ReadWholePlanAsync(Func<Task<string>> read)
+    {
+        WholePlan.Value = true;
+        return await read();
+    }
 
     /// <summary>
     /// #4348: said when the statement filter withheld a plan whole, so the analysis is skipped instead of reading the
     /// placeholder as XML and reporting a parse error. Worded once for the four analysis tools.
     /// </summary>
     internal const string WithheldPlanMessage = "This plan was withheld by the statement filter, which hides text it treats as sensitive, so it was not analysed.";
+
+    /// <summary>#12847: the refusal for a negative offset, asked before any plan is read.</summary>
+    private static string? RefuseStatementOffset(int statementOffset) =>
+        statementOffset < 0 ? McpHelpers.Refusal("statement_offset", "statement_offset must be 0 or more.") : null;
 
     /// <summary>
     /// #4348: how every plan-analysis tool here turns plan XML into its result. The statement filter runs on the XML first, because the
@@ -401,12 +429,15 @@ public sealed class DarlingMcpPlanTools
         AnalyzerConfig? analyzerConfig,
         ServerMetadata? metadata,
         CancellationToken cancellationToken,
-        KnownQueryHash? queryHash = null)
+        KnownQueryHash? queryHash = null,
+        int statementOffset = 0)
     {
+        if (RefuseStatementOffset(statementOffset) is { } refusal)
+            return refusal;
         xml = SensitiveStatements.Xml(xml) ?? SensitiveStatements.PlaceholderText;
         if (xml == SensitiveStatements.PlaceholderText)
             return McpHelpers.Status("unavailable", WithheldPlanMessage);
-        return McpPlanAnalysisFormatter.BuildAnalysisResult(xml, serverName, source, identifier, analyzerConfig, metadata, queryHash, cancellationToken);
+        return McpPlanAnalysisFormatter.BuildAnalysisResult(xml, serverName, source, identifier, analyzerConfig, metadata, queryHash, statementOffset, cancellationToken);
     }
 
     private static readonly JsonSerializerOptions ReproJson = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
@@ -564,7 +595,7 @@ public sealed class DarlingMcpPlanTools
         try
         {
             var xml = await DarlingStoredPlanReader.GetBlockingPlanXmlAsync(
-                postgres, resolved.ServerId, eventTimeUtc, blocked_spid, blocked_ecid, blocking_spid, blocking_ecid, blockingSide, database_name, maxOutputChars: PlanXmlOutputChars, cancellationToken: cancellationToken);
+                postgres, resolved.ServerId, eventTimeUtc, blocked_spid, blocked_ecid, blocking_spid, blocking_ecid, blockingSide, database_name, maxOutputChars: OutputChars, cancellationToken: cancellationToken);
             if (string.IsNullOrEmpty(xml))
                 return await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "blocked_process_report", cancellationToken)
                     ?? McpHelpers.Status(
@@ -572,7 +603,7 @@ public sealed class DarlingMcpPlanTools
                         $"No stored {(blockingSide ? BlockingSide : BlockedSide)} plan found for blocked_spid {blocked_spid} and blocking_spid {blocking_spid} at event_time '{event_time}'{DbSuffix(database_name)}. " +
                         "The collector captures these plans best-effort, only while the statement is still in the plan cache, so many reports have none.");
 
-            return McpHelpers.Truncate(xml, PlanXmlOutputChars) ?? "No plan XML available.";
+            return McpHelpers.Truncate(xml, OutputChars) ?? "No plan XML available.";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -604,7 +635,7 @@ public sealed class DarlingMcpPlanTools
         try
         {
             var read = await DarlingStoredPlanReader.GetDeadlockVictimPlanXmlAsync(
-                postgres, resolved.ServerId, collectionTimeUtc, deadlockTimeUtc, victim_process_id, database_name, maxOutputChars: PlanXmlOutputChars, cancellationToken: cancellationToken);
+                postgres, resolved.ServerId, collectionTimeUtc, deadlockTimeUtc, victim_process_id, database_name, maxOutputChars: OutputChars, cancellationToken: cancellationToken);
 
             /* Deadlocks with the same stamps that name more than one victim (whether or not each captured a plan), and no victim
                named: the plan of the wrong deadlock is worse than none (as with side above), so none is returned and the caller is
@@ -621,7 +652,7 @@ public sealed class DarlingMcpPlanTools
                         $"No stored victim plan found for the deadlock at deadlock_time '{deadlock_time}' (collection_time '{collection_time}'){DbSuffix(database_name)}. " +
                         "The collector captures the victim's plan best-effort, only while the statement is still in the plan cache, so many deadlocks have none.");
 
-            return McpHelpers.Truncate(xml, PlanXmlOutputChars) ?? "No plan XML available.";
+            return McpHelpers.Truncate(xml, OutputChars) ?? "No plan XML available.";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -58,6 +58,15 @@ public sealed class StatusWordParityDarlingTests
         }
     }
 
+    /// <summary>#12948: a range in which the tool's collector did not run is never called quiet.</summary>
+    [Fact]
+    public Task ACollectorThatStoppedBeforeTheRange_IsNeverAnAllClear() =>
+        WithStoreAsync(async (connection, postgres, ct) =>
+        {
+            await SeedServerAsync(connection, ct, StatusWordParity.StoppedServerName, StatusWordParity.OnPremisesEdition, StatusWordParity.StoppedRows());
+            await StatusWordParity.CheckStoppedAsync(ParitySku.Darling, (tool, server) => CallAsync(postgres, tool, server));
+        });
+
     /// <summary>
     /// #10204 review round 1: a named skip on the newest perfmon_stats run answers `precondition` only for a counter the skip could be
     /// hiding. Page Life Expectancy (permanent) and a counter the window does not hold (the caller's input) keep the answer they give
@@ -294,5 +303,5 @@ VALUES ($1, $2, $3, TRUE, $4, 15, 'sqlserver', $5, $5)",
 INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
 VALUES ($1,$2,$3,$4,$5,0,$6,$7,0,0,0)",
             CollectionIdGenerator.Next(), serverId, serverName, row.Collector,
-            DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-1)), row.Status, row.Note);
+            DarlingMcpTestData.Naive(DateTime.UtcNow - row.Age), row.Status, row.Note);
 }

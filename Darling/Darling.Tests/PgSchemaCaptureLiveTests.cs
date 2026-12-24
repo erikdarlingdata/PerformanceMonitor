@@ -234,6 +234,15 @@ public sealed class PgSchemaCaptureLiveTests
         Assert.Empty(await rig.ChangesAsync(rig.First));
         Assert.Equal(0, await rig.StoredAsync(rig.First));
 
+        /* A database re-created under the same name has another oid. */
+        await rig.StoreAsync($"UPDATE collect.pg_schema_capture_state SET database_oid = database_oid + 1 WHERE database_name = '{rig.Second}'");
+        await rig.TargetAsync(rig.Second, "DROP TABLE public.u");
+        await rig.PassAsync();
+        Assert.Empty(await rig.ChangesAsync(rig.Second));
+        Assert.Equal(0, await rig.StoredAsync(rig.Second));
+        await rig.TargetAsync(rig.Second, "CREATE TABLE public.u (id integer)");
+        await rig.PassAsync();
+
         await ScratchPostgres.QuiesceTimescaleJobsAsync(rig.Admin, rig.Second, ct);
         await rig.TargetAsync("postgres", $"DROP DATABASE {rig.Second} WITH (FORCE)");
         await rig.PassAsync();
@@ -241,6 +250,48 @@ public sealed class PgSchemaCaptureLiveTests
             await rig.ChangesAsync(string.Empty), c => c.StartsWith("dropped " + rig.Second, StringComparison.Ordinal));
         Assert.Equal(0, await rig.StoredAsync(rig.Second));
         Assert.Equal(0, await rig.ScalarAsync<long>($"SELECT count(*) FROM collect.pg_schema_capture_state WHERE database_name = '{rig.Second}'"));
+    }
+
+    [Fact]
+    public async Task APassThatFinishesNothingFails_WithTheFirstFailuresSqlState()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.StartAsync(ct);
+        await rig.StoreAsync("ALTER TABLE collect.pg_schema_capture_state ADD CONSTRAINT refuse_state CHECK (false) NOT VALID");
+
+        var failure = await Assert.ThrowsAsync<PostgresException>(rig.PassAsync);
+        Assert.Equal(PostgresErrorCodes.CheckViolation, failure.SqlState);
+    }
+
+    [Fact]
+    public async Task ALostStoreConnectionFailsTheRun_AfterAPartFinished()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.StartAsync(ct);
+        /* The roles and databases commit, then saving the first database ends the store's own session. */
+        await rig.StoreAsync($"""
+            CREATE FUNCTION collect.end_session() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN PERFORM pg_catalog.pg_terminate_backend(pg_catalog.pg_backend_pid()); RETURN NEW; END $$;
+            CREATE TRIGGER end_session BEFORE INSERT ON collect.pg_schema_capture_state
+            FOR EACH ROW WHEN (NEW.database_name = '{rig.First}') EXECUTE FUNCTION collect.end_session()
+            """);
+
+        await Assert.ThrowsAnyAsync<NpgsqlException>(rig.PassAsync);
+        Assert.Equal(1L, await rig.ScalarAsync<long>("SELECT count(*) FROM collect.pg_schema_capture_state"));
+    }
+
+    [Fact]
+    public async Task WithTheBudgetSpent_TheDatabaseReadLongestAgoGoesFirst()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.StartAsync(ct);
+        rig.Runner.SchemaBudgetsForTests = (TimeSpan.FromTicks(1), TimeSpan.FromSeconds(60));
+        var read = "SELECT string_agg(database_name, ',' ORDER BY database_name) FROM collect.pg_schema_capture_state WHERE database_name <> ''";
+
+        await rig.PassAsync();
+        Assert.Equal(rig.First, await rig.ScalarAsync<string>(read));
+        await rig.PassAsync();
+        Assert.Equal(rig.First + "," + rig.Second, await rig.ScalarAsync<string>(read));
     }
 
     [Fact]
@@ -260,6 +311,15 @@ public sealed class PgSchemaCaptureLiveTests
                     VALUES ({++id}, '{at:yyyy-MM-dd HH:mm:ss}', {ServerId}, 'schema-pass', 'sizes', 'public', '{table}', {bytes})
                     """);
             }
+        }
+
+        /* The base is the newest sample 50 minutes or more old: neither an older one nor a newer one. */
+        foreach (var (at, bytes) in new[] { (now.AddMinutes(-125), gb), (now.AddMinutes(-35), 3 * gb) })
+        {
+            await rig.StoreAsync($"""
+                INSERT INTO collect.pg_autovacuum_stats (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, total_bytes)
+                VALUES ({++id}, '{at:yyyy-MM-dd HH:mm:ss}', {ServerId}, 'schema-pass', 'sizes', 'public', 'grew', {bytes})
+                """);
         }
 
         await rig.PassAsync();

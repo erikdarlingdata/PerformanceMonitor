@@ -40,8 +40,8 @@ public sealed class ViewerClutterAndMemoryPressureDataStartTests : IDisposable
 
     private static readonly DateTime RangeStart = new(2026, 9, 10, 0, 0, 0, DateTimeKind.Utc);
 
-    /* A store nothing listens on: a probe that starts a query against it fails, one that does not returns at once. */
-    private const string UnreachableStore = "Host=127.0.0.1;Port=1;Username=nobody;Database=nothing;Timeout=3;Pooling=false";
+    /* A store that closes every connection: a probe that starts a query against it fails, one that does not returns at once. */
+    private static readonly string UnreachableStore = FastFailingStore.Endpoint + ";Username=nobody;Database=nothing;Timeout=3;Pooling=false";
 
     private static DateTime At(int days, int hours = 0, int minutes = 0) => RangeStart.AddDays(days).AddHours(hours).AddMinutes(minutes);
 
@@ -322,7 +322,7 @@ public sealed class ViewerClutterAndMemoryPressureDataStartTests : IDisposable
         Assert.Equal(DarlingQueryStoreClutterReader.CollectorName, scoped.LogCollectorName);
         /* The name the clutter reader binds is the name the catalog gives the table the panel's plan churn reads. */
         Assert.Equal(DataWindowFloor.Source.ForCollectorTable("query_store_stats").CollectorName, scoped.LogCollectorName, StringComparer.OrdinalIgnoreCase);
-        /* The log's own horizon and edge, the same as the whole log's: no schedule row is asked, and no logged-run count rides along. */
+        /* The log's own horizon, the same as the whole log's: no schedule's retention is asked, and no logged-run count rides along. */
         Assert.Null(scoped.CollectorName);
         Assert.Equal(DarlingRetentionHorizons.CollectionLogRetentionDays, scoped.RetentionDefaultDays);
         Assert.Null(whole.LogCollectorName);
@@ -335,10 +335,10 @@ public sealed class ViewerClutterAndMemoryPressureDataStartTests : IDisposable
         Assert.True(
             scopedSql.IndexOf("f.collector_name = 'query_store'", StringComparison.Ordinal) < scopedSql.IndexOf("ORDER BY f.collection_time", StringComparison.Ordinal),
             "the collector filter bounds the lateral's read, so a server counts only by that collector's runs");
-        Assert.Contains($"GREATEST($3 - make_interval(days => {DarlingRetentionHorizons.CollectionLogRetentionDays}), s.created_date)", scopedSql, StringComparison.Ordinal);
+        Assert.Contains($"GREATEST($3 - make_interval(days => {DarlingRetentionHorizons.CollectionLogRetentionDays}), s.created_date", scopedSql, StringComparison.Ordinal);
         Assert.Contains("WHERE (w.t IS NOT NULL)", scopedSql, StringComparison.Ordinal);
         Assert.DoesNotContain("OR EXISTS", scopedSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("config_collector_schedules", scopedSql, StringComparison.Ordinal);
+        Assert.DoesNotContain("retention_days", scopedSql, StringComparison.Ordinal);
 
         Assert.DoesNotContain("collector_name", wholeSql, StringComparison.Ordinal);
     }

@@ -310,6 +310,17 @@ public static class QueryStoreRegressionBaseline
         return (runLoose, runBlockRef, recentLoose, recentBlockRef);
     }
 
+    /// <summary>
+    /// #11358: where the read's edge-margin lookup starts: the lowest start the plan can choose for any arm, the lower of the two arm starts and
+    /// <see cref="ArmSpans.BaselineDay"/> (the Regular start moves down to it when the built first day serves the baseline).
+    /// The lookup's trust test is relative to its start, so a later start could trust a measured margin the plan's own start would not.
+    /// </summary>
+    public static DateTime EdgeMarginLookupStart(ArmSpans spans)
+    {
+        var start = spans.RegularStart < spans.FailureStart ? spans.RegularStart : spans.FailureStart;
+        return spans.BaselineDay is DateTime baselineDay && baselineDay < start ? baselineDay : start;
+    }
+
     /// <summary>#11220: binds the block parameters <see cref="BlockParameterReferences"/> numbers, after the twin's fixed ones: the baseline arm's loose days and
     /// block starts, then the recent arm's, each pair only where <see cref="TakesRunBlocks"/> or <see cref="TakesRecentBlocks"/> holds.</summary>
     public static void AddBlockParameters(NpgsqlCommand command, Plan plan)
@@ -996,6 +1007,13 @@ CROSS JOIN LATERAL
             + "\n" + AggregatesSql(useDailyTotals, runBlocks) + "\n" + suffix;
     }
 
+    /// <summary>#11340, #13005: the sentence for the intervals an as-of read counted from a snapshot collected after its end.
+    /// <paramref name="end"/> names that end in the surface's words. The field timer reads the MCP text word for word, so the singular and the
+    /// plural are fixed forms, not one with "(s)".</summary>
+    internal static string AsOfAfterEndNote(int count, string end) => count == 1
+        ? $"1 interval is counted from a snapshot collected after {end}, because the snapshot as of that time is no longer kept, so its figures can include runs after {end}."
+        : $"{count.ToString(System.Globalization.CultureInfo.InvariantCulture)} intervals are counted from a snapshot collected after {end}, because the snapshot as of that time is no longer kept, so their figures can include runs after {end}.";
+
     /// <summary>The ordinal of <see cref="AsOfAfterEndColumn"/> in an as-of statement's projection: the column after <c>total_count</c>.</summary>
     internal const int AsOfAfterEndOrdinal = 36;
 
@@ -1371,6 +1389,38 @@ SELECT p.database_name, p.query_id, p.plan_id, CAST(NULL AS text) AS query_text_
     /// measured edge margin written in, as it does its statement.</summary>
     internal static readonly string AsOfAfterEndCountSql =
         "SELECT COUNT(DISTINCT (late.database_name, late.runtime_stats_interval_id)) FROM (" + AsOfLateSelectSql("$1", "$2", "$3") + ") AS late WHERE late.from_after_end";
+
+    /// <summary>#5882, #11340: <paramref name="sql"/> with the measured edge margin written in, when it is shorter than
+    /// <see cref="QueryStoreIntervalWide.PurgeEdgeMargin"/>. The read's statement and the as-of count both go through here, so the margin in
+    /// the read's <c>asof_late</c> (its coverage probe and its first_execution_time floor) is the margin in the count.</summary>
+    internal static string WithMeasuredMargin(string sql, TimeSpan edgeMargin) =>
+        edgeMargin < QueryStoreIntervalWide.PurgeEdgeMargin
+            ? QueryStoreIntervalWide.WithEdgeMargin(sql, QueryStoreIntervalWide.EdgeMarginSqlFor(edgeMargin))
+            : sql;
+
+    /// <summary>#11340: runs <see cref="AsOfAfterEndCountSql"/> in the read's own snapshot, for an as-of answer with no row to carry the count.
+    /// A fault in the count costs the count, never the answer.</summary>
+    internal static async Task<int> CountAsOfAfterEndAsync(
+        NpgsqlConnection connection, NpgsqlTransaction transaction, int serverId, DateTime endUtc, NpgsqlParameter databaseFilter,
+        TimeSpan edgeMargin, int commandTimeoutSeconds, ILogger? logger, CancellationToken cancellationToken)
+    {
+        const string savepoint = "qs_regression_asof_count";
+        await transaction.SaveAsync(savepoint, cancellationToken);
+        try
+        {
+            await using var command = new NpgsqlCommand(WithMeasuredMargin(AsOfAfterEndCountSql, edgeMargin), connection) { Transaction = transaction, CommandTimeout = commandTimeoutSeconds };
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
+            command.Parameters.Add(databaseFilter);
+            return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            await transaction.RollbackAsync(savepoint, CancellationToken.None);
+            logger?.LogDebug(ex, "#11340 the count of as-of intervals served from a later snapshot failed");
+            return 0;
+        }
+    }
 
     private static string TableArms(bool regularFromLatest, bool recentFromDaily = false, bool splitAtEnd = false, bool recentBlocks = false, bool firstDayCut = false)
     {

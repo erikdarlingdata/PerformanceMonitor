@@ -130,8 +130,7 @@ public sealed class DarlingMcpPgWaitSamplingTools
 
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, McpHelpers.Status(
                         "empty",
-                        McpHelpers.QuietUnlessCut(
-                            emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                        emptyNotice.QuietUnlessCut(
                             factual: $"No sampled waits for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. The "
                                 + "figures here are per-interval deltas, so a single collection has nothing to "
                                 + "difference against and the window fills on the second one",

@@ -12,7 +12,7 @@ namespace PerformanceMonitorLite.Services;
 
 /// <summary>
 /// #9640: the write the Edit Server window's Save makes once its checks pass, shared with the <c>edit_server</c> MCP tool.
-/// The caller has already put the new settings on <paramref name="server"/> (the live list entry).
+/// The caller has put the new settings on <paramref name="server"/>, a copy of the live list entry (#12972).
 /// </summary>
 internal static class ServerEditSave
 {

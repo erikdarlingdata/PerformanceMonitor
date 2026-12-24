@@ -37,6 +37,7 @@ import {
 import { buildCreateAlertAction } from "./alert-seed.js";
 import * as api from "./views-api.js";
 import { buildSaveWarningsStrip, savedViewWarnings } from "./view-save-warnings.js";
+import { savedWithNewerEditsStrip, watchUnsavedEdits } from "./unsaved-edits.js";
 import { refreshChoiceOf } from "./refresh-policy.js";
 import { buildRefreshControl } from "./refresh-control.js";
 import { buildViewMetaFields } from "./view-meta-fields.js";
@@ -215,14 +216,14 @@ function notebookSaveBlocker(model, catalog) {
 function buildNotebookEditor(main, ctx) {
   const { model } = ctx;
 
-  const nameInput = el("input", { class: "editor-input", type: "text", placeholder: "Notebook name (required)", "aria-label": "Notebook name" });
+  const nameInput = el("input", { class: "editor-input", type: "text", placeholder: "Notebook name", "aria-label": "Notebook name" });
   nameInput.value = model.name;
   nameInput.addEventListener("input", () => {
     model.name = nameInput.value;
     refreshSaveState();
   });
 
-  const descInput = el("input", { class: "editor-input", type: "text", placeholder: "Description (optional)", "aria-label": "Notebook description" });
+  const descInput = el("input", { class: "editor-input", type: "text", placeholder: "Description", "aria-label": "Notebook description" });
   descInput.value = model.description;
   descInput.addEventListener("input", () => {
     model.description = descInput.value;
@@ -313,31 +314,38 @@ function buildNotebookEditor(main, ctx) {
     rebuildCells();
   }
 
+  let saving = false;
   function refreshSaveState() {
     const problem = notebookSaveBlocker(model, ctx.catalog);
-    saveBtn.disabled = problem != null || metaFields.blocked;
+    saveBtn.disabled = saving || problem != null || metaFields.blocked;
     const atCap = model.cells.length >= MAX_NOTEBOOK_CELLS;
     addMdBtn.disabled = atCap;
     addPanelBtn.disabled = atCap;
-    mount(saveStatus, problem ? el("span", { class: "muted", text: problem }) : null);
+    if (!saving) mount(saveStatus, problem ? el("span", { class: "muted", text: problem }) : null);
   }
 
+  const saveBody = () => ({
+    name: model.name.trim(),
+    description: model.description ? model.description : null,
+    definition: modelToNotebookDefinition(model),
+    ...metaForSave(model, ctx.stored, ctx.session),
+  });
+
   async function onSave() {
+    if (saving) return;
+    saving = true;
     saveBtn.disabled = true;
     const problem = notebookSaveBlocker(model, ctx.catalog);
     if (problem) {
+      saving = false;
       saveBtn.disabled = false;
       mount(saveStatus, el("span", { class: "strip error", text: problem }));
       return;
     }
 
     mount(saveStatus, el("span", { class: "muted", text: "Saving…" }));
-    const body = {
-      name: model.name.trim(),
-      description: model.description ? model.description : null,
-      definition: modelToNotebookDefinition(model),
-      ...metaForSave(model, ctx.stored, ctx.session),
-    };
+    const body = saveBody();
+    const sent = edits.capture();
 
     let res;
     if (ctx.editingId != null) {
@@ -346,26 +354,32 @@ function buildNotebookEditor(main, ctx) {
     } else {
       res = await api.createView(body);
     }
+    saving = false;
+    if (!edits.isOpen()) return;
 
     if (res.kind === "data" && res.data) {
+      const typedSince = edits.saved(sent);
       /* #7565: a save the service accepted with warnings stays on the page, so the advice is read before the redirect.
          The saved view is now the one being edited, so a second Save updates it rather than creating a twin. */
       const warnings = savedViewWarnings(res.data);
-      if (warnings.length > 0) {
+      if (warnings.length > 0 || typedSince) {
         ctx.editingId = res.data.id;
         ctx.loadedVersion = res.data.version;
         saveBtn.textContent = "Save changes"; /* the saved notebook has an id now, so the button updates it rather than creating */
-        saveBtn.disabled = false;
-        mount(saveStatus, buildSaveWarningsStrip(warnings, storeHash("#/notebook/") + encodeURIComponent(res.data.id)));
+        refreshSaveState();
+        mount(saveStatus, [
+          typedSince ? savedWithNewerEditsStrip() : null,
+          warnings.length > 0 ? buildSaveWarningsStrip(warnings, storeHash("#/notebook/") + encodeURIComponent(res.data.id)) : null,
+        ]);
         return;
       }
 
-      location.hash = storeHash("#/notebook/") + encodeURIComponent(res.data.id);
+      edits.leaveTo(storeHash("#/notebook/") + encodeURIComponent(res.data.id));
       return;
     }
 
-    saveBtn.disabled = false;
-    handleNotebookSaveError(res, saveStatus, ctx, main);
+    refreshSaveState();
+    handleNotebookSaveError(res, saveStatus, ctx, main, edits);
   }
 
   mount(main, [
@@ -385,15 +399,16 @@ function buildNotebookEditor(main, ctx) {
   ]);
 
   rebuildCells();
+  const edits = watchUnsavedEdits(main, saveBody);
 }
 
 /* On a 409 while EDITING, the row changed under us (stale version) or the name now collides — offer a reload of the
    latest (discarding local edits), mirroring the dashboard composer. */
-function handleNotebookSaveError(res, saveStatus, ctx, main) {
+function handleNotebookSaveError(res, saveStatus, ctx, main, edits) {
   const parts = [el("span", { text: res.message || "Could not save the notebook." })];
   if (res.status === 409 && ctx.editingId != null) {
     const reload = el("button", { class: "btn small", type: "button", text: "Reload latest" });
-    reload.addEventListener("click", () => renderNotebookEditor(main, ctx.editingId));
+    reload.addEventListener("click", () => edits.confirmReload(() => renderNotebookEditor(main, ctx.editingId)));
     parts.push(reload);
   }
   mount(saveStatus, el("div", { class: "strip error" }, parts));

@@ -170,6 +170,28 @@ LIMIT $3
         Assert.Equal("b1 b2 b3 c1", await ReadAsync(4));
     }
 
+    /// <summary>#12859: a sighting row older than the window whose stamp is inside it comes back, once, at the stamp's time.</summary>
+    [Fact]
+    public async Task TheRead_TakesASightingWhoseTimeInTheWindowComesFromItsStamp()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var store = await OpenStoreAsync(scratch, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        await ExecAsync(store, "INSERT INTO " + Wide + " (server_id, key_kind, key, application_name, first_seen, last_seen) " +
+            "SELECT 1, 'hash', 'k', v.app, now() - interval '30 days', now() - v.h * interval '1 hour' FROM (VALUES ('fresh', 2), ('stamped', 90), ('stale', 90)) AS v(app, h)", ct);
+        await ExecAsync(store, "INSERT INTO " + Stamps + " (server_id, key_kind, key, application_name, last_seen) VALUES " +
+            "(1, 'hash', 'k', 'stamped', now() - interval '1 hour'), (1, 'hash', 'k', 'fresh', now() - interval '3 hours')", ct);
+
+        var since = DateTime.UtcNow.AddHours(-24);
+        var rows = await new QueryTagRuleStore(postgres).ReadSightingsAsync(1, new DateTimeOffset(since, TimeSpan.Zero), 50, ct);
+        Assert.Equal("stamped fresh", string.Join(' ', rows.Select(r => r.ApplicationName)));
+        var orphanFree = await StatementAsync(store, QueryTagSightingStamps.ReadSightingsOrphanFreeSql, 1, since, 50, ct);
+        Assert.Equal(2, orphanFree.Count);
+    }
+
     /// <summary>
     /// The page the rule test reads with: its cap of 10,000 rows and one more to see the cut. Ten thousand and five sightings, twenty
     /// orphan stamps newer than all of them: the first statement returns a page short by the orphans and the read takes the second
@@ -232,8 +254,8 @@ LIMIT $3
     }
 
     /// <summary>
-    /// The join nodes that sit between each scan of the stamps table and the nearest Limit above it, read from the plan the planner picks
-    /// (EXPLAIN FORMAT JSON, nothing run).
+    /// The join nodes between each cut's scan of the stamps table and its Limit, from the plan the planner picks. The scans aliased
+    /// <c>moved</c> and <c>stamped</c> are the last join's per-key probes, which run after every cut of the stamps.
     /// </summary>
     private static async Task<List<string>> JoinsBetweenTheStampScanAndItsCutAsync(NpgsqlConnection store, string sql, DateTime since, CancellationToken ct)
     {
@@ -248,7 +270,8 @@ LIMIT $3
     private static void Walk(JsonElement node, List<string> ancestors, List<string> found)
     {
         var type = node.GetProperty("Node Type").GetString()!;
-        if (node.TryGetProperty("Relation Name", out var relation) && relation.GetString() == "query_tag_sighting_stamps")
+        if (node.TryGetProperty("Relation Name", out var relation) && relation.GetString() == "query_tag_sighting_stamps"
+            && node.GetProperty("Alias").GetString() is not ("moved" or "stamped"))
         {
             for (var i = ancestors.Count - 1; i >= 0 && ancestors[i] != "Limit"; i--)
             {

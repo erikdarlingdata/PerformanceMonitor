@@ -78,7 +78,7 @@ public sealed class KnownPatternsPageBehaviourTests
 
         /* The zone box starts as the browser's zone, and the picker offers any server plus each registered one. */
         Assert.Equal(r.GetProperty("browserZone").GetString(), r.GetProperty("zoneDefault").GetString());
-        Assert.Equal(new[] { "=Every server", "7=Server A", "9=srv-b" }, r.GetProperty("serverChoices").EnumerateArray().Select(x => x.GetString()).ToArray());
+        Assert.Equal(new[] { "=All servers", "7=Server A", "9=srv-b" }, r.GetProperty("serverChoices").EnumerateArray().Select(x => x.GetString()).ToArray());
     }
 
     /// <summary>#7958: two clicks on Save before the service answers send one POST, not two; Save is disabled while the write is out, and
@@ -213,6 +213,25 @@ public sealed class KnownPatternsPageBehaviourTests
     }
 
     [Fact]
+    public void TheMetricBox_SuggestsTheViewersNamesAndTakesOtherText_AndAClearedZoneIsStoredAsUtc()
+    {
+        var r = Run("metricAndZone");
+
+        Assert.Equal(
+            new[]
+            {
+                "Blocking Detected", "Blocking Wait Time", "Deadlocks Detected", "High CPU", "Capacity at ceiling", "Poison Wait",
+                "Runnable Queue", "Client Timeouts", "Long-Running Query", "tempdb Space", "Volume Free Space", "Long-Running Job",
+            },
+            r.GetProperty("choices").EnumerateArray().Select(c => c.GetString()!));
+        Assert.Equal("", r.GetProperty("editZone").GetString() ?? "");
+        var sent = r.GetProperty("sent").EnumerateArray().ToArray();
+        Assert.Equal(2, sent.Length);
+        Assert.Equal("Custom:abc", sent[0].GetProperty("metric").GetString());
+        Assert.All(sent, s => Assert.Equal(JsonValueKind.Null, s.GetProperty("zone").ValueKind));
+    }
+
+    [Fact]
     public void TheNoteCounter_CountsAgainstFiveHundred_AndFlagsAnOverlongNote()
     {
         var r = Run("counter");
@@ -223,11 +242,11 @@ public sealed class KnownPatternsPageBehaviourTests
     }
 
     [Fact]
-    public void TheZoneFallsBackToTheBrowsersOnlyWhenATimeOfDayIsSet_AndEachStatusMapsToItsKind()
+    public void ABlankZoneIsSentAsNull_AndEachStatusMapsToItsKind()
     {
         var r = Run("pure");
 
-        Assert.Equal("Europe/Paris", r.GetProperty("timeOnlyZone").GetProperty("time_zone").GetString());
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("timeOnlyZone").GetProperty("time_zone").ValueKind);
         Assert.Equal(JsonValueKind.Null, r.GetProperty("noTimeNoZone").GetProperty("time_zone").ValueKind);
         Assert.Equal(JsonValueKind.Null, r.GetProperty("noTimeNoZone").GetProperty("window_minutes").ValueKind);
         Assert.Equal("The refusal.", r.GetProperty("interpret400").GetProperty("message").GetString());
@@ -253,5 +272,43 @@ public sealed class KnownPatternsPageBehaviourTests
         var body = Run("pure").GetProperty("negativeServer");
 
         Assert.Equal(-1714925380, body.GetProperty("server_id").GetInt32());
+    }
+
+    /// <summary>#12950: a half-typed time or expiry has no value in the browser. It is refused, on a second Save too, not saved as any
+    /// time or never.</summary>
+    [Theory]
+    [InlineData("halfTypedExpiry", "Expires must be a complete date and time, or blank.")]
+    [InlineData("halfTypedTime", "Time of day must be a complete time, or blank.")]
+    public void AHalfTypedTimeOrExpiry_IsRefused_AndASecondSaveSendsNothingEither(string scenario, string message)
+    {
+        var r = Run(scenario);
+
+        Assert.Equal(0, r.GetProperty("writes").GetInt32());
+        Assert.Equal(message, r.GetProperty("message").GetString());
+    }
+
+    /// <summary>#12950: the box holds minutes, so an expiry nobody changed is sent with the stored seconds.</summary>
+    [Fact]
+    public void AnUntouchedExpiry_IsSentAsStored()
+    {
+        Assert.Equal("2030-01-02T03:04:47.000Z", Run("untouchedExpiry").GetProperty("expires").GetString());
+    }
+
+    /// <summary>#12950: a window that is not a whole number from 0 to 720 is refused on the page and nothing is sent. Blank is still
+    /// sent as none. The box is a text box, so half-typed text is not read as blank.</summary>
+    [Fact]
+    public void AWindowThatIsNotAWholeNumberInRange_IsRefused_AndNothingIsSent()
+    {
+        var r = Run("badWindow");
+
+        foreach (var (refused, typed) in r.GetProperty("refused").EnumerateArray().Zip(new[] { "-5", "1.5", "721" }))
+        {
+            Assert.Equal("Window, minutes either side must be a whole number from 0 to 720, or blank for 30.", refused.GetProperty("message").GetString());
+            Assert.Equal(typed, refused.GetProperty("kept").GetString());
+        }
+
+        Assert.Equal(0, r.GetProperty("writesWhileBad").GetInt32());
+        Assert.Equal("text", r.GetProperty("boxType").GetString());
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("blankBody").GetProperty("window_minutes").ValueKind);
     }
 }

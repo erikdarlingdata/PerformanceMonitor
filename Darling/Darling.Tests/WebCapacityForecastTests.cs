@@ -50,8 +50,10 @@ public sealed class WebCapacityForecastTests
             var r = doc.RootElement;
 
             var dated = r.GetProperty("dated").EnumerateArray().ToList();
-            Assert.Equal(["Disk", "Disk", "Transaction IDs", "MultiXacts", "Sequence", "Connections"], dated.Select(x => x.GetProperty("resource").GetString()));
+            Assert.Equal(["Disk", "Disk", "XIDs", "MultiXacts", "Sequence", "Connections"], dated.Select(x => x.GetProperty("resource").GetString()));
             Assert.Equal("2027-01-03", dated[0].GetProperty("runs_out").GetString());
+            Assert.True(r.GetProperty("runsOutShown").GetBoolean());
+            Assert.True(r.GetProperty("saysShown").GetBoolean());
             Assert.Equal(JsonValueKind.Null, dated[1].GetProperty("runs_out").ValueKind);
             /* A server that freezes normally has days left and no date. */
             Assert.Equal(JsonValueKind.Null, dated[2].GetProperty("runs_out").ValueKind);

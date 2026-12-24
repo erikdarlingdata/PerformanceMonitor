@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-/* Admin > Agent changes (#5917): what agents changed, what they were refused, and a one-click Undo, with the switch that turns
+/* Admin > Agent Changes (#5917): what agents changed, what they were refused, and a one-click Undo, with the switch that turns
    every agent change off.
      GET /api/agent-changes                       the calls, the refusals, the switch and can_decide
      PUT /api/agent-changes/{id}/undo             restore the before image, only when nobody changed it since. A plan force or unforce
@@ -17,7 +17,7 @@
    Self-contained: admin.js hands this file its helpers, so a change here never touches that file's tab code. */
 
 import { VIZ } from "../panels.js";
-import { el, mount, errorStrip, emptyStrip, noticeStrip, captionStrip, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
+import { el, mount, showRefusal, errorStrip, emptyStrip, noticeStrip, captionStrip, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
 
 export const AGENT_CHANGE_COLUMNS = [
   { key: "when", label: "When", format: "time" },
@@ -33,8 +33,7 @@ export const AGENT_CHANGE_COLUMNS = [
 
 const listOnly = (managed, adminWritesOff) => adminListOnlyNote(managed, "this page lists agent changes only", "To undo a change or switch agent changes off", adminWritesOff);
 const CAN_DECIDE =
-  "Agent changes, newest first. Undo restores what the setting was before the agent's change, but only if nobody has changed it since; " +
-  "otherwise it says so and leaves the setting alone. Undo works for 365 days. An evicted plan has no undo. The next run compiles a new plan. A killed session has no undo.";
+  "Undo restores the earlier setting unless it has changed since. It works for 365 days. Evicted plans and killed sessions have no undo.";
 
 /** The Kind column's words. The Level 2 kinds read as the journal names them; a plan force on a monitored server (#5632) says so in plain words. */
 export function agentKindText(kind) {
@@ -108,6 +107,8 @@ export function agentUndoOutcome(res) {
 let status = null;
 let busy = false;
 let pending = null;
+/* What the last draw put at the top of the tab for the person to read next: a question to answer, or a refusal (#13014). */
+let attentionNode = null;
 /* #7954: true while the Turn on warning panel is shown; the switch is written only from that panel's button. */
 let pendingSwitch = false;
 const buttons = new Set();
@@ -138,8 +139,11 @@ export async function buildAgentChanges(body, generation, ctx) {
   if (!ctx.isCurrent(generation)) return;
   buttons.clear();
   const nodes = [];
-  if (status) nodes.push(status.isError ? errorStrip(status.message) : noticeStrip(status.message));
-  if (pending) nodes.push(confirmPanel(pending, ctx));
+  const statusStrip = status ? (status.isError ? errorStrip(status.message) : noticeStrip(status.message)) : null;
+  if (statusStrip) nodes.push(statusStrip);
+  const question = pending ? confirmPanel(pending, ctx) : null;
+  if (question) nodes.push(question);
+  attentionNode = question || (status && status.isError ? statusStrip : null);
   const bad = ctx.failure(res);
   if (bad) return mount(body, nodes.concat([bad]));
   const data = res.data || {};
@@ -195,8 +199,8 @@ function switchBar(enabled, canDecide, ctx) {
 }
 
 const SWITCH_ON_WARNING =
-  "With agent changes on, an agent whose route is at Act (Level 2) or Act on servers (Level 3) can change settings and run server actions on " +
-  "every server its route covers, within the route's limits and approval and each server's action switches. Every change is journaled here and can be undone.";
+  "Agents at Act or Act on servers will change settings and run server actions on every server their route covers, " +
+  "within route limits, approval and server switches. Changes are journaled and can be undone where possible.";
 
 /** Turning the switch ON asks first (#7954): what it lets agents do across the fleet. The write goes only from the panel's button. */
 function askSwitch(ctx) {
@@ -224,16 +228,19 @@ async function flip(enabled, ctx) {
   try {
     const res = await apiWrite("PUT", "/api/agent-changes/switch", { enabled });
     if (res && res.status === 200) status = { message: enabled ? "Agent changes are on." : "Agent changes are off.", isError: false };
+    /* #12974: no answer came, so the write may have landed. The repaint below reads the switch again. */
+    else if (res && res.status === 0) status = { message: "The service did not answer, so it is not known whether the switch changed. Check its state before you try again.", isError: true };
     else if (res && !res.expired) status = { message: (res.body && res.body.error) || "The switch was not changed.", isError: true };
   } finally {
     setBusy(false);
   }
-  ctx.repaint();
+  await ctx.repaint();
+  showRefusal(attentionNode);
 }
 
 /** The confirm step of a plan undo: the exact statement, the state read on the server, and a button that sends the second request. */
 function confirmPanel(p, ctx) {
-  return el("div", { class: "notice" }, [
+  return el("div", { class: "notice", role: "alertdialog", "aria-label": "Confirm the undo of agent change " + p.calledId }, [
     el("p", { text: p.message }),
     el("p", { text: agentStateText(p.state) }),
     el("pre", { text: p.statement }),
@@ -257,7 +264,8 @@ async function undo(calledId, ctx, sent) {
   }
   setBusy(false);
   if (out.message) status = { message: out.message, isError: out.isError };
-  ctx.repaint();
+  await ctx.repaint();
+  showRefusal(attentionNode);
 }
 
 /** Clears the last answer; admin.js calls it when the person leaves the tab. */

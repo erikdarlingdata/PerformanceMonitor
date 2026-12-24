@@ -174,6 +174,7 @@ if (scenario === "blocking" || scenario === "blockingNarrow") {
   out.wraparoundCritical = severity(shared.PG_WRAPAROUND_STATS, { worst_database: "sales", worst_severity: "critical_failsafe_range", worst_pct_toward_wraparound: 97.2 });
   out.autovacuumWarning = severity(shared.PG_AUTOVACUUM_STATS, { past_threshold_count: 2, growing_count: 1, autovacuum_disabled_count: 0, worst_table: "public.orders", worst_severity: "warning_past_threshold_and_growing" });
   out.autovacuumCritical = severity(shared.PG_AUTOVACUUM_STATS, { past_threshold_count: 2, growing_count: 1, autovacuum_disabled_count: 0, worst_table: "public.orders", worst_severity: "critical_far_past_threshold" });
+  out.slotsWal = severity(shared.PG_SLOT_STATS, { slot_count: 1, inactive_count: 1, total_retained_wal_gb: 1.2, worst_slot: "sub_a", worst_severity: "warning_retaining_wal" });
   out.slotsWarning = severity(shared.PG_SLOT_STATS, { slot_count: 2, inactive_count: 1, total_retained_wal_gb: 1.2, worst_slot: "sub_a", worst_severity: "warning_inactive_and_growing" });
   out.slotsPlainWarning = severity(shared.PG_SLOT_STATS, { slot_count: 2, inactive_count: 1, total_retained_wal_gb: 1.2, worst_slot: "sub_a", worst_severity: "warning" });
   out.slotsMissing = severity(shared.PG_SLOT_STATS, { slot_count: 0, inactive_count: 0, total_retained_wal_gb: 0, worst_slot: null, worst_severity: null });

@@ -53,7 +53,7 @@ public sealed class ChartIntegerTicksPinTests
            COUNT_SERIES carries the format, counted against the panels that chart it. */
         var countPanels = Regex.Matches(tabs, @"(?:COUNT_SERIES|BLOCKING_REPORT_SERIES), \{").Count;
         Assert.Equal(2, countPanels);
-        Assert.Equal(countPanels, Regex.Matches(tabs, @"(?:COUNT_SERIES|BLOCKING_REPORT_SERIES), \{\n\s+subtitle: ctx\.label,\n\s+format: ""int"",").Count);
+        Assert.Equal(countPanels, Regex.Matches(tabs, @"(?:COUNT_SERIES|BLOCKING_REPORT_SERIES), \{\n\s+format: ""int"",").Count);
 
         /* The Blocked Sessions chart is no longer pinned here: since #7877 its points are bucket means, not counts, so it prints one decimal
            and asks for no whole-number ticks (WaitingTasksBarsBehaviourTests covers what the hover prints). */

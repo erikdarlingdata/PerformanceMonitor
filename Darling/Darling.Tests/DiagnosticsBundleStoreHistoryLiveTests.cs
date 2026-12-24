@@ -72,6 +72,68 @@ public sealed class DiagnosticsBundleStoreHistoryLiveTests
 
     private static string Reason(JsonNode? member) => member!["reason"]!.GetValue<string>();
 
+    /// <summary>#12866: neither tool reads the reader that tests every statement's text. It is replaced by one that raises.</summary>
+    [Fact]
+    public async Task BothStoreStatementTools_ShowTexts_WithoutTheReaderThatTestsEveryStatement()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, source) = await StartAsync(ct);
+        await using var _ = scratch;
+        await using var __ = source;
+        var ok = false;
+        try
+        {
+            await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+            {
+                await connection.OpenAsync(ct);
+                var ensured = await StoreStatementStats.EnsureAsync(connection, "config", Array.Empty<string>(), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, ct);
+                Assert.Equal(StoreStatementStats.SetupOutcome.Ready, ensured);
+                for (var i = 0; i < 25; i++)
+                {
+                    await using var statement = new NpgsqlCommand("SELECT 1 AS pgss_shown_marker, 2, 3, 4, 5, 6, 7", connection);
+                    await statement.ExecuteNonQueryAsync(ct);
+                }
+            }
+
+            long id;
+            await using (var find = source.CreateCommand(
+                "SELECT queryid FROM pg_stat_statements WHERE query LIKE '%AS pgss_shown_marker%' AND dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) LIMIT 1"))
+            {
+                id = (long)(await find.ExecuteScalarAsync(ct))!;
+            }
+
+            await Capture(source, 2.5, ct);
+            await Row(source, 2.5, id, 25, 100, ct);
+            await ExecAsync(source, @"
+CREATE OR REPLACE FUNCTION config.store_statement_stats()
+RETURNS TABLE (role_name text, queryid bigint, calls bigint, total_exec_ms double precision, mean_exec_ms double precision, max_exec_ms double precision, total_plan_ms double precision, rows_returned bigint, shared_blks_hit bigint, shared_blks_read bigint, temp_blks_written bigint, query text)
+LANGUAGE plpgsql
+AS $$ BEGIN RAISE EXCEPTION 'planted'; END $$", ct);
+
+            /* The counters cover every database on the server, so the planted statement may rank below the page: each text counts. */
+            var stats = JsonNode.Parse(await DarlingMcpStoreQueryStatsTools.GetStoreQueryStats(source))!;
+            Assert.Contains(stats["statements"]!.AsArray(), s =>
+                s!["query"]!.GetValue<string>() is { Length: > 0 } text
+                && text != DarlingMcpStoreQueryHistoryTools.TextGone
+                && text != StoreStatementStats.InsufficientPrivilegeText);
+
+            foreach (var reply in new[]
+            {
+                await DarlingMcpStoreQueryHistoryTools.GetStoreQueryHistory(source, hours_back: 24, cancellationToken: ct),
+                await DarlingMcpStoreQueryHistoryTools.GetStoreQueryHistory(source, query_id: id.ToString(CultureInfo.InvariantCulture), hours_back: 24, cancellationToken: ct),
+            })
+            {
+                Assert.Contains("AS pgss_shown_marker", reply, StringComparison.Ordinal);
+            }
+
+            ok = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, ok, static (_, _) => Task.CompletedTask);
+        }
+    }
+
     [Fact]
     public async Task TheHistoryMember_IsTheToolsRankedAnswer_ForTheSameHours_UpToTheCutMadeAfterAliasing()
     {
@@ -327,6 +389,7 @@ public sealed class DiagnosticsBundleStoreHistoryLiveTests
         static string Values(long id, double totalMs, string text) =>
             $"('owner'::text, {id}::bigint, 5::bigint, {totalMs.ToString(CultureInfo.InvariantCulture)}::double precision, 10::double precision, 20::double precision, 0::double precision, 1::bigint, 2::bigint, 3::bigint, 4::bigint, {PgSensitiveStatementFilter.SqlLiteral(text)}::text)";
 
+        await ExecAsync(source, $"DROP FUNCTION config.{StoreStatementStats.TextFunctionName}(bigint[])", ct);
         await ExecAsync(source, $@"
 CREATE OR REPLACE FUNCTION config.{StoreStatementStats.FunctionName}()
 RETURNS TABLE (role_name text, queryid bigint, calls bigint, total_exec_ms double precision, mean_exec_ms double precision, max_exec_ms double precision, total_plan_ms double precision, rows_returned bigint, shared_blks_hit bigint, shared_blks_read bigint, temp_blks_written bigint, query text)

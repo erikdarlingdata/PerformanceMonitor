@@ -405,8 +405,24 @@ public class ServerManager
                 throw new InvalidOperationException(DescribeIdHolder(server, idHolder));
             }
 
+            var undoCredential = CredentialUndo(server);
+            var fileWritten = false;
             _servers.Add(server);
-            SaveServers();
+            try
+            {
+                SaveServers();
+                fileWritten = true;
+                StoreNewCredential(server, username, password);
+            }
+            catch
+            {
+                /* A failed add leaves nothing behind, so a second Save is not refused as already monitored (#12972). */
+                _servers.Remove(server);
+                if (fileWritten)
+                    PutBack(undoCredential);
+                throw;
+            }
+
             _savedHosts[server.Id] = server.ServerName;
             RememberSavedText(server);
             _savedReplicas[server.Id] = server.QueryStoreReplica ?? "";
@@ -416,6 +432,26 @@ public class ServerManager
         /* The user adding the server names its host, so it is confirmed for them. */
         _hostBindings.Confirm(server);
 
+        // Initialize status as unknown for new server
+        _connectionStatuses[server.Id] = new ServerConnectionStatus { ServerId = server.Id };
+
+        _logger?.LogInformation("Added server '{DisplayName}' ({ServerName})", server.DisplayName, server.ServerName);
+    }
+
+    /// <summary>The action that puts the server's stored credential back. It does nothing for a server that may not have one.</summary>
+    private Action CredentialUndo(ServerConnection server) =>
+        ServerCredentialIds.Allows(server.Id, server.DisplayName) ? _credentialService.UndoFor(server.Id) : () => { };
+
+    /// <summary>Writes the earlier list and credential again after a save that failed once the file was written.</summary>
+    private void PutBack(Action undoCredential)
+    {
+        undoCredential();
+        try { SaveServers(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* SaveServers logged it; the save's own error is shown */ }
+    }
+
+    private void StoreNewCredential(ServerConnection server, string? username, string? password)
+    {
         // Save credentials based on authentication type
         if (!ServerCredentialIds.Allows(server.Id, server.DisplayName))
         {
@@ -447,11 +483,6 @@ public class ServerManager
             }
         }
         // ManagedIdentity stores nothing (no secret).
-
-        // Initialize status as unknown for new server
-        _connectionStatuses[server.Id] = new ServerConnectionStatus { ServerId = server.Id };
-
-        _logger?.LogInformation("Added server '{DisplayName}' ({ServerName})", server.DisplayName, server.ServerName);
     }
 
     /* Caller holds _serversLock. */
@@ -486,10 +517,11 @@ public class ServerManager
     }
 
     /// <summary>
-    /// Updates an existing server.
+    /// Updates an existing server. Pass a copy (<see cref="ServerConnection.CopyForEdit"/>): the listed object takes the new
+    /// settings once the file and the credential are written, and a failed save changes neither (#12972).
     /// </summary>
     /// <remarks>#6352: the host check compares against the manager's own copy of the last saved host, never the live list
-    /// object, which the edit dialog changes before it calls this.</remarks>
+    /// object, which a caller can pass here already changed.</remarks>
     public void UpdateServer(ServerConnection server, string? username = null, string? password = null)
     {
         lock (_serversLock)
@@ -528,14 +560,38 @@ public class ServerManager
             }
 
             var index = _servers.IndexOf(existing);
+            var undoCredential = CredentialUndo(server);
+            var fileWritten = false;
             _servers[index] = server;
-            SaveServers();
+            try
+            {
+                SaveServers();
+                fileWritten = true;
+                UpdateStoredCredential(server, username, password);
+
+                /* Collectors and open tabs hold the listed object, so it stays listed and takes the saved settings. */
+                existing.CopySettingsFrom(server);
+            }
+            catch
+            {
+                _servers[index] = existing;
+                if (fileWritten)
+                    PutBack(undoCredential);
+                throw;
+            }
+
+            _servers[index] = existing;
             _savedHosts[server.Id] = server.ServerName;
             RememberSavedText(server);
             _savedReplicas[server.Id] = server.QueryStoreReplica ?? "";
             NotificationRouteCache.Invalidate();
         }
 
+        _logger?.LogInformation("Updated server '{DisplayName}' ({ServerName})", server.DisplayName, server.ServerName);
+    }
+
+    private void UpdateStoredCredential(ServerConnection server, string? username, string? password)
+    {
         // Update credentials based on authentication type
         if (!ServerCredentialIds.Allows(server.Id, server.DisplayName))
         {
@@ -577,8 +633,6 @@ public class ServerManager
             // deletes the stale SP client secret.
             _credentialService.DeleteCredential(server.Id);
         }
-
-        _logger?.LogInformation("Updated server '{DisplayName}' ({ServerName})", server.DisplayName, server.ServerName);
     }
 
     /// <summary>
@@ -614,12 +668,23 @@ public class ServerManager
             server = _servers.FirstOrDefault(s => s.Id == id);
             if (server != null)
             {
-                _servers.Remove(server);
+                var index = _servers.IndexOf(server);
+                _servers.RemoveAt(index);
+                try
+                {
+                    SaveServers();
+                }
+                catch
+                {
+                    /* Still in servers.json, so still in the list (#12972). */
+                    _servers.Insert(index, server);
+                    throw;
+                }
+
                 _savedHosts.Remove(id);
                 _savedDisplayNames.Remove(id);
                 _savedDatabases.Remove(id);
                 _savedReplicas.Remove(id);
-                SaveServers();
                 NotificationRouteCache.Invalidate();
             }
         }
@@ -1073,9 +1138,11 @@ public class ServerManager
     /// monitored (address, database, read-only intent, any case, or same name or GUID) is skipped.
     /// <para>An entry whose derived id a different server holds, here or earlier in this import, is refused, counted apart
     /// and logged (#4789).</para>
-    /// Returns (imported, skipped, collided).
+    /// <para>An empty entry, or one the add dialog would refuse, is counted as refused and logged. When the import throws, the
+    /// list is what it was before (#12973).</para>
+    /// Returns (imported, skipped, collided, refused).
     /// </summary>
-    public (int Imported, int Skipped, int Collided) ImportServersFromFile(string serversJsonPath)
+    public (int Imported, int Skipped, int Collided, int Refused) ImportServersFromFile(string serversJsonPath)
     {
         if (!File.Exists(serversJsonPath))
             throw new FileNotFoundException("servers.json not found", serversJsonPath);
@@ -1087,99 +1154,128 @@ public class ServerManager
         int imported = 0;
         int skipped = 0;
         int collided = 0;
+        int refused = 0;
 
         lock (_serversLock)
         {
-            foreach (var server in importedServers)
+            /* #12973: the import works on a copy of the list, so an entry that throws leaves nothing unsaved in memory. */
+            var before = _servers;
+            var accepted = new List<ServerConnection>();
+            _servers = new List<ServerConnection>(before);
+            try
             {
-                /* Skip if we already have this server: the same storage name (address, database, read-only
-                   intent), in any letter case. The database is part of the identity. Several monitored
-                   databases on one Azure SQL Database server share an address, and each of them is its own
-                   server, so comparing the address alone dropped every sibling after the first. */
-                /* #9787: an imported entry is a new registration, so a display name, host or database holding a control character is not
-                   imported, as AddServer refuses it. It counts as skipped, and the name is written escaped so it cannot start a second
-                   log entry. servers.json carries no login. */
-                if (ServerFieldText.FirstRefusal(server.DisplayName, server.ServerName, server.DatabaseName, null) is { } fieldRefusal)
+                foreach (var server in importedServers)
                 {
-                    skipped++;
-                    _logger?.LogWarning("Import Settings did not import server '{DisplayName}': {Refusal}", ServerFieldText.Escape(NameForMessage(server)), fieldRefusal);
-                    continue;
-                }
+                    if (server is null || string.IsNullOrWhiteSpace(server.ServerName) || string.IsNullOrEmpty(server.Id))
+                    {
+                        refused++;
+                        _logger?.LogWarning("Import Settings did not import an entry: it is empty, or has no server name or id");
+                        continue;
+                    }
 
-                /* #6352: an imported entry is a new registration here, so a host SqlClient would read as a named pipe or
-                   an admin connection is not imported. It counts as skipped, and the log says which. */
-                if (HostRefusal(server.ServerName, null) is { } hostRefusal)
-                {
-                    skipped++;
-                    _logger?.LogWarning("Import Settings did not import server '{DisplayName}': {Refusal}", NameForMessage(server), hostRefusal);
-                    continue;
-                }
+                    /* Skip if we already have this server: the same storage name (address, database, read-only
+                       intent), in any letter case. The database is part of the identity. Several monitored
+                       databases on one Azure SQL Database server share an address, and each of them is its own
+                       server, so comparing the address alone dropped every sibling after the first. */
+                    /* #9787: an imported entry is a new registration, so a display name, host or database holding a control character is not
+                       imported, as AddServer refuses it. It counts as refused, and the name is written escaped so it cannot start a second
+                       log entry. servers.json carries no login. */
+                    if (ServerFieldText.FirstRefusal(server.DisplayName, server.ServerName, server.DatabaseName, null) is { } fieldRefusal)
+                    {
+                        refused++;
+                        _logger?.LogWarning("Import Settings did not import server '{DisplayName}': {Refusal}", ServerFieldText.Escape(NameForMessage(server)), fieldRefusal);
+                        continue;
+                    }
 
-                /* #6254: the same for the Query Store replica, which the import would otherwise take from any servers.json: a Windows
-                   login would then be sent to the replica the file names. */
-                if (ReplicaRefusal(server.QueryStoreReplica, null) is { } replicaRefusalOnImport)
-                {
-                    skipped++;
-                    _logger?.LogWarning("Import Settings did not import server '{DisplayName}': {Refusal}", NameForMessage(server), replicaRefusalOnImport);
-                    continue;
-                }
+                    /* #6352: an imported entry is a new registration here, so a host SqlClient would read as a named pipe or
+                       an admin connection is not imported. It counts as refused, and the log says which. */
+                    if (HostRefusal(server.ServerName, null) is { } hostRefusal)
+                    {
+                        refused++;
+                        _logger?.LogWarning("Import Settings did not import server '{DisplayName}': {Refusal}", NameForMessage(server), hostRefusal);
+                        continue;
+                    }
 
-                var existing = _servers.FirstOrDefault(s => IsSameServerIgnoringCase(s, server));
+                    /* #6254: the same for the Query Store replica, which the import would otherwise take from any servers.json: a Windows
+                       login would then be sent to the replica the file names. */
+                    if (ReplicaRefusal(server.QueryStoreReplica, null) is { } replicaRefusalOnImport)
+                    {
+                        refused++;
+                        _logger?.LogWarning("Import Settings did not import server '{DisplayName}': {Refusal}", NameForMessage(server), replicaRefusalOnImport);
+                        continue;
+                    }
 
-                if (existing != null)
-                {
-                    skipped++;
-                    continue;
-                }
+                    var existing = _servers.FirstOrDefault(s => IsSameServerIgnoringCase(s, server));
 
-                // Also skip if the same GUID already exists (shouldn't happen, but defensive)
-                if (_servers.Any(s => s.Id == server.Id))
-                {
-                    skipped++;
-                    continue;
-                }
-
-                /* #4789: a different server holding this entry's derived id is a collision, not a duplicate. The
-                   list already includes the entries accepted earlier in this import. The same server under
-                   another spelling of its name is still just a duplicate. */
-                var idHolder = FindIdHolderAmong(_servers, server);
-                if (idHolder != null)
-                {
-                    if (IsSameServer(server, idHolder))
+                    if (existing != null)
                     {
                         skipped++;
-                    }
-                    else
-                    {
-                        collided++;
-                        _logger?.LogWarning(
-                            "Import Settings did not import server '{DisplayName}' ({ServerName}): its id collides with '{HolderName}' ({HolderServerName}), a different server that is already monitored. Both would collect into one history.",
-                            NameForMessage(server), server.ServerName, NameForMessage(idHolder), idHolder.ServerName);
+                        continue;
                     }
 
-                    continue;
+                    // Also skip if the same GUID already exists (shouldn't happen, but defensive)
+                    if (_servers.Any(s => s.Id == server.Id))
+                    {
+                        skipped++;
+                        continue;
+                    }
+
+                    /* #4789: a different server holding this entry's derived id is a collision, not a duplicate. The
+                       list already includes the entries accepted earlier in this import. The same server under
+                       another spelling of its name is still just a duplicate. */
+                    var idHolder = FindIdHolderAmong(_servers, server);
+                    if (idHolder != null)
+                    {
+                        if (IsSameServer(server, idHolder))
+                        {
+                            skipped++;
+                        }
+                        else
+                        {
+                            collided++;
+                            _logger?.LogWarning(
+                                "Import Settings did not import server '{DisplayName}' ({ServerName}): its id collides with '{HolderName}' ({HolderServerName}), a different server that is already monitored. Both would collect into one history.",
+                                NameForMessage(server), server.ServerName, NameForMessage(idHolder), idHolder.ServerName);
+                        }
+
+                        continue;
+                    }
+
+                    // Add with original GUID so Credential Manager entries still work
+                    _servers.Add(server);
+                    accepted.Add(server);
+                    imported++;
                 }
 
-                // Add with original GUID so Credential Manager entries still work
-                _servers.Add(server);
+                if (imported > 0)
+                {
+                    SaveServers();
+                }
+            }
+            catch
+            {
+                _servers = before;
+                throw;
+            }
+
+            foreach (var server in accepted)
+            {
                 /* Import Settings is this user's own choice of file, so its hosts are confirmed for them. */
                 _hostBindings.Confirm(server);
                 _savedHosts[server.Id] = server.ServerName;
                 RememberSavedText(server);
                 _savedReplicas[server.Id] = server.QueryStoreReplica ?? "";
                 _connectionStatuses[server.Id] = new ServerConnectionStatus { ServerId = server.Id };
-                imported++;
             }
 
             if (imported > 0)
             {
-                SaveServers();
                 NotificationRouteCache.Invalidate();
             }
         }
 
-        _logger?.LogInformation("Imported {Imported} servers, skipped {Skipped} duplicates, {Collided} collided", imported, skipped, collided);
-        return (imported, skipped, collided);
+        _logger?.LogInformation("Imported {Imported} servers, skipped {Skipped} duplicates, {Collided} collided, {Refused} refused", imported, skipped, collided, refused);
+        return (imported, skipped, collided, refused);
     }
 
     /// <summary>

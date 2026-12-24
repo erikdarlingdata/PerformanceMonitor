@@ -153,7 +153,7 @@ FROM " + StoredEventCopies.Deadlocks(
                 ? "server_id = $1 AND collection_time <= $3" + graphClause
                 : "server_id = $1 AND deadlock_time > $2 AND deadlock_time <= $3" + graphClause,
             windowOnCollectionTime ? "$2" : null) + @" AS dl
-ORDER BY deadlock_time DESC
+ORDER BY deadlock_time DESC, collection_time DESC, deadlock_id DESC
 LIMIT $4";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
@@ -334,7 +334,7 @@ LEFT JOIN (
 WHERE w.server_id = $1
 AND   w.collection_time > $2
 AND   w.collection_time <= $3" + dbClause + @"
-AND   (w.query_text NOT LIKE 'WAITFOR%' OR h.head_session IS NOT NULL)
+AND   (w.query_text IS NULL OR w.query_text NOT LIKE 'WAITFOR%' OR h.head_session IS NOT NULL)
 ORDER BY w.collection_time DESC, w.cpu_time_ms DESC";
         command.CommandText = command.CommandText.Replace("v_query_snapshots", relation, StringComparison.Ordinal);
 
@@ -522,7 +522,11 @@ WITH window_rows AS (
         request_id,
         tempdb_current_mb,
         tran_log_used_mb,
-        tran_start_time
+        tran_start_time,
+        requested_memory_mb,
+        used_memory_mb,
+        max_used_memory_mb,
+        tempdb_allocations_mb
     FROM v_query_snapshots
     WHERE server_id = $1
     AND   collection_time > $2
@@ -549,7 +553,7 @@ population AS (
     LEFT JOIN heads h
       ON  h.collection_time = w.collection_time
       AND h.session_id = w.session_id
-    WHERE (w.query_text NOT LIKE 'WAITFOR%' OR h.session_id IS NOT NULL)" + dbClause + blockingClause + waitClause + (tags is null ? "" : QueryTagReadScope.HashToken("w.query_hash")) + @"
+    WHERE (w.query_text IS NULL OR w.query_text NOT LIKE 'WAITFOR%' OR h.session_id IS NOT NULL)" + dbClause + blockingClause + waitClause + (tags is null ? "" : QueryTagReadScope.HashToken("w.query_hash")) + @"
 )
 SELECT
     p.session_id,
@@ -589,7 +593,11 @@ SELECT
     p.request_id,
     p.tempdb_current_mb,
     p.tran_log_used_mb,
-    p.tran_start_time
+    p.tran_start_time,
+    p.requested_memory_mb,
+    p.used_memory_mb,
+    p.max_used_memory_mb,
+    p.tempdb_allocations_mb
 FROM population p
 ORDER BY p.collection_time DESC, p.cpu_time_ms DESC, p.session_id, p.request_id
 LIMIT $4";
@@ -650,6 +658,11 @@ LIMIT $4";
                 TempdbCurrentMb = reader.IsDBNull(30) ? 0 : ToDouble(reader.GetValue(30)),
                 TranLogUsedMb = reader.IsDBNull(31) ? 0 : ToDouble(reader.GetValue(31)),
                 TranStartTime = reader.IsDBNull(32) ? null : reader.GetDateTime(32),
+                /* #12805: the wait drill-down's own columns. */
+                RequestedMemoryMb = reader.IsDBNull(33) ? 0 : ToDouble(reader.GetValue(33)),
+                UsedMemoryMb = reader.IsDBNull(34) ? 0 : ToDouble(reader.GetValue(34)),
+                MaxUsedMemoryMb = reader.IsDBNull(35) ? 0 : ToDouble(reader.GetValue(35)),
+                TempdbAllocationsMb = reader.IsDBNull(36) ? 0 : ToDouble(reader.GetValue(36)),
             });
             populationCount = Convert.ToInt64(reader.GetValue(28));
         }
@@ -1676,6 +1689,9 @@ public sealed record BlockedProcessReportsRead(List<BlockedProcessReportRow> Row
 /// </summary>
 public class BlockedProcessReportRow : BlockedProcessAlertRow
 {
+    /// <summary>#12805: the Source column's words.</summary>
+    public string? SourceText => PerformanceMonitor.Ui.BlockingSourceLabel.Words(Source);
+
     public DateTime CollectionTime { get; set; }
     public int BlockedEcid { get; set; }
     public int BlockingEcid { get; set; }

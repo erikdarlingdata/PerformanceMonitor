@@ -112,6 +112,24 @@ public sealed class SystemEventsReaderTests : IClassFixture<SharedDuckDbFixture>
     }
 
     [Fact]
+    public async Task WorkerThreadWait_WithSessionZeroAndNoStatement_IsReturned()
+    {
+        await SeedHealthEventAsync(SystemHealthParser.WaitInfoEvent,
+            "<event name=\"wait_info\" timestamp=\"2026-07-05T12:04:30.900Z\">" +
+        "<data name=\"wait_type\"><value>196</value><text>SOS_WORKER</text></data>" +
+        "<data name=\"duration\"><value>1500</value></data>" +
+        "<action name=\"session_id\"><value>0</value></action></event>", Truncate(DateTime.UtcNow.AddMinutes(-10)));
+
+        var row = Assert.Single(await new LocalDataService(_duckDb).GetSignificantWaitsAsync(ServerId));
+        Assert.Equal("SOS_WORKER", row.WaitType);
+        Assert.Null(row.QueryText);
+    }
+
+    [Fact]
+    public void MemoryBrokerRow_ShowsEightKbPagesAsMegabytes() =>
+        Assert.Equal(1920.9m, new MemoryBrokerRow(new MemoryBrokerRecord { NewTarget = 245879 }).NewTarget);
+
+    [Fact]
     public async Task SevereErrors_ProjectColumns_AndResolveDatabaseNameFromSizeStats()
     {
         var service = new LocalDataService(_duckDb);

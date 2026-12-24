@@ -38,7 +38,7 @@ public static class QueryTagUsageView
     ];
 
     public static QueryTagUsageResult Build(
-        QueryTagRollupData data, IReadOnlyList<(int Id, string Name)> scope, bool allServers, int? tagFilter, int limit = 200)
+        QueryTagRollupData data, IReadOnlyList<(int Id, string Name)> scope, bool allServers, int? tagFilter, int limit = 200, double rangeHours = 0)
     {
         var tables = new List<QueryTagUsageTable>();
         var notServed = new List<string>();
@@ -54,12 +54,12 @@ public static class QueryTagUsageView
             anyData |= facts.Any(f => QueryTagRollup.IsUnderTag(f.TagId, data.Tags, tagFilter));
             data.Unavailable.TryGetValue(section.Name, out var why);
             if (why is not null) notServed.Add($"{PerformanceMonitor.Common.QueryTagUsageLabels.SectionTitle(section.Name)} is unavailable: {why}");
-            Add(tables, QueryTagRollup.Section(section, facts, scope, allServers, data.Tags, tagFilter, limit, why), section);
+            Add(tables, PerformanceMonitor.Common.QueryTagSectionWatch.Apply(QueryTagRollup.Section(section, facts, scope, allServers, data.Tags, tagFilter, limit, why), scope, allServers, data.Unwatched), section);
         }
 
         data.Unavailable.TryGetValue(QueryTagRollupSection.Deadlocks.Name, out var deadlockWhy);
         if (deadlockWhy is not null) notServed.Add($"{PerformanceMonitor.Common.QueryTagUsageLabels.SectionTitle(QueryTagRollupSection.Deadlocks.Name)} is unavailable: {deadlockWhy}");
-        Add(tables, QueryTagRollup.DeadlockSection(data.Deadlocks, scope, allServers, data.Tags, tagFilter, limit, data.ScanTruncated, deadlockWhy), QueryTagRollupSection.Deadlocks);
+        Add(tables, PerformanceMonitor.Common.QueryTagSectionWatch.Apply(QueryTagRollup.DeadlockSection(data.Deadlocks, scope, allServers, data.Tags, tagFilter, limit, data.ScanTruncated, deadlockWhy), scope, allServers, data.Unwatched), QueryTagRollupSection.Deadlocks);
 
         string? message = null;
         if (tagFilter is int id && !anyData && anyUnfiltered)
@@ -74,6 +74,17 @@ public static class QueryTagUsageView
         if (notServed.Count > 0)
         {
             message = (message is null ? "" : message + " ") + "Sections not served: " + string.Join(" ", notServed);
+        }
+
+        /* #12805: an empty section says the range, as the web page does. The PostgreSQL table keeps its own sentence. */
+        var none = PerformanceMonitor.Common.QueryTagUsageLabels.NoneIn(rangeHours);
+        for (var i = 0; i < tables.Count; i++)
+        {
+            if (tables[i].Status == "empty" && tables[i].Section != "pg_active_sessions"
+                && !PerformanceMonitor.Common.QueryTagSectionWatch.IsVerdict(tables[i].Message, data.Unwatched))
+            {
+                tables[i] = tables[i] with { Message = none };
+            }
         }
 
         return new QueryTagUsageResult(message, tables);
@@ -93,7 +104,7 @@ public static class QueryTagUsageView
                 var columns = Columns(section);
                 tables.Add(new QueryTagUsageTable(section.Name, $"{PerformanceMonitor.Common.QueryTagUsageLabels.SectionTitle(section.Name)} - all servers",
                     block["status"]?.ToString() ?? "ok", block.GetValueOrDefault("message") as string, Note(block), columns,
-                    [new QueryTagUsageRow("total", "Total (all servers)", Cells(figures, section))]));
+                    [new QueryTagUsageRow("total", "Total (all servers)" + (block.GetValueOrDefault("fleet_total_note") is string measured ? $", {measured}" : ""), Cells(figures, section))]));
             }
 
             return;
@@ -109,7 +120,8 @@ public static class QueryTagUsageView
         {
             foreach (var row in tagRows.OfType<Dictionary<string, object?>>())
             {
-                rows.Add(new QueryTagUsageRow("tag", row["path"]?.ToString() ?? "", Cells((Dictionary<string, object>)row["own"]!, section)));
+                /* #12805: the tag with its children, as the web page shows it: the rows are ordered by it and a click opens that subtree. */
+                rows.Add(new QueryTagUsageRow("tag", row["path"]?.ToString() ?? "", Cells((Dictionary<string, object>)row["subtree"]!, section)));
             }
         }
 
@@ -131,5 +143,5 @@ public static class QueryTagUsageView
     private static List<string> Columns(QueryTagRollupSection section) => ["Tag", .. section.Measures.Select(m => PerformanceMonitor.Common.QueryTagUsageLabels.MeasureLabel(m.Name))];
 
     private static List<string> Cells(Dictionary<string, object> figures, QueryTagRollupSection section) =>
-        section.Measures.Select(m => Convert.ToDouble(figures[m.Name], CultureInfo.InvariantCulture).ToString("#,0.###", CultureInfo.InvariantCulture)).ToList();
+        section.Measures.Select(m => PerformanceMonitor.Common.QueryTagUsageLabels.Figure(Convert.ToDouble(figures[m.Name], CultureInfo.InvariantCulture))).ToList();
 }

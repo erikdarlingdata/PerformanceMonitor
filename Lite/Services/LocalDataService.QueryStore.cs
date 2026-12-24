@@ -1325,6 +1325,7 @@ OPTION(RECOMPILE);',
         var started = System.Diagnostics.Stopwatch.StartNew();
         var plans = new Dictionary<(string DatabaseName, long PlanId), string>();
         var problems = new Dictionary<string, string>(StringComparer.Ordinal);
+        var slow = new HashSet<string>(StringComparer.Ordinal);
         var gate = new object();
 
         int SecondsLeft() => Math.Max(1, (int)Math.Ceiling((budget - started.Elapsed).TotalSeconds));
@@ -1365,6 +1366,7 @@ OPTION(RECOMPILE);',
                     continue;
                 }
 
+                var readStarted = started.Elapsed;
                 try
                 {
                     var found = await read(databaseName, planIds, SecondsLeft(), cancellationToken);
@@ -1384,7 +1386,22 @@ OPTION(RECOMPILE);',
                 {
                     /* A cancel or timeout SqlClient raises as a SqlException while the deadline is spent is the budget too. The databases
                        not yet taken are named by the caller below. */
-                    lock (gate) problems[databaseName] = "the budget ran out while this database was being read";
+                    lock (gate)
+                    {
+                        problems[databaseName] = "the budget ran out while this database was being read";
+
+                        /* #12908: a database is slow only when its own read had half the budget or more. One that started late was cut
+                           by the time the others took. */
+                        var readUntil = started.Elapsed < budget ? started.Elapsed : budget;
+                        if (readUntil - readStarted >= budget / 2)
+                            slow.Add(databaseName);
+
+                        if (ex is CutPlanReadException cut)
+                        {
+                            foreach (var (planId, planXml) in cut.Found)
+                                plans[(databaseName, planId)] = planXml;
+                        }
+                    }
                     return;
                 }
                 catch (SqlException ex)
@@ -1400,7 +1417,7 @@ OPTION(RECOMPILE);',
         for (var j = taken + 1; j < databases.Count; j++)
             problems[databases[j].Key] = "the budget ran out before this database was read";
 
-        return new PerformanceMonitorLite.Mcp.LiveQueryStorePlans(plans, problems);
+        return new PerformanceMonitorLite.Mcp.LiveQueryStorePlans(plans, problems, slow);
     }
 
     private static async Task<IReadOnlyDictionary<long, string>?> ReadDatabasePlansAsync(
@@ -1428,15 +1445,7 @@ OPTION(RECOMPILE);',
         for (var i = 0; i < planIds.Count; i++)
             command.Parameters.Add(new SqlParameter(names[i], SqlDbType.BigInt) { Value = planIds[i] });
 
-        var found = new Dictionary<long, string>();
-        using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            if (!reader.IsDBNull(1))
-                found[reader.GetInt64(0)] = reader.GetString(1);
-        }
-
-        return found;
+        return await CutPlanReadException.ReadRowsAsync(command, cancellationToken);
     }
 
     /// <summary>
@@ -1499,7 +1508,10 @@ WITH placed AS
         -- below is what COALESCE(interval_start_time_utc, collection_time) resolves to anyway. Filtering on
         -- collection_time here put a point outside the range the caller asked for, and dropped the range's
         -- final interval because its closing fetch had not happened yet.
-        AND   interval_start_time_utc >= $2
+        -- #13035: an interval that started before $2 and ends after it belongs to the answer. The one-day bound
+        -- is the longest INTERVAL_LENGTH_MINUTES, and a row that stored no end counts from its start.
+        AND   interval_start_time_utc >= $2 - INTERVAL '1 day'
+        AND   (interval_start_time_utc >= $2 OR interval_end_time_utc > $2)
         AND   interval_start_time_utc < $3
         -- Pruning bounds only; see the slicer above for why the floor is free and why the ceiling is a
         -- month rather than tight.

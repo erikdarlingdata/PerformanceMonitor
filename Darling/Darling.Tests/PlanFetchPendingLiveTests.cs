@@ -236,7 +236,7 @@ VALUES ($1, $2, $3, $4, 'query_store', 'SUCCESS', 100, 5)",
 
         await using var store = await postgres.OpenConnectionAsync(ct);
         var method = typeof(DarlingCollectorRunner).GetMethod("FetchAndStorePlansAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
-        await (Task)method.Invoke(runner, new object?[] { null, null, store, Server(), Database, "query_store", context, 30, references, selection, ct })!;
+        await (Task)method.Invoke(runner, new object?[] { null, null, store, Server(), Database, "query_store", context, 30, references, selection, ct, ct })!;
 
         Assert.Equal(0, observed[key].ConsecutiveFetchFailures);
         Assert.DoesNotContain(logger.Messages, m => m.Contains("candidate cap clamped", StringComparison.Ordinal));

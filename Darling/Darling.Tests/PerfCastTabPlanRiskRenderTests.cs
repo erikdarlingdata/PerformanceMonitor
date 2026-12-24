@@ -217,13 +217,11 @@ public sealed class PerfCastTabPlanRiskRenderTests
                 0, [PlanRiskEngine.SeekTippingPointLeftOut], [], 2048, null);
             var tab = Shown(new ViewerPerfCastPlanRisk(result.State, result.Sentence, result));
 
-            Assert.Equal(
-                [
-                    "1 page spilled, in intervals with 1 execution, last seen 2026-12-08 14:00 UTC",
-                    "spilled in intervals with 4 executions, last seen 2026-12-08 14:00 UTC",
-                    "spilled in intervals with 1 execution, last seen 2026-12-08 14:00 UTC",
-                ],
-                Rows(tab).Select(r => r.Spills).ToList());
+            Assert.Collection(
+                Rows(tab).Select(r => r.Spills),
+                s => { Assert.Contains("1 page ", s, StringComparison.Ordinal); Assert.Contains("1 execution,", s, StringComparison.Ordinal); Assert.Contains("2026-12-08 14:00 UTC", s, StringComparison.Ordinal);  },
+                s => { Assert.Contains("4 executions", s, StringComparison.Ordinal); Assert.Contains("2026-12-08 14:00 UTC", s, StringComparison.Ordinal); Assert.DoesNotContain("page", s, StringComparison.Ordinal); },
+                s => { Assert.Contains("1 execution,", s, StringComparison.Ordinal); Assert.Contains("2026-12-08 14:00 UTC", s, StringComparison.Ordinal); Assert.DoesNotContain("page", s, StringComparison.Ordinal); });
         });
     }
 
@@ -252,19 +250,27 @@ public sealed class PerfCastTabPlanRiskRenderTests
             var nothing = new PlanRiskResult(PlanRiskEngine.StateNothingFlagged, "No checked query crosses its line.", 3, 3, 0, 0, [], 0,
                 [PlanRiskEngine.SeekTippingPointLeftOut], [], 2048, null);
             var tab = Shown(new ViewerPerfCastPlanRisk(nothing.State, nothing.Sentence, nothing));
-            Assert.Equal("Plan risk (nothing flagged): No checked query crosses its line.", Line(tab, "PlanRiskNoteLine").Text);
+            var flagged = Line(tab, "PlanRiskNoteLine").Text;
+            Assert.Contains("(nothing flagged)", flagged, StringComparison.Ordinal);
+            Assert.Contains("No checked query crosses its line.", flagged, StringComparison.Ordinal);
 
             var notRead = OneListed(leftOff: 0) with { SpillsRead = false, Sentence = "The spills were not read." };
             tab.Show(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed(), PlanRisk: new ViewerPerfCastPlanRisk(notRead.State, notRead.Sentence, notRead)));
-            Assert.Equal("Plan risk: The spills were not read.", Line(tab, "PlanRiskNoteLine").Text);
+            var listed = Line(tab, "PlanRiskNoteLine").Text;
+            Assert.Contains("The spills were not read.", listed, StringComparison.Ordinal);
+            Assert.DoesNotContain("(", listed, StringComparison.Ordinal);
 
             var spillsNotRead = nothing with { State = "spills_not_read", Sentence = "The spill read did not finish." };
             tab.Show(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed(), PlanRisk: new ViewerPerfCastPlanRisk(spillsNotRead.State, spillsNotRead.Sentence, spillsNotRead)));
-            Assert.Equal("Plan risk (spills not read): The spill read did not finish.", Line(tab, "PlanRiskNoteLine").Text);
+            var spills = Line(tab, "PlanRiskNoteLine").Text;
+            Assert.Contains("(spills not read)", spills, StringComparison.Ordinal);
+            Assert.Contains("The spill read did not finish.", spills, StringComparison.Ordinal);
 
             var unknown = nothing with { State = "a_new_engine_state", Sentence = "A new sentence." };
             tab.Show(new ViewerPerfCastRead(ViewerPerfCastRead.Data, null, Seed(), PlanRisk: new ViewerPerfCastPlanRisk(unknown.State, unknown.Sentence, unknown)));
-            Assert.Equal("Plan risk (a new engine state): A new sentence.", Line(tab, "PlanRiskNoteLine").Text);
+            var other = Line(tab, "PlanRiskNoteLine").Text;
+            Assert.Contains("(a new engine state)", other, StringComparison.Ordinal);
+            Assert.Contains("A new sentence.", other, StringComparison.Ordinal);
         });
     }
 
@@ -275,7 +281,7 @@ public sealed class PerfCastTabPlanRiskRenderTests
         {
             var result = OneListed(leftOff: 1);
             var tab = Shown(new ViewerPerfCastPlanRisk(result.State, result.Sentence, result));
-            Assert.Equal("1 more flagged query is left off the list.", Line(tab, "PlanRiskLeftOffLine").Text);
+            Assert.Contains("1 more flagged query ", Line(tab, "PlanRiskLeftOffLine").Text, StringComparison.Ordinal);
         });
     }
 

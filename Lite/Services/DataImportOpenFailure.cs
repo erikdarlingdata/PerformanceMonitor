@@ -88,13 +88,14 @@ public static class DataImportOpenFailureClassifier
     /// The message for a failure no retry can fix, built after the archive copy: how many parquet files were copied
     /// (or none), that data the old install had not archived was not imported, the cause and DuckDB's own text.
     /// </summary>
-    public static string UserMessage(DataImportOpenFailure failure, Exception ex, int filesCopied)
+    public static string UserMessage(DataImportOpenFailure failure, Exception ex, int filesCopied, int filesFailed = 0)
     {
         var cause = failure == DataImportOpenFailure.StorageVersion
             ? "The previous install's database was written by a DuckDB storage version this build does not read."
             : "The previous install's database could not be opened: the file is corrupt or incomplete.";
         var outcome = filesCopied switch
         {
+            0 when filesFailed > 0 => "No file in its archive folder could be copied, so nothing was imported.",
             0 => "Its archive folder held no parquet files, so nothing was imported.",
             1 => "Its archive folder was imported: 1 parquet file was copied and the views refreshed. The data it had not yet archived was not imported.",
             _ => $"Its archive folder was imported: {filesCopied} parquet files were copied and the views refreshed. The data it had not yet archived was not imported.",

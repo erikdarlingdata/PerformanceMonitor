@@ -21,7 +21,7 @@
  * server names render inert.
  */
 
-import { notePanelKey } from "./refresh-in-place.js";
+import { notePanelKey, balanceNow } from "./refresh-in-place.js";
 import {
   storeHash,
   el,
@@ -39,6 +39,7 @@ import {
   captionStrip,
   keptWindowStrip,
   windowFloorStrip,
+  chartStartNotes,
   leftOutStrip,
   leftOutNoteText,
   LEFT_OUT_NOTE_KEY,
@@ -61,6 +62,9 @@ import {
   applySourceSubtitle,
   clampText,
   plainEmptyStrip,
+  claimBlockedBy,
+  claimStrip,
+  dataClaimStrip,
   noteStrip,
   chartNote,
   disclosure,
@@ -68,13 +72,14 @@ import {
   applyDataSubtitle,
   localizeIsoText,
   localizeAlertDetail,
+  cutWithoutWidthText,
   noValuesText,
   SAMPLED_BLOCKING_SOURCE,
   isStateZero,
 } from "./util.js";
 import { zoomableLineChart, chartZoomScope, SERIES_COLORS } from "./charts.js";
 import { bucketMsOf } from "./chart-gaps.js";
-import { plainText, plainTextNamed, plainTextCounts, shortEmptyLine } from "./plain-text.js";
+import { plainText, plainTextNamed, plainTextCounts, shortEmptyLine, longEmptyLine, emptyCaveat } from "./plain-text.js";
 import { panelPlotPx } from "./trend-points.js";
 import { withheldDisplayText } from "./mute-context.js";
 import { toTsv, toCsv, isListValue, csvFileName, copyText, downloadCsv } from "./grid-tools.js";
@@ -115,6 +120,12 @@ export function getPanelSignal() {
   return panelSignal;
 }
 
+/** True when the panel draws the reply's own note about a partly covered window above its empty text (#12933), so the text need not repeat it. */
+const windowNoteShown = (desc, res) => !!(desc && res.data && res.data.window_truncated === true && windowFloorStrip(res.data, desc));
+/* #13034: true when a panel's own sentence must give way because its read left events uncounted; the reply's message says so. A panel over one
+   half of a read (`windowKey`) is left out: the loss is counted over both halves, and emptyCaveat() words it. */
+const saysLoss = (desc, res) => !!(!desc.windowKey && res.status === "empty" && res.hints && res.hints.ring_buffer_loss);
+
 /**
  * The sentence an empty envelope shows (#5644 W16). A panel that sets `emptyWins` has ONE agreed sentence for its
  * empty state (the Blocking tab's deadlock panels, whose reads each worded "nothing happened" differently), and it
@@ -124,7 +135,10 @@ export function emptyHeadline(desc, res) {
   /* Only a TRUE negative (status "empty") takes the panel's sentence. A "not_collected" (an Azure SQL Database has no system_health
      session), "unavailable" or "precondition" envelope is a different statement, and "No deadlocks" over it would be a false
      all-clear that also drops the server's own engine-gate line; those keep the read's message. */
-  return desc && desc.emptyWins && desc.emptyText && res.status === "empty" ? desc.emptyText : res.message;
+  if (!(desc && desc.emptyWins && desc.emptyText && res.status === "empty" && !res.notHeld)) return res.message;
+  if (saysLoss(desc, res)) return res.message;
+  /* #12948: the panel's sentence is a claim about the whole range, so a range that was not watched to its end shows the server's. */
+  return claimBlockedBy(res, desc) || (emptyCaveat(res) ? res.message : desc.emptyText);
 }
 
 /**
@@ -143,20 +157,35 @@ export function emptyShare() {
  * #7410: the strip an empty reply draws in a panel. A panel's agreed sentence (emptyWins) or a reply with no structured reason shows
  * the message as before. A reply that names a missing extension, a source the login cannot read, or plan capture that is not ready
  * shows one plain sentence built from its `hints`, and the tool's full text is behind "More detail". A panel whose
- * `extensionMissingLine` says what is not collected uses that sentence for a missing extension.
+ * `extensionMissingLine` says what is not collected uses that sentence for a missing extension. A panel with `emptyFrom` (#12989) words the
+ * reply from its fields, and a null from it leaves the message.
  */
 export function panelEmptyStrip(desc, res) {
+  const own = typeof desc.emptyFrom === "function" && !res.notHeld ? desc.emptyFrom(res.data) : null;
+  if (own) return emptyStrip(own);
   /* #8577: a read pinned with `as_of` words its window in the message ("in the last 4 hours"), which says "ending now"; name the pinned one. */
   const pin = desc.asOfIgnored ? null : readPinWindow(desc.params, res.keptHours != null ? res.keptHours : desc.windowHours);
   if (pin && typeof res.message === "string") res = { ...res, message: pinnedWindowText(res.message, pin) };
+  const noteShown = windowNoteShown(desc, res);
+  /* #12805: an opt-in collector that is off says why and where to turn it on; the read's text says it is off. */
+  if (desc.offLine && /It is off by default|\(default OFF\)/.test(res.message || "") && !emptyCaveat(res, noteShown)) return plainEmptyStrip(res, desc.offLine);
+  const extension = res.hints && res.hints.reason === "extension_missing" ? desc.extensionMissingLine : undefined;
+  const setup = shortEmptyLine(res, extension);
+  const long = setup ? null : longEmptyLine(res, desc.emptyText, noteShown);
+  /* #12948: a panel that would say its own sentence for a true negative shows the server's instead when the range was not watched to its end. */
+  const ownSentence = desc.emptyText && (desc.emptyWins || long) || desc.emptyLine;
+  const claim = res.status === "empty" && !res.notHeld && !saysLoss(desc, res) && ownSentence ? claimBlockedBy(res, desc) : null;
+  if (claim) return claimStrip(claim);
   if (emptyHeadline(desc, res) !== res.message) return emptyStrip(emptyHeadline(desc, res));
   /* A panel with `emptyLine` says that plain sentence for a true negative and keeps the tool's own text behind "More detail" (#7410). */
-  if (desc.emptyLine && res.status === "empty") return plainEmptyStrip(res, desc.emptyLine === true ? desc.emptyText : desc.emptyLine);
+  if (desc.emptyLine && res.status === "empty" && !emptyCaveat(res, noteShown)) return plainEmptyStrip(res, desc.emptyLine === true ? desc.emptyText : desc.emptyLine);
   /* #12816: a panel whose read says "unavailable" only before its first capture says `notYetLine` instead. */
   if (desc.notYetLine && res.status === "unavailable") return plainEmptyStrip(res, desc.notYetLine);
-  const extension = res.hints && res.hints.reason === "extension_missing" ? desc.extensionMissingLine : undefined;
-  return plainEmptyStrip(res, shortEmptyLine(res, extension));
+  return plainEmptyStrip(res, setup || long);
 }
+
+/** #12948: true for a strip that already says why the range is no all-clear, so the window note is not drawn a second time above it. */
+export const saysClaim = (node) => !!node && / watch-claim$/.test(String(node.className || ""));
 
 /**
  * #8577: the "Pinned: start → end" pill a read cell shows when its `as_of` puts its window in the past, the same pill and label a composed
@@ -248,7 +277,9 @@ export function isEmptyLine(node) {
  *  and the panels below do not move up. It still drops the class when it draws data. */
 function mountLoaded(body, content, desc = null, empty = false) {
   body.className = empty ? holdBodyClass(desc) : filledBodyClass(desc);
-  return mount(body, content);
+  const mounted = mount(body, content);
+  balanceNow(body);
+  return mounted;
 }
 
 /* #12569: a loading stat panel draws a blank tile for each tile its answer draws, in the same grid columns (balanceTiles). When the answer decides the
@@ -373,9 +404,8 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
   }
   if (res.kind === "empty") {
     /* #4966: a grid that looked and found nothing still says where its table's data starts when that is after the
-       window's start (the server adds the note to that envelope only, never to an unavailable or not_collected one), so a
-       new server's empty week does not read as a quiet one. windowFloorStrip is null for a chart and for an envelope
-       without the note. */
+       window's start, so a new server's empty week does not read as a quiet one. windowFloorStrip is null for an
+       envelope without the note, and for a chart that does not set `dataStartNote` (#12836). */
     const share = desc.emptyShare;
     if (share && res.status === "empty") {
       if (share.leads) {
@@ -389,7 +419,8 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
         }
       }
     }
-    mountLoaded(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), panelEmptyStrip(desc, res)], desc, true);
+    const strip = panelEmptyStrip(desc, res);
+    mountLoaded(body, [kept, readPinStrip(desc, res), saysClaim(strip) ? null : windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), strip], desc, true);
     return;
   }
 
@@ -418,8 +449,6 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
     const moreNotes = (desc.moreNoteKeys || []).map((k) => (k === LEFT_OUT_NOTE_KEY ? leftOutNoteText(res.data) : getPath(res.data, k)));
     /* #7428: a note the page composes from the answer's fields (`noteFrom(data)`), for a sentence the server does not write, such as why a tile is blank. */
     if (typeof desc.noteFrom === "function") moreNotes.push(desc.noteFrom(res.data));
-    /* #4966: a grid says where its table's data starts when that is after the window's start (windowFloorStrip). */
-    const floor = windowFloorStrip(res.data, desc);
     /* #5644 W12: a row-capped panel stops claiming the window it was asked for in its heading. */
     applyDataSubtitle(body.parentNode, res.data, desc);
     markPartialSubtitle(body.parentNode, res.data, desc);
@@ -431,6 +460,9 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
        beside the window label, so no row above the chart takes height from the plot. Nothing for every other panel. */
     applySourceSubtitle(body.parentNode, res.data, desc);
     const rendered = render(res.data, desc);
+    /* #4966, #13022: a grid says where its table's data starts when that is after the window's start, a chart when its axis was trimmed (windowFloorStrip). */
+    const floorStrip = () => (saysClaim(rendered) ? null : windowFloorStrip(res.data, desc, rendered));
+    const floor = desc.viz === "line" ? chartStartNotes()(rendered, floorStrip) : floorStrip();
 
     mountLoaded(body, [
       kept,
@@ -488,6 +520,9 @@ function vizTable(data, desc) {
   /* A grid whose natural order is not the one to open on (a calendar oldest first, collectors A to Z) names `orderRows`,
      a function from the rows to the rows in the order to show. A header click still sorts from there. */
   const rows = typeof desc.orderRows === "function" && Array.isArray(read) ? desc.orderRows(read) : read;
+  /* #12948: rows of another series make the reply data, so this table's own window says whether its zero was watched. */
+  const unwatched = desc.windowKey && !rows.length ? dataClaimStrip(data, desc) : null;
+  if (unwatched) return unwatched;
   /* #5244: a filtered read that has a snapshot but no row for the chosen databases must not say there is no snapshot. */
   const grid = gridTable(rows, rows.length ? desc : { ...desc, emptyText: dbFilteredEmptyText(desc.read, desc.emptyText, desc.dbScope) });
   /* #5506 part 3: `statusKey` names a live-state object in the payload (get_read_latency's admission, never stored) that
@@ -1635,14 +1670,21 @@ export function visibleStats(stats, data) {
    row keeps one column a tile. Where there is no ResizeObserver (a test's fake DOM) the CSS auto-fit stays. */
 function balanceTiles(grid, count) {
   if (count < 3 || typeof ResizeObserver !== "function") return;
-  new ResizeObserver(() => {
+  /* Measuring and writing are two steps, so a batch of swaps reads every grid before it writes any (#11848). */
+  const measure = () => {
     const width = grid.clientWidth;
-    if (!width) return;
+    if (!width) return null;
     const gap = parseFloat(getComputedStyle(grid).columnGap) || 12;
     const across = Math.max(1, Math.floor((width + gap) / (150 + gap)));
     const rows = Math.ceil(count / across);
-    grid.style.gridTemplateColumns = "repeat(" + Math.ceil(count / rows) + ", minmax(0, 1fr))";
-  }).observe(grid);
+    return "repeat(" + Math.ceil(count / rows) + ", minmax(0, 1fr))";
+  };
+  const apply = (columns) => {
+    if (columns) grid.style.gridTemplateColumns = columns;
+  };
+  /* The observer's first call comes after a grid that replaced another has painted, so the code that puts it on the page calls this too (balanceNow). */
+  grid.balanceTiles = { measure, apply };
+  new ResizeObserver(() => apply(measure())).observe(grid);
 }
 
 /* stat: desc = { stats:[{key,label,format,small?,sev?,nullKey?}], emptyText? } over the tool's top-level object. A stat
@@ -1661,7 +1703,8 @@ function vizStat(data, desc) {
      which the descriptor's sentence is more informative than the tiles, so that is exactly when it wins; one
      key with a value still renders the tiles, and a descriptor with no emptyText (every stored view, and
      every SQL Server tile on the server page) falls through unchanged. */
-  if (desc.emptyText && stats.every((s) => getPath(data, s.key) == null)) return emptyStrip(desc.emptyText);
+  /* `emptyStands`: the sentence is about these figures and not about the range, so where the data starts does not replace it. */
+  if (desc.emptyText && stats.every((s) => getPath(data, s.key) == null)) return (!desc.emptyStands && dataClaimStrip(data, desc)) || emptyStrip(desc.emptyText);
   /* `hideWhenEmpty` drops a tile whose value is missing (and that has no sentence of its own to show instead): a panel
      of fifteen tiles, half of them dashes, said less than the seven that had a value. */
   const shown = stats.filter((s) => !s.pageCut && !(s.hideWhenEmpty && getPath(data, s.key) == null && !(s.nullKey && getPath(data, s.nullKey))) && !(s.hideWhenDisplayEmpty && typeof s.display === "function" && s.display(data) == null));
@@ -1671,7 +1714,9 @@ function vizStat(data, desc) {
   const tile = (s) => {
     const sev = s.sev || s.severity;
     /* `display(data)` is a tile whose text is made from more than one field of the answer (the Alert setup tile says how many gaps there are). */
-    const made = typeof s.display === "function" ? s.display(data) : null;
+    /* #12948: `measuredKey` names the field that is false when nothing watched the range, so the figure is no measurement. */
+    const unmeasured = s.measuredKey && getPath(data, s.measuredKey) === false;
+    const made = unmeasured ? "--" : typeof s.display === "function" ? s.display(data) : null;
     const found = made != null ? made : getPath(data, s.key);
     /* #7578: `nullAs` is the value a missing figure means when the read answered at all (Runnable %: no other request was running, so the share is 0). */
     const raw = found == null && s.nullAs != null ? s.nullAs : found;
@@ -1679,7 +1724,10 @@ function vizStat(data, desc) {
     /* `small` shrinks a long text value (a state name, a database name). A dash is not text, and at 1rem it drew
        smaller than the dashes of the tiles beside it (#7409), so a missing value keeps the full tile size. */
     const hasValue = raw != null || (why != null && why !== "");
-    const valueClass = "value" + (s.small && hasValue ? " small" : "") + (sev ? " " + sevClass(sev) : "");
+    /* A small text value (an edition name) stays on one line, so the row is as tall as its loading tile; the title has the whole text. A wait name, a sentence
+       that says why the value is missing, and text made by `display(data)` (an error message a touch screen could not read from a title) wrap instead. */
+    const cut = !!(s.small && raw != null && made == null && !s.breakAfterUnderscore && !s.wrap);
+    const valueClass = "value" + (s.small && hasValue ? " small" : "") + (cut ? " cut" : "") + (sev ? " " + sevClass(sev) : "");
     /* `appendKey` adds a second field of the payload after the value, when it has one: the product level "RTM" and its update level "CU20" read "RTM CU20" (#6159). */
     const extra = raw != null && s.appendKey ? getPath(data, s.appendKey) : null;
     const shownValue = applyFormat(made != null ? "text" : s.format, raw) + (extra != null && extra !== "" ? " " + String(extra) : "");
@@ -1687,7 +1735,7 @@ function vizStat(data, desc) {
     /* #7552: a wait name (SOS_SCHEDULER_YIELD) may break after an underscore, so a narrow tile wraps between words and not at its last letter. */
     const valueKids = s.breakAfterUnderscore ? valueText.split(/(?<=_)/).flatMap((part, i) => (i ? [el("wbr"), part] : [part])) : null;
     return el("div", { class: "stat", title: s.hint || null }, [
-      valueKids ? el("div", { class: valueClass }, valueKids) : el("div", { class: valueClass, text: valueText }),
+      valueKids ? el("div", { class: valueClass }, valueKids) : el("div", { class: valueClass, text: valueText, title: cut ? valueText + (s.hint ? "\n" + s.hint : "") : null }),
       el("div", { class: "label", text: s.label }),
     ]);
   };
@@ -1775,7 +1823,9 @@ function vizLine(data, desc) {
      A descriptor's emptyText wins at exactly zero. The one-point case falls through to renderLineChart, which
      now draws that lone bucket as a marker (a single reading IS data) rather than the old "not enough data
      points" strip — so a series that reached one bucket reads consistently beside siblings that reached two. */
-  if (!points.length && desc.emptyText) return emptyStrip(desc.emptyText);
+  const cutText = points.length ? null : cutWithoutWidthText(rawPoints);
+  if (cutText) return emptyStrip(cutText);
+  if (!points.length && desc.emptyText) return dataClaimStrip(data, desc) || emptyStrip(desc.emptyText);
   /* #7402: points came back and none holds a number for any series (an idle server just after a restart: its one point has no rate yet).
      Say what happened, in the read's own words when it has a message, instead of a chart with nothing on it. */
   const drawable = (v) => v != null && v !== "" && Number.isFinite(Number(v));
@@ -1783,6 +1833,8 @@ function vizLine(data, desc) {
   /* #7549: `allZeroText` is the one line drawn in place of a chart whose every measured value, in every series, is 0: a healthy server's counters are flat
      lines on a 0 to 1 axis, a full card each, that say less than a sentence. One value above 0, in any series, keeps the chart. */
   if (desc.allZeroText && !points.some((p) => seriesCfg.some((s) => drawable(p && p[s.key]) && Number(p[s.key]) > 0))) {
+    const claim = dataClaimStrip(data, desc);
+    if (claim) return claim;
     /* The line keeps the stats-reset fact the chart's marker would have carried: a window that crossed a reset differenced against a fresh baseline. */
     const crossedReset = desc.resetKey && points.some((p) => p && p[desc.resetKey] === true);
     return emptyStrip(crossedReset ? desc.allZeroText + " (statistics were reset in this window)" : desc.allZeroText);
@@ -1872,7 +1924,11 @@ function vizLine(data, desc) {
   /* #8927: `noteKind` ("summed" or "level", as chartNote takes it) draws what a point covers under the chart and, when the read's `source` is "hourly", the sentence that the newest hours are not in it yet. Opt-in per chart: the Queries tab's three hourly-rollup trends name it. */
   const widthNote = desc.noteKind ? chartNote(data, desc.noteKind) : null;
   if (widthNote) under.push(widthNote);
-  return under.length ? el("div", {}, [chart, ...under]) : chart;
+  if (!under.length) return chart;
+  const withNotes = el("div", {}, [chart, ...under]);
+  /* #13022: the window note reads the chart itself, which redraws on its own. */
+  withNotes.chartHost = chart;
+  return withNotes;
 }
 
 /**

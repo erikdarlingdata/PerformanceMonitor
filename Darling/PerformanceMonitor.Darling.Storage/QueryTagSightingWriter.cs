@@ -332,9 +332,8 @@ WHERE (t.object_name IS NULL AND EXCLUDED.object_name IS NOT NULL)
         command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = values });
     }
 
-    /* A NUL character is not valid text in PostgreSQL and would fail the whole statement, losing the batch's sightings. */
-    private static string? Clean(string? text) =>
-        text is null || text.IndexOf('\0', StringComparison.Ordinal) < 0 ? text : text.Replace("\0", string.Empty, StringComparison.Ordinal);
+    /* A NUL or a lone surrogate would fail the whole statement, losing the batch's sightings. */
+    private static string? Clean(string? text) => text is null ? null : PgCollectorRowWriter.StorableText(text);
 
     private static string? NullIfEmpty(string? text) => string.IsNullOrEmpty(text) ? null : text;
 

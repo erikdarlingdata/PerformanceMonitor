@@ -316,6 +316,11 @@ public sealed class DurationTrendDatabaseFilterLiveTests
             await PlantProcedureAsync(connection, ct, serverId, serverName, now.AddHours(-2), A, 3_000);
             await PlantQueryStoreAsync(connection, ct, serverId, serverName, now.AddHours(-2), A, 3_000);
 
+            foreach (var collector in new[] { "query_stats", "procedure_stats", "query_store" })
+            {
+                await WindowFloorLiveHarness.SeedWatchedAsync(connection, serverName, collector, now.AddHours(-50), DateTime.UtcNow, ct);
+            }
+
             var budget = TrendBudget.Mcp(TrendBuckets.DurationMaxPoints);
             var none = Of("NoSuchDatabase");
             var several = Of("NoSuchDatabase", "NoSuchEither");
@@ -400,7 +405,7 @@ public sealed class DurationTrendDatabaseFilterLiveTests
         var ct = TestContext.Current.CancellationToken;
         var serverId = ServerIdHelper.GetDeterministicHashCode(serverName);
         var cleanup = string.Format(System.Globalization.CultureInfo.InvariantCulture, cleanupSql, serverId)
-                      + string.Format(System.Globalization.CultureInfo.InvariantCulture, "; DELETE FROM servers WHERE server_id = {0}", serverId);
+                      + string.Format(System.Globalization.CultureInfo.InvariantCulture, "; DELETE FROM collection_log WHERE server_id = {0}; DELETE FROM servers WHERE server_id = {0}", serverId);
 
         using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(ct);
@@ -620,7 +625,12 @@ public sealed class DurationTrendDatabaseFilterHourlyLiveTests
                 Assert.Equal(wideA + wideB, await Wide(Of(A, B)), 2e-6);
                 Assert.Equal(18_000 * twoHours, await Wide(DatabaseFilter.All), 6);
 
-                /* [M4] A list that matches nothing in the rollup is "empty", and the message names the chosen databases. */
+                /* [M4] A list that matches nothing in the rollup is "empty", and the message names the chosen databases. #13018: only over a
+                   range the read's own collector watched, so its runs are logged here, after the reads that count logged hours. */
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                      SELECT $1 + row_number() OVER (), $2, $3, $4, t, 10, 'SUCCESS', 0 FROM generate_series($5::timestamp, $6::timestamp, INTERVAL '1 minute') AS t",
+                    CollectionIdGenerator.Next(), ServerId, ServerName, procedures ? "procedure_stats" : "query_stats", WindowStart.AddMinutes(-5), windowEnd);
                 var emptyJson = await Read(Of("NoSuchDatabase", "NoSuchEither"));
                 Assert.Equal("empty", DarlingMcpTestData.StatusOf(emptyJson));
                 Assert.Contains(DatabaseFilter.ManyDatabasesDescription, JsonDocument.Parse(emptyJson).RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);

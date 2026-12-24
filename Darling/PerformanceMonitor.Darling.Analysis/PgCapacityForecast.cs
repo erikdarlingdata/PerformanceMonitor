@@ -164,7 +164,7 @@ public static class PgCapacityForecast
     {
         if (samples.Count == 0)
         {
-            return new(name, PgCapacityReasons.NoData, $"No {what} samples.", null, null, null, limit, null, null);
+            return new(name, PgCapacityReasons.NoData, $"No samples of {what}.", null, null, null, limit, null, null);
         }
 
         var latest = samples[^1];
