@@ -497,7 +497,7 @@ internal static class McpHelpers
     /// interval that began before the window and overlaps it (#13035), so the panel says why it does not list that interval.
     /// </summary>
     public const string QueryStoreNoIntervalInPanelWindow =
-        "No Query Store interval started in the selected time window. This list places an interval by its start time, so one that began earlier and ran into the window is not in it. Try a wider window.";
+        "This list has no Query Store interval that started in the selected time window. An interval that began earlier and ran into the window is not listed. Try a wider window.";
 
     /// <summary>
     /// The <c>empty</c> answer for an <c>execution_type</c> filter that matched nothing while the same read without it returns
