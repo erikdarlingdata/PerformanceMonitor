@@ -125,7 +125,7 @@ public sealed class McpReplyTextTests
 
         var note = (string)window.ToPayload()["note"]!;
 
-        Assert.Contains("1 span after a session restart could not be counted. The loss was found by the run at 2026-11-10 11:26 UTC", note, StringComparison.Ordinal);
+        Assert.Contains("1 span before a run that found a different capture session could not be counted. The loss was found by the run at 2026-11-10 11:26 UTC", note, StringComparison.Ordinal);
         Assert.DoesNotContain("could not be counted found", note, StringComparison.Ordinal);
     }
 

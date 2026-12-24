@@ -56,7 +56,7 @@ public sealed class RingBufferLossNoteTests
     public void Describe_Unknown_CoversBothCounts()
     {
         var text = RingBufferLossNote.Describe("ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60");
-        Assert.Contains("restarted", text);
+        Assert.Contains("the session changed to a different one (restarted, created again, or on another replica)", text);
         Assert.Contains("cannot be counted", text);
     }
 
@@ -173,7 +173,7 @@ public sealed class RingBufferLossNoteTests
 
         Assert.Contains("12 events were evicted from the ring buffer before collection", note, StringComparison.Ordinal);
         Assert.Contains("4 events were dropped by the session before they reached its targets", note, StringComparison.Ordinal);
-        Assert.Contains("1 span after a session restart could not be counted", note, StringComparison.Ordinal);
+        Assert.Contains("1 span before a run that found a different capture session could not be counted", note, StringComparison.Ordinal);
         Assert.Contains("between 2026-11-07 10:00 and 2026-11-07 10:01 UTC", note, StringComparison.Ordinal);
         Assert.Contains(". Latest: ", note, StringComparison.Ordinal);
         Assert.Contains(RingBufferLossNote.SettingHint, note, StringComparison.Ordinal);

@@ -119,7 +119,7 @@ public static class RingBufferLossNote
 
         if (loss.Unknown)
         {
-            happened.Add("restarted, so events evicted from its buffer or dropped in that span cannot be counted");
+            happened.Add("changed to a different one (restarted, created again, or on another replica), so events evicted from its buffer or dropped in that span cannot be counted");
         }
 
         var text = string.Format(
@@ -212,13 +212,13 @@ public static class RingBufferLossNote
         }
 
         /// <summary>
-        /// The payload of <c>ring_buffer_loss</c>. A window whose lossy runs were all restarts has nothing countable, so
+        /// The payload of <c>ring_buffer_loss</c>. A window whose lossy runs all found a different session has nothing countable, so
         /// both counts are null there, never 0 (REVIEW-TRAPS:20/36). <paramref name="databaseFiltered"/> adds the note
         /// that a database filter does not narrow the loss.
         /// </summary>
         public IReadOnlyDictionary<string, object?> ToPayload(bool databaseFiltered = false)
         {
-            /* A run is lossy only on an evicted, a dropped or an unknown count (TryParse), and a restart carries only the last, so zero in
+            /* A run is lossy only on an evicted, a dropped or an unknown count (TryParse), and a different session carries only the last, so zero in
                both sums means no run of the window could be counted. */
             var countable = Evicted > 0 || Dropped > 0;
             var payload = new Dictionary<string, object?>
@@ -261,7 +261,7 @@ public static class RingBufferLossNote
 
             if (UnknownRuns > 0)
             {
-                parts.Add(CountText.Plural(UnknownRuns, "span") + " after a session restart could not be counted");
+                parts.Add(CountText.Plural(UnknownRuns, "span") + " before a run that found a different capture session could not be counted");
             }
 
             /* The times are the collector runs that FOUND the loss; each loss happened in the window before its run. */
