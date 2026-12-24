@@ -635,13 +635,16 @@ const PLAN_CAPTURE_FACET_LABELS = {
 };
 const planFacetUnconfirmed = (row) => row.facet === "extension_available" && row.is_satisfied !== true;
 
+const planFacetReadyText = (row) => (row.is_satisfied === true ? "yes" : row.engine_limit === true ? "engine limit" : row.is_satisfied === false ? (planFacetUnconfirmed(row) ? "can't tell" : "no") : "—");
+
 export const PG_PLAN_CAPTURE_READINESS_COLUMNS = [
   { key: "facet", label: "Facet", display: (row) => PLAN_CAPTURE_FACET_LABELS[row.facet] || String(row.facet ?? "—"), sortValue: (row) => PLAN_CAPTURE_FACET_LABELS[row.facet] || row.facet },
   {
     key: "is_satisfied",
     label: "Ready",
     /* #8912: an engine limit (plan_attribution on Aurora before PostgreSQL 14, log_capture on Azure) is not a "no" to act on, so it says what it is. From 14 the row reads "no" and its fix names log_destination (#12048). */
-    display: (row) => (row.is_satisfied === true ? "yes" : row.engine_limit === true ? "engine limit" : row.is_satisfied === false ? (planFacetUnconfirmed(row) ? "can't tell" : "no") : "—"),
+    display: planFacetReadyText,
+    copyValue: planFacetReadyText,
     sortValue: (row) => (row.is_satisfied === true ? 2 : planFacetUnconfirmed(row) || row.engine_limit === true ? 1 : 0),
   },
   { key: "observed", label: "Observed", mono: true, display: (row) => (planFacetUnconfirmed(row) ? "not listed" : row.observed ?? "—"), sortValue: (row) => row.observed },
