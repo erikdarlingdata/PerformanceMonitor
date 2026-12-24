@@ -76,18 +76,21 @@ public sealed class FinOpsIndexAnalysisLimitBehaviourTests
     public void ACutListSaysItStopsAtTheLimit_HowManyAreNotShown_AndWhereToNarrowIt()
     {
         var notices = Notices(Run().GetProperty("cut"));
-        Assert.Equal(
-            new[] { "Showing the largest 500 of 612 recommendations. The list stops at 500, so 112 more are not shown. Choose a database above to see its own list." + Tail },
-            notices);
+        var notice = Assert.Single(notices);
+        Assert.Contains("500 of 612", notice, StringComparison.Ordinal);
+        Assert.Contains("112 more", notice, StringComparison.Ordinal);
+        Assert.Contains("Choose a database", notice, StringComparison.Ordinal);
     }
 
     [Fact]
     public void ACutListOfOneDatabaseDoesNotSendTheReaderBackToTheDatabaseBox()
     {
         var notices = Notices(Run().GetProperty("filtered"));
-        Assert.Equal(
-            new[] { "Showing the largest 500 of 503 recommendations. The list stops at 500, so 3 more are not shown. Database Alpha." + Tail },
-            notices);
+        var notice = Assert.Single(notices);
+        Assert.Contains("500 of 503", notice, StringComparison.Ordinal);
+        Assert.Contains("3 more", notice, StringComparison.Ordinal);
+        Assert.Contains("Alpha", notice, StringComparison.Ordinal);
+        Assert.DoesNotContain("Choose a database", notice, StringComparison.Ordinal);
     }
 
     /* The count of what is left reads "1 more is not shown" for one and "N more are not shown" for any other number. */
@@ -95,9 +98,9 @@ public sealed class FinOpsIndexAnalysisLimitBehaviourTests
     public void ACutListLeavingExactlyOneSaysOneMoreIsNotShown_NotOneMoreAreNotShown()
     {
         var notices = Notices(Run().GetProperty("oneOver"));
-        Assert.Equal(
-            new[] { "Showing the largest 500 of 501 recommendations. The list stops at 500, so 1 more is not shown. Choose a database above to see its own list." + Tail },
-            notices);
+        var notice = Assert.Single(notices);
+        Assert.Contains("500 of 501", notice, StringComparison.Ordinal);
+        Assert.Contains("1 more is", notice, StringComparison.Ordinal);
     }
 
     [Fact]

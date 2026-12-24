@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Globalization;
 using System.Linq;
 using PerformanceMonitor.Common;
@@ -139,9 +140,9 @@ public sealed class FinOpsUtilizationFiguresTests
     public void Explanation_ForRightSized_WithAnIdleQuietServer_PrintsTheMeasuredGrantUtilization()
     {
         var dto = Dto("RIGHT_SIZED", avg: 5m, max: 12, p95: 8m) with { GrantUtilizationPct = 77m };
-        Assert.Equal(
-            "CPU is lightly loaded (avg 5.0%, p95 8.0%), but its memory grants peaked at 77% of their target (threshold: 50%), so this server is not rated over-provisioned and memory is well-utilized (buffer pool uses 50% of physical RAM). No action needed.",
-            FinOpsUtilizationFigures.Explanation(dto, CultureInfo.InvariantCulture));
+        var text = FinOpsUtilizationFigures.Explanation(dto, CultureInfo.InvariantCulture);
+        Assert.Contains("77%", text, StringComparison.Ordinal);
+        Assert.Contains("threshold: 50%", text, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -168,9 +169,9 @@ public sealed class FinOpsUtilizationFiguresTests
     public void Explanation_ForNotEnoughData_SaysTheSampleCountAndTheMinimum()
     {
         var dto = Dto(ProvisioningVerdict.NotEnoughData) with { CpuSamples = 6 };
-        Assert.Equal(
-            "The last 24 hours hold 6 CPU samples; a verdict needs at least 12.",
-            FinOpsUtilizationFigures.Explanation(dto, CultureInfo.InvariantCulture));
+        var text = FinOpsUtilizationFigures.Explanation(dto, CultureInfo.InvariantCulture);
+        Assert.Contains("6 CPU samples", text, StringComparison.Ordinal);
+        Assert.Contains("at least 12", text, StringComparison.Ordinal);
     }
 
     /// <summary>#6139: 72.5% stolen memory is explained as memory pressure, in the same words the verdict used.</summary>

@@ -63,7 +63,9 @@ public sealed class AutomaticTuningEmptyTextTests
     {
         var target = new CollectorTargetInfo { IsAzureSqlDb = azureSqlDb, IsAzureManagedInstance = managedInstance, SqlMajorVersion = 12 };
 
-        Assert.StartsWith("No plan correction data has been collected for this server yet", PlanCorrectionCollector.NoRowsMessage(target), StringComparison.Ordinal);
+        var message = PlanCorrectionCollector.NoRowsMessage(target);
+        Assert.Contains("not stored a cycle", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("SQL Server 2017", message, StringComparison.Ordinal);
     }
 
     /// <summary>

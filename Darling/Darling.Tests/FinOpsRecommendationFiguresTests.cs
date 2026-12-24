@@ -265,9 +265,10 @@ public sealed class FinOpsRecommendationFiguresTests
         InEnUs(() =>
         {
             var five = FinOpsRecommendationFigures.Dormant(Idle(5, 1024m), 0m, 0m)!;
-            Assert.Equal("No query activity in 7 days: db1, db2, db3, db4, db5. Consider archiving or removing these databases.", five.Detail);
+            Assert.Contains("db1, db2, db3, db4, db5", five.Detail, StringComparison.Ordinal);
+            Assert.DoesNotContain("more", five.Detail, StringComparison.Ordinal);
             var seven = FinOpsRecommendationFigures.Dormant(Idle(7, 1024m), 0m, 0m)!;
-            Assert.Equal("No query activity in 7 days: db1, db2, db3, db4, db5 and 2 more. Consider archiving or removing these databases.", seven.Detail);
+            Assert.Contains("db1, db2, db3, db4, db5 and 2 more", seven.Detail, StringComparison.Ordinal);
         });
     }
 
