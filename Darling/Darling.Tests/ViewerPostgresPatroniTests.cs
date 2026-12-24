@@ -8,6 +8,9 @@
 
 using System;
 using System.Linq;
+using System.Threading.Tasks;
+using global::Darling.Tests;
+using Npgsql;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
@@ -59,6 +62,36 @@ public sealed class ViewerPostgresPatroniTests
             ViewerTimeHelper.CurrentDisplayMode = savedMode;
             ViewerTimeHelper.ActiveServerClock = savedClock;
         }
+    }
+
+    /// <summary>The panel reads no stored cluster once the address is removed, and gets the history collector's error while it is set.</summary>
+    [Fact]
+    public async Task ThePanelReadFollowsTheAddressAndCarriesTheHistoryError()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "DARLING_TEST_PG is not set");
+        const int serverId = -128753;
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var connection = await postgres.OpenConnectionAsync(ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO config_monitored_servers (server_id, name, host, patroni_urls) VALUES ($1, 'patroni', 'patroni.example.test', 'https://pg1:8008')", serverId);
+        await new FakePatroni().Ingestor(postgres).IngestClusterAsync(
+            serverId, "patroni-viewer", FakePatroni.Options("http://pg1:8008"), FakePatroni.Identifier, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status, error_message)
+              VALUES (1, $1, 'patroni-viewer', 'pg_patroni_history', $2, 'ERROR', 'address 1: HTTP 500.')",
+            serverId, DarlingMcpTestData.Naive(DateTime.UtcNow));
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+
+        var read = await viewer.GetPgPatroniAsync(serverId, ct);
+
+        Assert.Equal(2, read!.Snapshot!.Members.Count);
+        Assert.Contains("HTTP 500", PgDisplay.PatroniHistoryNote(read.HistoryRun).Detail!, StringComparison.Ordinal);
+
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE config_monitored_servers SET patroni_urls = NULL WHERE server_id = $1", serverId);
+        Assert.Null(await viewer.GetPgPatroniAsync(serverId, ct));
     }
 
     [Fact]

@@ -2069,8 +2069,7 @@ public partial class ViewerServerTab
         {
             var read = await Timed(timer, "PostgreSQL Patroni read", _dataService.GetPgPatroniAsync(_server.ServerId));
 
-            /* The collector runs only for a server with an address, so no run and no snapshot means none is set. */
-            if (read.Snapshot is null && read.Run is null)
+            if (read is null)
             {
                 PgPatroniPanel.Visibility = Visibility.Collapsed;
                 return;
@@ -2081,9 +2080,12 @@ public partial class ViewerServerTab
             var note = PgDisplay.PatroniNote(read.Snapshot, read.Run, DateTime.UtcNow);
             ShowNote(PgPatroniNote, new PanelNoteText(note, null));
             PgPatroniNote.Visibility = note.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            var historyNote = PgDisplay.PatroniHistoryNote(read.HistoryRun);
+            ShowNote(PgPatroniPromotionsNote, historyNote);
+            PgPatroniPromotionsNote.Visibility = historyNote.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             PgPatroniPanel.Visibility = Visibility.Visible;
         }
-        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.UndefinedColumn)
         {
             PgPatroniPanel.Visibility = Visibility.Collapsed;
         }

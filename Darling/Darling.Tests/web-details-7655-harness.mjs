@@ -165,6 +165,10 @@ if (scenario === "blocking" || scenario === "blockingNarrow") {
     { name: "c", role: "leader", state: "running", lag_bytes: null, timeline: 4 },
   ] });
   out.promotions = cells(promotions, { promotions: [{ timeline: 2, new_leader: "", event_time: null }] });
+  const emptyWith = (history_error) => panels.VIZ.table({ promotions: [], history_error }, { ...promotions, tools: false }).textContent;
+  out.noPromotion = emptyWith(null);
+  out.failedPromotion = emptyWith("address 1: HTTP 500.");
+  out.historyNote = promotions.noteFrom({ history_error: "address 1: HTTP 500." });
   out.note = replication.pgPatroniNote({ paused: true, stale: false, last_error: "address 1: HTTP 503." });
   out.quiet = replication.pgPatroniNote({ paused: false, stale: false, last_error: null });
 } else if (scenario === "tiles") {

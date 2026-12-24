@@ -843,15 +843,26 @@ LIMIT 1";
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         DarlingPgSubscriptionReader.ReadAsync(_dataSource, serverId, startUtc, endUtc, null, cancellationToken);
 
-    /// <summary>The newest Patroni snapshot, the newest run of its collector and the timeline history (#12875), read at the same time.</summary>
-    public async Task<(DarlingPgPatroniReader.PgPatroniSnapshot? Snapshot, DarlingPgPatroniReader.PgPatroniRun? Run, IReadOnlyList<DarlingPgPatroniReader.PgPatroniHistoryRow> History)> GetPgPatroniAsync(
+    /// <summary>What the Patroni panel shows (#12875).</summary>
+    public sealed record PgPatroniPanelRead(
+        DarlingPgPatroniReader.PgPatroniSnapshot? Snapshot, DarlingPgPatroniReader.PgPatroniRun? Run,
+        IReadOnlyList<DarlingPgPatroniReader.PgPatroniHistoryRow> History, DarlingPgPatroniReader.PgPatroniRun? HistoryRun);
+
+    /// <summary>The newest Patroni snapshot, the timeline history and the newest run of each collector (#12875), or null for a server with no Patroni address.</summary>
+    public async Task<PgPatroniPanelRead?> GetPgPatroniAsync(
         int serverId, CancellationToken cancellationToken = default)
     {
+        if (!await DarlingPgPatroniReader.HasAddressAsync(_dataSource, serverId, cancellationToken))
+        {
+            return null;
+        }
+
         var snapshot = DarlingPgPatroniReader.GetSnapshotAsync(_dataSource, serverId, cancellationToken);
-        var run = DarlingPgPatroniReader.GetNewestRunAsync(_dataSource, serverId, cancellationToken);
+        var run = DarlingPgPatroniReader.GetNewestRunAsync(_dataSource, serverId, DarlingPgPatroniReader.ClusterCollector, cancellationToken);
+        var historyRun = DarlingPgPatroniReader.GetNewestRunAsync(_dataSource, serverId, DarlingPgPatroniReader.HistoryCollector, cancellationToken);
         var history = DarlingPgPatroniReader.GetHistoryAsync(_dataSource, serverId, 20, cancellationToken);
-        await Task.WhenAll(snapshot, run, history);
-        return (await snapshot, await run, await history);
+        await Task.WhenAll(snapshot, run, history, historyRun);
+        return new PgPatroniPanelRead(await snapshot, await run, await history, await historyRun);
     }
 
     /// <summary>The workers of the newest autovacuum sample in the window and the window's saturation counts (#12132), the same reads <c>get_pg_autovacuum_workers</c> serves.</summary>

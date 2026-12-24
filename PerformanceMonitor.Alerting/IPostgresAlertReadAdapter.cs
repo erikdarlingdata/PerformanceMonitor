@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -90,11 +91,11 @@ public interface IPostgresAlertReadAdapter
         int serverId, int collectorMinutes, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// #12875: the newest <c>pg_patroni_cluster</c> snapshot and the members gone from it within 24 hours. <paramref name="collectorMinutes"/>
-    /// is that collector's effective cadence, which the staleness rule measures against. Of the servers watching one cluster, only the
+    /// #12875: the newest <c>pg_patroni_cluster</c> snapshot and the members gone from it within 24 hours. <paramref name="collectorMinutesOf"/>
+    /// gives that collector's effective cadence on a server id, which the staleness rules measure against. Of the servers watching one cluster, only the
     /// lowest enabled server id with a fresh snapshot gets <see cref="PostgresReadStatus.Ok"/>.
     /// </summary>
-    Task<PostgresPatroniRead> GetPatroniAsync(int serverId, int collectorMinutes, CancellationToken cancellationToken = default);
+    Task<PostgresPatroniRead> GetPatroniAsync(int serverId, Func<int, int> collectorMinutesOf, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// #12274: free space of each volume the server has a source for. Self-hosted: the data directory's volume and other real mounts from

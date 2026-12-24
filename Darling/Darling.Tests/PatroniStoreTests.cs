@@ -167,12 +167,12 @@ public sealed class DarlingMcpPgPatroniToolsLiveTests
         await body(postgres, connection);
     }
 
-    private static Task RunAsync(NpgsqlConnection connection, string status, string? error) =>
+    private static Task RunAsync(NpgsqlConnection connection, string status, string? error, string collector = "pg_patroni_cluster") =>
         DarlingMcpTestData.ExecAsync(
             connection, TestContext.Current.CancellationToken,
             @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, status, error_message)
-              VALUES ($1, $2, $3, 'pg_patroni_cluster', $4, $5, $6)",
-            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow), status, error);
+              VALUES ($1, $2, $3, $7, $4, $5, $6)",
+            CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(DateTime.UtcNow), status, error, collector);
 
     private static async Task<JsonElement> ReadAsync(NpgsqlDataSource postgres)
     {
@@ -180,11 +180,21 @@ public sealed class DarlingMcpPgPatroniToolsLiveTests
         return JsonDocument.Parse(json).RootElement.Clone();
     }
 
+    private static async Task SetAddressAsync(NpgsqlDataSource postgres, string urls)
+    {
+        await using var set = postgres.CreateCommand(
+            "INSERT INTO config_monitored_servers (server_id, name, host, patroni_urls) VALUES ($1, 'patroni', 'patroni.example.test', $2)");
+        set.Parameters.AddWithValue(ServerId);
+        set.Parameters.AddWithValue(urls);
+        await set.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+    }
+
     private static async Task StoreSnapshotAsync(NpgsqlDataSource postgres)
     {
         var ct = TestContext.Current.CancellationToken;
         var ingestor = new FakePatroni().Ingestor(postgres);
         var options = FakePatroni.Options("http://pg1:8008");
+        await SetAddressAsync(postgres, "https://pg1:8008");
         await ingestor.IngestClusterAsync(ServerId, ServerName, options, FakePatroni.Identifier, ct);
         await ingestor.IngestHistoryAsync(ServerId, ServerName, options, FakePatroni.Identifier, ct);
     }
@@ -228,6 +238,47 @@ public sealed class DarlingMcpPgPatroniToolsLiveTests
         Assert.Equal(2, old.GetProperty("members").GetArrayLength());
     });
 
+    [Fact]
+    public Task ARemovedAddressHidesTheStoredCluster() => WithStoreAsync(async (postgres, connection) =>
+    {
+        await StoreSnapshotAsync(postgres);
+        await RunAsync(connection, "SUCCESS", null);
+        await DarlingMcpTestData.ExecAsync(
+            connection, TestContext.Current.CancellationToken,
+            "UPDATE config_monitored_servers SET patroni_urls = NULL WHERE server_id = $1", ServerId);
+
+        var answer = await ReadAsync(postgres);
+
+        Assert.Equal("not_collected", answer.GetProperty("status").GetString());
+        Assert.False(answer.TryGetProperty("members", out _));
+    });
+
+    [Fact]
+    public Task ARebuiltClusterShowsNoPromotionOfTheOldOne() => WithStoreAsync(async (postgres, _) =>
+    {
+        await StoreSnapshotAsync(postgres);
+        const string rebuilt = "7999999999999999999";
+        var fake = new FakePatroni { Answer = (_, path) => FakePatroni.Healthy(path, "[]", rebuilt) };
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+        await fake.Ingestor(postgres).IngestClusterAsync(
+            ServerId, ServerName, FakePatroni.Options("http://pg1:8008"), rebuilt, TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, (await ReadAsync(postgres)).GetProperty("promotions").GetArrayLength());
+    });
+
+    [Fact]
+    public Task AFailedHistoryReadIsReportedBesideAHealthyCluster() => WithStoreAsync(async (postgres, connection) =>
+    {
+        await StoreSnapshotAsync(postgres);
+        await RunAsync(connection, "SUCCESS", null);
+        await RunAsync(connection, "ERROR", "address 1: HTTP 500.", "pg_patroni_history");
+
+        var answer = await ReadAsync(postgres);
+
+        Assert.Equal(JsonValueKind.Null, answer.GetProperty("last_error").ValueKind);
+        Assert.Contains("HTTP 500", answer.GetProperty("history_error").GetString()!, StringComparison.Ordinal);
+    });
+
     [Theory]
     [InlineData(null, null, "not_collected", "set patroni_urls")]
     [InlineData(null, null, "unavailable", "are set and nothing is collected yet", "https://pg1:8008")]
@@ -238,11 +289,7 @@ public sealed class DarlingMcpPgPatroniToolsLiveTests
         /* A run row implies the address the collector read. */
         if (urls is not null || run is not null)
         {
-            await using var set = postgres.CreateCommand(
-                "INSERT INTO config_monitored_servers (server_id, name, host, patroni_urls) VALUES ($1, 'patroni', 'patroni.example.test', $2)");
-            set.Parameters.AddWithValue(ServerId);
-            set.Parameters.AddWithValue(urls ?? "https://pg1:8008");
-            await set.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+            await SetAddressAsync(postgres, urls ?? "https://pg1:8008");
         }
 
         if (run is not null)
