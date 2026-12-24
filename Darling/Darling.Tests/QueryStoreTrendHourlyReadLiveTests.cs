@@ -242,5 +242,15 @@ UPDATE collect.query_store_compose_stamp_built SET trend_built_seq = NULL WHERE 
         var quiet = await ToolAsync(rig.Postgres, "qs-short-old-window", 4, s.AddHours(12), null, ct);
         Assert.Equal("empty", quiet.GetProperty("status").GetString());
         Assert.Equal("interval totals", quiet.GetProperty("source").GetString());
+
+        /* Once only the rollup still holds the server's rows, the quiet range gets the same answer, never that nothing was ever sampled. */
+        foreach (var table in new[] { "query_store_stats", "query_store_interval_wide", "query_store_trend_hourly" })
+        {
+            await ExecAsync(rig.Connection, $"DELETE FROM collect.{table}", ct);
+        }
+
+        var rollupOnly = await ToolAsync(rig.Postgres, "qs-short-old-window", 4, s.AddHours(12), null, ct);
+        Assert.Equal("interval totals", rollupOnly.GetProperty("source").GetString());
+        Assert.Equal(quiet.GetProperty("message").GetString(), rollupOnly.GetProperty("message").GetString());
     }
 }

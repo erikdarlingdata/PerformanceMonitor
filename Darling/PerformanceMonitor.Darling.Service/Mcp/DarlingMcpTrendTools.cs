@@ -957,7 +957,8 @@ public sealed class DarlingMcpTrendTools
             /* #13117: the hourly interval totals count each interval once, so they answer first. The range is then whole: no seam and no unserved head. */
             var exact = await DarlingTrendReader.TryGetQueryStoreIntervalTotalsTrendAsync(postgres, resolved.ServerId, startUtc, now, databases, cancellationToken);
             var route = QueryStoreTrendRouting.QueryStoreTrendRoute.RawOnly;
-            if (exact is null)
+            /* An empty range asks the rollup too: it can be the only place that still holds the server's history (#13018). */
+            if (exact is null || exact.Count == 0)
             {
                 var (_, coverage) = await ComposeStoreAvailability.GetRollupsAsync(postgres, cancellationToken);
                 route = await QueryStoreTrendRouting.ResolveAsync(coverage, postgres, cancellationToken);

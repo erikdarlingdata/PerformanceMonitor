@@ -28,7 +28,7 @@ public static class QueryStoreTrendHourlyRead
     /// <summary>The most closed hours read from the interval table. More of them (a fill still running) cost more than today's route.</summary>
     public const int MaxClosedHoursFromIntervalTable = 6;
 
-    /// <summary>A statement of this read gets at most this long, so a slow try does not double the wait before today's route answers.</summary>
+    /// <summary>A statement of this read gets at most this long, so a slow try adds no more than that before the older route answers.</summary>
     internal const int MaxStatementSeconds = 15;
 
     /// <summary>One Query Store interval start. The rates are NULL where the covered time is unknown or under 60 seconds.</summary>
