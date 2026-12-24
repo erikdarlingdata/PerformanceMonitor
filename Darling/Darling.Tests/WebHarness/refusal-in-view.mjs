@@ -74,12 +74,14 @@ try {
 
   const forms = {
     muteBanner: async () => { await page("mute-rules.js", "renderMuteRules", "New rule"); await type("metric_name", "High CPU"); await click(button("Save")); await type("metric_name", "High CPU 2"); },
-    muteField: async () => { answer.body.field = "metric_name"; await forms.muteBanner(); },
+    muteField: async () => { answer.body.message = "'metric_name': " + REFUSED; await forms.muteBanner(); },
     muteExists: async () => { answer = { status: 409, body: { status: "already_exists", rule_id: "r1", message: REFUSED } }; await forms.muteBanner(); },
     muteEmpty: async () => { await page("mute-rules.js", "renderMuteRules", "New rule"); await click(button("Save")); await type("metric_name", "High CPU"); },
     knownPattern: async () => { await page("known-patterns.js", "renderKnownPatterns", "New known pattern"); await type("note", "A note"); await click(button("Save")); await type("note", "A note 2"); },
     queryTag: async () => { await page("manage-query-tags.js", "renderManageQueryTags", "New root tag"); await type("name", "t"); await click(button("Save")); await type("name", "t2"); },
     serverTag: async () => { await page("manage-tags.js", "renderManageTags", "New root tag"); await type("name", "t"); await click(button("Save")); await type("name", "t2"); },
+    /* The server id has no box, so its refusal has no field to sit under. */
+    muteServerId: async () => { answer.body.message = "'server_id': " + REFUSED; await forms.muteBanner(); },
     slackToken: async () => { const m = await load("pages/admin-slack-bot.js"); tab((repaint) => m.slackBotTokenNodes({ repaint })); await type("botToken", "abc"); await click(button("Save Slack bot tokens")); await type("botToken", "abcd"); },
     route: async () => { await route(); await type("match", "Blocking Detected"); await click(button("Add route")); await type("match", "Blocking"); },
     routeStale: async () => { answer.status = 409; await forms.route(); },

@@ -362,7 +362,7 @@ function halfTyped(boxes) {
   let first = null;
   for (const box of boxes || []) {
     const bad = !!(box.input.validity && box.input.validity.badInput);
-    if (bad && !box.note) box.row.appendChild((box.note = el("span", { class: "mute-rules-field-error", "data-role": "box-refusal" })));
+    if (bad && !box.note) box.row.appendChild((box.note = el("span", { class: "mute-rules-field-error", role: "alert", "data-role": "box-refusal" })));
     if (box.note) box.note.textContent = bad ? box.refusal : "";
     if (bad && !first) first = box.note;
   }

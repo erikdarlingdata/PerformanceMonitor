@@ -523,7 +523,7 @@ function scheduleNode() {
     el("legend", { text: "Repeats (optional)" }),
     el("div", { class: "meta", text: "Mute only inside a daily window. Leave the times blank for a one-off rule. With no day ticked, every day counts. A window that ends before it starts crosses midnight and belongs to the day it starts." }),
     el("div", { class: "mute-days" }, boxes),
-    form.errors[RECUR_DAYS] ? refusal(el("span", { class: "mute-rules-field-error", text: form.errors[RECUR_DAYS] })) : null,
+    form.errors[RECUR_DAYS] ? refusal(el("span", { class: "mute-rules-field-error", role: "alert", text: form.errors[RECUR_DAYS] })) : null,
     fieldRow(RECUR_START, "From (daily start, HH:mm)", "time"),
     fieldRow(RECUR_END, "To (daily end, HH:mm)", "time"),
     zoneRow,
@@ -539,7 +539,7 @@ function fieldRow(key, label, type) {
   const row = el("label", { class: "mute-field" }, [
     el("span", { class: "mute-label", text: label }),
     input,
-    form.errors[key] ? refusal(el("span", { class: "mute-rules-field-error", text: form.errors[key] })) : null,
+    form.errors[key] ? refusal(el("span", { class: "mute-rules-field-error", role: "alert", text: form.errors[key] })) : null,
   ]);
   if (TIME_BOX_REFUSALS[key]) (form.boxes || (form.boxes = {}))[key] = { input, row, note: null };
   return row;
@@ -558,7 +558,7 @@ function halfTyped() {
   let first = null;
   for (const [key, box] of Object.entries(form.boxes || {})) {
     const bad = !!(box.input.validity && box.input.validity.badInput);
-    if (bad && !box.note) box.row.appendChild((box.note = el("span", { class: "mute-rules-field-error" })));
+    if (bad && !box.note) box.row.appendChild((box.note = el("span", { class: "mute-rules-field-error", role: "alert" })));
     if (box.note) box.note.textContent = bad ? TIME_BOX_REFUSALS[key] : "";
     if (bad && !first) first = box.note;
   }
@@ -590,7 +590,8 @@ async function submit() {
     closeForm();
     return refreshList(live);
   }
-  if (res.kind === "invalid" && res.field) form.errors[res.field] = res.message;
+  /* The server id has no box of its own, so its refusal is the banner. */
+  if (res.kind === "invalid" && res.field && res.field !== SERVER_ID) form.errors[res.field] = res.message;
   else if (res.kind === "exists") form.exists = { id: res.existingId, message: res.message };
   else form.banner = res.message;
   drawRefused();

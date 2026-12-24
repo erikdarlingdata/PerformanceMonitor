@@ -56,24 +56,25 @@ public sealed class WebRefusalInViewTests
     }
 
     [Theory]
-    [InlineData("muteBanner", "refused this save", true)]
-    [InlineData("muteField", "refused this save", false)]
-    [InlineData("muteExists", "refused this save", true)]
-    [InlineData("muteEmpty", "every alert", true)]
-    [InlineData("knownPattern", "refused this save", true)]
-    [InlineData("queryTag", "refused this save", true)]
-    [InlineData("serverTag", "refused this save", true)]
-    [InlineData("slackToken", "xoxb-", true)]
-    [InlineData("route", "refused this save", true)]
-    [InlineData("routeStale", "refused this save", true)]
-    [InlineData("dailyReport", "refused this save", true)]
-    public void ARefusedSave_BringsItsMessageIntoView_Once(string form, string message, bool alert)
+    [InlineData("muteBanner", "refused this save")]
+    [InlineData("muteField", "refused this save")]
+    [InlineData("muteServerId", "refused this save")]
+    [InlineData("muteExists", "refused this save")]
+    [InlineData("muteEmpty", "every alert")]
+    [InlineData("knownPattern", "refused this save")]
+    [InlineData("queryTag", "refused this save")]
+    [InlineData("serverTag", "refused this save")]
+    [InlineData("slackToken", "xoxb-")]
+    [InlineData("route", "refused this save")]
+    [InlineData("routeStale", "refused this save")]
+    [InlineData("dailyReport", "refused this save")]
+    public void ARefusedSave_BringsItsMessageIntoView_Once(string form, string message)
     {
         var scroll = Assert.Single(Run(form).GetProperty("scrolls").EnumerateArray());
 
         Assert.Contains(message, scroll.GetProperty("text").GetString(), StringComparison.OrdinalIgnoreCase);
         Assert.True(scroll.GetProperty("onPage").GetBoolean());
-        Assert.Equal(alert, scroll.GetProperty("alert").GetBoolean());
+        Assert.True(scroll.GetProperty("alert").GetBoolean());
         Assert.Equal("nearest", scroll.GetProperty("block").GetString());
         Assert.Equal("nearest", scroll.GetProperty("inline").GetString());
     }
