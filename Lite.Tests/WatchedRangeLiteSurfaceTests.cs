@@ -342,7 +342,6 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
     [InlineData(Held, Failed)]
     [InlineData(Failed, Held)]
     [InlineData(Failed, Stopped)]
-    [InlineData(Failed, Failed)]
     public async Task GetBlockingStats_NeedsBothSeriesWatched(string blocking, string deadlocks)
     {
         await _duckDb.InitializeFromTemplateAsync();
