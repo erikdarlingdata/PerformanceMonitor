@@ -190,7 +190,8 @@ public static class PgConfigSizing
         var share = Math.Min(1, pages * 8192 / bytes);
         if (share < 0.5) return Fine();
         var value = host.Major >= 15 ? "lz4" : "on";
-        return new(value, 1, $"Set wal_compression to {value}: full-page images were about {N(share * 100)} percent of the WAL.", true);
+        return new(value, 1, $"Set wal_compression to {value}: full-page images were about {N(share * 100)} percent of the WAL." +
+            (value == "lz4" ? " Use on when the server refuses lz4, because PostgreSQL accepts it only when built with LZ4." : string.Empty), true);
     }
 
     private static PgSizingSuggestion WorkMem(Fact fact, Host host)

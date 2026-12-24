@@ -1151,9 +1151,9 @@ public sealed class DarlingAnalysisService
     }
 
     /// <summary>
-    /// audit_config's read (#4192): the engine's config family collection only, with no coverage witness or anomaly detector.
-    /// Falls back to <see cref="IFactCollector.CollectFactsAsync"/> for any other collector. The scorer still runs, because
-    /// the PostgreSQL AuditConfig projection maps <see cref="Fact.Severity"/> to ok/review/warning (#4206).
+    /// audit_config's read (#4192): the engine's scored config facts, with no anomaly detector. A PostgreSQL target adds the
+    /// coverage stamp and the workload facts its suggested values are sized from, scored apart so no setting's severity moves.
+    /// Any other collector falls back to <see cref="IFactCollector.CollectFactsAsync"/>.
     /// </summary>
     public async Task<List<Fact>> CollectConfigAuditFactsAsync(
         int serverId, string serverName, DateTime? asOfUtc = null, CancellationToken cancellationToken = default)

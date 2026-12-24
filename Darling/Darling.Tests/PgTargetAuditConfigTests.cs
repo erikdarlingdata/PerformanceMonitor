@@ -62,6 +62,8 @@ public sealed class PgTargetAuditConfigTests
     private static readonly int AuroraServerId = ServerIdHelper.GetDeterministicHashCode(AuroraServerName);
     private const string NoFactsServerName = "darling-pg-audit-config-nofacts";
     private static readonly int NoFactsServerId = ServerIdHelper.GetDeterministicHashCode(NoFactsServerName);
+    private const string SizingServerName = "darling-pg-audit-config-sizing";
+    private static readonly int SizingServerId = ServerIdHelper.GetDeterministicHashCode(SizingServerName);
 
     /// <summary>
     /// The stock arm: <c>engine</c> present and <c>edition</c> absent, one row per planted <c>CONFIG_PG_*</c> fact
@@ -341,19 +343,81 @@ VALUES ($1,$2,$3,'pg_server_config',$4,0,'PERMISSIONS',$5,0,0,0)",
         }
     }
 
+    /// <summary>The settings sized from the measured workload get their value through the tool. With no
+    /// <c>pg_database_stats</c> samples nothing was observed, and the setting rows still come back.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WorkloadSizedSettings_NeedObservedTime_AndTheRowsNeverDo(bool observed)
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the audit_config sizing e2e.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, SizingServerId, SizingServerName, MonitoredEngineKind.Postgres, 18, ct);
+
+            var first = TruncateToMinutes(DateTime.UtcNow).AddMinutes(-50);
+            await PgTargetKnobsTests.PlantConfigSnapshotAsync(connection, SizingServerId, SizingServerName, first, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO pg_host_stats (collection_id, collection_time, server_id, server_name, memory_total_bytes, memory_free_bytes, memory_cache_bytes) VALUES ($1, $2, $3, $4, $5, $5 / 4, $5 / 4)",
+                CollectionIdGenerator.Next(), first, SizingServerId, SizingServerName, 64L * 1024 * 1024 * 1024);
+
+            /* 4 MB of WAL a second, 80 percent of it full-page images, and 9 of 10 checkpoints requested. */
+            const long walBytesPerStep = 4L * 1024 * 1024 * 1200;
+            for (var step = 0; step < 3; step++)
+            {
+                var at = first.AddMinutes(step * 20);
+                if (observed)
+                    await PgTargetFactCollectorTests.PlantDatabaseStatsAsync(connection, SizingServerId, SizingServerName, at, ct);
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    "INSERT INTO pg_write_stats (collection_id, collection_time, server_id, server_name, num_timed, num_requested, num_done, wal_records, wal_fpi, wal_bytes) VALUES ($1, $2, $3, $4, $5, $6, $5 + $6, $7, $7, $8)",
+                    CollectionIdGenerator.Next(), at, SizingServerId, SizingServerName,
+                    (long)step, step * 9L, step * (walBytesPerStep / 8192 * 8 / 10), (decimal)(step * walBytesPerStep));
+            }
+
+            var service = new DarlingAnalysisService(postgres).WithNoStageBudgets();
+            using var doc = JsonDocument.Parse(await DarlingMcpTools.AuditConfig(service, postgres, SizingServerName));
+            var rows = doc.RootElement.GetProperty("recommendations").EnumerateArray().ToList();
+            string? Suggested(string key) =>
+                rows.Single(r => r.GetProperty("fact_key").GetString() == key).GetProperty("suggested_value").GetString();
+
+            Assert.Equal(observed ? "3 GB" : null, Suggested(PgTargetFactKeys.ConfigMaxWalSize));
+            Assert.Equal(observed ? "lz4" : null, Suggested(PgTargetFactKeys.ConfigWalCompression));
+            Assert.Equal("48 GB", Suggested(PgTargetFactKeys.ConfigEffectiveCacheSize));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     private static DateTime TruncateToMinutes(DateTime value) =>
         DateTime.SpecifyKind(new DateTime(value.Ticks - (value.Ticks % TimeSpan.TicksPerMinute)), DateTimeKind.Unspecified);
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         using var cleanup = new NpgsqlCommand(
-            $"DELETE FROM pg_database_stats WHERE server_id IN ({StockServerId}, {AuroraServerId}, {NoFactsServerId}); " +
-            $"DELETE FROM pg_server_config WHERE server_id IN ({StockServerId}, {AuroraServerId}, {NoFactsServerId}); " +
-            $"DELETE FROM pg_host_stats WHERE server_id = {StockServerId}; " +
+            $"DELETE FROM pg_database_stats WHERE server_id IN ({StockServerId}, {AuroraServerId}, {NoFactsServerId}, {SizingServerId}); " +
+            $"DELETE FROM pg_server_config WHERE server_id IN ({StockServerId}, {AuroraServerId}, {NoFactsServerId}, {SizingServerId}); " +
+            $"DELETE FROM pg_host_stats WHERE server_id IN ({StockServerId}, {SizingServerId}); " +
+            $"DELETE FROM pg_write_stats WHERE server_id = {SizingServerId}; " +
             $"DELETE FROM collection_log WHERE server_id IN ({NoFactsServerId}); " +
-            $"DELETE FROM analysis_findings WHERE server_id IN ({StockServerId}, {AuroraServerId}, {NoFactsServerId}); " +
-            $"DELETE FROM analysis_muted WHERE server_id IN ({StockServerId}, {AuroraServerId}, {NoFactsServerId}); " +
-            $"DELETE FROM servers WHERE server_id IN ({StockServerId}, {AuroraServerId}, {NoFactsServerId});", connection);
+            $"DELETE FROM analysis_findings WHERE server_id IN ({StockServerId}, {AuroraServerId}, {NoFactsServerId}, {SizingServerId}); " +
+            $"DELETE FROM analysis_muted WHERE server_id IN ({StockServerId}, {AuroraServerId}, {NoFactsServerId}, {SizingServerId}); " +
+            $"DELETE FROM servers WHERE server_id IN ({StockServerId}, {AuroraServerId}, {NoFactsServerId}, {SizingServerId});", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }
 }

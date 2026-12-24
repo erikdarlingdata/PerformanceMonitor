@@ -1,5 +1,8 @@
+using System;
 using System.Collections.Generic;
+using System.Linq;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Darling.Analysis;
 using Xunit;
 
 namespace PerformanceMonitor.Darling.Tests;
@@ -95,6 +98,16 @@ public sealed class PgConfigSizingTests
     [InlineData(1.0, null)]
     public void SharedBuffers_StopsShortOfTheOvercommitLine(double ratio, string? expected) =>
         Assert.Equal(expected, Suggest(PgTargetFactKeys.ConfigSharedBuffers, F(PgTargetFactKeys.ConfigSharedBuffers, 128), Memory(64), Overcommit(ratio))!.Text);
+
+    [Fact]
+    public void ABlockedSharedBuffersRaise_ReadsReview_WithNoValue()
+    {
+        var row = PgConfigAuditRows.Build([F(PgTargetFactKeys.ConfigSharedBuffers, 1024), Memory(64), Overcommit(1.0)], isAurora: false)
+            .Single(r => r.FactKey == PgTargetFactKeys.ConfigSharedBuffers);
+        Assert.Equal("review", row.Status);
+        Assert.Null(row.SuggestedValue);
+        Assert.Contains("max_connections", row.Recommendation, StringComparison.Ordinal);
+    }
 
     [Theory]
     [InlineData(1.9, 20000, "1.1")]

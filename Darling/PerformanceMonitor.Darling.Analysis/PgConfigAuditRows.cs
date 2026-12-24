@@ -93,7 +93,10 @@ internal static class PgConfigAuditRows
 
                 var settingName = PgTargetFactKeys.ConfigPgSettingName(fact.Key) ?? fact.Key;
                 var currentValue = FormatConfigPgValue(fact);
-                var suggested = notApplicable ? null : suggestions.GetValueOrDefault(fact.Key)?.Text;
+                var suggestion = notApplicable ? null : suggestions.GetValueOrDefault(fact.Key);
+                var suggested = suggestion?.Text;
+                /* Out of range with no value: the sentence says what blocks the change. */
+                var hasSuggestion = suggested is not null || suggestion?.OutOfRange == true;
 
                 return new PgConfigRecommendation(
                     Setting: settingName,
@@ -101,14 +104,14 @@ internal static class PgConfigAuditRows
                     CurrentValue: currentValue,
                     Status: notApplicable ? "not_applicable"
                         : fact.Severity >= 0.5 ? "warning"
-                        : fact.Severity > 0 || suggested is not null ? "review"
+                        : fact.Severity > 0 || hasSuggestion ? "review"
                         : "ok",
                     /* #7447: a severity 0 row with no suggestion states the setting and value only. checkpoint_timeout gets the Aurora sentence by
                        KEY, not by the stamp, because its advice block has no Aurora arm. */
                     Recommendation: PgConfigAuditText.Compose(
                         fact, settingName, currentValue, advice, notApplicable,
                         isAuroraCheckpointTimeout: notApplicable && fact.Key == PgTargetFactKeys.ConfigCheckpointTimeout,
-                        hasSuggestion: suggested is not null),
+                        hasSuggestion: hasSuggestion),
                     /* The fact's own stamp: 0 = chosen bar, 1 = measured. Absent is normal for config facts (the bar is
                        PostgreSQL's default). */
                     ThresholdLineage: fact.Metadata.TryGetValue("threshold_lineage", out var lineage) ? lineage : null,

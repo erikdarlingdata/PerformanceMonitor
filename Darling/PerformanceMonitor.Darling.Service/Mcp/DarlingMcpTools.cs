@@ -933,13 +933,9 @@ public sealed class DarlingMcpTools
             var (_, engineKind) = await DarlingEngineCapability.PostgresTargetFactsAsync(postgres, resolved.ServerId, cancellationToken);
             if (MonitoredEngineKind.IsPostgres(engineKind))
             {
-                /* Coverage discarded for the reason the SQL Server arm states below (#3538 A2): these are
-                   point-in-time settings — the latest row regardless of window — and an hour the collector
-                   missed changes nothing about what the server is configured to. #4192: the narrow read, not
-                   the full collect + detect pass — this tool never touches wait stats, blocking, plan
-                   regression or any of the other families the full pass runs. The scorer IS run inside
-                   CollectConfigAuditFactsAsync (#4206): the status projection below reads fact.Severity,
-                   so facts must arrive scored. */
+                /* #4192: the narrow read, not the full pass. The setting rows are the latest snapshot. The last hour's spill,
+                   checkpoint and read latency facts only size suggested values, and are absent when nothing was observed.
+                   The facts arrive scored (#4206): the status below reads fact.Severity. */
                 var pgFacts = await analysisService.CollectConfigAuditFactsAsync(
                     resolved.ServerId, resolved.ServerName, cancellationToken: cancellationToken);
 
