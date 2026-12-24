@@ -1,0 +1,154 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Threading.Tasks;
+using System.Windows;
+using Npgsql;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
+using ScottPlot.WPF;
+using Xunit;
+
+namespace Darling.Tests;
+
+/// <summary>#13021: an empty Overview lane, Performance Trends chart or Wait Stats chart claims an empty window only for a range its collector watched.</summary>
+/* #1776 own-store: this fact mints its own scratch database through ScratchPostgres. */
+[Collection("application-theme")] // #8395: changes the application-scope theme
+public sealed class ViewerUnwatchedChartsLiveTests
+{
+    private const int Watched = 9401;
+    private const int Failed = 9402;
+    private const string NoRun = "no run succeeded";
+    private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+    private static readonly string[] s_lanes = ["CpuChart", "WaitStatsChart", "BlockingChart", "MemoryChart", "FileIoChart"];
+
+    private static List<string> Said(WpfPlot chart) =>
+        chart.Plot.GetPlottables<ScottPlot.Plottables.Annotation>().Select(a => a.LabelText.Replace('\n', ' ')).ToList();
+
+    private static object? Call(object target, string method, params object?[] args) =>
+        target.GetType().GetMethod(method, Private)!.Invoke(target, args);
+
+    [Fact]
+    public async Task EmptyCharts_SayWhatWasWatched_Once()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live Viewer empty-chart cases.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using (var connection = new NpgsqlConnection(scratch.ConnectionString))
+        {
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await using var seed = new NpgsqlCommand($"""
+                INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date)
+                SELECT id, 's' || id, 's' || id, TRUE, 16, now() AT TIME ZONE 'utc' - INTERVAL '30 days', now() AT TIME ZONE 'utc'
+                FROM unnest(ARRAY[{Watched}, {Failed}]) AS id;
+                INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                SELECT row_number() OVER (), id, 's' || id, c, now() AT TIME ZONE 'utc' - make_interval(mins => m), 10, CASE id WHEN {Watched} THEN 'SUCCESS' ELSE 'ERROR' END, 0
+                FROM unnest(ARRAY[{Watched}, {Failed}]) AS id,
+                     unnest(ARRAY['cpu_utilization', 'wait_stats', 'memory_stats', 'file_io_stats', 'blocked_process_report', 'dmv_blocking_snapshot', 'deadlocks',
+                                  'query_stats', 'procedure_stats', 'query_store']) AS c,
+                     generate_series(0, 1560, 5) AS m;
+                """, connection);
+            await seed.ExecuteNonQueryAsync(ct);
+        }
+
+        List<string> problems = [];
+        StaTestThread.Run(async () =>
+        {
+            var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            var theme = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml") };
+            app.Resources.MergedDictionaries.Add(theme);
+            try
+            {
+                foreach (var id in new[] { Watched, Failed })
+                {
+                    await using var data = new ViewerDataService(scratch.ConnectionString);
+                    await CheckLanesAsync(data, id, problems);
+                    await CheckTabAsync(data, id, problems);
+                }
+            }
+            finally
+            {
+                app.Resources.MergedDictionaries.Remove(theme);
+            }
+        });
+
+        Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
+    private static async Task CheckLanesAsync(ViewerDataService data, int id, List<string> problems)
+    {
+        var lanes = new CorrelatedTimelineLanesControl();
+        lanes.Initialize(data, id);
+        for (var pass = 1; pass <= 2; pass++)
+        {
+            await lanes.RefreshAsync(24, null, null);
+            foreach (var name in s_lanes)
+            {
+                var said = Said((WpfPlot)lanes.FindName(name));
+                if (said.Count != 1 || (id == Watched ? !said[0].EndsWith("data in this window", StringComparison.Ordinal) : !said[0].Contains(NoRun, StringComparison.Ordinal)))
+                {
+                    problems.Add($"{id} {name} pass {pass} said: {string.Join(" | ", said)}");
+                }
+            }
+        }
+
+        if (id == Failed)
+        {
+            /* A failure note replaces the sentence, and a refresh with rows clears it. */
+            var wait = (WpfPlot)lanes.FindName("WaitStatsChart");
+            Call(lanes, "MarkFailed", wait);
+            var memory = (WpfPlot)lanes.FindName("MemoryChart");
+            var now = DateTime.UtcNow;
+            lanes.UpdateLane(memory, "Buffer Pool MB", [(now.AddMinutes(-5).ToOADate(), 1), (now.ToOADate(), 2)], "#CE93D8");
+            if (!Said(wait).SequenceEqual(["read failed"]) || Said(memory).Count > 0)
+            {
+                problems.Add($"after a failure: {string.Join(" | ", Said(wait))}; after rows: {string.Join(" | ", Said(memory))}");
+            }
+        }
+    }
+
+    private static async Task CheckTabAsync(ViewerDataService data, int id, List<string> problems)
+    {
+        var tab = new ViewerServerTab(data, new DarlingServer(id, "s" + id, "s" + id, true, null));
+        void Check(string chart, string what, bool unwatched)
+        {
+            var card = (ChartPanel)((WpfPlot)tab.FindName(chart)).Parent;
+            if (card.IsEmpty != unwatched || (unwatched && !card.EmptyText.Contains(NoRun, StringComparison.Ordinal)))
+            {
+                problems.Add($"{id} {chart}, {what}, said: '{card.EmptyText}'");
+            }
+        }
+
+        var end = DateTime.UtcNow;
+        await (Task)Call(tab, "LoadPerformanceTrendsAsync", end.AddHours(-24), end, null, null)!;
+        foreach (var chart in new[] { "QueryDurationTrendChart", "ExecutionCountTrendChart", "ProcDurationTrendChart", "QueryStoreDurationTrendChart" })
+        {
+            Check(chart, "no rows", id == Failed);
+        }
+
+        await (Task)Call(tab, "LoadWaitStatsAsync", [null])!;
+        Check("WaitStatsChart", "no type to pick", id == Failed);
+
+        tab.WaitStatsReadsOverride = new ViewerServerTab.WaitStatsTabReads(
+            (_, _) => Task.FromResult(new List<string> { "LCK_M_X" }),
+            (_, _, _) => Task.FromResult(new Dictionary<string, List<WaitStatsTrendPoint>>()));
+        await (Task)Call(tab, "LoadWaitStatsAsync", [null])!;
+        Check("WaitStatsChart", "a picked type with no row", id == Failed);
+
+        Call(tab, "WaitTypeClearAll_Click", tab, new RoutedEventArgs());
+        Check("WaitStatsChart", "every type unticked", unwatched: false);
+    }
+}
