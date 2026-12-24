@@ -329,8 +329,9 @@ for _ in range(5):
 check("only the last five runs are looked at", used(w.start()), False)
 
 # --- every picked class runs ----------------------------------------------------------------------------------------
-XAML = "Darling/PerformanceMonitor.Darling.Viewer/Some.xaml"
-XAML_MAP = {**MAP, "files": MAP_FILES + [XAML]}
+VIEWER = "Darling/PerformanceMonitor.Darling.Viewer/"
+XAML, RESX, CSS = VIEWER + "Some.xaml", VIEWER + "Some.resx", "Darling/PerformanceMonitor.Darling.Service/wwwroot/css/app.css"
+OTHER_MAP = {**MAP, "files": MAP_FILES + [XAML, RESX, CSS]}
 
 
 def whole(name, change=None, start=None, tweak=None, **kw):
@@ -361,8 +362,8 @@ whole("a composite action changed", lambda w: w.write("pr", {".github/actions/a/
 for path in (".editorconfig", ".github/ci-quarantine.txt"):
     r = whole(f"a build input changed, {path}", lambda w: w.write("pr", {path: "x\n"}))
     check(f"{path} is named", f"{path} changed since run 100" in r["repeat_note"], True)
-r = whole("a product file that is not code changed", lambda w: w.write("pr", {XAML: "<Window />\n"}), start={"test_map": XAML_MAP})
-check("the product file is named", f"{XAML}, whose users" in r["repeat_note"], True)
+r = whole("a product file that is not code changed", lambda w: w.write("pr", {RESX: "<root />\n"}), start={"test_map": OTHER_MAP})
+check("the product file is named", f"{RESX}, whose users" in r["repeat_note"], True)
 whole("the map does not know a changed file", lambda w: w.write("pr", {SVC + "New.cs": "class New { }\n"}))
 
 
@@ -436,6 +437,18 @@ w.start()
 w.finish("success")
 w.edit("pr", C, 20, "// fix")
 check("a chain of two links", w.start()["ran"], sorted(WHOLE_AB + ["LiteC", "TestC"]))
+
+CASES = ((XAML, '<Grid x:Name="BravoGrid" />\n', "BravoGrid.Hide();", True), (XAML, '<Style x:Key="BravoStyle" />\n', 'Find("BravoStyle");', True),
+         (XAML, '<Grid x:Name="BravoGrid" />\n', "Other.Hide();", False), (CSS, ".bravo { }\n", "Bravo.Hide();", False))
+for n, (path, text, use, ran) in enumerate(CASES):
+    w = world(f"linked-file-{n}")
+    w.write("pr", {path: text})
+    w.edit("pr", A, 7, use)
+    w.start(test_map=OTHER_MAP)
+    w.finish("success")
+    w.write("pr", {path: text + "<!-- fix -->\n"})
+    r = w.start(test_map=OTHER_MAP)
+    check(f"{path[-9:]} changed, {use}: the classes of the file that names it run", (used(r), "TestA" in r["ran"]), (True, ran))
 
 FOO, FOO_BASE = "Darling/Darling.Tests/FooTests.cs", "Darling/Darling.Tests/FooBase.cs"
 FOO_FILES = MAP_FILES + [FOO, FOO_BASE]

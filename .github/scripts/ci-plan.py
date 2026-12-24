@@ -870,8 +870,13 @@ def _diff_of(text: str, files: "set[str]") -> str:
 
 
 def _is_code(f: str) -> bool:
-    """True for product code whose callers can be found by name: C# outside the test projects, and the web UI's JavaScript."""
-    return not _CS._TEST_PROJECT_FILE.search(f) and (f.endswith(".cs") or f.endswith(".js") and "/wwwroot/" in "/" + f)
+    """True for product code whose callers can be found by name: C# and XAML outside the test projects, and the web UI's JavaScript."""
+    return not _CS._TEST_PROJECT_FILE.search(f) and (f.endswith((".cs", ".xaml")) or f.endswith(".js") and "/wwwroot/" in "/" + f)
+
+
+def _names_nothing(f: str) -> bool:
+    """True for a file that no product code calls: a style sheet, and the tools beside the products. The map's answer for the file is whole."""
+    return f.endswith(".css") or f.startswith("tools/")
 
 
 def _added_words(text: str) -> "dict[str, set[str]]":
@@ -893,7 +898,9 @@ def _added_words(text: str) -> "dict[str, set[str]]":
 
 def _linked_files(files: "list[str]", changed: "list[str]", new_symbols: str, old_symbols: str) -> "set[str]":
     """The other product files of the pull request whose added lines name something a changed code file declares, and so on from each
-    file found: the map is dev's, so it does not hold a call the pull request itself adds."""
+    file found: the map is dev's, so it does not hold a call the pull request itself adds. A call that goes through a file the pull
+    request does not change is not found, and neither is one through a name `_declared` skips (an enum member, a record's parameter). The
+    hourly full suite on dev is what runs those."""
     diff_names: "dict[str, set[str]]" = {}
     for name, paths in _CS.changed_symbols(new_symbols + "\n" + old_symbols)[0].items():
         for f in paths:
@@ -903,8 +910,11 @@ def _linked_files(files: "list[str]", changed: "list[str]", new_symbols: str, ol
         names = set(diff_names.get(f, ()))
         path = os.path.join(ROOT, f)
         if os.path.exists(path):  # a file the pull request deletes declares only what its diff holds
-            for line in _CS.read_source(path, "replace").splitlines():
+            source = _CS.read_source(path, "replace")
+            for line in source.splitlines():
                 names |= _CS._declared(f, line)
+            if f.endswith(".xaml"):
+                names.update(re.findall(r'\bx:Key="(\w+)"', source))
         return {n for n in names if len(n) >= _CS.SYMBOL_MIN_LEN and n not in _CS.STOP_WORDS}
 
     left = {f: w for f, w in _added_words(new_symbols).items()
@@ -960,7 +970,8 @@ def _changed_since_picks(rules, base: str, files: "list[str]", changed: "list[st
         return None, f"the files changed since cannot be mapped to classes ({(selection or {}).get('error') or 'no readable map or diff'}), after run"
     quiet = [f for f in unknown_paths(rules, changed)]
     known = set(quiet) | set(rules._hits(rules.build["docs"], changed))
-    other = next((f for f in changed if f not in known and not _is_code(f) and not _CS._TEST_PROJECT_FILE.search(f)), None)
+    other = next((f for f in changed if f not in known and not _is_code(f) and not _names_nothing(f)
+                  and not _CS._TEST_PROJECT_FILE.search(f)), None)
     if other:
         return None, f"{other}, whose users cannot be found by name, changed since run"
     # _diff_of drops the source text that shows an edit inside a multi-line const, so both whole texts are asked too.
