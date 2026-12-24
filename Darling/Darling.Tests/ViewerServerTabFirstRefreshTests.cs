@@ -10,8 +10,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Net;
-using System.Net.Sockets;
 using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
@@ -60,8 +58,7 @@ public sealed class ViewerServerTabFirstRefreshTests
         Exception? escaped = null;
         RunThemed(async () =>
         {
-            using var store = new FastFailingStore();
-            var tab = NewTab(store, postgres, "landing");
+            var tab = NewTab(postgres, "landing");
             tab.LoadStartHook = (index, _) =>
             {
                 reached.Add(index);
@@ -115,8 +112,7 @@ public sealed class ViewerServerTabFirstRefreshTests
         Exception? escaped = null;
         RunThemed(async () =>
         {
-            using var store = new FastFailingStore();
-            var tab = NewTab(store, postgres, "unselected");
+            var tab = NewTab(postgres, "unselected");
             StripOf(tab).SelectedIndex = -1;
             tab.LoadStartHook = (index, _) =>
             {
@@ -145,8 +141,7 @@ public sealed class ViewerServerTabFirstRefreshTests
         var redrawn = false;
         RunThemed(() =>
         {
-            using var store = new FastFailingStore();
-            var tab = NewTab(store, postgres: false, "metric-box");
+            var tab = NewTab(postgres: false, "metric-box");
             var chart = (ScottPlot.WPF.WpfPlot)tab.FindName("WaitStatsChart");
             var runs = typeof(ViewerServerTab).GetField("_waitStatsPickerGen", Instance)!;
             runsWhenBuilt = (int)runs.GetValue(tab)!;
@@ -205,7 +200,6 @@ public sealed class ViewerServerTabFirstRefreshTests
         var status = "";
         RunThemed(async () =>
         {
-            using var store = new FastFailingStore();
             var w = Shell();
             var host = Host(w, 1000, 700);
             try
@@ -215,14 +209,14 @@ public sealed class ViewerServerTabFirstRefreshTests
                 ((UIElement)w.FindName("EmptyStatePanel")).Visibility = Visibility.Collapsed;
                 tabs.Visibility = Visibility.Visible;
 
-                var serverTab = NewTab(store, false, "escaping-alias");
+                var serverTab = NewTab(false, "escaping-alias");
                 serverTab.RefreshStartHook = () => throw new InvalidOperationException("client fault");
                 var item = new TabItem { Header = new StackPanel(), Content = serverTab };
                 tabs.Items.Add(item);
                 tabs.SelectedItem = item;
                 ClippedTextProbe.Settle(host);
 
-                typeof(MainWindow).GetField("_dataService", Instance)!.SetValue(w, new ViewerDataService(store.ConnectionString));
+                typeof(MainWindow).GetField("_dataService", Instance)!.SetValue(w, new ViewerDataService(ClosingStore));
                 await (Task)typeof(MainWindow).GetMethod("RefreshVisibleAsync", Instance)!.Invoke(w, null)!;
                 ClippedTextProbe.Settle(host);
 
@@ -244,8 +238,7 @@ public sealed class ViewerServerTabFirstRefreshTests
         var names = new List<string>();
         RunThemed(() =>
         {
-            using var store = new FastFailingStore();
-            var tab = NewTab(store, false, "named");
+            var tab = NewTab(false, "named");
             names.Add(MainWindow.FailedTabName(new TabItem { Header = new StackPanel(), Content = tab }));
             names.Add(MainWindow.FailedTabName(new TabItem { Header = "Alert History", Content = new Grid() }));
             names.Add(MainWindow.FailedTabName(new TabItem { Header = new StackPanel(), Content = new Grid() }));
@@ -312,8 +305,7 @@ public sealed class ViewerServerTabFirstRefreshTests
         List<string> after = [];
         RunThemed(async () =>
         {
-            using var store = new FastFailingStore();
-            var tab = NewTab(store, false, "lanes");
+            var tab = NewTab(false, "lanes");
             if (failureEscapes)
             {
                 tab.RefreshStartHook = () => throw new InvalidOperationException("client fault");
@@ -356,8 +348,7 @@ public sealed class ViewerServerTabFirstRefreshTests
         Exception? raised = null;
         RunThemed(async () =>
         {
-            using var store = new FastFailingStore();
-            var tab = NewTab(store, false, "raise");
+            var tab = NewTab(false, "raise");
             tab.RefreshStartHook = () => throw failure;
             try
             {
@@ -372,11 +363,13 @@ public sealed class ViewerServerTabFirstRefreshTests
         return raised ?? throw new Xunit.Sdk.XunitException("the refresh swallowed the failure it was given");
     }
 
+    private static readonly string ClosingStore = FastFailingStore.Endpoint + ";Database=darling;Username=darling;Timeout=5";
+
     private static TabControl StripOf(ViewerServerTab tab) => (TabControl)tab.FindName("InnerTabs");
 
-    private static ViewerServerTab NewTab(FastFailingStore store, bool postgres, string alias) =>
+    private static ViewerServerTab NewTab(bool postgres, string alias) =>
         new(
-            new ViewerDataService(store.ConnectionString),
+            new ViewerDataService(ClosingStore),
             postgres
                 ? new DarlingServer(7101, alias + "-host.invalid", alias, true, null, engineKind: PerformanceMonitor.Collectors.MonitoredEngineKind.Postgres, postgresMajorVersion: 16)
                 : new DarlingServer(7100, alias + "-host.invalid", alias, true, null))
@@ -440,46 +433,4 @@ public sealed class ViewerServerTabFirstRefreshTests
             }
         }
     });
-
-    /// <summary>
-    /// A store that fails every read at once: it accepts a connection and closes it. A port nothing listens on costs a Windows loopback
-    /// connection two retries per read, so a refresh of a tab that makes a dozen reads would take seconds, and a closed connection is the
-    /// same failure to the Viewer (a connection error that is not a server response).
-    /// </summary>
-    private sealed class FastFailingStore : IDisposable
-    {
-        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
-        private readonly Task _accepting;
-
-        public FastFailingStore()
-        {
-            _listener.Start();
-            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-            _accepting = Task.Run(async () =>
-            {
-                while (true)
-                {
-                    try
-                    {
-                        using var client = await _listener.AcceptTcpClientAsync();
-                    }
-                    catch (Exception ex) when (ex is SocketException or ObjectDisposedException or InvalidOperationException)
-                    {
-                        /* The listener closed at the test's end: no more reads to fail. */
-                        return;
-                    }
-                }
-            });
-        }
-
-        public int Port { get; }
-
-        public string ConnectionString => $"Host=127.0.0.1;Port={Port};Database=darling;Username=darling;Timeout=5";
-
-        public void Dispose()
-        {
-            _listener.Stop();
-            _accepting.Wait(TimeSpan.FromSeconds(5));
-        }
-    }
 }
