@@ -129,9 +129,9 @@ public sealed class FinOpsServerChoiceTests
     [Fact]
     public void InventoryEmptyText_StoreWithASqlServerTarget_KeepsTheYetSentence()
     {
-        Assert.Equal("No server property data collected yet", FinOpsServerChoice.InventoryEmptyText(new List<DarlingServer> { Pg(1), Sql(2) }));
-        Assert.Equal("No server property data collected yet", FinOpsServerChoice.InventoryEmptyText(new List<DarlingServer>()));
-        Assert.Equal("No server property data collected yet", FinOpsServerChoice.InventoryEmptyText(null));
+        Assert.Contains("collected yet", FinOpsServerChoice.InventoryEmptyText(new List<DarlingServer> { Pg(1), Sql(2) }), StringComparison.Ordinal);
+        Assert.Contains("collected yet", FinOpsServerChoice.InventoryEmptyText(new List<DarlingServer>()), StringComparison.Ordinal);
+        Assert.Contains("collected yet", FinOpsServerChoice.InventoryEmptyText(null), StringComparison.Ordinal);
     }
 
     // ── Show removed servers ──

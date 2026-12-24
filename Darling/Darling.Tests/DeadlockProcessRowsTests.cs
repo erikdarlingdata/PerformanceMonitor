@@ -346,7 +346,9 @@ public sealed class DeadlockProcessRowsTests
     {
         if (!TryRun("cut:A", out var r)) return;
 
-        Assert.Equal(new[] { "1 process hidden by the database filter (+2 more in the graph)" }, Strings(r.GetProperty("cellTexts")));
+        var text = Assert.Single(Strings(r.GetProperty("cellTexts")));
+        Assert.Contains("1 process hidden", text, StringComparison.Ordinal);
+        Assert.Contains("2 more", text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -355,8 +357,10 @@ public sealed class DeadlockProcessRowsTests
         if (!TryRun("spread:a|b", out var r)) return;
 
         /* No trim and no case folding: "a" and "b" name no database of the data, so every process row is hidden. */
-        Assert.Equal(
-            new[] { "3 processes hidden by the database filter", "1 process hidden by the database filter", "1 process hidden by the database filter" },
-            Strings(r.GetProperty("cellTexts")));
+        Assert.Collection(
+            Strings(r.GetProperty("cellTexts")),
+            t => Assert.Contains("3 processes hidden", t, StringComparison.Ordinal),
+            t => Assert.Contains("1 process hidden", t, StringComparison.Ordinal),
+            t => Assert.Contains("1 process hidden", t, StringComparison.Ordinal));
     }
 }

@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage.FinOps;
 using PerformanceMonitor.Darling.Viewer;
@@ -60,10 +61,10 @@ public sealed class FinOpsInventoryViewerFiguresTests
     public void NoScoreNote_NamesTheInputThatIsMissing()
     {
         var noCpu = new ServerPropertyRow { HealthScore = null };
-        Assert.Equal("No health score: the last 24 hours hold no CPU sample", noCpu.HealthScoreNote);
+        Assert.Contains("no CPU sample", noCpu.HealthScoreNote, StringComparison.Ordinal);
 
         var noMemory = new ServerPropertyRow { ProvisioningStatus = PerformanceMonitor.Common.ProvisioningVerdict.RightSized, HealthScore = null };
-        Assert.Equal("No health score: no memory sample has been collected", noMemory.HealthScoreNote);
+        Assert.Contains("no memory sample", noMemory.HealthScoreNote, StringComparison.Ordinal);
     }
 
     [Fact]

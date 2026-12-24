@@ -500,6 +500,8 @@ The run time depends on your diff. The build runs first. The Guard tests run nex
 
 ## Testing Guidelines
 
+A test checks the fact in a message (a name, number, command or state), not its words. Compare the whole text only when a program parses it (#13085).
+
 ### Testing T-SQL Collectors
 
 Run collectors with debug output:

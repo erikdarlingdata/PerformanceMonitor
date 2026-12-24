@@ -232,7 +232,7 @@ public sealed class ConnectionTestReplyTests : IDisposable
 
         var answer = await Core.AddServersAsync(new EmptyDefinitions(), AddBody(), probe, CancellationToken.None, ring: TestKeyRings.Healthy);
 
-        Assert.Equal("Could not connect to sql-test-01,1444. The service log has the details.", DetailOf(answer));
+        Assert.Contains("sql-test-01,1444", DetailOf(answer), StringComparison.Ordinal);
     }
 
     [Fact]

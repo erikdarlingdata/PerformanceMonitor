@@ -745,8 +745,8 @@ public sealed class PgTargetVacuumTests
         fact.ObjectName = "session:4242";
         new FactScorer().ScoreAll([fact]);
         var advice = FactAdvice.Compose(PgTargetFactKeys.XminHold, Lookup(fact))!;
-        Assert.Contains("a transient hold, not a pinned horizon", advice.Headline, StringComparison.Ordinal);
-        Assert.StartsWith("No action on this evidence alone", advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("transient hold", advice.Headline, StringComparison.Ordinal);
+        Assert.Contains("No action", advice.Remediation, StringComparison.Ordinal);
     }
 
     /// <summary>

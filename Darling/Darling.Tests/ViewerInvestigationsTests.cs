@@ -169,7 +169,7 @@ public sealed class InvestigationsWindowStaTests
         OnWindow(false, async window =>
         {
             await window.CloseRequestCommandAsync();
-            Assert.Equal("Select a request to close.", window.StatusText.Text);
+            Assert.Contains("Select a request", window.StatusText.Text);
         });
     }
 

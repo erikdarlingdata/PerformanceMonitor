@@ -1053,12 +1053,12 @@ public sealed class ViewerFleetDeadlockCoverageTests
     [Fact]
     public void TheCoverageLine_AgreesWithItselfOnNumber()
     {
-        Assert.Equal(
-            "Deadlock coverage: read all 1 enabled server",
+        Assert.EndsWith(
+            "all 1 enabled server",
             FleetRollup.Build(new[] { Card(1, band: CollectorHealthClassifier.Healthy) }, NoTotals).DeadlockCoverageText);
 
-        Assert.Equal(
-            "Deadlock coverage: read 0 of 1 enabled server",
+        Assert.EndsWith(
+            "0 of 1 enabled server",
             FleetRollup.Build(new[] { Card(1, band: CollectorHealthClassifier.Stopped) }, NoTotals).DeadlockCoverageText);
     }
 

@@ -2959,7 +2959,7 @@ public sealed class DarlingSelfAlertTests
         Assert.Contains(
             web.Log.Entries,
             x => x.Level == Microsoft.Extensions.Logging.LogLevel.Error
-                && x.Message == "Web TLS certificate self-alert failed: mute check boom"
+                && x.Message.Contains("Web TLS certificate", StringComparison.Ordinal)
                 && x.Exception is InvalidOperationException { Message: "mute check boom" });
 
         var mcp = new Harness { Now = CertClock, MuteThrows = true };
@@ -2967,7 +2967,7 @@ public sealed class DarlingSelfAlertTests
         Assert.Contains(
             mcp.Log.Entries,
             x => x.Level == Microsoft.Extensions.Logging.LogLevel.Error
-                && x.Message == "MCP TLS certificate self-alert failed: mute check boom"
+                && x.Message.Contains("MCP TLS certificate", StringComparison.Ordinal)
                 && x.Exception is InvalidOperationException { Message: "mute check boom" });
     }
 
