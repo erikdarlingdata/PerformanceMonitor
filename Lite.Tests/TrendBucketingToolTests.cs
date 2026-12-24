@@ -130,8 +130,9 @@ public sealed class TrendBucketingToolTests : IClassFixture<SharedDuckDbFixture>
         var a1 = Assert.Single(scoped.GetProperty("trend").EnumerateArray(), p => p.GetProperty("file_name").GetString() == "a1.mdf");
         Assert.Equal(5.0, a1.GetProperty("peak_read_latency_ms").GetDouble(), 6);
 
+        await SeedRunAsync("file_io_stats", new DateTime(2026, 3, 4, 10, 30, 0, DateTimeKind.Unspecified));
         var missing = Root(await McpIoTools.GetFileIoTrend(service, _serverManager, ServerName, 1, "2026-03-04T11:00:00Z", database_name: "dbNope"));
-        Assert.Equal("unavailable", missing.GetProperty("status").GetString());   /* no run is logged, so nothing was watched (#12948) */
+        Assert.Equal("empty", missing.GetProperty("status").GetString());
         Assert.Contains("'dbNope'", missing.GetProperty("message").GetString()!, StringComparison.Ordinal);
 
         /* An unusable width is refused before anything is read; a width over the cap names the width that fits
@@ -199,6 +200,20 @@ public sealed class TrendBucketingToolTests : IClassFixture<SharedDuckDbFixture>
             await _seedConn.OpenAsync();
         }
         return _seedConn;
+    }
+
+    private async Task SeedRunAsync(string collector, DateTime at)
+    {
+        using var readLock = _duckDb.AcquireReadLock();
+        var connection = await SeedConnectionAsync();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected) VALUES ($1, $2, $3, $4, $5, 'SUCCESS', 0)";
+        foreach (var value in new object[] { _nextId++, _serverId, ServerName, collector, at })
+        {
+            cmd.Parameters.Add(new DuckDBParameter { Value = value });
+        }
+
+        await cmd.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
     }
 
     private async Task SeedFileAsync(

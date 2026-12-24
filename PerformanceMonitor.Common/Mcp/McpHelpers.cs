@@ -1416,11 +1416,39 @@ internal static class McpHelpers
     /// without its closing period, is kept. A covered window reads <paramref name="factual"/> + <paramref name="coveredClaim"/>. A cut
     /// window (<paramref name="windowTruncated"/>) reads <paramref name="factual"/> + ". " + <see cref="CutWindowClaim"/> for
     /// <paramref name="effectiveStart"/>. <paramref name="tail"/> follows the claim on both branches. <paramref name="note"/> is the
-    /// watched-range sentence (#12948), which takes the cut claim's place because it names both ends.
+    /// watched-range sentence (#12948), which takes the cut claim's place because it names both ends. Without an
+    /// <paramref name="effectiveStart"/> nothing of the range was watched or held, so it takes the factual sentence's place too (#13036).
     /// </summary>
     public static string QuietUnlessCut(
         bool windowTruncated, string? effectiveStart, string factual, string coveredClaim, string tail = "", string? note = null) =>
-        windowTruncated
-            ? factual + ". " + (note ?? CutWindowClaim(effectiveStart)) + tail
-            : factual + coveredClaim + tail;
+        !windowTruncated ? factual + coveredClaim + tail
+            : note is not null && string.IsNullOrEmpty(effectiveStart) ? note + tail
+            : factual + ". " + (note ?? CutWindowClaim(effectiveStart)) + tail;
+
+    /// <summary>
+    /// #13036: a finished empty <paramref name="text"/> with the watched-range <paramref name="sentence"/> after it. Without an
+    /// <paramref name="effectiveStart"/> nothing of the range was watched or held, so the sentence stands alone.
+    /// </summary>
+    public static string WithWatchSentence(string text, string? sentence, string? effectiveStart) =>
+        sentence is null ? text
+            : string.IsNullOrEmpty(effectiveStart) ? sentence
+            : text + " " + sentence;
+
+    /// <summary>
+    /// #13036: the message of an empty read over two collectors when only one of them watched any of the range: that one's
+    /// <c>claim</c> (without its closing period), then what the other one cannot say. Null when both watched some of it or neither did.
+    /// </summary>
+    public static string? OneHalfWatched(string claimA, WatchVerdict watchA, string claimB, WatchVerdict watchB)
+    {
+        ArgumentNullException.ThrowIfNull(watchA);
+        ArgumentNullException.ThrowIfNull(watchB);
+        var a = watchA.Kind <= WatchKind.PartlyWatched;
+        if (a == watchB.Kind <= WatchKind.PartlyWatched)
+        {
+            return null;
+        }
+
+        var (claim, watched, other) = a ? (claimA, watchA, watchB) : (claimB, watchB, watchA);
+        return claim + "." + (watched.IsAllClear ? "" : " " + watched.Sentence) + " " + other.Sentence;
+    }
 }

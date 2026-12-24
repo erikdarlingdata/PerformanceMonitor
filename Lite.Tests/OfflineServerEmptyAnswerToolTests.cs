@@ -148,6 +148,7 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
     [InlineData("blocked_process_reports", false)]
     [InlineData("blocked_process_reports", true)]
     [InlineData("memory_trend", false)]
+    [InlineData("analysis_findings", false)]
     public async Task OfflineServer_WhoseOwnCollectorStoppedOrNeverRan_ClaimsOnlyWhatItWatched(string family, bool ranEarlier)
     {
         await SeedCollectionLogAsync("cpu_utilization", DateTime.UtcNow.AddHours(-3), "SUCCESS", rows: 0);
@@ -163,6 +164,7 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
         var answer = family switch
         {
             "blocked_process_reports" => await McpBlockingTools.GetBlockedProcessReports(service, _serverManager, ServerName, 24),
+            "analysis_findings" => await McpAnalysisTools.GetAnalysisFindings(new AnalysisService(_duckDb) { MinimumDataHours = 0 }, _serverManager, ServerName, 24),
             _ => await McpMemoryTools.GetMemoryTrend(service, _serverManager, ServerName, 24),
         };
 
@@ -387,6 +389,62 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
         Assert.Null(service.RegisteredAtUtcLookup(-1));
         Assert.Equal(ServerName, service.ServerDisplayNameLookup!(_serverId));
         Assert.Null(service.ServerDisplayNameLookup(-1));
+    }
+
+    /// <summary>
+    /// #13036: a past range that nothing watched, or that the run history no longer covers, gets that fact alone. A server that never stored a
+    /// plan correction row still says so first.
+    /// </summary>
+    [Theory]
+    [InlineData("waiting_tasks", "waiting_tasks", true, false)]
+    [InlineData("plan_corrections", "plan_correction", true, false)]
+    [InlineData("waiting_tasks", "waiting_tasks", true, true)]
+    [InlineData("plan_corrections", "plan_correction", true, true)]
+    [InlineData("plan_corrections", "plan_correction", false, true)]
+    public async Task ARangeNothingWatched_SaysOnlyThat_UnlessNoCycleWasEverStored(string family, string collector, bool stored, bool ranBefore)
+    {
+        var name = "OldRange" + Guid.NewGuid().ToString("N")[..6];
+        var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = name, IsEnabled = true, CreatedDate = DateTime.Now.AddDays(-30) };
+        _serverManager.AddServer(server);
+        var id = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
+        var asOf = DateTime.UtcNow.AddDays(-3);
+        await SeedCollectionLogAsync(collector, DateTime.UtcNow.AddHours(-1), "SUCCESS", id, name, rows: stored ? 5 : 0);
+        if (ranBefore)
+        {
+            await SeedCollectionLogAsync(collector, asOf.AddHours(-24), "SUCCESS", id, name, rows: 0);
+        }
+
+        if (family == "plan_corrections" && stored)
+        {
+            using var readLock = _duckDb.AcquireReadLock();
+            using var cmd = (await SeedConnectionAsync()).CreateCommand();
+            cmd.CommandText = "INSERT INTO plan_correction (collection_id, collection_time, server_id, server_name, database_name) VALUES ($1, $2, $3, $4, 'AppDb')";
+            cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
+            cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified) });
+            cmd.Parameters.Add(new DuckDBParameter { Value = id });
+            cmd.Parameters.Add(new DuckDBParameter { Value = name });
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        var service = new LocalDataService(_duckDb);
+        ServerResolver.WireOfflineLookups(service, _serverManager);
+        var past = asOf.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+        var answer = family == "waiting_tasks"
+            ? await McpWaitTools.GetWaitingTasks(service, _serverManager, name, 4, as_of: past)
+            : await McpPlanCorrectionTools.GetPlanCorrections(service, _serverManager, name, 4, as_of: past);
+
+        var message = JsonDocument.Parse(answer).RootElement.GetProperty("message").GetString()!;
+        var sentence = ranBefore
+            ? $"The {collector} collector did not run in this range, so nothing was watched."
+            : "The run history no longer covers this range, so it cannot show whether anything was watched.";
+        if (stored)
+        {
+            Assert.Equal(sentence, message);
+            return;
+        }
+
+        Assert.Contains("has not stored a cycle", message, StringComparison.Ordinal);
+        Assert.EndsWith(" " + sentence, message, StringComparison.Ordinal);
     }
 
     private async Task<string> ReadAsync(string family)
