@@ -20,6 +20,9 @@ concurrency:
   group: ${{ github.event_name == 'pull_request' && format('sql-validation-pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && format('sql-validation-push-{0}', github.ref) || format('sql-validation-run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
+permissions:
+  contents: read
+
 jobs:
   validate-sql:
     runs-on: ubuntu-latest

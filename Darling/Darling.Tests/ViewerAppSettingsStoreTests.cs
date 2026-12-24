@@ -181,7 +181,7 @@ public sealed class ViewerAppSettingsStoreTests : IDisposable
         Assert.Equal("Summary", settings.AlertDeliveryMode);  // unknown -> Summary
         Assert.Equal("24 hours", settings.MuteRuleDefaultExpiration); // unknown -> 24 hours
         Assert.Equal("ServerTime", settings.TimeDisplayMode); // unknown -> ServerTime
-        Assert.Equal("Cpu", settings.OverviewSortMode);       // unknown -> Cpu
+        Assert.Equal("Severity", settings.OverviewSortMode);  // unknown -> Severity
         Assert.Contains(settings.CsvSeparator, new[] { ",", ";", "\t" }); // unknown -> a valid locale default
     }
 

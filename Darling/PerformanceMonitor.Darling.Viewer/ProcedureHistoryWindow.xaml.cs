@@ -84,14 +84,14 @@ public partial class ProcedureHistoryWindow : Window
                 var totalCpu = _historyData.Sum(r => r.DeltaCpuMs);
                 var first = ViewerTimeHelper.FormatForDisplay(_historyData.First().CollectionTime, "MM/dd HH:mm");
                 var last = ViewerTimeHelper.FormatForDisplay(_historyData.Last().CollectionTime, "MM/dd HH:mm");
-                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)} | " +
-                                   $"Total Executions: {totalExec:N0} | Total CPU: {totalCpu:N1} ms";
+                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)}, " +
+                                   $"Total Executions: {totalExec:N0}, Total CPU: {totalCpu:N1} ms";
             }
             else
             {
                 /* #13021: a range the collector did not watch says so. */
-                SummaryText.Text = await _dataService.EmptyRangeClaimAsync(_serverId, "procedure_stats", _startUtc, _endUtc, readRaw: true)
-                    ?? "No history data found for this procedure in the selected time range.";
+                PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await _dataService.EmptyRangeClaimAsync(_serverId, "procedure_stats", _startUtc, _endUtc, readRaw: true)
+                    ?? "No history data found for this procedure in this window.");
             }
 
             /* #5449: the chart also plots a 0 for each collector run that stored nothing for this procedure, so a quiet
@@ -199,7 +199,7 @@ public partial class ProcedureHistoryWindow : Window
             var plan = read?.PlanXml;
             if (string.IsNullOrEmpty(plan))
             {
-                MessageBox.Show(this, "No plan was captured in the collected data for this procedure.",
+                MessageBox.Show(this, "No plan stored for this procedure.",
                     "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
@@ -251,7 +251,7 @@ public partial class ProcedureHistoryWindow : Window
         if (string.IsNullOrEmpty(planXml))
         {
             InAppMessage.Show(this, "No Plan Available",
-                "No plan was captured in the collected data for this procedure.");
+                "No plan stored for this procedure.");
             return;
         }
 

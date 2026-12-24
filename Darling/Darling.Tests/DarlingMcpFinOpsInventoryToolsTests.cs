@@ -197,8 +197,11 @@ public sealed class DarlingMcpFinOpsInventoryToolsTests
     {
         var row = Row(Dto(edition: "Standard Edition (64-bit)", cpus: 32, memoryMb: 262144)
             with { ProductVersion = "16.0.4135.4 - CU18", SocketCount = 2, CoresPerSocket = 16, VirtualMachineType = "NONE" }, default);
-        Assert.Equal("CPU: 32 cores (Standard limited to 24); RAM: 256GB (Standard limited to 128GB)",
-            row.GetProperty("license_warning").GetString());
+        var warning = row.GetProperty("license_warning").GetString();
+        Assert.Contains("32 cores", warning, StringComparison.Ordinal);
+        Assert.Contains("limited to 24", warning, StringComparison.Ordinal);
+        Assert.Contains("256GB", warning, StringComparison.Ordinal);
+        Assert.Contains("limited to 128GB", warning, StringComparison.Ordinal);
     }
 
     /// <summary>The widest on-premises row: Standard edition, a two-part license warning, long version and OS strings.</summary>

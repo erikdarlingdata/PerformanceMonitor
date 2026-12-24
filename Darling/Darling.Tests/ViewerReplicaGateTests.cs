@@ -149,7 +149,7 @@ public sealed class ViewerReplicaGateTests
                 try
                 {
                     await tab.LoadInnerTabAsync(ViewerServerTab.PgStorageInnerTabIndex, new ViewerLoadTimer(0));
-                    panels = new StoragePanels(tab.PgTableBloatNote.Text, tab.PgTableBloatGrid.Items.Count, tab.PgIndexUsageNote.Text, tab.PgIndexUsageGrid.Items.Count);
+                    panels = new StoragePanels((System.Windows.Automation.AutomationProperties.GetHelpText(tab.PgTableBloatNote) is { Length: > 0 } bloat ? bloat : tab.PgTableBloatNote.Text), tab.PgTableBloatGrid.Items.Count, (System.Windows.Automation.AutomationProperties.GetHelpText(tab.PgIndexUsageNote) is { Length: > 0 } usage ? usage : tab.PgIndexUsageNote.Text), tab.PgIndexUsageGrid.Items.Count);
                 }
                 finally
                 {

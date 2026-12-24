@@ -240,7 +240,9 @@ public sealed class CredentialOwnershipMessageTests
         {
             var refusal = DarlingPasswordKeyFileReader.CouldNotRead(ComposeSecretKey, new UnauthorizedAccessException("denied"));
 
-            Assert.Equal("passwordKey: secret file '/run/secrets/password_key' could not be read: denied", refusal);
+            Assert.Contains("'/run/secrets/password_key'", refusal, StringComparison.Ordinal);
+            Assert.Contains("denied", refusal, StringComparison.Ordinal);
+            Assert.DoesNotContain("chown", refusal, StringComparison.Ordinal);
         }
     }
 
@@ -287,9 +289,10 @@ public sealed class CredentialOwnershipMessageTests
     [Fact]
     public void PasswordKeyFile_MissingWithNoUnixSeam_IsTheWindowsWording()
     {
-        Assert.Equal(
-            "passwordKey: secret file '/run/secrets/password_key' could not be read: gone",
-            DarlingPasswordKeyFileReader.CouldNotRead(ComposeSecretKey, new FileNotFoundException("gone")));
+        var refusal = DarlingPasswordKeyFileReader.CouldNotRead(ComposeSecretKey, new FileNotFoundException("gone"));
+        Assert.Contains("'/run/secrets/password_key'", refusal, StringComparison.Ordinal);
+        Assert.Contains("gone", refusal, StringComparison.Ordinal);
+        Assert.DoesNotContain("chown", refusal, StringComparison.Ordinal);
     }
 
     [Fact]

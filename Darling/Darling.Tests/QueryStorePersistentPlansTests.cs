@@ -329,10 +329,10 @@ public sealed class QueryStorePersistentPlansTests
         var context = new CollectorContext { ServerId = 1, ServerName = "h", CollectionTime = s_now, Deltas = new CollectorDeltaCalculator() };
         using var store = new Npgsql.NpgsqlConnection();
 
-        Assert.Null(await runner.SelectQueryStoreFetchAsync(store, server, "db", context, new List<QueryStoreCollector.Row>(), default));
+        Assert.Null(await runner.SelectQueryStoreFetchAsync(store, server, "db", context, new List<QueryStoreCollector.Row>(), default, default));
 
         runner.PersistentPlansFor(1, "db").Seed(new[] { SeedOf(7, 8, 7, 6, 5, 4, 3) }, s_now);
-        var selection = await runner.SelectQueryStoreFetchAsync(store, server, "db", context, new List<QueryStoreCollector.Row>(), default);
+        var selection = await runner.SelectQueryStoreFetchAsync(store, server, "db", context, new List<QueryStoreCollector.Row>(), default, default);
         Assert.NotNull(selection);
         Assert.Equal(new long[] { 7 }, QueryStoreFetchSelection.OwedPersistent(selection, new HashSet<long>()).ToArray());
         Assert.Equal(new long[] { 7 }, selection.PersistentIdlePlanIds!.ToArray());

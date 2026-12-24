@@ -108,7 +108,8 @@ public sealed class ViewerFinOpsDayLabelsDisplayZoneTests
             try
             {
                 StaTestThread.Settle(window);
-                await (Task)typeof(FinOpsTab).GetMethod(loader, Instance, Type.EmptyTypes)!.Invoke(tab, [])!;
+                var load = typeof(FinOpsTab).GetMethod(loader, Instance)!;
+                await (Task)load.Invoke(tab, new object?[load.GetParameters().Length])!;
                 StaTestThread.Settle(window);
                 rows.AddRange(((DataGrid)tab.FindName(gridName)).Items.Cast<object>());
             }

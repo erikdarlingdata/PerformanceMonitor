@@ -67,9 +67,22 @@ python -I .github/scripts/ci-path-rules.py --event "${EVENT_NAME}" --base "${BAS
 dev_run=false
 if [ "${GITHUB_REF:-}" = "refs/heads/dev" ]; then dev_run=true; fi
 
+# #13072: a pull request's repeat run leaves out what its earlier run passed. ci-repeat.py records what this run tests and reads the
+# earlier run. It exits 0 whatever it finds, and with no repeat.json the plan leaves nothing out.
+repeat_args=()
+if [ "${EVENT_NAME}" = "pull_request" ]; then
+  rm -f repeat.json
+  python -I .github/scripts/ci-repeat.py --repo "${GITHUB_REPOSITORY}" --pr "${PR_NUMBER}" --run-id "${GITHUB_RUN_ID:-0}" \
+    --base "${BASE_REF}" --head-ref "${HEAD_REF}" --head-repo "${HEAD_REPO:-}" --head-sha "${HEAD_SHA:-}" --labels "${LABELS}" \
+    --map "${MAP_FILE}" --class-lists-dir ci-class-lists --out repeat.json --github-output "${GITHUB_OUTPUT}" \
+    || echo "::warning title=Earlier run (#13072)::ci-repeat.py failed, so no class is left out."
+  repeat_args=(--repeat repeat.json)
+fi
+
 # --map turns the map rule on for a pull request that is ready for review (#7728). Any failure of the map, its download,
 # its parse or its age, makes the plan run every class its areas select, and `why` says so.
 python -I .github/scripts/ci-plan.py --event "${EVENT_NAME}" --base "${BASE_REF}" --head-ref "${HEAD_REF}" \
   --labels "${LABELS}" --files-file changed.txt --github-output "${GITHUB_OUTPUT}" \
   --map "${MAP_FILE}" --map-error "${MAP_ERROR}" --class-lists-dir ci-class-lists \
-  --quarantine-file .github/ci-quarantine.txt --dev-run "${dev_run}" --summary-file "${GITHUB_STEP_SUMMARY:-}"
+  --quarantine-file .github/ci-quarantine.txt --dev-run "${dev_run}" --summary-file "${GITHUB_STEP_SUMMARY:-}" \
+  "${repeat_args[@]}"

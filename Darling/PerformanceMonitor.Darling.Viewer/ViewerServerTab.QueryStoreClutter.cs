@@ -60,15 +60,12 @@ public partial class ViewerServerTab
            arrival order IS the ranking, and it is left alone until the user sorts a column themselves. */
 
         QueryStoreOverheadGrid.ItemsSource = result.Overhead.Waits;
-        QueryStoreOverheadNote.Text =
-            (result.Overhead.WaitsNote is { } waitsNote ? waitsNote + " " : "")
-            + result.Overhead.MemoryClerk
-            + " Sleep waits excluded at collection: "
-            + result.Overhead.ExcludedWaitTypes
-            + ". The proxy is the non-sleep QDS_* waits plus the clerk, and it is a proxy, not the whole of Query Store's cost.";
+        /* No filter manager shows this grid's empty text. A range the collector did not watch says so in its place (#13036). */
+        PerformanceMonitor.Ui.EmptyState.Show(QueryStoreOverheadGrid, result.Overhead.Waits.Count == 0, result.Overhead.WaitsNote);
+        ShowQueryStoreOverheadNote(QueryStoreOverheadNote, result.Overhead);
 
         var serverNote = result.Overhead.ServerNote;
-        QueryStoreClutterServerNote.Text = serverNote ?? string.Empty;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(QueryStoreClutterServerNote, serverNote ?? string.Empty);
         QueryStoreClutterServerNote.Visibility = serverNote is null ? Visibility.Collapsed : Visibility.Visible;
 
         /* A reload keeps whichever row is still selected explained, and clears the pane when the selection
@@ -76,6 +73,16 @@ public partial class ViewerServerTab
         ShowSelectedQueryStoreClutterRecommendation();
         await ShowQueryStoreClutterDataStartAsync(QueryStoreClutterTruncationBanner, dataStartTask, startUtc);
     }
+
+    /// <summary>The memory line, with the clerk's name and how the overhead is measured in its tooltip (#12805).</summary>
+    internal static void ShowQueryStoreOverheadNote(System.Windows.Controls.TextBlock note, ViewerDataService.QueryStoreOverheadSummary overhead)
+        => PerformanceMonitor.Ui.EmptyState.SetShortened(
+            note,
+            overhead.MemoryClerkShort,
+            overhead.MemoryClerk
+            + " Sleep waits excluded at collection: "
+            + overhead.ExcludedWaitTypes
+            + ". The proxy is the non-sleep QDS_* waits plus the clerk, and it is a proxy, not the whole of Query Store's cost.");
 
     /// <summary>
     /// Raises or hides the panel's "Showing since" banner (#4966). The probe

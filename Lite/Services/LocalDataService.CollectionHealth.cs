@@ -1578,6 +1578,9 @@ public class CollectorHealthRow
         ? $"{AvgDurationMs:F0} ms"
         : $"{AvgDurationMs / 1000:F1} s";
 
+    /// <summary>#12805: the grid's p95 cell, worded as <see cref="AvgDurationFormatted"/> is.</summary>
+    public string P95DurationFormatted => P95DurationMs < 1000 ? $"{P95DurationMs:F0} ms" : $"{P95DurationMs / 1000:F1} s";
+
     /// <summary>
     /// The clock of the server this row belongs to (#4766), stamped by the tab that lists it. Null (a row built without one)
     /// falls back to the active tab's. The three time columns below read on it, so Server mode shows the row's own server's
@@ -1600,6 +1603,19 @@ public class CollectorHealthRow
     public string LastErrorFormatted => LastErrorTime.HasValue
         ? CollectionHealthTime.Format(LastErrorTime.Value, Clock)
         : "";
+
+    /// <summary>#12805: the run time as <c>HH:MM</c> on the monitored server's clock, or null when the collector has none.</summary>
+    public string? RunAt { get; set; }
+
+    /// <summary>#12805: the next due time (UTC) of a collector with a run time, or null when it has none or is disabled.</summary>
+    public DateTime? NextRunUtc { get; set; }
+
+    public string NextRunFormatted => NextRunUtc.HasValue
+        ? CollectionHealthTime.Format(NextRunUtc.Value, Clock)
+        : "";
+
+    /// <summary>#12805: set only when a day was skipped.</summary>
+    public string? SkippedDayNote { get; set; }
 
     /// <summary>
     /// The informational note plus its "all N runs" or "N of M runs" qualifier (#1837) and, when a persistently empty

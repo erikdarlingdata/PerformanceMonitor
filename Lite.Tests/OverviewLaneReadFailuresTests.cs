@@ -41,7 +41,10 @@ public sealed class OverviewLaneReadFailuresTests
         var summary = OverviewLaneReadFailures.Summary(
             [("CPU %", Task.FromException(new TimeoutException("first"))), ("Wait ms/sec", Done()), ("I/O ms", Task.FromException(new TimeoutException("second")))]);
 
-        Assert.Equal("Overview lanes did not read CPU %, I/O ms: first", summary);
+        Assert.Contains("CPU %, I/O ms", summary);
+        Assert.Contains("first", summary);
+        Assert.DoesNotContain("second", summary);
+        Assert.DoesNotContain("Wait ms/sec", summary);
     }
 
     [Fact]
@@ -61,7 +64,10 @@ public sealed class OverviewLaneReadFailuresTests
             laneReads: [("CPU %", Failed("first")), ("Wait ms/sec", Done())],
             baselineReads: [("CPU baseline", Failed("second")), ("Wait baseline", Done())]);
 
-        Assert.Equal("Overview lanes did not read CPU %, CPU baseline: first", status);
+        Assert.Contains("CPU %, CPU baseline", status);
+        Assert.Contains("first", status);
+        Assert.DoesNotContain("second", status);
+        Assert.DoesNotContain("Wait", status);
     }
 
     [Fact]

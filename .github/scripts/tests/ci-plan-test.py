@@ -1821,6 +1821,118 @@ files, built, r = rung_selection({RUNG_MIG: _rung_ladder % (_rung_entry, "b"), R
 check("rung: an edit of a helper beside the new rung fails the check", ("rung" in built, bool(built.get("rung_reason"))), (False, True))
 check("rung: an edit beside the rung keeps today's plan, which names no rung rule", "migration rung rule" in r.get("why", ""), False)
 
+# --- comment-only files (#13084, rule 13) ----------------------------------------------------------------------------------------
+def cchange(path, old, new):
+    return cp.comment_change(path, old if isinstance(old, bytes) else old.encode(), new if isinstance(new, bytes) else new.encode())
+
+
+CS_BASE = 'class X\n{\n    // old\n    string u = "https://a/b"; /* one */\n    char c = \'a\';\n#pragma warning disable CS1 // why\n    int n = 1;\n}\n'
+for label, path, old, new, want in (
+        ("a .cs line, block and doc comment", "a.cs", CS_BASE, CS_BASE.replace("// old", "/// new\n    // two").replace("/* one */", "").replace("// why", "// because"), ""),
+        ("a changed string", "a.cs", CS_BASE, CS_BASE.replace("a/b", "a/c"), "literal"),
+        ("a string that holds // is no comment", "a.cs", 'var a = "x // y";', 'var a = "x // z";', "literal"),
+        ("a changed char literal", "a.cs", CS_BASE, CS_BASE.replace("'a'", "'b'"), "literal"),
+        ("a string that becomes verbatim", "a.cs", 'var a = "x\\n";', 'var a = @"x\\n";', "code"),
+        ("a slash char literal is no comment start", "a.cs", "var a = '/'; int b = 1;", "var a = '/'; int b = 2;", "code"),
+        ("an interpolation hole", "a.cs", 'var a = $"{b:N1}";', 'var a = $"{b:N2}";', "literal"),
+        ("changed code", "a.cs", CS_BASE, CS_BASE.replace("n = 1", "n = 2"), "code"),
+        ("a changed #pragma", "a.cs", CS_BASE, CS_BASE.replace("CS1", "CS2"), "code"),
+        ("code joined to a directive line", "a.cs", "#pragma warning disable CS1\nA\n", "#pragma warning disable CS1 A\n", "code"),
+        ("code put in a comment", "a.cs", "a();\nb();\n", "a();\n// b();\n", "code"),
+        ("a comment that spans a directive", "a.cs", "#if X\n/*\n#endif\nint a = 1;\n/* */", "#if X\n/*\n#endif\nint a = 2;\n/* */", "unreadable"),
+        ("bytes that are not UTF-8", "a.cs", b"// \xff\n", b"// \xfe\n", "unreadable"),
+        ("a .json comment", "a.json", '{ // a\n "u": "https://x" /* b */ }', '{ "u": "https://x" // c\n }', ""),
+        ("a .json comment after a last comma", "a.json", '{"u": [1, 2,], // a\n}', '{"u": [1, 2,], // b\n}', ""),
+        ("a .json string that holds a last comma", "a.json", '{"u": "a,]"}', '{"u": "a ]"}', "code"),
+        ("a .json comma with no value", "a.json", '{"u": []}', '{"u": [,]}', "unreadable"),
+        ("a .json value that holds //", "a.json", '{"u": "https://x"}', '{"u": "https://y"}', "code"),
+        ("a .json true that becomes 1", "a.json", '{"u": true}', '{"u": 1}', "code"),
+        ("a .json file that does not parse", "a.json", '{"u": }', '{"u": } // c', "unreadable"),
+        ("a .xaml comment", "a.xaml", '<A>\n  <!-- a <B/> -->\n  <C T="x  y"/>\n</A>', '<A>\n  <!-- b -->\n  <C T="x  y"/>\n</A>', ""),
+        ("a .xaml attribute", "a.xaml", '<C T="x  y"/>', '<C T="x y"/>', "literal"),
+        ("a .xaml comment mark in CDATA", "a.xaml", "<A><![CDATA[<!-- a -->]]></A>", "<A><![CDATA[<!-- b -->]]></A>", "literal"),
+        ("a .xaml element put in a comment", "a.xaml", "<A><B/></A>", "<A><!--<B/>--></A>", "code")):
+    check(f"comment only: {label}", cchange(path, old, new), want)
+
+# From git: which files of a change count. Only product files that both sides have, with the same content without comments.
+SVC = "Darling/PerformanceMonitor.Darling.Service/"
+with tempfile.TemporaryDirectory() as croot:
+    def cgit(*args):
+        return subprocess.run(["git", "-C", croot, "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "core.autocrlf=false", *args],
+                              capture_output=True, text=True, check=True).stdout
+
+    def cput(rel, text):
+        os.makedirs(os.path.dirname(os.path.join(croot, rel)), exist_ok=True)
+        with open(os.path.join(croot, rel), "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+    both = [SVC + "Said.cs", SVC + "Said.json", LITE_SRC, "PerformanceMonitor.Common/Said.cs"]
+    cother = [SVC + "Code.cs", SVC + "Gone.cs", DT + "D3Tests.cs", "Darling/Darling.Tests/ScratchPostgres.cs"]
+    const_line = "class K\n{\n    public const int SaidWidth = 1; // %s\n}\n"
+    for rel in both + cother:
+        cput(rel, "{} // a\n" if rel.endswith(".json") else const_line % "a")
+    cgit("init", "-q")
+    cgit("add", "-A")
+    cgit("commit", "-q", "-m", "base")
+    for rel in both + cother:
+        cput(rel, "{} // b\n" if rel.endswith(".json") else const_line % "b")
+    cput(SVC + "Code.cs", const_line.replace("1;", "2;") % "b")
+    cput(SVC + "New.cs", "// only a comment\n")
+    os.remove(os.path.join(croot, SVC + "Gone.cs"))
+    cgit("add", "-A")
+    cgit("commit", "-q", "-m", "head")
+    cfiles = cgit("diff", "--name-only", "--no-renames", "HEAD^1", "HEAD").split()
+    said = cp.comment_only_files(rules, "push", cfiles, croot)
+    check("comment only: of a real change, not the new, deleted, code, test or keep-full file", sorted(said), sorted(both))
+    check("comment only: a checkout that is not a merge commit leaves the rule off for a pull request",
+          cp.comment_only_files(rules, "pull_request", cfiles, croot), frozenset())
+    check("comment only: a file list that cannot be trusted leaves the rule off",
+          cp.comment_only_files(rules, "push", cfiles + ["unknown/forced"], croot), frozenset())
+    cmap = os.path.join(croot, "test-map.json")
+    with open(cmap, "w", encoding="utf-8") as fh:
+        json.dump(make_map(), fh)
+    built = cp.build_selection(cmap, "", root=croot, event="push", files=cfiles, comment_only=said)
+    check("comment only: the diff the scans read holds no comment-only file and still holds the others",
+          ([f for f in said if f in built["shared_diff"]], SVC + "Code.cs" in built["shared_diff"]), ([], True))
+    plain = cp.build_selection(cmap, "", root=croot, event="push", files=cfiles)
+    check("comment only: ... which it holds when the rule is off", "PerformanceMonitor.Common/Said.cs" in plain["shared_diff"], True)
+
+# The plan. D1 is the Guard class, D2 the class the map picks for SERVICE, D3 the class that names the file.
+SAID = frozenset([SERVICE])
+r = quiet_run([SERVICE], selection=sel(), comment_only=SAID)
+check("comment only alone: the build, the Guard class and the class that names it, not the map's", (r["areas"], r["build"], r["darling_classes"], r["full_suite"]),
+      ("classes", "true", "D1,D3", "false"))
+check("comment only alone: the why line says so", "Only comments changed in " + SERVICE in r["why"], True)
+r = quiet_run([SERVICE, "README.md"], selection=sel(), comment_only=SAID)
+check("comment only with documentation: the same", (r["areas"], r["darling_classes"]), ("classes", "D1,D3"))
+r = quiet_run([SERVICE], comment_only=SAID)
+check("comment only with no map: the same", (r["areas"], r["darling_classes"]), ("classes", "D1,D3"))
+r = quiet_run([SERVICE], selection=sel(map=tp_map | {"text_patterns": {"D4": [SERVICE]}}), comment_only=SAID)
+check("comment only: a class the map saw read it as text stays out", r["darling_classes"], "D1,D3")
+SAID_CS = "Darling/PerformanceMonitor.Darling.Service/Said.cs"
+r = quiet_run([SERVICE, SAID_CS], selection=sel(), comment_only=frozenset([SAID_CS]))
+check("comment only beside a code file: the map's classes of the code file plus the picks", (r["areas"], sorted(r["darling_classes"].split(","))),
+      ("classes", ["D1", "D2", "D3"]))
+r = quiet_run([SAID_CS, "global.json"], selection=sel(), comment_only=frozenset([SAID_CS]))
+check("comment only beside a build input: every area", r["areas"], "all")
+check("comment only: a failed scan plans as today", quiet_run([SERVICE], selection=sel(), readers=broken, comment_only=SAID)["darling_classes"],
+      quiet_run([SERVICE], selection=sel())["darling_classes"])
+check("comment only: a base other than dev runs every area",
+      cp.plan("pull_request", "main", "dev", [], [SERVICE], rules, cc_cat, comment_only=SAID)["areas"], "all")
+# A repeat run: D1 is Guard and always runs. D3 names the file and D2 is the code file's.
+said_repeat = {"use": True, "run_id": 7, "passed": {"darling": ["D1", "D2", "D3"], "lite": []}, "failed": {"darling": [], "lite": []},
+               "changed": [SAID_CS], "gone": [], "earlier": [SERVICE], "old_symbols": ""}
+r = quiet_run([SERVICE, SAID_CS], selection=sel(), comment_only=frozenset([SAID_CS]), repeat=said_repeat)
+check("comment only, repeat: a file new to the pull request runs the class that names it, and the other passed class is left out",
+      (r["darling_classes"], r.get("carried_darling")), ("D1,D3", "D2"))
+seen_args = []
+real_since = cp._changed_since_picks
+cp._changed_since_picks = lambda *a: (seen_args.append(a[3]), (None, "x since run"))[1]
+for earlier in ([SERVICE, SAID_CS], None):
+    rep = {k: v for k, v in {**said_repeat, "earlier": earlier}.items() if v is not None}
+    quiet_run([SERVICE, SAID_CS], selection=sel(), comment_only=frozenset([SAID_CS]), repeat=rep)
+cp._changed_since_picks = real_since
+check("comment only, repeat: a file the earlier run had changed, or may have, counts as changed", seen_args, [[SAID_CS], [SAID_CS]])
+
 if failures:
     print("\\n".join(failures))
     sys.exit(1)

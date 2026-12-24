@@ -37,6 +37,7 @@ public partial class ServerTab : UserControl
     private const int SystemEventsCpuTasksSubTabIndex = 8;
     private const int SystemEventsIoIssuesSubTabIndex = 9;
     private const int SystemEventsDefaultTraceSubTabIndex = 10;
+    private const int SystemEventsEntriesSubTabIndex = 11;
 
     /// <summary>Tab 18, System Events. Loads the active sub-tab only. The two chart sub-tabs share one SYSTEM feed, so one load renders both.</summary>
     private async System.Threading.Tasks.Task RefreshSystemEventsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
@@ -68,6 +69,9 @@ public partial class ServerTab : UserControl
                     break;
                 case SystemEventsIoIssuesSubTabIndex:
                     await LoadIoIssuesAsync(hoursBack, fromDate, toDate);
+                    break;
+                case SystemEventsEntriesSubTabIndex:
+                    await LoadSystemHealthEntriesAsync(hoursBack, fromDate, toDate);
                     break;
                 case SystemEventsDefaultTraceSubTabIndex:
                     await LoadDefaultTraceEventsAsync(hoursBack, fromDate, toDate);
@@ -151,6 +155,45 @@ public partial class ServerTab : UserControl
         await ShowEventPanelAsync(IoIssuesNoDataMessage, IoIssuesWindowTruncatedBanner, QueryWindowRelation.SystemHealthEvents, "system_health_events", data.Count, hoursBack, fromDate, toDate);
     }
 
+    private async System.Threading.Tasks.Task LoadSystemHealthEntriesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    {
+        int rowCount;
+        try
+        {
+            var data = await Task.Run(() => _dataService.GetSystemHealthAsync(_serverId, hoursBack, fromDate, toDate));
+            var rows = SystemHealthEntryRow.NewestFirst(data);
+            rowCount = rows.Count;
+            ShowSystemHealthEntries(rows);
+        }
+        catch (Exception) when (!ReadScope.IsCancelled)
+        {
+            ShowSystemHealthEntriesReadFailed();
+            throw;
+        }
+
+        await ShowEmptyPanelWatchedAsync(SystemHealthEntriesNoDataMessage, SystemHealthEntriesWindowTruncatedBanner,
+            () => RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, SystemHealthEntriesWindowTruncatedBanner, hoursBack, fromDate, toDate, rowCount));
+    }
+
+    internal const string SystemHealthEntriesEmptyText = "No system_health entries in this window.";
+    internal const string SystemHealthEntriesFailedText = "The system_health entries could not be read.";
+
+    internal void ShowSystemHealthEntries(List<SystemHealthEntryRow> rows)
+    {
+        _seEntriesFilterMgr!.UpdateData(rows);
+        PerformanceMonitor.Ui.EmptyState.SetMessage(SystemHealthEntriesNoDataMessage, SystemHealthEntriesEmptyText);
+        ShowEventEmptyState(SystemHealthEntriesNoDataMessage, rows.Count, "system_health_events");
+        SystemHealthEntriesCountIndicator.Text = rows.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(rows.Count, "entry", "entries") : "";
+    }
+
+    internal void ShowSystemHealthEntriesReadFailed()
+    {
+        _seEntriesFilterMgr!.UpdateData(new List<SystemHealthEntryRow>());
+        PerformanceMonitor.Ui.EmptyState.SetMessage(SystemHealthEntriesNoDataMessage, SystemHealthEntriesFailedText);
+        SystemHealthEntriesNoDataMessage.Visibility = Visibility.Visible;
+        SystemHealthEntriesCountIndicator.Text = "";
+    }
+
     private async System.Threading.Tasks.Task LoadDefaultTraceEventsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var data = await Task.Run(() => _dataService.GetDefaultTraceEventsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter));
@@ -218,7 +261,7 @@ public partial class ServerTab : UserControl
     private void ShowEventEmptyState(TextBlock message, int rowCount, string collectorName)
     {
         if (EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, awsRdsKind: AwsRdsKind.None) is { } gap)
-            message.Text = gap;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(message, gap);
         message.Visibility = rowCount == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -262,7 +305,7 @@ public partial class ServerTab : UserControl
         if (message.Tag is not string ownText)
             message.Tag = ownText = message.Text;
 
-        message.Text = skip ?? NothingNote ?? ownText;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(message, skip ?? NothingNote ?? ownText);
     }
 
     /// <summary>The per-sub-tab Refresh button reloads the active System Events sub-tab over the toolbar's

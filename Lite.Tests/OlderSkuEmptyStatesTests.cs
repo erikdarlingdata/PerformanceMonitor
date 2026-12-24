@@ -42,7 +42,7 @@ public sealed class OlderSkuEmptyStatesTests
     private static readonly DateTime At = new(2026, 11, 7, 12, 0, 0, DateTimeKind.Utc);
 
     /// <summary>The Plan Corrections grid's own sentence for a quiet window on a server whose version has automatic tuning.</summary>
-    private const string QuietWindow = "No plan corrections in the selected time window.";
+    private const string QuietWindow = "No plan corrections in this window.";
 
     /// <summary>The sentence the FinOps "Top Databases by Avg CPU / Execution" card shows when the Total card has rows and it has none.</summary>
     private const string NoExecutions = "No database recorded an execution in the last 24 hours, so there is no CPU per execution to rank.";
@@ -384,7 +384,14 @@ public sealed class OlderSkuEmptyStatesTests
     {
         if (grid.Parent is not Grid parent) return null;
         var text = parent.Children.OfType<TextBlock>().FirstOrDefault(t => t.Name == EmptyState.ElementName + "_" + grid.Name);
-        return text is { Visibility: Visibility.Visible } ? text.Text : null;
+        if (text is not { Visibility: Visibility.Visible })
+        {
+            return null;
+        }
+
+        /* #12805: a long sentence shows cut short, and the whole of it is the help text. */
+        var whole = System.Windows.Automation.AutomationProperties.GetHelpText(text);
+        return whole.Length > 0 ? whole : text.Text;
     }
 
     private static T WithServerTab<T>(string theme, Func<ServerTab, T> body)

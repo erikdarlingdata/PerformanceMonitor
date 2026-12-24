@@ -96,12 +96,12 @@ public sealed class AlertNotebookEndpointTests
         return app.GetTestServer();
     }
 
-    /// <summary>A pool pointed at a closed local port: any code path that actually dials Postgres throws
-    /// <see cref="NpgsqlException"/> (a real connection attempt against a dead port), while the auth gate's
+    /// <summary>A pool pointed at a store that closes every connection: any code path that actually dials Postgres throws
+    /// <see cref="NpgsqlException"/> (a real connection attempt against a dead store), while the auth gate's
     /// refusal never gets that far. Distinguishes "the gate answered" from "the handler ran and merely found
     /// an empty store" -- the security pin needs the FORMER, and a real store would let both look the same.</summary>
     private static NpgsqlDataSource DeadStore() =>
-        new NpgsqlDataSourceBuilder("Host=127.0.0.1;Port=1;Username=none;Password=none;Database=none;Timeout=2")
+        new NpgsqlDataSourceBuilder(FastFailingStore.Endpoint + ";Username=none;Password=none;Database=none;Timeout=2")
             .Build();
 
     private static Task<HttpContext> Send(
