@@ -381,7 +381,8 @@ public sealed class QueryStoreRegressionsToolTests : IClassFixture<SharedDuckDbF
     [InlineData("top", true)]
     [InlineData("trend", false)]
     [InlineData("trend", true)]
-    public async Task AnOldRange_OfAServerWithHistory_SaysWhereTheHistoryIs(string tool, bool watched)
+    [InlineData("trend", false, "NoRowsDb")]
+    public async Task AnOldRange_OfAServerWithHistory_SaysWhereTheHistoryIs(string tool, bool watched, string? database = null)
     {
         var service = new LocalDataService(_duckDb);
         var held = Truncate(DateTime.UtcNow).AddDays(-1);
@@ -394,8 +395,14 @@ public sealed class QueryStoreRegressionsToolTests : IClassFixture<SharedDuckDbF
         var asOf = held.AddDays(-4).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
         var root = Root(tool == "top"
             ? await McpQueryTools.GetQueryStoreTop(service, _serverManager, ServerName, 24, as_of: asOf)
-            : await McpQueryTools.GetQueryStoreDurationTrend(service, _serverManager, ServerName, 24, as_of: asOf));
+            : await McpQueryTools.GetQueryStoreDurationTrend(service, _serverManager, ServerName, 24, as_of: asOf, database_name: database));
         var message = root.GetProperty("message").GetString()!;
+
+        if (database is not null)
+        {
+            Assert.Contains($"{ServerName} has Query Store history", message, StringComparison.Ordinal);
+            Assert.DoesNotContain(database, message, StringComparison.Ordinal);
+        }
 
         Assert.DoesNotContain("may not be enabled", message, StringComparison.Ordinal);
         Assert.Equal((watched ? "empty" : "unavailable", message), (root.GetProperty("status").GetString(), message));

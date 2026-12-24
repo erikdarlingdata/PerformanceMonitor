@@ -25,6 +25,9 @@ public sealed class ComposePanelUnwatchedNoticeLiveTests
     private const string Held = "compose-watch-held";
     private const string Stopped = "compose-watch-stopped";
     private const string Postgres = "compose-watch-postgres";
+    private const string StoppedPlans = "compose-watch-stopped-plans";
+    private const string Added = "compose-watch-added";
+    private static readonly string[] Old = ["compose-watch-old-a", "compose-watch-old-b"];
 
     private const string Count = "{\"source\":\"deadlocks\",\"measure\":\"deadlock_count\",\"aggregate\":\"count\",\"viz\":\"stat\"}";
     private const string Series = "{\"source\":\"deadlocks\",\"measure\":\"deadlock_count\",\"aggregate\":\"count\",\"timeBucket\":\"hour\",\"viz\":\"line\"}";
@@ -52,9 +55,10 @@ public sealed class ComposePanelUnwatchedNoticeLiveTests
         }
 
         await using var source = NpgsqlDataSource.Create(connectionString);
-        async Task<(JsonArray Rows, string? Notice)> RunAsync(string panel, params string[] servers)
+        Task<(JsonArray Rows, string? Notice)> RunAsync(string panel, params string[] servers) => RunAtAsync(panel, 23, end, servers);
+        async Task<(JsonArray Rows, string? Notice)> RunAtAsync(string panel, int hours, DateTime windowEnd, params string[] servers)
         {
-            var body = new JsonObject { ["panel"] = JsonNode.Parse(panel), ["hours"] = 23 };
+            var body = new JsonObject { ["panel"] = JsonNode.Parse(panel), ["hours"] = hours };
             if (servers.Length > 0)
             {
                 body["server"] = new JsonArray(servers.Select(s => (JsonNode?)JsonValue.Create(s)).ToArray());
@@ -62,7 +66,7 @@ public sealed class ComposePanelUnwatchedNoticeLiveTests
 
             var outcome = await ComposePanelRunner.RunComposedPanelCoreAsync(
                 DarlingWebEndpoints.ComposeHost, source, body, ComposePanelRunner.ComposeClientDeadlineHeadroomSeconds,
-                remapClientTimeout: true, includeDataStartFields: false, ct, nowUtc: end);
+                remapClientTimeout: true, includeDataStartFields: false, ct, nowUtc: windowEnd);
             Assert.NotNull(outcome.Payload);
             return ((JsonArray)outcome.Payload!["rows"]!, outcome.Payload["notice"]?.GetValue<string>());
         }
@@ -85,5 +89,37 @@ public sealed class ComposePanelUnwatchedNoticeLiveTests
         var both = await RunAsync(Count, Held, Stopped);
         Assert.Equal($"1 of 2 servers was not watched over the whole range. {Stopped}: {count.Notice}", both.Notice);
         Assert.Equal(both.Notice, (await RunAsync(Count)).Notice);
+
+        await using (var connection = new NpgsqlConnection(connectionString))
+        {
+            await connection.OpenAsync(ct);
+            await WindowFloorLiveHarness.SeedServerAsync(connection, Added, end.AddHours(-10), "deadlocks", null, 10, end, [], ct);
+            for (var at = end.AddHours(-10).AddMinutes(5); at <= end; at = at.AddMinutes(30))
+            {
+                await WindowFloorLiveHarness.SeedRunAsync(connection, Added, "deadlocks", "ERROR", at, ct);
+            }
+
+            await WindowFloorLiveHarness.SeedWatchStateAsync(connection, StoppedPlans, "plan_correction", "stopped", end, [], ct);
+            foreach (var name in Old)
+            {
+                await WindowFloorLiveHarness.SeedServerAsync(connection, name, end.AddDays(-59), "deadlocks", end.AddDays(-41), 15, end.AddDays(-14), [], ct);
+            }
+        }
+
+        var plans = (await RunAsync("{\"source\":\"plan_correction\",\"measure\":\"plan_correction_captures\",\"aggregate\":\"count\",\"viz\":\"stat\"}", StoppedPlans)).Notice;
+        Assert.NotNull(plans);
+        Assert.Contains("was watched", plans, StringComparison.Ordinal);
+
+        /* A server added inside the window whose runs all fail: the start of its data does not hide that nothing was watched. */
+        var added = (await RunAsync(Count, Added)).Notice;
+        Assert.NotNull(added);
+        Assert.Contains("partial window", added, StringComparison.Ordinal);
+        Assert.Contains("no run succeeded", added, StringComparison.Ordinal);
+
+        /* Good runs over a range past the table's purge edge do not show that nothing happened. Inside the edge they do. */
+        var purged = (await RunAtAsync(Count, 120, end.AddDays(-35), Old)).Notice;
+        Assert.NotNull(purged);
+        Assert.Contains("The store no longer holds the rows from the time of this range", purged, StringComparison.Ordinal);
+        Assert.Null((await RunAtAsync(Count, 120, end.AddDays(-15), Old)).Notice);
     }
 }

@@ -1008,7 +1008,10 @@ public sealed class DarlingMcpTrendTools
                         disclosure, databases), cancellationToken, startUtc);
                 }
 
-                var everSampled = await DarlingTrendReader.HasAnyQueryStoreHistoryAsync(postgres, resolved.ServerId, cancellationToken);
+                /* #13018: the hourly rollup outlives the raw rows, so a server found only there has history. The rollup route proves the view exists. */
+                var everSampled = await DarlingTrendReader.HasAnyQueryStoreHistoryAsync(postgres, resolved.ServerId, cancellationToken)
+                    || (route.UseRollup && await DarlingTrendReader.HasAnySampleAsync(
+                        postgres, $"SELECT 1 FROM {TimescaleSupport.QueryStoreStatsCorrectedHourlyView} WHERE server_id = $1 LIMIT 1", resolved.ServerId, cancellationToken));
                 if (!everSampled)
                 {
                     /* #6181: a server just added stores nothing until its first Query Store interval closes. When the
@@ -1054,10 +1057,11 @@ public sealed class DarlingMcpTrendTools
                 }
 
                 var watch = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(postgres, resolved.ServerId, startUtc, now, heldElsewhere: route is { UseRollup: true, RollupFloorUtc: not null }, cancellationToken);
-                /* #13018: a range nobody watched, or whose rows are gone, says where this server's history is. The rollup's floor is the store's, not this server's. */
+                /* #13018: a range nobody watched, or whose rows are gone, says where this server's history is. The rollup's floor is the store's, not this server's.
+                   The history is asked of the whole server, so the sentence names no database. */
                 var quiet = watch.Kind is WatchKind.NotWatched or WatchKind.NotHeld or WatchKind.EveryRunFailed
                     && await RetentionCause.OutsideHistoryAsync(
-                        postgres, resolved.ServerId, ScopedServer(resolved.DisplayName, databases), startUtc, now, tierFloor: null, fromRaw: !route.UseRollup, watch, cancellationToken) is { } outside
+                        postgres, resolved.ServerId, resolved.DisplayName, startUtc, now, tierFloor: null, fromRaw: !route.UseRollup, watch, cancellationToken) is { } outside
                         ? outside
                         : QuietWindowMessage(ScopedServer(resolved.DisplayName, databases), hours_back, "Query Store", watch);
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus("empty", quiet, WithWatch(disclosure, watch), databases, WatchedState(watch)), cancellationToken, startUtc);

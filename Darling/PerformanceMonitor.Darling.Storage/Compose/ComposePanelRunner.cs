@@ -652,10 +652,15 @@ internal static class ComposePanelRunner
                 retentionNotice = dataStartNotice?.Text;
             }
 
-            /* #13018: 0 or no row over a range nobody watched is not an all-clear. */
-            retentionNotice ??= await ComposeStoreAvailability.FindUnwatchedNoticeAsync(
-                postgres, plan!.Measure.SourceTable, HoldsNothing(rows), queryStoreWideEligible || compiled.Route.IsCagg, serverScope, authorizedServerIds,
-                start, end, composedQuerySeconds, cancellationToken, logger);
+            /* #13018: 0 or no row over a range nobody watched is not an all-clear. After a data-start notice, only the part it says the panel
+               covers is judged. A tier notice stands alone. */
+            if (retentionNotice is null || dataStartNotice is not null)
+            {
+                var unwatched = await ComposeStoreAvailability.FindUnwatchedNoticeAsync(
+                    postgres, plan!.Measure.SourceTable, HoldsNothing(rows), queryStoreWideEligible || compiled.Route.IsCagg, serverScope, authorizedServerIds,
+                    dataStartNotice?.DataStartUtc ?? start, end, composedQuerySeconds, cancellationToken, logger);
+                retentionNotice = ComposeStoreAvailability.CombineNotices(retentionNotice, unwatched);
+            }
 
             /* #9883: a fleet time series whose Auto bucket resolved to hour says so, and how to get minute detail. It rides the same
                notice the page, the Viewer and the MCP tool already show, after any partial-window sentence. */
