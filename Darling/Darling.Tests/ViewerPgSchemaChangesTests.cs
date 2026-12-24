@@ -37,7 +37,7 @@ public sealed class ViewerPgSchemaChangesTests
     [InlineData(null, """{"partitions_added":3,"partition_names":["p1","p2","p3"]}""", "3 partitions added (p1, p2, p3)")]
     [InlineData(null, """{"partitions_dropped":25,"partition_names":["p1","p2"]}""", "25 partitions dropped (p1, p2 and 23 more)")]
     [InlineData(null, """{"partitions_added":1}""", "1 partition added")]
-    [InlineData(null, """{"partitions_added":2,"partitions_dropped":1,"partition_names":["p1","p2","p3"]}""", "2 partitions added, 1 partition dropped")]
+    [InlineData(null, """{"partitions_added":2,"partitions_dropped":1,"partition_names":["p1","p2","p3"]}""", "2 partitions added (p1, p2), 1 partition dropped (p3)")]
     [InlineData(null, """{"bytes_before":1288490189,"bytes_after":3650722202}""", "1.2 GB to 3.4 GB")]
     [InlineData(null, """{"not_listed":120}""", "120 more changes")]
     [InlineData("public.old_name", """{"recreated":true,"columns_added":["a"],"body_changed":true}""",
@@ -72,7 +72,11 @@ public sealed class ViewerPgSchemaChangesTests
             new[] { "Created", "Altered", "Renamed", "Dropped", "Partitions changed", "Size jump", "Not all listed" },
             new[] { "created", "altered", "renamed", "dropped", "partitions_changed", "size_jump", "truncated_list" }
                 .Select(PgDisplay.SchemaChangeKind));
-        Assert.Equal("No schema change in this window.", ViewerServerTab.SchemaChangesEmptyText(true, "srv"));
-        Assert.Contains("not been collected", ViewerServerTab.SchemaChangesEmptyText(false, "srv"));
+        Assert.Contains("srv", ViewerServerTab.SchemaChangesEmptyText(new(false, null, []), "srv").Text);
+        Assert.Null(ViewerServerTab.SchemaChangesEmptyText(new(true, null, []), "srv").Detail);
+        var unread = ViewerServerTab.SchemaChangesEmptyText(new(true, null, ["db1", "db2", "db3"]), "srv");
+        Assert.Contains("db1", unread.Text);
+        Assert.DoesNotContain("db3", unread.Text);
+        Assert.Contains("db3", unread.Detail);
     }
 }

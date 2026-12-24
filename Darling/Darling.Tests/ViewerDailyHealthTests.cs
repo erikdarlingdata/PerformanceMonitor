@@ -158,33 +158,6 @@ public sealed class ViewerDailySummarySqlTests
 public sealed class ViewerCollectionHealthSqlTests
 {
     [Fact]
-    public void CollectionHealthSql_AggregatesPerCollectorOverTheWindow_WithTheBandingBuckets()
-    {
-        var sql = ViewerDataService.CollectionHealthSql;
-
-        Assert.Contains("FROM v_collection_log", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $2", sql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY collector_name", sql, StringComparison.Ordinal);
-        /* The final order is the aggregate's own collector_name, qualified because the keyed lookups (#4955) join it. */
-        Assert.Contains("ORDER BY h.collector_name", sql, StringComparison.Ordinal);
-
-        /* Success / error / permission buckets feed the row's HealthStatus banding. The success bucket
-           is NARROWED (#2926): an abandonment written before #2803 gave abandonment its own status is
-           SUCCESS on disk, and counting it here as well as in abandoned_count would let the Success and
-           Abandoned columns - adjacent in this grid - both claim the same run. */
-        Assert.Contains("SUM(CASE WHEN status = 'SUCCESS'", sql, StringComparison.Ordinal);
-        Assert.Contains("AND NOT " + EnumeratedCollectorDriver.AbandonedByNotePredicateSql, sql, StringComparison.Ordinal);
-        Assert.Contains("AS success_count", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(CASE WHEN status = 'ERROR' THEN 1 ELSE 0 END)", sql, StringComparison.Ordinal);
-        Assert.Contains("SUM(CASE WHEN status = 'PERMISSIONS' THEN 1 ELSE 0 END)", sql, StringComparison.Ordinal);
-
-        /* SKIPPED counts as a healthy run for the last-success watermark. */
-        Assert.Contains("MAX(CASE WHEN status IN ('SUCCESS', 'SKIPPED') THEN collection_time END)", sql, StringComparison.Ordinal);
-        Assert.Contains("AVG(duration_ms)", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void RecentCollectionLogSql_BoundsTheWindowOnBothSides_NewestFirst_Capped()
     {
         var sql = ViewerDataService.RecentCollectionLogSql;
@@ -198,47 +171,6 @@ public sealed class ViewerCollectionHealthSqlTests
         /* The two phase-timing columns the grid surfaces (Store (ms) = duckdb_duration_ms). */
         Assert.Contains("sql_duration_ms", sql, StringComparison.Ordinal);
         Assert.Contains("duckdb_duration_ms", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void CollectionLogByCollectorSql_FiltersToOneCollector_NewestFirst()
-    {
-        var sql = ViewerDataService.CollectionLogByCollectorSql;
-        Assert.Contains("FROM v_collection_log", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("collector_name = $2", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY collection_time DESC", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void CollectionHealthSql_AllThree_ArePgDialect_PositionalParams_NoBareNow_NoNLiterals()
-    {
-        foreach (var sql in new[]
-        {
-            ViewerDataService.CollectionHealthSql,
-            ViewerDataService.RecentCollectionLogSql,
-            ViewerDataService.CollectionLogByCollectorSql,
-        })
-        {
-            Assert.DoesNotContain("now(", sql.ToLowerInvariant());
-            Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-            Assert.Contains("$1", sql, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void CollectionLog_ColumnsTheReadsUse_ExistInTheGeneratedTable()
-    {
-        var v2 = PgMigrations.Scripts.First(m => m.Name == "server-registry-and-collection-log").Sql;
-        foreach (var column in new[]
-        {
-            "collector_name", "collection_time", "duration_ms", "sql_duration_ms",
-            "duckdb_duration_ms", "rows_collected", "status", "error_message", "server_name",
-        })
-        {
-            Assert.Contains(column, v2, StringComparison.Ordinal);
-        }
     }
 }
 

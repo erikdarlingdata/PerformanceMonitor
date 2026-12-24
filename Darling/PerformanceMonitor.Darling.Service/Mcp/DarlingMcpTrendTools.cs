@@ -1425,8 +1425,8 @@ public sealed class DarlingMcpTrendTools
             : DescribeEmptyCoverage(route.UseRollup ? route.RollupFloorUtc : null, windowStartUtc, windowEndUtc);
 
         /* The tier word and the unserved-head rule are the Storage definitions the viewer's chart title also
-           reads (#3653) — QueryStoreTrendRouting.SourceWord / UnservedBefore — so the payload and the desktop
-           cannot disagree about what served a window or whether its head was reached. */
+           reads (#3653) — QueryStoreTrendRouting.SourceWord / UnservedBefore. The desktop chart may read the interval
+           table where this tool reads the rollup or raw (#13062), and each names its own source. */
         if (!route.UseRollup)
         {
             return new TrendDisclosure(QueryStoreTrendRouting.SourceWord(route), effectiveStart, windowEndUtc, truncated, "per-interval", null, BucketMinutes: null);

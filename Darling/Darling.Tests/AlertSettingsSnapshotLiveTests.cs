@@ -33,7 +33,7 @@ public class AlertSettingsSnapshotLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the settings snapshot read (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         await using var writer = new NpgsqlConnection(scratch.ConnectionString);
         await writer.OpenAsync(ct);
         await PgMigrations.MigrateAsync(writer, ct);

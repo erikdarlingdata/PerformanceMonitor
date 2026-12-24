@@ -473,8 +473,7 @@ AND   s.server_id <> 0";
     /* ─────────── #3893 arm 2: the same read, composed from the hourly aggregate + a raw head slice ───────────
        Moved to CollectionHealthRollupSupport in Storage (#4226) so the viewer's ViewerDataService reads the
        SAME guard and composer instead of carrying its own raw-only fleet scan. The members below are thin
-       wrappers — same names, same values, same behavior — so this file's own pins (FreshStoreWatermarkTests,
-       CollectionHealthAggregateTests, FleetCollectionHealthMemoTests) needed no rewrite beyond the one
+       wrappers — same names, same values, same behavior — so this file's own pins (CollectionHealthAggregateTests, FleetCollectionHealthMemoTests) needed no rewrite beyond the one
        source-text scan for the guard's catch clause, which moved to Storage with the method it guards. */
 
     /// <summary>See <see cref="CollectionHealthRollupSupport.RollupProbeSql"/>.</summary>
@@ -515,7 +514,7 @@ AND   s.server_id <> 0";
         CollectionHealthRollupSupport.RollupPlanAsync(postgres, headEnd, cancellationToken);
 
     /// <summary>The usable/not verdict alone, for existing pins that predate #4477's hole-hours plan
-    /// (<see cref="CollectionHealthAggregateTests"/>, <see cref="FreshStoreWatermarkTests"/>): still true for
+    /// (<see cref="CollectionHealthAggregateTests"/>): still true for
     /// EVERY case those pins exercise, since none of them plant a repairable hole — they either have none, or
     /// exceed the repair cap on the same runs that expect unusable.</summary>
     internal static async Task<bool> CollectionHealthRollupUsableAsync(

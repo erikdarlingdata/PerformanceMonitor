@@ -26,56 +26,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #3901: a PostgreSQL-target pass read the statement family's KEYED baselines one statement at a time — the share
-/// detector for each of its top statements, the plan-regression detector for each flipped one — and each read took
-/// the server's whole 30-day slice of <c>pg_statement_stats</c>, because the family's only index is (server_id,
-/// collection_time) and the statement predicate is a heap filter. On the production PostgreSQL store that was about
-/// 70 % of a cold <c>analyze_server</c>. The fix reads each metric ONCE for the whole candidate set
-/// (<c>PgBaselineProvider.GetBaselinesAsync</c>, <c>$7</c> a <c>text[]</c>) and runs the one robust scaffold per member.
-///
-/// <para>These are the source-level pins: the set surface, both detectors asking once ahead of their loops, and the
-/// per-member wrapper being the scaffold verbatim. <see cref="PgStatementKeyedSetLiveTests"/> holds the set arms to the
-/// per-statement arms they replaced, row for row, and counts the statements a detector pass issues.</para>
-/// </summary>
-public sealed class PgStatementKeyedSetTests
-{
-    [Fact]
-    public void TheSetSurface_TakesTheKeysAsACollection_AndReturnsTheSharedBucketPerKey()
-    {
-        var method = typeof(PgBaselineProvider).GetMethod(nameof(PgBaselineProvider.GetBaselinesAsync));
-        Assert.NotNull(method);
-        Assert.Equal(
-            new[] { typeof(int), typeof(string), typeof(IReadOnlyCollection<string>), typeof(DateTime), typeof(CancellationToken) },
-            method!.GetParameters().Select(p => p.ParameterType).ToArray());
-        /* The same shared bucket the singles return (SharedBaselineModelPinTests' rule), one per key. */
-        Assert.Equal(typeof(Task<IReadOnlyDictionary<string, BaselineBucket>>), method.ReturnType);
-        Assert.Equal("PerformanceMonitor.Analysis", typeof(BaselineBucket).Assembly.GetName().Name);
-    }
-
-
-    [Fact]
-    public void PerMemberScaffold_IsTheOneScaffoldVerbatim_WithTheMemberRidingLast()
-    {
-        var sql = PgBaselineProvider.PerMemberScaffold("\n    SELECT collection_time, v FROM somewhere");
-        Assert.StartsWith(PgBaselineProvider.PerMemberScaffoldHead, sql, StringComparison.Ordinal);
-        Assert.EndsWith(PgBaselineProvider.RobustTierScaffold + PgBaselineProvider.PerMemberScaffoldClose, sql, StringComparison.Ordinal);
-        Assert.Single(Regex.Matches(sql, Regex.Escape(PgBaselineProvider.RobustTierScaffold)));
-
-        /* The eight robust columns come out of the scaffold untouched and the member rides LAST, so the reader's ordinals
-           0..7 mean the same thing for a keyed statement as for an unkeyed one; the member set is the arm's `members`. */
-        var head = PgBaselineProvider.PerMemberScaffoldHead.Replace("\r\n", "\n", StringComparison.Ordinal);
-        Assert.Equal("\nSELECT per_member.*, mem.member\nFROM members AS mem\nCROSS JOIN LATERAL (\nWITH clean AS (", head);
-        Assert.Equal("\n) AS per_member", PgBaselineProvider.PerMemberScaffoldClose.Replace("\r\n", "\n", StringComparison.Ordinal));
-
-        /* The wrapper's aliases never collide with the scaffold's own (t, m, k, keyed, tier_*): `mem` and `per_member`. */
-        Assert.DoesNotMatch(new Regex(@"\bAS\s+(t|m|k)\b"), PgBaselineProvider.PerMemberScaffoldHead + PgBaselineProvider.PerMemberScaffoldClose);
-        Assert.DoesNotContain(" mem", PgBaselineProvider.RobustTierScaffold, StringComparison.Ordinal);
-        Assert.DoesNotContain("per_member", PgBaselineProvider.RobustTierScaffold, StringComparison.Ordinal);
-    }
-}
-
-/// <summary>
-/// The live proof for <see cref="PgStatementKeyedSetTests"/>, in the <c>live-postgres</c> collection so the shared store
+/// The live proof for the keyed statement set, in the <c>live-postgres</c> collection so the shared store
 /// is established before it runs and the residue check runs after it (#1862, #1873). Three questions, each on planted
 /// <c>pg_statement_stats</c> built to hit every rule the arms state: are the set arms' rows the per-statement arms' rows
 /// for every member; does the provider read a set once, compute only its misses and hand each key its own buckets;

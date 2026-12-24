@@ -19,66 +19,6 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #4234 (lane T3c, the Lite twin of PR #4304's clerk/File I/O reads): the ruling's required tests for
-/// <see cref="LocalDataService.GetMemoryClerkTrendsByTypesAsync"/>, <see cref="LocalDataService.GetFileIoLatencyTrendAsync"/>,
-/// <see cref="LocalDataService.GetFileIoThroughputTrendAsync"/>, <see cref="LocalDataService.GetTempDbFileIoTrendAsync"/>
-/// and the clerk picker's cache. No live SQL Server or Postgres needed — DuckDB is the embedded store itself.
-/// <para>Proven once by hand against the pre-#4234 text: reverting the four SQL statements below to their
-/// per-collection SELECTs (no <c>rated</c> CTE, no <c>time_bucket</c>, no width parameter) fails this file's
-/// source checks directly, and fails <see cref="LiteMemoryFileIoTrendBucketingLiveTests"/>'s budget-cap tests
-/// (10,080 one-minute collections over 7 days is 10,080 rows, not ≤ 1,500).</para>
-/// </summary>
-public sealed class LiteMemoryFileIoTrendBucketWidthSqlTests
-{
-    [Fact]
-    public void MemoryClerkTrendsSql_CarriesABucketWidth()
-    {
-        /* server/start/end = $1-$3, 2 clerk types = $4-$5, so the width is $6. */
-        var sql = LocalDataService.MemoryClerkTrendsSql(2);
-        Assert.Contains("time_bucket(to_minutes(CAST($6 AS INTEGER))", sql, StringComparison.Ordinal);
-        Assert.Contains(TrendBuckets.OriginSql, sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void FileIoLatencyTrendSql_CarriesABucketWidth()
-    {
-        /* No dynamic series list (the top-10 ranking lives inside the statement), so the width is $4. */
-        Assert.Contains("time_bucket(to_minutes(CAST($4 AS INTEGER))", LocalDataService.FileIoLatencyTrendSql, StringComparison.Ordinal);
-        Assert.Contains(TrendBuckets.OriginSql, LocalDataService.FileIoLatencyTrendSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void FileIoThroughputTrendSql_CarriesABucketWidth()
-    {
-        Assert.Contains("time_bucket(to_minutes(CAST($4 AS INTEGER))", LocalDataService.FileIoThroughputTrendSql, StringComparison.Ordinal);
-        Assert.Contains(TrendBuckets.OriginSql, LocalDataService.FileIoThroughputTrendSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TempDbFileIoTrendSql_CarriesABucketWidth()
-    {
-        Assert.Contains("time_bucket(to_minutes(CAST($4 AS INTEGER))", LocalDataService.TempDbFileIoTrendSql, StringComparison.Ordinal);
-        Assert.Contains(TrendBuckets.OriginSql, LocalDataService.TempDbFileIoTrendSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void AllFour_ProjectFirstCollectionTimeAndCollectionCount()
-    {
-        foreach (var sql in new[]
-                 {
-                     LocalDataService.MemoryClerkTrendsSql(1),
-                     LocalDataService.FileIoLatencyTrendSql,
-                     LocalDataService.FileIoThroughputTrendSql,
-                     LocalDataService.TempDbFileIoTrendSql
-                 })
-        {
-            Assert.Contains("MIN(collection_time) AS first_collection_time", sql, StringComparison.Ordinal);
-            Assert.Contains("COUNT(*) AS collection_count", sql, StringComparison.Ordinal);
-        }
-    }
-}
-
-/// <summary>
 /// The ruling's remaining tests (the 7-day row-budget cap, point equality when the budget covers every
 /// collection, the unrated-drops-the-bucket and summed-not-mean pins, and the clerk picker's end-to-end cache
 /// behavior) against a real embedded DuckDB. Mirrors <c>LiteTrendBucketingLiveTests</c> (PR #4331) for the

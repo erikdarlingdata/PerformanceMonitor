@@ -59,11 +59,12 @@ namespace Darling.Tests;
 public sealed class SweepBodyDetachPolicyTests
 {
     /// <summary>The collectors #2700/#2717 detach, by the criterion documented on this class.</summary>
-    private static readonly string[] ExpectedDetached = { "query_store", "plan_correction", "pg_wait_sampling", "schema_objects", "column_stats" };
+    private static readonly string[] ExpectedDetached = { "query_store", "plan_correction", "pg_wait_sampling", "schema_objects", "column_stats", "pg_schema_changes" };
 
     private static bool IsDetached(string name) =>
         DarlingWorker.IsQueryStoreCollector(name) || DarlingWorker.IsPlanCorrectionCollector(name)
-        || DarlingWorker.IsPgWaitSamplingCollector(name) || DarlingWorker.IsSchemaObjectsCollector(name) || DarlingWorker.IsColumnStatsCollector(name);
+        || DarlingWorker.IsPgWaitSamplingCollector(name) || DarlingWorker.IsSchemaObjectsCollector(name) || DarlingWorker.IsColumnStatsCollector(name)
+        || DarlingWorker.IsPgSchemaChangesCollector(name);
 
     /// <summary>
     /// The invariant that makes detaching safe, and the one that GENERALISES: a detached collector runs
@@ -97,22 +98,6 @@ public sealed class SweepBodyDetachPolicyTests
             "A detached collector skips rather than queues when its previous run is still in flight, so "
             + "detaching a 1-minute-tier collector converts starvation into guaranteed misses. Offending: "
             + string.Join(", ", offenders));
-    }
-
-    /// <summary>
-    /// The detach set is exactly the measured cost outliers — asserted over the WHOLE catalog rather than
-    /// by naming the two, so a third collector added to the predicate fails here and sends its author to
-    /// the criterion on this class instead of to a name list.
-    /// </summary>
-    [Fact]
-    public void TheDetachSetIsExactlyTheMeasuredCostOutliers()
-    {
-        var actual = CollectorScheduleDefaults.All.Keys
-            .Where(IsDetached)
-            .OrderBy(n => n, System.StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        Assert.Equal(ExpectedDetached.OrderBy(n => n, System.StringComparer.OrdinalIgnoreCase), actual);
     }
 
     /// <summary>

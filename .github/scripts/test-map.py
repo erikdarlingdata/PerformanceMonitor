@@ -104,7 +104,7 @@ PLUMBING_COLLECTIONS = ("live-postgres",)
 # a PgMigrations.cs change broke 389 classes, 8 of them without a map edge). Keep this list small and fixed. build_map
 # fails when one of them is not in the Darling map (renamed, a Guard class, never ran) and the rule drops an edge: a
 # missing bootstrap class would leave nothing to run for a setup change.
-BOOTSTRAP_CLASSES = ("CollectorTableCatalogShadowTests", "LivePostgresStoreFixtureTests", "MigrationUpgradeLadderLiveTests",
+BOOTSTRAP_CLASSES = ("CollectorTableCatalogShadowTests", "MigrationUpgradeLadderLiveTests",
                      "ScratchPostgresTemplateLiveTests", "TimescaleSupportTests")
 PLUMBING_SUITES = ("darling",)
 # Classes that keep a wide Darling text pattern (#5876). Before the fix every class of a test file that spelled

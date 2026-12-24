@@ -488,8 +488,8 @@ public sealed partial class DarlingMcpDataTools
                     Under the DEFAULT ordering the page is a contiguous slice of the window's tail, so its
                     oldest row IS how far back the read reached -- the #3287 figure. Under a duration floor
                     it is a cost-RANKED sample drawn from the whole window, so its oldest row says how old
-                    the slowest runs happen to be and says NOTHING about reach. QueryStoreTopWindowTests
-                    states the general form of that trap for get_query_store_top, where the rows are ALWAYS
+                    the slowest runs happen to be and says NOTHING about reach. The same trap
+                    holds for get_query_store_top, where the rows are ALWAYS
                     cost-ranked and the window therefore has to come from a bounded probe; here the rows are
                     reach under one ordering and a sample under the other, so the field NAMES what it is and
                     the tool description says which case is which, rather than one number quietly meaning

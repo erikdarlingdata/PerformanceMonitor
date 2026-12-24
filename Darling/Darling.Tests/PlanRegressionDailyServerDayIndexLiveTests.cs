@@ -67,7 +67,7 @@ public sealed class PlanRegressionDailyServerDayIndexLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = await MigratedConnectionAsync(scratch, ct);
 
         Assert.Equal(new[] { "server_id", "day" }, await KeyColumnsAsync(connection, ct));
@@ -102,7 +102,7 @@ public sealed class PlanRegressionDailyServerDayIndexLiveTests
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), Skip);
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = await MigratedConnectionAsync(scratch, ct);
         await ExecuteAsync(connection, @"
 INSERT INTO collect.plan_regression_daily

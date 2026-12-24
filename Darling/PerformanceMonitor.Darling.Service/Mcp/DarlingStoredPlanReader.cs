@@ -917,7 +917,8 @@ internal static class DarlingStoredPlanReader
         await transaction.RollbackAsync(gateSavepoint, CancellationToken.None);
         if (gate.DecisionError is { } decisionError)
         {
-            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, postgres, [serverId], windowEndUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
+            /* The rollback above left the transaction usable, and the statement below still runs in it. */
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(decisionError, connection, aborted: null, [serverId], windowEndUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
             ReadScope.Note(ReadFallback.GateFailed);
         }
 
