@@ -134,14 +134,14 @@ public sealed class CardWatchChunksLiveTests
             .Where(m => m.Contains("Query Text:", StringComparison.Ordinal) && m.Contains("FROM collect.collection_log", StringComparison.Ordinal)).ToList();
         Assert.Equal(2, reads.Count);
         /* The range and its gap, then the day before the range too. */
-        Assert.Equal(await ChunksAsync(store, start.AddMinutes(-21), end.AddMinutes(21), ct), ChunksIn(reads[0]));
-        Assert.Equal(await ChunksAsync(store, start.AddDays(-1), start.AddMinutes(30), ct), ChunksIn(reads[1]));
+        string[] expected = [await ChunksAsync(store, start.AddMinutes(-21), end.AddMinutes(21), ct), await ChunksAsync(store, start.AddDays(-1), start.AddMinutes(30), ct)];
+        Assert.Equal(expected, reads.Select(ChunksIn));
     }
 
-    private static IEnumerable<string> ChunksIn(string plan) =>
-        Regex.Matches(plan, @"_hyper_\d+_\d+_chunk\b").Select(m => m.Value).Distinct().Order(StringComparer.Ordinal);
+    private static string ChunksIn(string plan) =>
+        string.Join(", ", Regex.Matches(plan, @"_hyper_\d+_\d+_chunk\b").Select(m => m.Value).Distinct().Order(StringComparer.Ordinal));
 
-    private static async Task<IEnumerable<string>> ChunksAsync(NpgsqlDataSource store, DateTime from, DateTime to, CancellationToken ct)
+    private static async Task<string> ChunksAsync(NpgsqlDataSource store, DateTime from, DateTime to, CancellationToken ct)
     {
         await using var command = store.CreateCommand("""
             SELECT chunk_name::text
@@ -159,7 +159,7 @@ public sealed class CardWatchChunksLiveTests
             names.Add(reader.GetString(0));
         }
 
-        return names.Order(StringComparer.Ordinal);
+        return string.Join(", ", names.Order(StringComparer.Ordinal));
     }
 
     private static async Task AddServerAsync(NpgsqlDataSource store, int id, DateTime created, CancellationToken ct)
