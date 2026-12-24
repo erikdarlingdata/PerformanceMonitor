@@ -6,6 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -24,8 +26,44 @@ public static class RingBufferLossAnswer
     /// The clause an empty answer gives instead of its all-clear when the window lost events (REVIEW-TRAPS:39): collector runs that saw
     /// nothing prove nothing about events the ring buffer evicted before those runs read it. It follows "but ". Both apps use this text.
     /// </summary>
-    public const string LostEventsClaim =
-        "the ring buffer lost events before they were collected (see hints.ring_buffer_loss), so the window is incomplete and finding nothing does not mean nothing happened";
+    private const string LostEventsClaim =
+        "the ring buffer lost events before they were collected, so the window is incomplete and finding nothing does not mean nothing happened";
+
+    /// <summary>
+    /// The clause for <paramref name="loss"/>, which follows "but ". A window with only unknown runs counted no loss, so it says
+    /// what those runs know: they met what looks like another capture session than the last good read (#13034). The times are those runs' own.
+    /// </summary>
+    public static string Claim(RingBufferLossNote.LossWindow loss)
+    {
+        if (loss.Evicted > 0 || loss.Dropped > 0)
+        {
+            return LostEventsClaim;
+        }
+
+        const string causes = RingBufferLossNote.SessionChangeCauses + ", so events in between could not be counted and some may be missing";
+        var first = Stamp(loss.FirstLossUtc);
+        var last = Stamp(loss.LastLossUtc);
+        if (loss.UnknownRuns > 1)
+        {
+            var when = first == last ? "at " + first : "between " + first + " and " + last;
+            return CountText.Plural(loss.UnknownRuns, "collector run") + " " + when + " each found what looks like a different capture session than the good read before " + causes;
+        }
+
+        var span = RingBufferLossNote.TryParse(loss.NewestNote, out var newest) && newest.WindowSeconds > 0
+            ? ", " + RingBufferTruncationNote.FormatAge(newest.WindowSeconds) + " earlier"
+            : "";
+        return "the collector run at " + last + " found what looks like a different capture session than the last good read" + span + " " + causes;
+    }
+
+    /* With seconds and " UTC", the web page shows the time in the reader's own zone. */
+    private static string Stamp(DateTime utc) => utc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " UTC";
+
+    /// <summary><see cref="Claim"/> as a sentence of its own.</summary>
+    public static string ClaimSentence(RingBufferLossNote.LossWindow loss)
+    {
+        var claim = Claim(loss);
+        return char.ToUpperInvariant(claim[0]) + claim[1..] + ".";
+    }
 
     /// <summary>
     /// The note a database-filtered answer adds to its <c>ring_buffer_loss</c> (#8146): the XE session and its ring buffer are the

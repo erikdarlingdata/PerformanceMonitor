@@ -1342,10 +1342,9 @@ public sealed class DarlingMcpBlockingTools
         {
             hints[RingBufferLossAnswer.Key] = lost.ToPayload(!databases.IsAll);
             /* #12948: the web page shows only truncation_note, so the loss is said there too. */
-            var lostSentence = "Also, " + RingBufferLossAnswer.LostEventsClaim + ".";
             hints["truncation_note"] = window?.TruncationNote is { } cut
-                ? cut + " " + lostSentence
-                : "T" + RingBufferLossAnswer.LostEventsClaim[1..] + ".";
+                ? cut + " Also, " + RingBufferLossAnswer.Claim(lost) + "."
+                : RingBufferLossAnswer.ClaimSentence(lost);
         }
 
         /* #8146: runs that saw nothing say nothing about the events the ring buffer lost before they read it, so a lossy window
@@ -1357,9 +1356,9 @@ public sealed class DarlingMcpBlockingTools
                 McpHelpers.QuietUnlessCut(
                     window?.WindowTruncated == true, window?.EffectiveStart, note: window?.WatchSentence,
                     factual: $"No {subject} was recorded for {serverName}{ForChosenDatabases(databases)} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}. {CountText.Plural(captureCount, "collector run")} did execute over this window",
-                    coveredClaim: (loss is null ? ", so this is a genuine all-clear rather than missing data" : ", but " + RingBufferLossAnswer.LostEventsClaim)
+                    coveredClaim: (loss is not { } claimed ? ", so this is a genuine all-clear rather than missing data" : ", but " + RingBufferLossAnswer.Claim(claimed))
                         + ": see hints.captures for which collectors ran and when.",
-                    tail: window?.WindowTruncated == true && loss is not null ? " Also, " + RingBufferLossAnswer.LostEventsClaim + "." : ""),
+                    tail: window?.WindowTruncated == true && loss is { } cutLoss ? " Also, " + RingBufferLossAnswer.Claim(cutLoss) + "." : ""),
                 hints);
         }
 

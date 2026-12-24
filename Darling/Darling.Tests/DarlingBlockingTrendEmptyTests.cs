@@ -433,7 +433,7 @@ public sealed class DarlingBlockingTrendEmptyTests
                 Assert.Equal(JsonValueKind.String, hints.GetProperty("effective_start").ValueKind);
                 var message = root.GetProperty("message").GetString()!;
                 Assert.DoesNotContain("all-clear", message, StringComparison.Ordinal);
-                Assert.Equal(ringBufferLoss, message.Contains("hints.ring_buffer_loss", StringComparison.Ordinal));
+                Assert.Equal(ringBufferLoss, message.Contains("lost", StringComparison.Ordinal));
             }
 
             bodySucceeded = true;

@@ -1739,7 +1739,7 @@ public sealed class McpHealthTools
                     await dataService.GetLossRunsInWindowAsync(resolved.ServerId, DeadlocksCollector.Instance.Name, windowEnd.AddHours(-hours), windowEnd)) : null;
                 var span = $"recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}";
                 var chosen = database == null ? "" : McpDatabaseSelection.ForChosen(new[] { database });
-                var emptyTail = emptyNotice.WindowTruncated && emptyLoss is not null ? " Also, " + RingBufferLossAnswer.LostEventsClaim + "." : "";
+                var emptyTail = emptyNotice.WindowTruncated && emptyLoss is { } cutLoss ? " Also, " + RingBufferLossAnswer.Claim(cutLoss) + "." : "";
                 /* #13036: a half that was watched keeps its zero beside the half that was not. Darling's twin does the same. */
                 var oneHalf = McpHelpers.OneHalfWatched($"No blocking{chosen} {span}", emptyWatched.Blocking, $"No deadlocks {span}", emptyWatched.Deadlocks);
                 return RingBufferLossAnswer.AttachToHints(everRan
@@ -1750,9 +1750,9 @@ public sealed class McpHealthTools
                                 ? $"No blocking or deadlocks {span}"
                                 : $"No blocking{chosen} (and no deadlocks, which are not limited by database) {span}",
                             /* #8146: a lossy window keeps the runs but not the all-clear; the lost events were never read. */
-                            coveredClaim: emptyLoss is null
+                            coveredClaim: emptyLoss is not { } claimed
                                 ? ". The blocking collectors have run successfully for this server, so there was no blocking or deadlock in this window."
-                                : ". The blocking collectors have run successfully for this server, but " + RingBufferLossAnswer.LostEventsClaim + ".",
+                                : ". The blocking collectors have run successfully for this server, but " + RingBufferLossAnswer.Claim(claimed) + ".",
                             tail: emptyTail),
                         new
                         {
