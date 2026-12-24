@@ -125,7 +125,7 @@ VALUES (90, $3, $1, $2, 'Sales', '0xC01', '0xC01_SQL', 0, 400, 400000000, 1000, 
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the plan risk day arm live tests (they mint their own scratch database).");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
         await using var c = new NpgsqlConnection(scratch.ConnectionString);
         await c.OpenAsync(ct);
         var bodySucceeded = false;
