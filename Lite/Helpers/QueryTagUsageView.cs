@@ -80,7 +80,8 @@ public static class QueryTagUsageView
         var none = PerformanceMonitor.Common.QueryTagUsageLabels.NoneIn(rangeHours);
         for (var i = 0; i < tables.Count; i++)
         {
-            if (tables[i].Status == "empty" && tables[i].Section != "pg_active_sessions")
+            if (tables[i].Status == "empty" && tables[i].Section != "pg_active_sessions"
+                && !PerformanceMonitor.Common.QueryTagSectionWatch.IsVerdict(tables[i].Message, data.Unwatched))
             {
                 tables[i] = tables[i] with { Message = none };
             }
