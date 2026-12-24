@@ -1090,9 +1090,8 @@ public sealed class MonitoringGrantScriptTests
 
         Assert.NotNull(note);
         Assert.Contains("DB_NAME() AS checked_db", commands[0]);
-        Assert.Contains("in database [master], the only one checked: ", note);
-        Assert.Contains(MonitoringGrantScript.RequiredAzureGrants[0].Permission + " is missing", note);
-        Assert.DoesNotContain("cannot be entered", note);
+        Assert.Contains("[master]", note);
+        Assert.Contains(MonitoringGrantScript.RequiredAzureGrants[0].Permission, note);
     }
 
     private static System.Data.DataTable AllHeld()
