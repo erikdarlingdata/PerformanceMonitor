@@ -143,6 +143,14 @@ const scenarios = {
     out.cellClasses = tbodyOf(w).children[0].children.map((td) => String(td.className));
     out.labels = PG_LOGGING_AUDIT_COLUMNS.map((c) => c.label);
   },
+  async schedulerExport() {
+    const { SCHEDULER_ISSUE_COLUMNS } = await import(pathToFileURL(process.argv[2] + "/pages/server-tabs/sql-events.js").href);
+    const at = "2026-01-02T03:04:05Z";
+    const srows = [{ event_time: at, problem: "deadlocked schedulers", opcode: "Begin" }, { event_time: at, problem: "deadlocked schedulers", opcode: "End" }];
+    const w = VIZ.table({ rows: srows }, { rowsKey: "rows", columns: SCHEDULER_ISSUE_COLUMNS, title: "Scheduler Issues" });
+    btn(w, "Export CSV").click();
+    out.csv = await csvOf();
+  },
   async pickSurvivesRebuild() {
     const texts = [];
     setNav({ clipboard: { writeText: async (t) => { texts.push(t); } } });
