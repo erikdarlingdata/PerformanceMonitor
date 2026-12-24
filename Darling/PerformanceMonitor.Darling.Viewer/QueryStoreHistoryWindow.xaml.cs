@@ -79,7 +79,8 @@ public partial class QueryStoreHistoryWindow : Window
     {
         try
         {
-            _historyData = await _dataService.GetQueryStoreHistoryAsync(_serverId, _databaseName, _queryId, _startUtc, _endUtc);
+            DateTime? rawStart = null;
+            _historyData = await _dataService.GetQueryStoreHistoryAsync(_serverId, _databaseName, _queryId, _startUtc, _endUtc, at => rawStart = at, default);
             _filterManager.UpdateData(_historyData);
             ApplyDefaultDescendingByCollectionTime();
 
@@ -100,6 +101,12 @@ public partial class QueryStoreHistoryWindow : Window
             else
             {
                 SummaryText.Text = "No history data found for this query in the selected time range.";
+            }
+
+            /* #13010: raw answered a range it holds only part of. */
+            if (rawStart is { } since)
+            {
+                SummaryText.Text += $" | Showing since {ViewerServerTab.BannerTime(since)}";
             }
 
             UpdateChart();

@@ -142,6 +142,9 @@ public partial class ViewerServerTab
     /// </summary>
     internal sealed record ComparisonRead<T>(DateTime BaselineFrom, DateTime BaselineTo, Task<List<T>> Read)
     {
+        /// <summary>#13010: where raw starts, once <see cref="Read"/> is done, when raw answered windows it holds only part of.</summary>
+        public Func<DateTime?>? RawStart { get; init; }
+
         /// <summary>Awaits the read for its fault only, so a read nobody will apply (the grid beside it threw) is not left unobserved.</summary>
         public Task Observe() => ViewerDataService.ObserveAsync(Read);
     }
@@ -258,9 +261,13 @@ public partial class ViewerServerTab
         }
 
         var databases = SelectedDatabaseFilter;
+        DateTime? rawStart = null;
         return new ComparisonRead<QueryStatsComparisonItem>(baseline.From, baseline.To, WithWindowLengths(currentStart, currentEnd, baseline, Timed(timer, "comparison read",
             QueriesReadsOverride?.QueryStoreComparison?.Invoke(currentStart, currentEnd, baseline.From, baseline.To)
-            ?? _dataService.GetQueryStoreComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases))));
+            ?? _dataService.GetQueryStoreComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databases, at => rawStart = at, default))))
+        {
+            RawStart = () => rawStart,
+        };
     }
 
     private async Task ApplyQueryStoreComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison)
@@ -281,6 +288,11 @@ public partial class ViewerServerTab
 
         /* Release walk V12d: a baseline period the store holds nothing for (Yesterday on a store a few hours old) says so. */
         QueryStoreComparisonBanner.Text = ComparisonBaselineNote.Banner(QueryStoreComparisonBanner.Text, items);
+        if (comparison.RawStart?.Invoke() is { } since)
+        {
+            QueryStoreComparisonBanner.Text += $" · Showing since {BannerTime(since)}";
+        }
+
         QueryStoreComparisonGrid.ItemsSource = items
             .OrderBy(x => x.SortGroup)
             .ThenByDescending(x => x.SortableDurationDelta)

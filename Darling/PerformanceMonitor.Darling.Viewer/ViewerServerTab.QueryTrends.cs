@@ -157,15 +157,18 @@ public partial class ViewerServerTab
     /// <summary>
     /// The Query Store duration chart's coverage title (#3653). It says what a point is on each route, because the grain changes
     /// mid-series (#2736): per hour before the raw start, per Query Store interval from it. "Data begins" appears on
-    /// <see cref="QueryStoreTrendSeries.HeadUnserved"/>: the rollup has not MATERIALIZED the head, so the remedy is named (#3666).
+    /// <see cref="QueryStoreTrendSeries.HeadUnserved"/>: the rollup has not MATERIALIZED the head, so the remedy is named (#3666). It also
+    /// appears where raw answered and starts inside the window (#13010).
     /// </summary>
     internal static string DescribeQueryStoreTrendCoverage(QueryStoreTrendSeries series)
         => ComposeTrendCoverage(
             series.Route.UseRollup
                 ? $"{series.Source} (one point per hour before {ViewerTimeHelper.FormatForDisplay(series.Route.RawStartUtc, "yyyy-MM-dd HH:mm")}, one per Query Store interval from it)"
                 : $"{series.Source} (one point per Query Store interval)",
-            series.HeadUnserved ? series.EffectiveStartUtc : null,
-            "the corrected Query Store rollup has not materialized the rest of this window (--backfill-rollups reaches it)");
+            series.HeadUnserved ? series.EffectiveStartUtc : series.RawStartUtc,
+            series.HeadUnserved
+                ? "the corrected Query Store rollup has not materialized the rest of this window (--backfill-rollups reaches it)"
+                : "the store holds nothing earlier in this window at this tier");
 
     /// <summary>
     /// The one composition every trend title goes through (#3653): <c>Source: {what served}</c>, and only when the head was not

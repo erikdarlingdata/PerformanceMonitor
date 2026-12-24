@@ -674,7 +674,7 @@ internal static partial class DarlingDataReader
     /// <summary>
     /// #3953: the gate and table read for the MCP/web top-queries surface, on one connection in one read-only REPEATABLE READ
     /// transaction so both see the same snapshot. Null (never an empty list) when the gate says raw, since an empty table result is a
-    /// valid answer. A fault at any step also returns null, cancellation excepted.
+    /// valid answer. A fault at any step also returns null, cancellation excepted, and is thrown when raw holds none of the window (#13010).
     /// </summary>
     private static async Task<(List<QueryStoreRow> Rows, QueryStoreIntervalWide.WideReadPlan Plan, int DailyDays, (DateOnly Start, DateOnly EndExclusive)? DailySpan, (string Source, string Reason) Statement, TimeSpan? ClockAhead)?> TryGetQueryStoreTopFromTableAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, int top, DatabaseFilter databases,
@@ -699,8 +699,9 @@ internal static partial class DarlingDataReader
                 McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, inTransaction: true);
             if (!plan.UseTable)
             {
-                if (plan.DecisionFailed)
+                if (plan.DecisionError is { } decisionError)
                 {
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, postgres, [serverId], endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
                     ReadScope.Note(ReadFallback.GateFailed);
                 }
 
@@ -846,6 +847,7 @@ internal static partial class DarlingDataReader
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, postgres, [serverId], endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
             ReadScope.NoteFallback(gateDecided ? ReadFallback.FallbackRaw : ReadFallback.GateFailed, "#3953 MCP top-queries table read", ex);
             return null;
         }
@@ -1100,7 +1102,8 @@ internal static partial class DarlingDataReader
 
     /// <summary>
     /// <see cref="QueryStoreWindowHasRowsAsync"/>'s gate and table tiers, the steps of <see cref="TryGetQueryStoreTopFromTableAsync"/>
-    /// in its order on one read-only REPEATABLE READ transaction. Null when the gate says raw or anything but a cancellation faults.
+    /// in its order on one read-only REPEATABLE READ transaction. Null when the gate says raw or anything but a cancellation faults,
+    /// which is thrown when raw holds none of the window (#13010).
     /// </summary>
     private static async Task<bool?> TryQueryStoreWindowHasRowsFromTableAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, DatabaseFilter databases, CancellationToken cancellationToken)
@@ -1124,8 +1127,9 @@ internal static partial class DarlingDataReader
                 McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, inTransaction: true);
             if (!plan.UseTable)
             {
-                if (plan.DecisionFailed)
+                if (plan.DecisionError is { } decisionError)
                 {
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, postgres, [serverId], endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
                     ReadScope.Note(ReadFallback.GateFailed);
                 }
 
@@ -1168,6 +1172,7 @@ internal static partial class DarlingDataReader
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, postgres, [serverId], endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
             ReadScope.NoteFallback(gateDecided ? ReadFallback.FallbackRaw : ReadFallback.GateFailed, "#8570 MCP Query Store window probe table read", ex);
             return null;
         }

@@ -97,6 +97,60 @@ public sealed class ViewerQueryStoreRegressionsClientWorkTests
             $"a row built {cellsInFirstRow} cells of the grid's {columns} columns, so the columns outside the window are laid out as well");
     }
 
+    /// <summary>#13010: a range whose read failed shows no rows, no banner and no empty-range claim from the range before it.</summary>
+    [Theory]
+    [InlineData(5, "QueryStoreGrid", "QueryStoreTruncationBanner")]
+    [InlineData(6, "QueryStoreRegressionsGrid", "QueryStoreRegressionsTruncationBanner")]
+    public void AFailedRead_LeavesNothingOfThePreviousRange(int subTab, string gridName, string bannerName)
+    {
+        var fail = false;
+        var (rowsBefore, rowsAfter) = (0, -1);
+        string? textBefore = null, textAfter = null, status = null;
+        var bannerAfter = Visibility.Visible;
+        Themed(async () =>
+        {
+            var tab = NewTab();
+            tab.StatusChanged += text => status = text;
+            tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+            {
+                RegressionsDataStart = (start, _) => Task.FromResult<DateTime?>(start.AddDays(-1)),
+                Regressions = (_, _) => fail
+                    ? Task.FromException<ViewerQueryStoreRegressionsRead>(new TimeoutException())
+                    : Task.FromResult(new ViewerQueryStoreRegressionsRead([new ViewerQueryStoreRegressionRow { QueryId = 1, DatabaseName = "SalesDemo" }], null)),
+                QueryStoreGrid = (_, _) => fail
+                    ? Task.FromException<(List<ViewerQueryStoreRow>, PerformanceMonitor.Darling.Storage.QueryStoreIntervalWide.WideReadPlan?)>(new TimeoutException())
+                    : Task.FromResult((new List<ViewerQueryStoreRow> { new() { QueryId = 1, DatabaseName = "SalesDemo" } }, (PerformanceMonitor.Darling.Storage.QueryStoreIntervalWide.WideReadPlan?)null)),
+            };
+            var window = new Window { Content = tab, Width = 1600, Height = 900 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                ((TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = subTab;
+                var queries = ((TabControl)tab.FindName("InnerTabs")).Items.OfType<TabItem>().ToList().FindIndex(t => Equals(t.Header, "Queries"));
+                var grid = (DataGrid)tab.FindName(gridName);
+                var banner = (TextBlock)tab.FindName(bannerName);
+                textBefore = PerformanceMonitor.Ui.EmptyState.GetText(grid);
+                await tab.LoadInnerTabAsync(queries, new ViewerLoadTimer(int.MaxValue));
+                rowsBefore = grid.Items.Count;
+                banner.Visibility = Visibility.Visible;
+
+                fail = true;
+                await tab.LoadInnerTabAsync(queries, new ViewerLoadTimer(int.MaxValue));
+                (rowsAfter, textAfter, bannerAfter) = (grid.Items.Count, PerformanceMonitor.Ui.EmptyState.GetText(grid), banner.Visibility);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+
+        Assert.Equal((1, 0), (rowsBefore, rowsAfter));
+        Assert.NotNull(textAfter);
+        Assert.NotEqual(textBefore, textAfter);
+        Assert.Equal(Visibility.Collapsed, bannerAfter);
+        Assert.False(string.IsNullOrEmpty(status));
+    }
+
     /// <summary>#13005: the banner carries the read's after-end sentence, alone or after the "Showing since" text, and the next read without one takes it away.</summary>
     [Fact]
     public void TheBanner_SaysWhenFiguresCanIncludeRunsAfterTheRange()

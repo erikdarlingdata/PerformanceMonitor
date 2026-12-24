@@ -7,9 +7,11 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Npgsql;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 using static Darling.Tests.QueryStoreShortOldWindowLiveTests;
@@ -230,6 +232,54 @@ public sealed class ViewerQueryStoreShortOldWindowLiveTests
             var history = await viewer.GetQueryStoreHistoryAsync(ServerId, row.DatabaseName, row.QueryId, S, End, ct);
             Assert.Equal(row.TotalExecutions, ViewerQueryStoreHistoryRow.TotalExecutions(history));
         }
+    }
+
+    /// <summary>#13010: a failed table read or source decision is the answer where raw holds none of the range. Raw answers where it holds any of it, and its start is named.</summary>
+    [Theory]
+    [InlineData(BrokenRead)]
+    [InlineData(BrokenDecision)]
+    public async Task AFailedTableRead_ReachesTheCaller_OnlyWhereRawHoldsNoneOfTheRange(string fault)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+        await SetCoverageSinceAsync(rig, S.AddDays(-20), ct);
+        await WriteAsync(rig, 6, S.AddDays(-2), ct, executions: 1000);
+        await WriteAsync(rig, 6, S.AddHours(3), ct, executions: 1000, avgCpuUs: 4000, intervalId: 601);
+        await ExecAsync(rig, fault, null, ct);
+        var reads = new Dictionary<string, Func<DateTime, Task<string>>>
+        {
+            ["regressions"] = async end => Ids((await viewer.GetQueryStoreRegressionsWithScopeAsync(ServerId, S, end, literalEndUtc: end, cancellationToken: ct)).Rows.Select(r => r.QueryId)),
+            ["grid"] = async end => Ids((await viewer.GetQueryStoreTopQueriesWithReachAsync(ServerId, S, end, literalEndUtc: end, cancellationToken: ct)).Rows.Select(r => r.QueryId)),
+            ["slicer"] = async end => (await viewer.GetQueryStoreSlicerDataAsync(ServerId, S, end, cancellationToken: ct)).Any(b => b.TotalCpu > 0).ToString(),
+            ["history"] = async end => (await viewer.GetQueryStoreHistoryAsync(ServerId, "qsA", 1, S, end, ct)).Count.ToString(),
+            ["comparison"] = async end => (await viewer.GetQueryStoreComparisonAsync(ServerId, S.AddDays(5), S.AddDays(5).AddHours(6), S, end, cancellationToken: ct))
+                .Any(r => r.BaselineExecutionCount > 0).ToString(),
+        };
+
+        /* The trend's gate chooses raw for a fixed end before the table's applied point, so only a failed decision reaches the rule here. */
+        if (fault == BrokenDecision)
+        {
+            reads["trend"] = async end => (await viewer.GetQueryStoreDurationTrendAsync(ServerId, S.AddDays(-2), end, literalEndUtc: end, cancellationToken: ct)).Points.Count > 0 ? "True" : "False";
+        }
+
+        var held = await AnswersAsync(reads, End);
+        Assert.Equal("2,6", held["regressions"]);
+        Assert.Equal("1,2,6", held["grid"]);
+        Assert.Equal("1", held["history"]);
+        /* ViewerQueryStoreRawStartLiveTests covers the comparison that raw answers: its rows need Windows. */
+        Assert.Equal(("True", "True"), (held["slicer"], held.GetValueOrDefault("trend", "True")));
+
+        await DropDaySFromRawAsync(rig, ct);
+        Assert.All(await AnswersAsync(reads, End), answer => Assert.Equal((answer.Key, nameof(PostgresException)), (answer.Key, answer.Value)));
+
+        /* Query 3, collected at S + 25 h 10 min, is all raw holds of the longer range. */
+        var (partEnd, rawStart) = (S.AddHours(30), S.AddHours(25).AddMinutes(10));
+        Assert.Equal("3", (await AnswersAsync(reads, partEnd))["grid"]);
+        Assert.Equal(rawStart, await viewer.GetQueryStoreWindowFloorAsync(ServerId, S, partEnd, ct));
+        Assert.Equal(rawStart, await viewer.GetQueryStoreRegressionsDataStartAsync(ServerId, S, partEnd, ct));
+        var trend = await viewer.GetQueryStoreDurationTrendAsync(ServerId, S.AddDays(-2), partEnd, literalEndUtc: partEnd, cancellationToken: ct);
+        Assert.Contains(ViewerTimeHelper.FormatForDisplay(rawStart, "yyyy-MM-dd HH:mm"), ViewerServerTab.DescribeQueryStoreTrendCoverage(trend), StringComparison.Ordinal);
     }
 
     [Fact]

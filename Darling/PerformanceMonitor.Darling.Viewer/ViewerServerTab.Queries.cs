@@ -427,7 +427,8 @@ public partial class ViewerServerTab
         var comparison = StartQueryStoreComparison(startUtc, endUtc, timer);
         try
         {
-            await AwaitReadWatchingProbeAsync(dataReadTask, floorTask, "Query Store");
+            await AwaitGridReadAsync(dataReadTask, floorTask, "Query Store", QueryStoreGrid, QueryStoreTruncationBanner, () => _queryStoreFilterMgr!.UpdateData([]));
+            EmptyState.SetText(QueryStoreGrid, null);
             var (rows, widePlan) = dataReadTask.Result;
             _queryStoreFilterMgr!.UpdateData(rows);
             SetDefaultSortIfNone(QueryStoreGrid, "TotalDurationMs", ListSortDirection.Descending);
@@ -705,7 +706,8 @@ public partial class ViewerServerTab
             throw;
         }
 
-        await AwaitReadWatchingProbeAsync(floorReadTask, floorTask, "Query Store Regressions");
+        await AwaitGridReadAsync(floorReadTask, floorTask, "Query Store Regressions", QueryStoreRegressionsGrid, QueryStoreRegressionsTruncationBanner,
+            () => ShowQueryStoreRegressionsRows(new ViewerQueryStoreRegressionsRead([], null)));
         var read = floorReadTask.Result;
         if (read.Rows.Count == 0)
         {
@@ -721,6 +723,25 @@ public partial class ViewerServerTab
         AddQueryStoreRegressionsEmptyBaselineNote(QueryStoreRegressionsTruncationBanner, floorTask, startUtc);
         AddQueryStoreRegressionsAfterEndNote(QueryStoreRegressionsTruncationBanner, read);
         SetQueryStoreRegressionsDefaultSort();
+    }
+
+    /// <summary>#13010: what an emptied grid says when its read failed.</summary>
+    internal const string GridNotLoadedText = "This range did not load. The status bar says why.";
+
+    /// <summary>#13010: awaits a grid's read. A failed one empties the grid, so the last range's rows, banner and empty text do not stand for this one.</summary>
+    private static async Task AwaitGridReadAsync(Task read, Task<DateTime?> probe, string surface, DataGrid grid, TextBlock banner, Action clearRows)
+    {
+        try
+        {
+            await AwaitReadWatchingProbeAsync(read, probe, surface);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            EmptyState.SetText(grid, GridNotLoadedText);
+            clearRows();
+            banner.Visibility = Visibility.Collapsed;
+            throw;
+        }
     }
 
     private bool _queryStoreRegressionsGridBuilt;
@@ -1070,7 +1091,8 @@ public partial class ViewerServerTab
             var dataReadTask = Timed(timer, "grid read", _dataService.GetQueryStoreTopQueriesWithReachAsync(_server.ServerId, e.StartUtc, e.EndUtc, databaseNames: SelectedDatabaseFilter, literalEndUtc: e.EndUtc, tags: tagFilter));
             /* #11493: the comparison read starts beside the grid's, not after it. */
             comparison = StartQueryStoreComparison(e.StartUtc, e.EndUtc);
-            await AwaitReadWatchingProbeAsync(dataReadTask, floorTask, "Query Store");
+            await AwaitGridReadAsync(dataReadTask, floorTask, "Query Store", QueryStoreGrid, QueryStoreTruncationBanner, () => _queryStoreFilterMgr!.UpdateData([]));
+            EmptyState.SetText(QueryStoreGrid, null);
             var (rows, widePlan) = dataReadTask.Result;
             _queryStoreFilterMgr!.UpdateData(rows);
             /* #8549: the interval table can serve a dragged range too, so the banner takes the grid's plan as a range load's does. The
