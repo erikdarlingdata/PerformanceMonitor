@@ -266,7 +266,7 @@ public partial class ViewerServerTab
                 if (strip == QueryStatsSlicer) _queryStatsSlicerData = null;
                 else if (strip == ProcStatsSlicer) _procStatsSlicerData = null;
                 else _queryStoreSlicerData = null;
-                strip.ShowEmpty("The time-range chart did not load.");
+                strip.ShowEmpty(StripNotLoadedText);
                 break;
         }
     }
@@ -517,7 +517,7 @@ public partial class ViewerServerTab
         var comparison = StartQueryStoreComparison(startUtc, endUtc, timer);
         try
         {
-            await AwaitGridReadAsync(dataReadTask, floorTask, "Query Store", QueryStoreGrid, QueryStoreTruncationBanner, EmptyFailedQueryStoreGrid, () => mine.IsNewest);
+            await AwaitGridReadAsync(dataReadTask, floorTask, "Query Store", QueryStoreGrid, QueryStoreTruncationBanner, EmptyFailedQueryStoreGrid, mine.EmptiesGridAfterFailure);
             var (rows, widePlan) = dataReadTask.Result;
             if (mine.TakeGrid())
             {
@@ -567,7 +567,7 @@ public partial class ViewerServerTab
             _ = comparison?.Observe();
             /* #13010: the strip's read failed after the grid's answered, so the comparison on screen is of the range before. Checked before
                the strip is settled, because that can start a pick. */
-            if (ex is not OperationCanceledException && mine.IsNewest && QueryStoreComparisonGrid.Visibility == Visibility.Visible)
+            if (ex is not OperationCanceledException && mine.IsNewest && !mine.PickDrewMeanwhile && QueryStoreComparisonGrid.Visibility == Visibility.Visible)
             {
                 DropComparison(QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner);
             }
@@ -845,21 +845,24 @@ public partial class ViewerServerTab
         SetQueryStoreRegressionsDefaultSort();
     }
 
+    /// <summary>What a strip says when its read failed.</summary>
+    internal const string StripNotLoadedText = "The time-range chart did not load.";
+
     /// <summary>#13010: what an emptied grid says when its read failed.</summary>
     internal const string GridNotLoadedText = "This range did not load. The status bar says why.";
 
     /// <summary>
     /// #13010: awaits a grid's read. A failed one empties the grid, so the last range's rows, banner and empty text do not stand for this one.
-    /// When <paramref name="isNewest"/> says a newer read has the grid, a failure leaves it alone.
+    /// When <paramref name="empties"/> says another read's rows are the ones to keep, a failure leaves the grid alone.
     /// </summary>
     private static async Task AwaitGridReadAsync(
-        Task read, Task<DateTime?> probe, string surface, DataGrid grid, TextBlock banner, Action clearRows, Func<bool>? isNewest = null)
+        Task read, Task<DateTime?> probe, string surface, DataGrid grid, TextBlock banner, Action clearRows, Func<bool>? empties = null)
     {
         try
         {
             await AwaitReadWatchingProbeAsync(read, probe, surface);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException && isNewest?.Invoke() != false)
+        catch (Exception ex) when (ex is not OperationCanceledException && empties?.Invoke() != false)
         {
             EmptyState.SetText(grid, GridNotLoadedText);
             clearRows();
@@ -1140,7 +1143,7 @@ public partial class ViewerServerTab
         if (data is null)
         {
             _queryStatsSlicerData = new List<TimeSliceBucket>();
-            QueryStatsSlicer.ShowEmpty("The time-range chart did not load.");
+            QueryStatsSlicer.ShowEmpty(StripNotLoadedText);
             UpdateQueryStatsEmptyMessage();
             return;
         }
@@ -1219,7 +1222,7 @@ public partial class ViewerServerTab
         if (data is null)
         {
             _procStatsSlicerData = new List<TimeSliceBucket>();
-            ProcStatsSlicer.ShowEmpty("The time-range chart did not load.");
+            ProcStatsSlicer.ShowEmpty(StripNotLoadedText);
             return;
         }
 
@@ -1355,9 +1358,9 @@ public partial class ViewerServerTab
             var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.QueryStoreGrid?.Invoke(e.StartUtc, e.EndUtc) ?? _dataService.GetQueryStoreTopQueriesWithReachAsync(_server.ServerId, e.StartUtc, e.EndUtc, databaseNames: SelectedDatabaseFilter, literalEndUtc: e.EndUtc, tags: tagFilter));
             /* #11493: the comparison read starts beside the grid's, not after it. */
             comparison = StartQueryStoreComparison(e.StartUtc, e.EndUtc);
-            await AwaitGridReadAsync(dataReadTask, floorTask, "Query Store", QueryStoreGrid, QueryStoreTruncationBanner, EmptyFailedQueryStoreGrid, () => mine.IsNewest);
+            await AwaitGridReadAsync(dataReadTask, floorTask, "Query Store", QueryStoreGrid, QueryStoreTruncationBanner, EmptyFailedQueryStoreGrid, mine.EmptiesGridAfterFailure);
             var (rows, widePlan) = dataReadTask.Result;
-            if (!mine.IsNewest)
+            if (!mine.TakeGrid())
             {
                 _ = comparison?.Observe();
                 return;

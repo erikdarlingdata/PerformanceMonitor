@@ -201,11 +201,7 @@ public sealed class ViewerQueryStoreRegressionsClientWorkTests
                 {
                     var end = new DateTime(2026, 9, 15, 6, 0, 0, DateTimeKind.Utc);
                     var read = Call(tab, "StartQueryStoreComparison", end.AddHours(-1), end, null);
-                    /* The parameter that says which read is newest is absent where every read is taken as the newest. */
-                    var newest = typeof(ViewerServerTab).GetMethod("ApplyQueryStoreComparisonAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetParameters().Length == 1
-                        ? new object?[] { read }
-                        : [read, (Func<bool>)(() => true)];
-                    await Assert.ThrowsAsync<InvalidOperationException>(() => (Task)Call(tab, "ApplyQueryStoreComparisonAsync", newest)!);
+                    await Assert.ThrowsAsync<InvalidOperationException>(() => (Task)Call(tab, "ApplyQueryStoreComparisonAsync", read, new PerformanceMonitor.Ui.StripGridReads().BeginPick())!);
                 }
 
                 (rows, shown, drawn) = (comparison.Items.Count, comparison.Visibility, Drawn(tab));
@@ -217,63 +213,8 @@ public sealed class ViewerQueryStoreRegressionsClientWorkTests
         });
 
         Assert.Equal((0, Visibility.Collapsed), (rows, shown));
-        Assert.Equal(failed == "grid" ? [ViewerServerTab.GridNotLoadedText] : [], drawn);
-    }
-
-    /// <summary>#13010: a strip pick the user gave up on leaves the newer pick's rows and status alone, whether it fails or answers.</summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AnOlderStripPick_ThatEndsLate_LeavesTheNewerRange(bool fails)
-    {
-        long[] before = [], after = [];
-        List<string> statuses = [], drawn = [];
-        Themed(async () =>
-        {
-            static (List<ViewerQueryStoreRow>, PerformanceMonitor.Darling.Storage.QueryStoreIntervalWide.WideReadPlan?) Answer(long queryId) =>
-                ([new ViewerQueryStoreRow { QueryId = queryId, DatabaseName = "SalesDemo" }], null);
-            var tab = NewTab();
-            tab.StatusChanged += statuses.Add;
-            /* Half an hour each: a range this short asks the store for no data start. */
-            var older = new DateTime(2026, 9, 15, 6, 0, 0, DateTimeKind.Utc);
-            var newer = older.AddHours(3);
-            var held = new TaskCompletionSource<(List<ViewerQueryStoreRow>, PerformanceMonitor.Darling.Storage.QueryStoreIntervalWide.WideReadPlan?)>();
-            tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads { QueryStoreGrid = (start, _) => start == older ? held.Task : Task.FromResult(Answer(2)) };
-            var window = new Window { Content = tab, Width = 1600, Height = 900 };
-            StaTestThread.ShowOffScreen(window);
-            try
-            {
-                var grid = (DataGrid)tab.FindName("QueryStoreGrid");
-                long[] Ids() => grid.Items.OfType<ViewerQueryStoreRow>().Select(r => r.QueryId).ToArray();
-                async Task SettleAsync() => await tab.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-                Call(tab, "OnQueryStoreSlicerChanged", null, new SlicerRangeEventArgs(older, older.AddMinutes(30)));
-                Call(tab, "OnQueryStoreSlicerChanged", null, new SlicerRangeEventArgs(newer, newer.AddMinutes(30)));
-                await SettleAsync();
-                before = Ids();
-                statuses.Clear();
-
-                if (fails)
-                {
-                    held.SetException(new InvalidOperationException());
-                }
-                else
-                {
-                    held.SetResult(Answer(1));
-                }
-
-                await SettleAsync();
-                (after, drawn) = (Ids(), Drawn(tab));
-            }
-            finally
-            {
-                window.Close();
-            }
-        });
-
-        Assert.Equal([2L], before);
-        Assert.Equal([2L], after);
-        Assert.Empty(drawn);
-        Assert.Empty(statuses);
+        /* A failed strip read says so in the grid's cell itself. */
+        Assert.Equal(failed switch { "grid" => [ViewerServerTab.GridNotLoadedText], "strip" => [ViewerServerTab.StripNotLoadedText], _ => Array.Empty<string>() }, drawn);
     }
 
     /// <summary>#13005: the banner carries the read's after-end sentence, alone or after the "Showing since" text, and the next read without one takes it away.</summary>

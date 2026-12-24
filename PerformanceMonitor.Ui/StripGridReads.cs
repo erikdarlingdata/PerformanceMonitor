@@ -13,7 +13,7 @@ namespace PerformanceMonitor.Ui;
 /// <summary>
 /// #13019: orders the reads that fill one grid with a time-range strip above it. A load reads the grid and the strip for the whole
 /// range, a pick reads the grid for the range chosen on the strip. A pick draws until a newer pick begins or a newer load draws, so
-/// a load that fails takes nothing away from it. Not thread-safe: every caller runs on the UI thread.
+/// a load that fails takes nothing away from a pick that is still reading. Not thread-safe: every caller runs on the UI thread.
 /// </summary>
 internal sealed class StripGridReads
 {
@@ -21,6 +21,9 @@ internal sealed class StripGridReads
     private int _newestLoad;
     private int _newestPick;
     private int _drawnLoad;
+    private int _drawnPick;
+    private int _loadWhenPickDrew;
+    private int _emptiedPick;
 
     /// <summary>Starts a load of the given UTC range. Call it before the load's first await.</summary>
     internal Ticket BeginLoad(DateTime startUtc, DateTime endUtc) => new(this, _newestLoad = ++_newest, isPick: false, startUtc, endUtc);
@@ -49,14 +52,16 @@ internal sealed class StripGridReads
     {
         /// <summary>
         /// True while this read may draw the grid, its banners and its comparison: a load until a newer load or pick begins, a pick
-        /// until a newer pick begins or a newer load draws. Check it after each await, before drawing.
+        /// until a newer pick begins, a newer load draws or a failed load empties the pick's rows. Check it after each await, before drawing.
         /// </summary>
-        internal bool IsNewest => isPick ? number == owner._newestPick && number > owner._drawnLoad : number == owner._newest;
+        internal bool IsNewest => isPick
+            ? number == owner._newestPick && number > owner._drawnLoad && number > owner._emptiedPick
+            : number == owner._newest;
 
         /// <summary>True while no newer load has begun, so this load's strip is the one to show.</summary>
         internal bool OwnsStrip => number == owner._newestLoad;
 
-        /// <summary>A load asks this right before it draws its rows. When it may, no older pick draws from here on.</summary>
+        /// <summary>Asked right before a read draws its rows. Once a load may, no older pick draws from here on.</summary>
         internal bool TakeGrid()
         {
             if (!IsNewest)
@@ -64,7 +69,33 @@ internal sealed class StripGridReads
                 return false;
             }
 
-            owner._drawnLoad = number;
+            if (isPick)
+            {
+                (owner._drawnPick, owner._loadWhenPickDrew) = (number, owner._newestLoad);
+            }
+            else
+            {
+                owner._drawnLoad = number;
+            }
+
+            return true;
+        }
+
+        /// <summary>True when a pick has drawn its rows while this load ran: they are newer than the load, so its failure leaves them.</summary>
+        internal bool PickDrewMeanwhile => !isPick && owner._drawnPick > owner._drawnLoad && owner._loadWhenPickDrew == number;
+
+        /// <summary>
+        /// #13010: asked once this read's grid read has failed. True when the grid is to be emptied. A pick whose rows go that way is
+        /// over, so its comparison cannot draw beside the emptied grid. A pick that has not answered yet still draws.
+        /// </summary>
+        internal bool EmptiesGridAfterFailure()
+        {
+            if (!IsNewest || PickDrewMeanwhile)
+            {
+                return false;
+            }
+
+            owner._emptiedPick = owner._drawnPick;
             return true;
         }
 
