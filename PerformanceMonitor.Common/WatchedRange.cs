@@ -236,11 +236,14 @@ public sealed record WatchedRange(
            has no earlier part (#12948). */
         var historyEdge = LogFromUtc is { } edge && edge > StartUtc && from == FirstOkUtc && from > StartUtc + StartGap && from <= edge + gap
             && !(ServerAddedUtc > edge - gap);
+
+        /* One good run, or two that read the same on this screen, is one time and not a span (#13041). */
+        var span = time(from) == time(to) ? time(from) : $"{time(from)} to {time(to)}";
         return new(
             WatchKind.PartlyWatched,
             (historyEdge
-                ? $"The run history starts at {time(LogFromUtc!.Value)}, so only {time(from)} to {time(to)} is known to have been watched"
-                : $"Only {time(from)} to {time(to)} was watched")
+                ? $"The run history starts at {time(LogFromUtc!.Value)}, so only {span} is known to have been watched"
+                : $"Only {span} was watched")
                 + (overRows ? "." : ", and nothing was found in it.")
                 + (hole is { } h ? $" The longest gap in it is {time(h.From)} to {time(h.To)}." : ""),
             from, to);
