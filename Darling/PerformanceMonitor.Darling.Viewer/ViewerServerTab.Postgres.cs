@@ -13,6 +13,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using Npgsql;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
@@ -323,6 +324,7 @@ public partial class ViewerServerTab
             Section("extensions", PgExtensionsNote, () => LoadPgExtensionsAsync(startUtc, endUtc, timer), PgExtensionsGrid, PgExtensionCensusGrid),
             Section("configuration changes", PgConfigChangesNote, () => LoadPgConfigChangesAsync(startUtc, endUtc, timer), PgConfigChangesGrid),
             Section("schema changes", PgSchemaChangesNote, () => LoadPgSchemaChangesAsync(startUtc, endUtc, timer), PgSchemaChangesGrid),
+            Section("security checks", PgSecurityChecksNote, () => LoadPgSecurityChecksAsync(timer), PgSecurityChecksGrid),
             Section("configuration audit", PgConfigAuditNote, () => LoadPgConfigAuditAsync(timer), PgConfigAuditGrid),
             Section("server configuration", PgServerConfigNote, () => LoadPgServerConfigAsync(timer), PgServerConfigGrid),
             Section("logging audit", PgLoggingAuditNote, () => LoadPgLoggingAuditAsync(timer), PgLoggingAuditGrid),
@@ -566,6 +568,48 @@ public partial class ViewerServerTab
         var rows = truncated ? fetched.Take(ViewerDataService.PgSchemaChangesRowCap).ToList() : fetched;
         return (rows, truncated, truncated ? (int?)ViewerDataService.PgSchemaChangesRowCap : null);
     }
+
+    /// <summary>#12816: the current security checks, not windowed. A store that does not have the table yet leaves the grid empty.</summary>
+    private async Task LoadPgSecurityChecksAsync(ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_security_checks"))
+        {
+            PgSecurityChecksGrid.ItemsSource = null;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgSecurityChecksNote, PanelNote("pg_security_checks", 0, string.Empty));
+            return;
+        }
+
+        IReadOnlyList<DarlingPgSecurityChecksReader.PgSecurityCheckRow> rows;
+        try
+        {
+            rows = await Timed(timer, "PostgreSQL security checks read", _dataService.GetPgSecurityChecksAsync(_server.ServerId));
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+        {
+            PgSecurityChecksGrid.ItemsSource = null;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgSecurityChecksNote, "Update the collector service to see security checks.");
+            return;
+        }
+
+        ClientStep(timer, "PostgreSQL security checks grid build", () => PgSecurityChecksGrid.ItemsSource = rows.Select(PgDisplay.SecurityCheck).ToList());
+        if (rows.Count > 0)
+        {
+            var notRead = await Timed(timer, "PostgreSQL security checks databases read", _dataService.GetPgSecurityNotReadAsync(_server.ServerId));
+            ShowNote(PgSecurityChecksNote, new PanelNoteText(PgSecurityCheckText.NotReadShort(notRead), notRead.Count == 0 ? null : PgSecurityCheckText.NotReadFull(notRead)));
+            return;
+        }
+
+        var (status, error, at) = await Timed(timer, "PostgreSQL security checks last run read", _dataService.GetLatestCollectorOutcomeAsync(_server.ServerId, "pg_security_checks"));
+        var (shortText, fullText) = SecurityChecksEmptyText(_server.DisplayName, status, error, at);
+        ShowNote(PgSecurityChecksNote, PanelNoteParts("pg_security_checks", 0, shortText, fullText));
+    }
+
+    /// <summary>#12816: what an empty Security grid says, from the last logged run. A null status is no run.</summary>
+    internal static (string Short, string Full) SecurityChecksEmptyText(string serverName, string? status, string? error, DateTime? atUtc) =>
+        status is null ? (PgSecurityCheckText.NoRunYet, PgSecurityCheckText.NoRunYet)
+        : status == "SUCCESS" ? ("The last security check stored no rows.", PgSecurityCheckText.LastRunDetail(status, error, atUtc))
+        : (PgSecurityCheckText.LastRunFailed,
+            CollectorOutcomeNote(serverName, "pg_security_checks", status, error, atUtc) ?? PgSecurityCheckText.LastRunDetail(status, error, atUtc));
 
     /// <summary>
     /// The logging-settings audit (#6387), the same judgment as <c>get_pg_logging_audit</c>. Takes no window.
@@ -988,26 +1032,72 @@ public partial class ViewerServerTab
     {
         if (PgCollectorIsGatedOff("pg_log_events"))
         {
+            _pgLogSummaryReads.Begin();
+            _pgLogEventReads.Begin();
+            _pgLogFilter = null;
+            ShowPgLogFilter();
+            PgLogSummaryPanel.Visibility = Visibility.Collapsed;
             PgLogEventsGrid.ItemsSource = null;
             ShowNote(PgLogEventsNote, PanelNoteParts("pg_log_events", 0, string.Empty, string.Empty));
             PgLogEventsDataStartBanner.Visibility = Visibility.Collapsed;
             return;
         }
 
+        _pgLogWindow = (startUtc, endUtc);
+        /* Not awaited: a slow summary never holds the events grid. It catches its own failures. */
+        _ = ShowPgLogSummaryAsync(startUtc, endUtc);
+        await ShowPgLogEventsAsync(startUtc, endUtc, timer);
+    }
+
+    private PgLogFilterChoice? _pgLogFilter;
+    private (DateTime Start, DateTime End) _pgLogWindow;
+    private bool _pgLogSelecting;
+    private readonly PgLogLatestRead _pgLogSummaryReads = new();
+    private readonly PgLogLatestRead _pgLogEventReads = new();
+
+    /// <summary>The Log Events grid under the current filter. A late answer for an older filter or range is dropped.</summary>
+    private async Task ShowPgLogEventsAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        var ticket = _pgLogEventReads.Begin();
+        var filter = _pgLogFilter;
+        ShowPgLogFilter();
+
         using var readFanOut = ViewerReadFanOut.Of(2);
         var dataStartTask = Timed(timer, "PostgreSQL log events data start read", StartPgDataStartProbe("pg_log_events", startUtc, endUtc));
-        var pageTask = Timed(timer, "PostgreSQL log events read", _dataService.GetPgLogEventsAsync(_server.ServerId, startUtc, endUtc));
+        var pageTask = Timed(timer, "PostgreSQL log events read", _dataService.GetPgLogEventsAsync(
+            _server.ServerId, startUtc, endUtc, family: filter?.Family, filters: filter?.Filters ?? default));
         await AwaitReadWatchingProbeAsync(pageTask, dataStartTask, "PostgreSQL Log Events");
         var page = pageTask.Result;
         readFanOut.Release();
+        if (!_pgLogEventReads.IsLatest(ticket))
+        {
+            return;
+        }
 
         ClientStep(timer, "PostgreSQL log events grid build", () => PgLogEventsGrid.ItemsSource = page.Rows);
         await ShowEventDataStartAsync(PgLogEventsDataStartBanner, dataStartTask, "PostgreSQL Log Events", startUtc,
             page.Rows.Select(r => (DateTime?)r.OccurredAtUtc), ViewerDataService.PgLogEventsRowCap);
+        if (!_pgLogEventReads.IsLatest(ticket))
+        {
+            return;
+        }
 
         var watched = await PgWatchedAsync("pg_log_events", page.Rows.Count, startUtc, endUtc, timer);
+        if (!_pgLogEventReads.IsLatest(ticket))
+        {
+            return;
+        }
+
+        var lastRead = page.Rows.Count == 0
+            ? null
+            : PgLogSummaryRows.LastReadNote(await _dataService.JudgePgWatchedAsync("pg_log_events", _server.ServerId, startUtc, endUtc, BannerTime), BannerTime);
+        if (!_pgLogEventReads.IsLatest(ticket))
+        {
+            return;
+        }
+
         var (logShort, logFull) = PgRangeNote(watched,
-            "No log event was stored in this window.",
+            filter is null ? "No log event was stored in this window." : "No log event matches the filter.",
             "No classified log event was stored in this window. That is the healthy answer for the error "
             + "and lock-wait families, and it is also what a target with the relevant settings off looks "
             + "like: connection lines need log_connections / log_disconnections, lock waits need "
@@ -1019,7 +1109,103 @@ public partial class ViewerServerTab
             page.Rows.Count == 0
                 ? string.Empty
                 : $"  Showing {page.Rows.Count} of {page.WindowTotal} distinct entries in the window, newest "
-                  + "first. Sightings counts repeat reads of the same line.");
+                  + "first. Sightings counts repeat reads of the same line."
+                  + (lastRead is null ? string.Empty : " " + lastRead));
+    }
+
+    /// <summary>The Log Summary grid (#12817). With nothing logged it is collapsed, and the Log Events note says why.</summary>
+    private async Task ShowPgLogSummaryAsync(DateTime startUtc, DateTime endUtc)
+    {
+        var ticket = _pgLogSummaryReads.Begin();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            var from = PgLogSummaryRows.ReadStart(startUtc, endUtc);
+            var summary = await _dataService.GetPgLogSummaryAsync(_server.ServerId, from, endUtc);
+            if (!_pgLogSummaryReads.IsLatest(ticket))
+            {
+                return;
+            }
+
+            var rows = PgLogSummaryRows.Build(summary);
+            var kept = PgLogSummaryRows.Keep(_pgLogFilter, rows);
+            var cleared = kept != _pgLogFilter;
+            _pgLogFilter = kept;
+
+            _pgLogSelecting = true;
+            PgLogSummaryGrid.ItemsSource = rows;
+            PgLogSummaryGrid.SelectedItem = kept is null ? null : rows.First(r => r.Filter == kept);
+            _pgLogSelecting = false;
+
+            PgLogSummaryNote.Text = from == startUtc ? string.Empty : "Newest 7 days of the range.";
+            PgLogSummaryNote.Visibility = from == startUtc ? Visibility.Collapsed : Visibility.Visible;
+            PgLogSummaryNote.ToolTip = null;
+            PgLogSummaryGrid.Visibility = Visibility.Visible;
+            PgLogSummaryPanel.Visibility = rows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+
+            if (cleared)
+            {
+                await ShowPgLogEventsAsync(startUtc, endUtc);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (!_pgLogSummaryReads.IsLatest(ticket))
+            {
+                return;
+            }
+
+            var failure = ViewerRefreshFailure.Report($"{_server.DisplayName}: PostgreSQL Log Summary", null, clock.ElapsedMilliseconds, ex, hasRange: true);
+            PgLogSummaryNote.Text = failure;
+            PgLogSummaryNote.ToolTip = failure;
+            PgLogSummaryNote.Visibility = Visibility.Visible;
+            PgLogSummaryGrid.ItemsSource = null;
+            PgLogSummaryGrid.Visibility = Visibility.Collapsed;
+            PgLogSummaryPanel.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void ShowPgLogFilter()
+    {
+        var text = _pgLogFilter?.Describe();
+        PgLogFilterText.Text = text;
+        PgLogFilterText.ToolTip = text;
+        PgLogFilterPanel.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private async void PgLogSummaryGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_pgLogSelecting || PgLogSummaryGrid.SelectedItem is not PgLogSummaryRow { Filter: { } filter } || filter == _pgLogFilter)
+        {
+            return;
+        }
+
+        _pgLogFilter = filter;
+        await ReloadPgLogEventsAsync();
+    }
+
+    private async void PgLogClearFilter_Click(object sender, RoutedEventArgs e)
+    {
+        _pgLogFilter = null;
+        _pgLogSelecting = true;
+        PgLogSummaryGrid.SelectedItem = null;
+        _pgLogSelecting = false;
+        await ReloadPgLogEventsAsync();
+    }
+
+    private async Task ReloadPgLogEventsAsync()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            await ShowPgLogEventsAsync(_pgLogWindow.Start, _pgLogWindow.End);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            PgLogEventsGrid.ItemsSource = null;
+            PerformanceMonitor.Ui.EmptyState.SetShortened(PgLogEventsNote,
+                ViewerRefreshFailure.Report($"{_server.DisplayName}: PostgreSQL Log Events", null, clock.ElapsedMilliseconds, ex, hasRange: true), null);
+        }
     }
 
     /// <summary>#12757: the Functions sub-tab, time per function ordered by self time.</summary>

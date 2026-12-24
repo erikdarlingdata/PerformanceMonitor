@@ -58,7 +58,7 @@ import { SQL_TAB_REACH, POSTGRES_TAB_REACH, withTabReach } from "./server-tab-re
 import { pgTopQueryPanels, PG_TOP_FUNCTION_COLUMNS, PG_BLOCKING_STATS, PG_DATABASE_STATS, pgConnectionTrendSpecs, pgConnectionBreakdownPanel, PG_SESSION_ENDING_COLUMNS, pgSessionEndingNote, pgQueryDurationTrendSpecs, pgDatabaseTrendSpecs, PG_DEADLOCK_GRAPH_COLUMNS, PG_DEADLOCK_COLUMNS, PG_LOG_EVENT_COLUMNS, PG_INSTANCE_EVENT_COLUMNS, PG_INSTANCE_SIGNAL_COLUMNS, PG_INSTANCE_MEMBER_COLUMNS, PG_INSTANCE_MAINTENANCE_COLUMNS, pgInstanceSignalsNoteShort, PG_COLUMN_STATS_COLUMNS, PG_CAPACITY_COLUMNS, PG_DATABASE_GROWTH_COLUMNS, pgCapacityRows, pgDatabaseGrowthRows, PG_SEQUENCE_CAPACITY_COLUMNS, PG_DISK_USAGE_COLUMNS, PG_CRON_JOB_COLUMNS, PG_PREDICATE_COLUMNS, PG_LOCK_STATS_COLUMNS, PG_PLAN_COLUMNS, PG_PLAN_CAPTURE_READINESS_COLUMNS, PG_LOGGING_AUDIT_COLUMNS, pgBlockingChainColumns, pgBlockingCycleColumns, PG_DATABASE_COLUMNS } from "./server-tabs/pg-activity.js";
 import { PG_AUTOVACUUM_WORKER_COLUMNS, PG_PROGRESS_COLUMNS } from "./server-tabs/pg-activity.js";
 import { pgTimelinePanel } from "./server-tabs/pg-timeline.js";
-import { PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_SCHEMA_CHANGE_COLUMNS, PG_AUDIT_COLUMNS } from "./server-tabs/pg-config.js";
+import { pgSecurityNotReadShort, PG_SERVER_CONFIG_COLUMNS, PG_CONFIG_CHANGE_COLUMNS, PG_SCHEMA_CHANGE_COLUMNS, PG_AUDIT_COLUMNS, PG_SECURITY_COLUMNS } from "./server-tabs/pg-config.js";
 import { PG_IO_SUMMARY_STATS, pgIoTrendSpecs, PG_WRITE_STATS, pgWriteStatsBlankNote, PG_BUFFER_USAGE_COLUMNS, PG_IO_COLUMNS } from "./server-tabs/pg-io.js";
 import { momentStat, PG_CPU_SERIES, PG_EXTENSION_CENSUS_COLUMNS, PG_EXTENSION_COLUMNS, PG_HOST_SERIES, PG_HOST_STATS } from "./server-tabs/pg-overview.js";
 import { PG_REPLICATION_STATS_COLUMNS, PG_SLOT_COLUMNS, PG_SUBSCRIPTION_COLUMNS } from "./server-tabs/pg-replication.js";
@@ -68,6 +68,7 @@ import { pgWaitTrendSpecs, pgWaitLoadTrendSpecs, pgWaitSamplingBackendsNote, pgW
 import { narrowedLabel, withPgQueryLinks, fanout, pickerControl, topRankingLabel, rankedParams, withTagPick, rankedCard, tablePanel, tablePanelPlain, stat, linePanel, SNAPSHOT, PROPERTY_STATS, ALERT_READ_PANEL, COLLECTION_CAVEATS_PANEL, SWEEP_STATS, SKIPPED_CYCLES_PANEL, SERVER_CONNECTION_PANEL, withWaitLink, TOP_QUERY_COLUMNS, TOP_QUERY_GROUPS, TOP_PROC_COLUMNS, TOP_PROC_GROUPS, serverTrendPanel, seriesTrendPanel, findingsPanel, COLLECTION_LOG_COLUMNS, selectionInside, COLLECTOR_COLUMNS, HEAVIEST_COLUMNS, PG_WRAPAROUND_STATS, PG_XMIN_STATS, PG_SLOT_STATS, PG_STANDBY_STATS, PG_AUTOVACUUM_STATS } from "./server-tabs/shared.js";
 import { perfmonPanel, SESSION_STATS, sessionStatsTrendPanel, APPLICATION_COLUMNS, JOB_COLUMNS, JOB_HISTORY_COLUMNS, INDEX_COLUMNS } from "./server-tabs/sql-activity.js";
 import { slicedPanel, DEADLOCKS_EMPTY_TEXT, COUNT_SERIES, BLOCKING_REPORT_SERIES, BLOCKING_BY_SOURCE, LOCK_WAIT_SERIES, WAITING_TASK_SERIES, BLOCKED_SESSION_SERIES, BLOCKING_SEVERITY_SERIES, DEADLOCK_SEVERITY_SERIES, BLOCKING_GROUPS, BLOCKING_COLUMNS, DEADLOCK_COLUMNS, deadlockGraphsPanel, BPR_COLUMNS, OBJECT_LOCK_COLUMNS } from "./server-tabs/sql-blocking.js";
+import { withPgLogsLink } from "./pg-logs-link.js";
 import { SERVER_CHANGE_COLUMNS, DB_CHANGE_COLUMNS, TRACE_FLAG_CHANGE_COLUMNS } from "./server-tabs/sql-changes.js";
 import { SERVER_CONFIG_COLUMNS, DB_CONFIG_COLUMNS, scopedConfigPanel, QS_HEALTH_COLUMNS, TRACE_FLAG_COLUMNS, AUDIT_COLUMNS, identityCapacityPanels, AGENT_ALERT_SPECS, DATABASE_PROTECTION_SPECS } from "./server-tabs/sql-config.js";
 import { SCHEDULER_STATS, CPU_SERIES } from "./server-tabs/sql-cpu.js";
@@ -1697,7 +1698,8 @@ export const POSTGRES_TABS = [
          severity filters, and total_events on its payload is the window's count, so the panel note says
          which of the two this grid is. */
       /* #7726: the tool's empty text is written for an MCP client (setting names, locale, facet names). The page says one sentence that names the panel holding the answer, as Deadlocks above does (#7548). */
-      tablePanelPlain(
+      /* #12817: the panel links to the log page for the same server and range. */
+      withPgLogsLink(tablePanelPlain(
         "Log Events",
         "get_pg_log_events",
         { server, hours: ctx.hours, limit: 50 },
@@ -1705,7 +1707,7 @@ export const POSTGRES_TABS = [
         PG_LOG_EVENT_COLUMNS,
         "newest 50, statements are not stored",
         "No log event in this window. If you expected one, Plan Capture Readiness above shows whether the server log can be read."
-      ),
+      ), server, ctx),
       /* #12056: what the AWS control plane recorded about the instance (a failover, a restart, a parameter group change,
          maintenance, low storage), the events no database connection can see. Aurora and RDS only: a stock PostgreSQL target
          has no control plane and the read says so in its own words, as Instance CPU does on the Overview tab. */
@@ -2306,6 +2308,22 @@ export const POSTGRES_TABS = [
         "No schema change in this window.",
         2, "not_read_note", null, null, null, null, null, false, null, false,
         { emptyLine: true, noteShort: "Part of this server was not fully read in this window." }
+      ),
+      /* #12816: current state, not windowed. No rows answers "unavailable", so those lines are the page's own. */
+      tablePanel(
+        "Security",
+        "get_pg_security_checks",
+        { server },
+        "checks",
+        PG_SECURITY_COLUMNS,
+        SNAPSHOT,
+        "The first check runs a few minutes after monitoring starts.",
+        2, "not_read_note", null, null, null, null, null, false, null, false,
+        {
+          notYetLine: "The first check runs a few minutes after monitoring starts.",
+          lastRunFailedLine: "The last security check did not finish.",
+          noteShort: pgSecurityNotReadShort,
+        }
       ),
       tablePanel(
         "Configuration Audit",

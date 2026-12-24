@@ -1930,6 +1930,7 @@ LIMIT 1";
         /* #7643: the schema pass has its own run (events, probe, per-database catalog reads, versioned store), not the one-query path. */
         ["schema_objects"] = (r, s, ct) => DarlingSchemaCapture.RunAsync(r, s, ct),
         ["pg_schema_changes"] = (r, s, ct) => DarlingPgSchemaCapture.RunAsync(r, s, ct),
+        ["pg_security_checks"] = (r, s, ct) => r.RunAsync(PgSecurityChecksCollector.Instance, s, ct),
         /* #8798: the column selectivity run has its own body, not the one-query path. */
         ["column_stats"] = (r, s, ct) => DarlingColumnStatsCapture.RunAsync(r, s, ct),
         ["agent_alerts"] = (r, s, ct) => r.RunAsync(AgentAlertsCollector.Instance, s, ct),

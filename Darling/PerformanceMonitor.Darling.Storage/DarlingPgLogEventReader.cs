@@ -102,7 +102,8 @@ public static class DarlingPgLogEventReader
 
     /// <summary>
     /// Events in the window, newest first, one row per distinct event, optionally one family and at least
-    /// one severity. <c>$4</c> is the family or NULL for all; <c>$5</c> is the minimum rank (0 for all).
+    /// one severity. <c>$4</c> is the family or NULL for all; <c>$5</c> is the minimum rank (0 for all); <c>$7</c>-<c>$10</c> are the exact
+    /// database, user, application and SQLSTATE, or NULL for all (#12817).
     /// </summary>
     public static readonly string EventsSql = $$"""
         WITH first_sightings AS MATERIALIZED (
@@ -123,6 +124,10 @@ public static class DarlingPgLogEventReader
             AND   e.raw_line_hash IS NOT NULL
             AND   ($4::text IS NULL OR e.family = $4)
             AND   {{SeverityRankSql}} >= $5
+            AND   ($7::text IS NULL OR e.database_name = $7)
+            AND   ($8::text IS NULL OR e.user_name = $8)
+            AND   ($9::text IS NULL OR e.application_name = $9)
+            AND   ($10::text IS NULL OR e.sqlstate = $10)
             ORDER BY e.raw_line_hash, e.collection_time
         ),
         page AS (
@@ -344,6 +349,18 @@ public static class DarlingPgLogEventReader
         return rows;
     }
 
+    public static Task<PgLogEventsPage> GetEventsAsync(
+        NpgsqlDataSource dataSource,
+        int serverId,
+        DateTime startUtc,
+        DateTime endUtc,
+        string? family,
+        int minSeverityRank,
+        int limit,
+        CancellationToken cancellationToken = default) =>
+        GetEventsAsync(dataSource, serverId, startUtc, endUtc, family, minSeverityRank, limit, default(PgLogFilters), cancellationToken);
+
+    /// <summary>The same read under the exact-match filters the log summary takes (#12817).</summary>
     public static async Task<PgLogEventsPage> GetEventsAsync(
         NpgsqlDataSource dataSource,
         int serverId,
@@ -352,6 +369,7 @@ public static class DarlingPgLogEventReader
         string? family,
         int minSeverityRank,
         int limit,
+        PgLogFilters filters,
         CancellationToken cancellationToken = default)
     {
         var rows = new List<PgLogEventRow>();
@@ -371,6 +389,10 @@ public static class DarlingPgLogEventReader
         });
         command.Parameters.AddWithValue(minSeverityRank);
         command.Parameters.AddWithValue(limit);
+        PgLogFilters.Add(command, filters.Database);
+        PgLogFilters.Add(command, filters.User);
+        PgLogFilters.Add(command, filters.Application);
+        PgLogFilters.Add(command, filters.SqlState);
 
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 

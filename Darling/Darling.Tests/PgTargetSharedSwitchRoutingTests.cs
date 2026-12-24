@@ -132,8 +132,9 @@ public sealed class PgTargetSharedSwitchRoutingTests
     {
         Assert.All(PgTargetFactKeys.ConfigAdvisoryRoots, k => Assert.True(PgTargetFactKeys.IsConfigAdvisoryRoot(k)));
         Assert.All(PgTargetFactKeys.ConfigAdvisoryRoots, k => Assert.True(
-            k.StartsWith(PgTargetFactKeys.ConfigPrefix, StringComparison.Ordinal) || k.StartsWith("PG_POSTURE_", StringComparison.Ordinal),
-            $"{k} is neither a CONFIG_PG_ check nor a posture key"));
+            k.StartsWith(PgTargetFactKeys.ConfigPrefix, StringComparison.Ordinal) || k.StartsWith("PG_POSTURE_", StringComparison.Ordinal)
+                || k.StartsWith("PG_SECURITY_", StringComparison.Ordinal),
+            $"{k} is not a CONFIG_PG_ check, a posture key or a security check"));
 
         /* D5: an evidence-gated setting roots nothing on its own; its workload co-fire is the root. */
         Assert.False(PgTargetFactKeys.IsConfigAdvisoryRoot(PgTargetFactKeys.ConfigWorkMem));

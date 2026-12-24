@@ -514,6 +514,14 @@ LIMIT 1";
     public Task<DarlingPgSchemaChangesReader.PgSchemaCoverage> GetPgSchemaChangesCoverageAsync(int serverId, DateTime startUtc, CancellationToken cancellationToken = default) =>
         DarlingPgSchemaChangesReader.GetCoverageAsync(_dataSource, serverId, startUtc, null, cancellationToken);
 
+    /// <summary>Overview tab: the current security checks (#12816), the same read as <c>get_pg_security_checks</c>.</summary>
+    public Task<IReadOnlyList<DarlingPgSecurityChecksReader.PgSecurityCheckRow>> GetPgSecurityChecksAsync(int serverId, CancellationToken cancellationToken = default) =>
+        DarlingPgSecurityChecksReader.GetLatestAsync(_dataSource, serverId, cancellationToken);
+
+    /// <summary>The databases the newest security check run did not read (#12816).</summary>
+    public Task<IReadOnlyList<string>> GetPgSecurityNotReadAsync(int serverId, CancellationToken cancellationToken = default) =>
+        DarlingPgSecurityChecksReader.GetNotReadDatabasesAsync(_dataSource, serverId, cancellationToken);
+
     /// <summary>Overview tab: the logging-settings audit (#6387), the newest <c>pg_server_config</c> snapshot judged through the SAME read and judgment
     /// <c>get_pg_logging_audit</c> uses (<see cref="DarlingPgLoggingAuditReader.GetNewestSnapshotAsync"/>, <see cref="DarlingPgLoggingAudit.Audit"/>).
     /// Null when no snapshot has been collected: an audit of nothing would read as a verdict.</summary>
@@ -638,9 +646,17 @@ LIMIT 1";
     /// stated on the note beside the window's distinct count so a full grid is not read as the window.</summary>
     public Task<DarlingPgLogEventReader.PgLogEventsPage> GetPgLogEventsAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit = PgLogEventsRowCap,
+        string? family = null, PgLogFilters filters = default,
         CancellationToken cancellationToken = default) =>
         DarlingPgLogEventReader.GetEventsAsync(
-            _dataSource, serverId, startUtc, endUtc, family: null, minSeverityRank: 0, limit, cancellationToken);
+            _dataSource, serverId, startUtc, endUtc, family, minSeverityRank: 0, limit, filters, cancellationToken);
+
+    /// <summary>Activity tab: the Log Summary grid above the log events (#12817), the same top lists <c>get_pg_log_summary</c>
+    /// reads, unfiltered.</summary>
+    public Task<DarlingPgLogSummaryReader.Summary> GetPgLogSummaryAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgLogSummaryReader.GetSummaryAsync(
+            _dataSource, serverId, startUtc, endUtc, family: null, default, PgLogSummaryRows.GroupRows, cancellationToken);
 
     /// <summary>Overview tab - which extensions this target has, could have, or cannot have (#2545). Latest
     /// state per extension rather than the history: installing one is a rare deliberate act, so the window

@@ -25,6 +25,9 @@ public static partial class PgTargetScorer
     /// <c>InferenceEngine</c>'s advisory-root bypass shows it on a quiet server (D5).</summary>
     public const double ConfigAdvisoryBase = 0.4;
 
+    /// <summary>#12816: a pg_hba.conf rule that lets another machine in without a password, or with a clear-text one.</summary>
+    public const double SecurityHbaSeverity = 0.6;
+
     /// <summary>#12052: severity of a sequence at the warning band of <c>get_pg_sequence_capacity</c>. Past the 0.5 ordinary line,
     /// because the fact is measured evidence and not a convention check, so it is not an advisory root (the advisory base would root nothing).</summary>
     public const double SequenceHeadroomWarningSeverity = 0.6;
@@ -223,6 +226,15 @@ public static partial class PgTargetScorer
             /* #12191, presence-based: the fact exists only when huge_pages_status is off and shared_buffers is at least HugePagesMinSharedBuffersMb. */
             case PgTargetFactKeys.ConfigHugePages:
                 return fact.Value >= HugePagesMinSharedBuffersMb ? ConfigAdvisoryBase : 0.0;
+
+            /* #12816, presence-based: the fact exists only while the check's state is warning. */
+            case PgTargetFactKeys.SecurityHbaNoPassword:
+            case PgTargetFactKeys.SecurityHbaClearPassword:
+                return fact.Value > 0 ? SecurityHbaSeverity : 0.0;
+            case PgTargetFactKeys.SecurityPasswordEncryption:
+            case PgTargetFactKeys.SecurityUnencryptedSessions:
+            case PgTargetFactKeys.SecurityPublicSchemaCreate:
+                return fact.Value > 0 ? ConfigAdvisoryBase : 0.0;
 
             /* #12054, presence-based: the fact exists only when a statement met both JitShareFinding bars. Measured evidence, so it scores past 0.5 and roots a card. */
             case PgTargetFactKeys.JitShare:

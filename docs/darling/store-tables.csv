@@ -116,6 +116,7 @@ pg_replication_stats,collected,yes,
 pg_schema_capture_state,internal,no,which databases the schema pass has read and since when
 pg_schema_changes,collected,yes,
 pg_schema_object_state,internal,no,the last read definition of each PostgreSQL catalog object
+pg_security_checks,collected,yes,
 pg_sequence_capacity,collected,yes,
 pg_server_config,collected,yes,
 pg_session_states,collected,yes,
