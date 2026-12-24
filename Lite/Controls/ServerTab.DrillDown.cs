@@ -157,11 +157,13 @@ public partial class ServerTab : UserControl
         SetDrillDownTimeRange(fromDate, toDate);
 
         SelectActiveQueriesForDrillDown();
+        /* #13019: an older pick still reading draws nothing over this. */
+        var mine = _activeQueriesReads.BeginLoad();
         var includeMonitor = ActiveQueriesIncludeMonitor;
         var snapshots = await System.Threading.Tasks.Task.Run(() => _dataService.GetLatestQuerySnapshotsAsync(_serverId, 0, fromDate, toDate, includeMonitor: includeMonitor));
         _querySnapshotsFilterMgr!.UpdateData(snapshots);
         LiveSnapshotIndicator.Text = DrillDownIndicatorText(fromDate, toDate, GetPickerZone());
-        _ = LoadActiveQueriesSlicerAsync();
+        _ = LoadActiveQueriesSlicerAsync(mine);
         /* fromDate/toDate are the naive-UTC pair GetDrillWindow built (#4766). The grid read above took them as they
            are (GetTimeRange's custom-range branch) and the banner probe compares against the same UTC collection_time,
            so they go through unconverted, as the slicer handler's e.StartUtc/e.EndUtc do (#4279). */
@@ -176,6 +178,7 @@ public partial class ServerTab : UserControl
 
         MainTabControl.SelectedIndex = BlockingTabIndex;
         BlockingSubTabControl.SelectedIndex = BlockedProcessReportsSubTabIndex;
+        _ = _blockedProcessReads.BeginLoad();
         var bprRead = await System.Threading.Tasks.Task.Run(() => _dataService.ReadRecentBlockedProcessReportsAsync(_serverId, 0, fromDate, toDate));
         _blockedProcessFilterMgr!.UpdateData(bprRead.Rows);
         /* The drill window is the naive-UTC pair GetDrillWindow built (#4766), which the grid read above took as it is: the
@@ -195,6 +198,7 @@ public partial class ServerTab : UserControl
 
         MainTabControl.SelectedIndex = BlockingTabIndex;
         BlockingSubTabControl.SelectedIndex = DeadlocksSubTabIndex;
+        _ = _deadlockReads.BeginLoad();
         var dlr = await System.Threading.Tasks.Task.Run(() => _dataService.GetRecentDeadlocksAsync(_serverId, 0, fromDate, toDate));
         _deadlockFilterMgr!.UpdateData(await ParseDeadlocksOffUiThreadAsync(dlr));
         /* Same as OnBlockingDrillDown (#4966): the banner follows the drill window's UTC pair. */
@@ -216,13 +220,14 @@ public partial class ServerTab : UserControl
         SelectActiveQueriesForDrillDown();
 
         AppLogger.Info("DrillDown", $"Calling GetLatestQuerySnapshotsAsync with fromDate={fromDate:O}, toDate={toDate:O}");
+        var mine = _activeQueriesReads.BeginLoad();
         var includeMonitor = ActiveQueriesIncludeMonitor;
         var snapshots = await System.Threading.Tasks.Task.Run(() => _dataService.GetLatestQuerySnapshotsAsync(_serverId, 0, fromDate, toDate, includeMonitor: includeMonitor));
         AppLogger.Info("DrillDown", $"Got {snapshots.Count} snapshots");
 
         _querySnapshotsFilterMgr!.UpdateData(snapshots);
         LiveSnapshotIndicator.Text = DrillDownIndicatorText(fromDate, toDate, GetPickerZone());
-        _ = LoadActiveQueriesSlicerAsync();
+        _ = LoadActiveQueriesSlicerAsync(mine);
         /* The heatmap drill's window is the same naive-UTC pair the grid read took (see OnActiveQueriesDrillDown):
            the banner follows it, so it stops describing the last range read (#4953). */
         await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, fromDate, toDate, overRows: snapshots.Count > 0);

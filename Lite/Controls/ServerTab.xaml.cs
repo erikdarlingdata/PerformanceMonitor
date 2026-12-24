@@ -641,6 +641,8 @@ public partial class ServerTab : UserControl
             using var reader = await command.ExecuteReaderAsync();
             var results = await ReadLiveSnapshotRowsAsync(reader, DateTime.UtcNow, ActiveQueriesIncludeMonitor);
 
+            /* #13019: the live rows own the grid, so an older read that ends later draws nothing over them. */
+            _ = _activeQueriesReads.BeginLoad();
             _querySnapshotsFilterMgr!.UpdateData(results);
             /* #4953: the grid now holds the live rows, not the range the "Showing since" banner described, so the banner
                comes down (collapsed, text cleared) through the same step that hides it for a window nothing cuts short.
