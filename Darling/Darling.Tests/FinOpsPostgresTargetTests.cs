@@ -8,12 +8,9 @@
 
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Linq;
 using System.Text.Json;
 using Xunit;
-using static Darling.Tests.RepoFile;
 
 namespace Darling.Tests;
 
@@ -35,45 +32,85 @@ public sealed class FinOpsPostgresTargetTests
         new { server_name = "DD-SQL", display_name = "DD-SQL", engine_kind = (string?)null },
     });
 
+    private static readonly string OnlyPostgres = JsonSerializer.Serialize(new object[]
+    {
+        new { server_name = "AA-PG", display_name = "AA-PG", engine_kind = "postgres" },
+        new { server_name = "ZZ-PG", display_name = "ZZ-PG", engine_kind = "postgres" },
+    });
+
+    private static readonly string OnlyPostgresAndAurora = JsonSerializer.Serialize(new object[]
+    {
+        new { server_name = "AA-PG", display_name = "AA-PG", engine_kind = "postgres" },
+        new { server_name = "BB-AURORA", display_name = "BB-AURORA", engine_kind = "aurora-postgres" },
+    });
+
+    private static readonly object Refused = new { status = "not_collected", message = Gate };
+
+    private static readonly string PanelReads = JsonSerializer.Serialize(new Dictionary<string, object>
+    {
+        ["get_finops"] = Refused,
+        ["get_finops_recommendations"] = Refused,
+    });
+
+    private static readonly object RefusedSection = new { status = "not_collected", message = Gate, rows = Array.Empty<object>() };
+
+    private static readonly string OptimizationReads = JsonSerializer.Serialize(new Dictionary<string, object>
+    {
+        ["get_finops"] = new
+        {
+            idle_databases = RefusedSection, tempdb_pressure = RefusedSection, wait_categories = RefusedSection,
+            expensive_queries = RefusedSection, memory_grant_efficiency = RefusedSection,
+        },
+    });
+
+    private static readonly string OutlineReads = JsonSerializer.Serialize(new Dictionary<string, object> { ["get_finops"] = Refused });
+
+    private const string NoInventory = "No configured server has a collected server_properties snapshot yet, so there is no inventory to show.";
+
+    private static readonly string InventoryReads = JsonSerializer.Serialize(
+        new Dictionary<string, object> { ["get_finops_inventory"] = new { status = "empty", message = NoInventory } });
+
+    private static readonly string UtilizationAndLockingReads = JsonSerializer.Serialize(new Dictionary<string, object>
+    {
+        ["get_finops"] = Refused,
+        ["get_cpu_utilization"] = Refused,
+        ["get_memory_stats"] = Refused,
+        ["get_database_sizes"] = Refused,
+        ["get_object_locking"] = Refused,
+    });
+
+    private const string ScopedSession = """{"can_edit":false,"scoped":true}""";
+    private const string UnscopedSession = """{"can_edit":false,"scoped":false}""";
+
+    private static readonly string[] PanelTabs =
+        ["high-impact", "application-connections", "database-resources", "database-sizes", "recommendations", "index-analysis"];
+
+    /* Every page the tests ask Run for. A page missing here fails its test. */
+    private static readonly NodeScenarios Pages = new("finops-postgres-target-harness.mjs",
+    [
+        Page("open", Registry),
+        Page("open", OnlyPostgres),
+        Page("strips", "[]", tab: "utilization", session: ScopedSession),
+        Page("strips", "[]", tab: "utilization", session: UnscopedSession),
+        .. PanelTabs.SelectMany(tab => new[] { "AA-PG", "CC-SQL" }.Select(server => Page("strips", Registry, PanelReads, server, tab))),
+        Page("strips", Registry, OptimizationReads, "AA-PG", "optimization"),
+        Page("strips", Registry, OptimizationReads, "CC-SQL", "optimization"),
+        Page("outline", Registry, OutlineReads, "AA-PG", "utilization"),
+        Page("strips", OnlyPostgresAndAurora, InventoryReads, "AA-PG", "server-inventory"),
+        Page("strips", Registry, InventoryReads, "CC-SQL", "server-inventory"),
+        Page("strips", Registry, UtilizationAndLockingReads, "AA-PG", "utilization"),
+        Page("strips", Registry, UtilizationAndLockingReads, "AA-PG", "locking"),
+    ]);
+
+    private static string Page(string scenario, string registry, string reads = "{}", string server = "", string tab = "", string? session = null)
+        => $$"""{"scenario":"{{scenario}}","registry":{{registry}},"reads":{{reads}},"server":"{{server}}","tab":"{{tab}}","session":{{session ?? "null"}}}""";
+
     private static JsonElement Run(string scenario, string registry, string reads = "{}", string server = "", string tab = "", string? session = null)
     {
-        var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "finops-postgres-target-harness.mjs"));
-        psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
-        psi.ArgumentList.Add(scenario);
-        psi.Environment["HARNESS_REGISTRY"] = registry;
-        psi.Environment["HARNESS_READS"] = reads;
-        psi.Environment["HARNESS_SERVER"] = server;
-        psi.Environment["HARNESS_TAB"] = tab;
-        if (session is not null) psi.Environment["HARNESS_SESSION"] = session;
-
-        Process proc;
-        try
-        {
-            proc = Process.Start(psi)!;
-        }
-        catch (Win32Exception)
-        {
-            Assert.Skip("Node is not installed, so the shipped page script cannot be run.");
-            return default;
-        }
-
-        using (proc)
-        {
-            var error = proc.StandardError.ReadToEndAsync();
-            var output = proc.StandardOutput.ReadToEnd().Trim();
-            if (!proc.WaitForExit(30000))
-            {
-                proc.Kill(entireProcessTree: true);
-                Assert.Fail("the FinOps harness did not finish in 30 s for scenario " + scenario);
-            }
-
-            Assert.True(proc.ExitCode == 0, "the FinOps harness failed for scenario " + scenario + ": " + error.Result);
-            using var doc = JsonDocument.Parse(output);
-            var result = doc.RootElement.Clone();
-            Assert.Empty(result.GetProperty("rejections").EnumerateArray());
-            return result;
-        }
+        using var doc = JsonDocument.Parse(Pages.Output(Page(scenario, registry, reads, server, tab, session)));
+        var result = doc.RootElement.Clone();
+        Assert.Empty(result.GetProperty("rejections").EnumerateArray());
+        return result;
     }
 
     private static string[] Strings(JsonElement e) => e.EnumerateArray().Select(x => x.GetString()!).ToArray();
@@ -90,8 +127,8 @@ public sealed class FinOpsPostgresTargetTests
     /// <summary>#7988: an empty server list is a scoped session's grant and any other session's registry, and the page says which.
     /// A scoped reader whose tags map to no server is not told the store has no servers.</summary>
     [Theory]
-    [InlineData("""{"can_edit":false,"scoped":true}""", "No servers are in this token's scope.")]
-    [InlineData("""{"can_edit":false,"scoped":false}""", "No servers are registered yet.")]
+    [InlineData(ScopedSession, "No servers are in this token's scope.")]
+    [InlineData(UnscopedSession, "No servers are registered yet.")]
     public void AnEmptyServerList_NamesTheScopeForAScopedSession_AndTheRegistryForAnyOther(string session, string sentence)
     {
         var strips = Strings(Run("strips", "[]", tab: "utilization", session: session).GetProperty("strips"));
@@ -102,13 +139,7 @@ public sealed class FinOpsPostgresTargetTests
     [Fact]
     public void ABareFinOpsVisit_WithOnlyPostgresTargets_StillOpensOnTheFirstOne()
     {
-        var onlyPg = JsonSerializer.Serialize(new object[]
-        {
-            new { server_name = "AA-PG", display_name = "AA-PG", engine_kind = "postgres" },
-            new { server_name = "ZZ-PG", display_name = "ZZ-PG", engine_kind = "postgres" },
-        });
-
-        Assert.Equal("AA-PG", Run("open", onlyPg).GetProperty("selected").GetString());
+        Assert.Equal("AA-PG", Run("open", OnlyPostgres).GetProperty("selected").GetString());
     }
 
     [Theory]
@@ -120,18 +151,12 @@ public sealed class FinOpsPostgresTargetTests
     [InlineData("index-analysis")]
     public void APanelThatDoesNotApplyToAPostgresTarget_SaysOneShortLine(string tab)
     {
-        var reads = JsonSerializer.Serialize(new Dictionary<string, object>
-        {
-            ["get_finops"] = new { status = "not_collected", message = Gate },
-            ["get_finops_recommendations"] = new { status = "not_collected", message = Gate },
-        });
-
-        var pg = Strings(Run("strips", Registry, reads, "AA-PG", tab).GetProperty("strips"));
+        var pg = Strings(Run("strips", Registry, PanelReads, "AA-PG", tab).GetProperty("strips"));
         Assert.Contains("Not collected for PostgreSQL", pg);
         Assert.DoesNotContain(pg, s => s.Contains("pg_stat_statements"));
 
         // The same answer for a SQL Server target keeps the server's own sentence.
-        var sql = Strings(Run("strips", Registry, reads, "CC-SQL", tab).GetProperty("strips"));
+        var sql = Strings(Run("strips", Registry, PanelReads, "CC-SQL", tab).GetProperty("strips"));
         Assert.Contains(Gate, sql);
         Assert.DoesNotContain("Not collected for PostgreSQL", sql);
     }
@@ -139,17 +164,11 @@ public sealed class FinOpsPostgresTargetTests
     [Fact]
     public void TheSectionsOfOptimization_OnAPostgresTarget_SayOneShortLineEach()
     {
-        var section = new { status = "not_collected", message = Gate, rows = Array.Empty<object>() };
-        var reads = JsonSerializer.Serialize(new Dictionary<string, object>
-        {
-            ["get_finops"] = new { idle_databases = section, tempdb_pressure = section, wait_categories = section, expensive_queries = section, memory_grant_efficiency = section },
-        });
-
-        var pg = Strings(Run("strips", Registry, reads, "AA-PG", "optimization").GetProperty("strips"));
+        var pg = Strings(Run("strips", Registry, OptimizationReads, "AA-PG", "optimization").GetProperty("strips"));
         Assert.DoesNotContain(pg, s => s.Contains("pg_stat_statements"));
         Assert.True(pg.Count(s => s == "Not collected for PostgreSQL") >= 5, string.Join(" | ", pg));
 
-        var sql = Strings(Run("strips", Registry, reads, "CC-SQL", "optimization").GetProperty("strips"));
+        var sql = Strings(Run("strips", Registry, OptimizationReads, "CC-SQL", "optimization").GetProperty("strips"));
         Assert.True(sql.Count(s => s == Gate) >= 5, string.Join(" | ", sql));
     }
 
@@ -157,12 +176,7 @@ public sealed class FinOpsPostgresTargetTests
     [Fact]
     public void TheUtilizationStrips_OnAPostgresTarget_CarryTheirPanelTitles()
     {
-        var reads = JsonSerializer.Serialize(new Dictionary<string, object>
-        {
-            ["get_finops"] = new { status = "not_collected", message = Gate },
-        });
-
-        var nodes = Strings(Run("outline", Registry, reads, "AA-PG", "utilization").GetProperty("nodes"));
+        var nodes = Strings(Run("outline", Registry, OutlineReads, "AA-PG", "utilization").GetProperty("nodes"));
 
         foreach (var title in new[] { "h3: Utilization Efficiency", "h3: Top Databases by Total CPU" })
         {
@@ -176,38 +190,21 @@ public sealed class FinOpsPostgresTargetTests
     [Fact]
     public void ServerInventory_OnAStoreWithOnlyPostgresTargets_DoesNotPromiseASnapshot()
     {
-        var onlyPg = JsonSerializer.Serialize(new object[]
-        {
-            new { server_name = "AA-PG", display_name = "AA-PG", engine_kind = "postgres" },
-            new { server_name = "BB-AURORA", display_name = "BB-AURORA", engine_kind = "aurora-postgres" },
-        });
-        const string Empty = "No configured server has a collected server_properties snapshot yet, so there is no inventory to show.";
-        var reads = JsonSerializer.Serialize(new Dictionary<string, object> { ["get_finops_inventory"] = new { status = "empty", message = Empty } });
-
-        var pg = Strings(Run("strips", onlyPg, reads, "AA-PG", "server-inventory").GetProperty("strips"));
+        var pg = Strings(Run("strips", OnlyPostgresAndAurora, InventoryReads, "AA-PG", "server-inventory").GetProperty("strips"));
         Assert.Contains("Not collected for PostgreSQL", pg);
         Assert.DoesNotContain(pg, s => s.Contains("yet"));
 
         // A store with a SQL Server target could still have a snapshot to come, so it keeps the sentence.
-        var mixed = Strings(Run("strips", Registry, reads, "CC-SQL", "server-inventory").GetProperty("strips"));
-        Assert.Contains(Empty, mixed);
+        var mixed = Strings(Run("strips", Registry, InventoryReads, "CC-SQL", "server-inventory").GetProperty("strips"));
+        Assert.Contains(NoInventory, mixed);
     }
 
     [Fact]
     public void ThePanelsOfUtilizationAndLocking_OnAPostgresTarget_SayOneShortLine()
     {
-        var reads = JsonSerializer.Serialize(new Dictionary<string, object>
-        {
-            ["get_finops"] = new { status = "not_collected", message = Gate },
-            ["get_cpu_utilization"] = new { status = "not_collected", message = Gate },
-            ["get_memory_stats"] = new { status = "not_collected", message = Gate },
-            ["get_database_sizes"] = new { status = "not_collected", message = Gate },
-            ["get_object_locking"] = new { status = "not_collected", message = Gate },
-        });
-
         foreach (var tab in new[] { "utilization", "locking" })
         {
-            var pg = Strings(Run("strips", Registry, reads, "AA-PG", tab).GetProperty("strips"));
+            var pg = Strings(Run("strips", Registry, UtilizationAndLockingReads, "AA-PG", tab).GetProperty("strips"));
             Assert.DoesNotContain(pg, s => s.Contains("pg_stat_statements"));
             Assert.Contains("Not collected for PostgreSQL", pg);
         }
