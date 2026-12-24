@@ -112,11 +112,13 @@ public sealed class DarlingBlockingTrendEmptyTests
         }
     }
 
-    /// <summary>#13030: a good CPU run is no evidence about blocking. The offline answer names the collector that did not run, or the time blocking was last watched.</summary>
+    /// <summary>#13030: a good CPU run is no evidence about blocking. The offline answer names the collector that did not run, or the time blocking was last watched.
+    /// #13036: the waiting tasks answer has no window state of its own, so the offline note judges its collector.</summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AnOfflineServer_WhoseBlockingCollectorStoppedOrNeverRan_ClaimsOnlyWhatItWatched_AgainstDevPostgres(bool blockingRanEarlier)
+    [InlineData("blocking", false)]
+    [InlineData("blocking", true)]
+    [InlineData("waiting_tasks", false)]
+    public async Task AnOfflineServer_WhoseBlockingCollectorStoppedOrNeverRan_ClaimsOnlyWhatItWatched_AgainstDevPostgres(string tool, bool blockingRanEarlier)
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs),
@@ -141,7 +143,9 @@ public sealed class DarlingBlockingTrendEmptyTests
                 await SeedRunAsync(connection, ct, "blocked_process_report", blockingRun);
             }
 
-            var answer = await DarlingMcpBlockingTools.GetBlocking(dataSource, ServerName, 24);
+            var answer = tool == "waiting_tasks"
+                ? await DarlingMcpSessionTools.GetWaitingTasks(dataSource, ServerName, 24, cancellationToken: ct)
+                : await DarlingMcpBlockingTools.GetBlocking(dataSource, ServerName, 24);
 
             var root = JsonDocument.Parse(answer).RootElement;
             Assert.Equal("unavailable", root.GetProperty("status").GetString());

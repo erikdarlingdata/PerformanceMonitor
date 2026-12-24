@@ -790,6 +790,7 @@ export const SERVER_TABS = [
           dbScope: "server",
           viz: "table",
           rowsKey: "qs_overhead.wait_stats.included",
+          windowKey: "qs_overhead.wait_stats.window",
           floorKey: "window",
           armSpan: { key: "wait_effective_hours_back", subject: "The QDS wait table" },
           columns: QS_OVERHEAD_WAIT_COLUMNS,

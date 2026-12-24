@@ -441,11 +441,14 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
     [InlineData(Held, Stopped)]
     [InlineData(Held, Failed)]
     [InlineData(Failed, Held)]
+    [InlineData(Failed, Stopped)]
     public async Task GetBlockingStats_NeedsBothSeriesWatched(string blocking, string deadlocks)
     {
         await _duckDb.InitializeFromTemplateAsync();
         await SeedRunsAsync(blocking, 24, "dmv_blocking_snapshot");
         await SeedRunsAsync(deadlocks, 24, "deadlocks");
+        /* Another collector succeeds at the end, so the server is not offline. */
+        await SeedRunsAsync(Held, 1, "wait_stats");
 
         var root = Root(await McpHealthTools.GetBlockingStats(Service(), _serverManager, ServerName, 24, _end.ToString("yyyy-MM-ddTHH:mm:ssZ")));
 
@@ -463,6 +466,10 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
             Assert.DoesNotContain("there was no blocking or deadlock", message, StringComparison.Ordinal);
             AssertSentence(deadlocks == Held ? blocking : deadlocks, message);
         }
+
+        /* #13036: a half that was watched keeps its zero beside the half that was not, and only that half. */
+        Assert.Equal(blocking != Failed, message.StartsWith("No blocking", StringComparison.Ordinal));
+        Assert.Equal(blocking == Failed && deadlocks != Failed, message.StartsWith("No deadlocks recorded for", StringComparison.Ordinal));
     }
 
     private static string State(string shape) => shape switch { Held => "all_clear", Stopped => "partly_watched", _ => "every_run_failed" };

@@ -3056,7 +3056,7 @@ public sealed class PgLogEventsLivePostgresTests
         var budget = TimeSpan.FromMilliseconds(settings.DeadlockTimeoutMs) + TimeSpan.FromSeconds(30);
 
         var watching = newestAtStart.Name;
-        var driven = new List<DrivenBackends> { await DriveTargetEventsAsync(observer, target, settings.DeadlockTimeoutMs, ct) };
+        var driven = new List<DrivenBackends> { await DriveTargetEventsAsync(observer, target, ct) };
         var deadline = DateTime.UtcNow + budget;
         while (true)
         {
@@ -3085,7 +3085,7 @@ public sealed class PgLogEventsLivePostgresTests
             if (newest.Name != watching && driven.Count < MaxDrives)
             {
                 watching = newest.Name;
-                driven.Add(await DriveTargetEventsAsync(observer, target, settings.DeadlockTimeoutMs, ct));
+                driven.Add(await DriveTargetEventsAsync(observer, target, ct));
                 deadline = DateTime.UtcNow + budget;
                 continue;
             }
@@ -3131,11 +3131,12 @@ public sealed class PgLogEventsLivePostgresTests
     /// <summary>
     /// One drive: a session that hits a division by zero (the error family, plus its own connection lines), then a
     /// lock wait: one session holds an advisory transaction lock, a second blocks on the same key, and the holder
-    /// keeps it past <c>deadlock_timeout</c> (the "still waiting" line is the deadlock timer's, and a lock granted
-    /// sooner writes nothing) before releasing it (the waiter then writes "acquired"). Every session is its own
-    /// unpooled backend, so each one writes its connection and disconnection lines.
+    /// keeps it until the target's log shows the waiter's "still waiting" line (the deadlock timer writes it, and a
+    /// lock granted before the timer fires writes nothing, #13038), for at most 30 s, before releasing it (the waiter
+    /// then writes "acquired"). Every session is its own unpooled backend, so each one writes its connection and
+    /// disconnection lines.
     /// </summary>
-    private static async Task<DrivenBackends> DriveTargetEventsAsync(NpgsqlConnection observer, string target, int deadlockTimeoutMs, CancellationToken ct)
+    private static async Task<DrivenBackends> DriveTargetEventsAsync(NpgsqlConnection observer, string target, CancellationToken ct)
     {
         var unpooled = new NpgsqlConnectionStringBuilder(target) { Pooling = false }.ConnectionString;
         var startedUtc = (DateTime)(await ScalarAsync(observer, "SELECT pg_catalog.clock_timestamp()", ct))!;
@@ -3161,7 +3162,8 @@ public sealed class PgLogEventsLivePostgresTests
         await using var held = await holder.BeginTransactionAsync(ct);
         await ScalarAsync(holder, "SELECT pg_catalog.pg_advisory_xact_lock($1)", ct, key);
 
-        await using var block = new NpgsqlCommand("SELECT pg_catalog.pg_advisory_xact_lock($1)", waiter) { Parameters = { new NpgsqlParameter { Value = key } } };
+        /* The timeout outlasts both waits below (15 s and 30 s), so a missing log line reaches the caller's message. */
+        await using var block = new NpgsqlCommand("SELECT pg_catalog.pg_advisory_xact_lock($1)", waiter) { CommandTimeout = 120, Parameters = { new NpgsqlParameter { Value = key } } };
         Task? waiting = null;
         var released = false;
         try
@@ -3187,7 +3189,12 @@ public sealed class PgLogEventsLivePostgresTests
                 await Task.Delay(25, ct);
             }
 
-            await Task.Delay(deadlockTimeoutMs + 500, ct);
+            var stopWatchingLog = DateTime.UtcNow.AddSeconds(30);
+            while (!await NewestLogShowsLockWaitAsync(observer, waiterPid, ct) && DateTime.UtcNow < stopWatchingLog)
+            {
+                await Task.Delay(100, ct);
+            }
+
             await held.CommitAsync(ct);
             released = true;
             await waiting.WaitAsync(TimeSpan.FromSeconds(30), ct);
@@ -3243,6 +3250,20 @@ public sealed class PgLogEventsLivePostgresTests
         return await reader.ReadAsync(ct)
             ? (reader.GetString(0), $"{reader.GetString(0)} (modified {reader.GetFieldValue<DateTime>(1):O}, {reader.GetInt64(2)} bytes)")
             : ("(none)", "(none)");
+    }
+
+    /// <summary>
+    /// Whether the last 4 MB of the newest log file, read with the collector's <c>pg_read_file</c>, hold the "still waiting"
+    /// line of <paramref name="waiterPid"/>. The SQL joins the text around the pid, so a target that logs statements and
+    /// their parameters does not write the searched text itself.
+    /// </summary>
+    private static async Task<bool> NewestLogShowsLockWaitAsync(NpgsqlConnection target, int waiterPid, CancellationToken ct)
+    {
+        var newest = await NewestLogFileAsync(target, ct);
+        return await ScalarAsync(target,
+            "SELECT pg_catalog.strpos(pg_catalog.pg_read_file(pg_catalog.current_setting('log_directory') || '/' || l.name, "
+            + "greatest(l.size - 4194304, 0), 4194304), 'process ' || $2::integer || ' still waiting') > 0 "
+            + "FROM pg_catalog.pg_ls_logdir() AS l WHERE l.name = $1", ct, newest.Name, waiterPid) is true;
     }
 
     private static async Task<object?> ScalarAsync(NpgsqlConnection connection, string sql, CancellationToken ct, params object[] values)

@@ -66,8 +66,8 @@ public sealed partial class DarlingMcpFinOpsTools
             }
 
             return await DarlingMcpWindowNotice.FinishEmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status("empty",
-                $"No query statistics were collected for this server {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}, so there is nothing to rank."
-                + (noRows.WatchSentence is { } unwatched ? " " + unwatched : ""), noRows.AsHints()), noRows, ct, start);
+                noRows.AfterText($"No query statistics were collected for this server {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}, so there is nothing to rank."),
+                noRows.AsHints()), noRows, ct, start);
         }
 
         var notice = await NoticeAsync(emptyAnswer: false);
