@@ -450,6 +450,17 @@ for n, (path, text, use, ran) in enumerate(CASES):
     r = w.start(test_map=OTHER_MAP)
     check(f"{path[-9:]} changed, {use}: the classes of the file that names it run", (used(r), "TestA" in r["ran"]), (True, ran))
 
+PANELS, UTIL = SVC + "wwwroot/js/panels.js", SVC + "wwwroot/js/util.js"
+JS_MAP = {**MAP, "text_patterns": {"TestC": [PANELS], "TestShared": [UTIL]}}
+w = world("linked-js")
+w.write("pr", {UTIL: "export function bravoText() {\n  return 1;\n}\n", PANELS: "show(bravoText());\n"})
+w.start(test_map=JS_MAP)
+w.finish("success")
+w.write("pr", {UTIL: "export function bravoText() {\n  return 2;\n}\n"})
+r = w.start(test_map=JS_MAP)
+check("a changed script brings the classes that read the script calling it as text", (used(r), r["ran"]),
+      (True, ["GuardD", "GuardL", "TestC", "TestShared"]))
+
 FOO, FOO_BASE = "Darling/Darling.Tests/FooTests.cs", "Darling/Darling.Tests/FooBase.cs"
 FOO_FILES = MAP_FILES + [FOO, FOO_BASE]
 FOO_COVERS = {"FooTests": [], "FooMate": [], "FooUser": [FOO_BASE], "FooOther": []}

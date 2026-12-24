@@ -899,8 +899,8 @@ def _added_words(text: str) -> "dict[str, set[str]]":
 def _linked_files(files: "list[str]", changed: "list[str]", new_symbols: str, old_symbols: str) -> "set[str]":
     """The other product files of the pull request whose added lines name something a changed code file declares, and so on from each
     file found: the map is dev's, so it does not hold a call the pull request itself adds. A call that goes through a file the pull
-    request does not change is not found, and neither is one through a name `_declared` skips (an enum member, a record's parameter). The
-    hourly full suite on dev is what runs those."""
+    request does not change is not found, and neither is one through a name `_declared` skips (an enum member, a record's parameter).
+    A name shorter than SYMBOL_MIN_LEN (four letters) or in STOP_WORDS links nothing. The hourly full suite on dev is what runs those."""
     diff_names: "dict[str, set[str]]" = {}
     for name, paths in _CS.changed_symbols(new_symbols + "\n" + old_symbols)[0].items():
         for f in paths:
@@ -992,7 +992,9 @@ def _changed_since_picks(rules, base: str, files: "list[str]", changed: "list[st
     readers = _readers(catalog, quiet, selection, readers_of, rules) if quiet else {}
     linked = _linked_files(files, changed, selection["shared_diff"], old_symbols)
     covering = _covering(selection, linked)
-    return ({s: set(picks[s]) | set(readers.get(s, ())) | covering.get(s, set()) for s in ("darling", "lite")},
+    # The map's own and files edges cover C# only: a class reaches a linked script by the text it reads.
+    reading = _CS.text_pattern_classes(selection["map"], sorted(linked), rules.build["docs"])
+    return ({s: set(picks[s]) | set(readers.get(s, ())) | covering.get(s, set()) | reading.get(s, set()) for s in ("darling", "lite")},
             f" and the {len(linked)} files of the pull request that use them" if linked else "")
 
 
