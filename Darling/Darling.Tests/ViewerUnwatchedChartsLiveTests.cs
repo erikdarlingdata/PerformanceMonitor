@@ -77,6 +77,7 @@ public sealed class ViewerUnwatchedChartsLiveTests
                     await using var data = new ViewerDataService(scratch.ConnectionString);
                     await CheckLanesAsync(data, id, problems);
                     await CheckTabAsync(data, id, problems);
+                    await CheckQueriesAsync(data, id, problems);
                     await CheckFinOpsAsync(data, id, problems);
                 }
             }
@@ -172,6 +173,40 @@ public sealed class ViewerUnwatchedChartsLiveTests
             if (((UIElement)tab.FindName(name + "TruncationBanner")).Visibility == Visibility.Visible)
             {
                 problems.Add($"{id} {name} shows a banner over its empty chart");
+            }
+        }
+    }
+
+    /// <summary>The three Queries strips and the comparison grids under them: one text at a time, and the strip's comes back with Compare off.</summary>
+    private static async Task CheckQueriesAsync(ViewerDataService data, int id, List<string> problems)
+    {
+        var tab = new ViewerServerTab(data, new DarlingServer(id, "s" + id, "s" + id, true, null));
+        var end = DateTime.UtcNow;
+        foreach (var (index, load, name, own) in new[]
+        {
+            (3, "LoadTopQueriesAsync", "QueryStats", "No query statistics in the selected time window."),
+            (4, "LoadTopProceduresAsync", "ProcStats", "No procedure statistics in the selected time window."),
+            (5, "LoadQueryStoreAsync", "QueryStore", ViewerServerTab.QueryStoreEmptyWindowText),
+        })
+        {
+            ((System.Windows.Controls.TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = index;
+            foreach (var compare in new[] { 0, 1, 0 })
+            {
+                tab.SetCompareSelectionWithoutReload(compare);
+                await (Task)Call(tab, load, end.AddHours(-24), end, null)!;
+                var strip = ((TimeRangeSlicerControl)tab.FindName(name + "Slicer")).EmptyText;
+                var drawn = new[] { name + "EmptyMessage", name + "ComparisonEmptyText" }.Select(n => (System.Windows.Controls.TextBlock)tab.FindName(n))
+                    .Where(t => t.Visibility == Visibility.Visible && t.Opacity > 0).Select(t => t.Text).ToList();
+                var expected = compare == 0 ? own : ComparisonBaselineNote.NoRowsInEither;
+                if (id == Watched ? strip != own : strip?.Contains(NoRun, StringComparison.Ordinal) != true)
+                {
+                    problems.Add($"{id} {name} strip, compare {compare}, said: {strip}");
+                }
+
+                if (drawn.Count != 1 || (id == Watched ? drawn[0] != expected : !drawn[0].Contains(NoRun, StringComparison.Ordinal)))
+                {
+                    problems.Add($"{id} {name} grid, compare {compare}, said: {string.Join(" | ", drawn)}");
+                }
             }
         }
     }

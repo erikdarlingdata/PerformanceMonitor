@@ -531,6 +531,7 @@
                                 <controls:TimeRangeSlicerControl x:Name="QueryStatsSlicer" Grid.Row="0" EmptyMessage="{Binding ElementName=QueryStatsEmptyMessage}"/>
                                 <!-- #8197: the one empty sentence, in the grid area, while the slicer above it is collapsed. -->
                                 <TextBlock x:Name="QueryStatsEmptyMessage" Grid.Row="2" Margin="0,36,0,0" Panel.ZIndex="5" Style="{DynamicResource EmptyHint}"/>
+                                <TextBlock x:Name="QueryStatsComparisonEmptyText" Grid.Row="2" Margin="0,36,0,0" Panel.ZIndex="5" Visibility="Collapsed" Style="{DynamicResource EmptyHint}"/>
                                 <StackPanel Grid.Row="1">
                                     <!-- #4231: "Showing since <time>" when the raw query_stats floor cuts the window short. -->
                                     <TextBlock x:Name="QueryStatsWindowTruncatedBanner" Visibility="Collapsed"
@@ -843,6 +844,7 @@
                                 <controls:TimeRangeSlicerControl x:Name="ProcStatsSlicer" Grid.Row="0" EmptyMessage="{Binding ElementName=ProcStatsEmptyMessage}"/>
                                 <!-- #8197: the one empty sentence, in the grid area, while the slicer above it is collapsed. -->
                                 <TextBlock x:Name="ProcStatsEmptyMessage" Grid.Row="2" Margin="0,36,0,0" Panel.ZIndex="5" Style="{DynamicResource EmptyHint}"/>
+                                <TextBlock x:Name="ProcStatsComparisonEmptyText" Grid.Row="2" Margin="0,36,0,0" Panel.ZIndex="5" Visibility="Collapsed" Style="{DynamicResource EmptyHint}"/>
                                 <StackPanel Grid.Row="1">
                                     <!-- #4231: "Showing since <time>" when the raw procedure_stats floor cuts the window short. -->
                                     <TextBlock x:Name="ProcStatsWindowTruncatedBanner" Visibility="Collapsed"
@@ -1061,6 +1063,7 @@
                                 <controls:TimeRangeSlicerControl x:Name="QueryStoreSlicer" Grid.Row="0" EmptyMessage="{Binding ElementName=QueryStoreEmptyMessage}"/>
                                 <!-- #8197: the one empty sentence, in the grid area, while the slicer above it is collapsed. -->
                                 <TextBlock x:Name="QueryStoreEmptyMessage" Grid.Row="2" Margin="0,36,0,0" Panel.ZIndex="5" Style="{DynamicResource EmptyHint}"/>
+                                <TextBlock x:Name="QueryStoreComparisonEmptyText" Grid.Row="2" Margin="0,36,0,0" Panel.ZIndex="5" Visibility="Collapsed" Style="{DynamicResource EmptyHint}"/>
                                 <StackPanel Grid.Row="1">
                                     <!-- #4231: "Showing since <time>" when the raw query_store_stats floor cuts the window short. -->
                                     <TextBlock x:Name="QueryStoreWindowTruncatedBanner" Visibility="Collapsed"

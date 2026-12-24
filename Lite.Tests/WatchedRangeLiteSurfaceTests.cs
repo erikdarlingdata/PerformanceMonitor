@@ -271,6 +271,23 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
             await Strip("QueryStoreSlicer", ServerTab.QueryStoreEmptyWindowText, "QueryStoreWindowTruncatedBanner", _ => Call(tab, "LoadQueryStoreSlicerAsync", System.Threading.CancellationToken.None));
 
             await Grid("LongQueryCompletionsGrid", PerformanceMonitor.Ui.LongQueriesEmptyText.Text(traceEnabled: true), "LongQueriesWindowTruncatedBanner", to => Call(tab, "RefreshLongQueriesAsync", 24, from, to));
+            /* #13021: a comparison with no row in either period. One text is drawn, and Compare off gives the cell back to the strip's. */
+            var compare = Find<System.Windows.Controls.ComboBox>("CompareToCombo");
+            foreach (var (subTab, name) in new[] { (2, "QueryStats"), (3, "ProcStats"), (4, "QueryStore") })
+            {
+                Find<System.Windows.Controls.TabControl>("QueriesSubTabControl").SelectedIndex = subTab;
+                compare.SelectedIndex = 1;
+                var (message, stripMessage) = (Find<System.Windows.Controls.TextBlock>(name + "ComparisonEmptyText"), Find<System.Windows.Controls.TextBlock>(name + "EmptyMessage"));
+                await CheckAsync(name + " comparison", to => Call(tab, "Refresh" + name + "ComparisonAsync", from, to),
+                    () => message.Visibility == System.Windows.Visibility.Visible && stripMessage.Opacity == 0 ? message.Text : null,
+                    PerformanceMonitor.Ui.ComparisonBaselineNote.NoRowsInEither, name + "WindowTruncatedBanner");
+                Assert.Equal(System.Windows.Visibility.Visible, Find<System.Windows.Controls.TextBlock>(name + "ComparisonBanner").Visibility);
+
+                compare.SelectedIndex = 0;
+                await Call(tab, "Refresh" + name + "ComparisonAsync", from, Naive(_end));
+                Assert.Equal((System.Windows.Visibility.Collapsed, 1.0), (message.Visibility, stripMessage.Opacity));
+            }
+
             Find<System.Windows.Controls.TabControl>("QueriesSubTabControl").SelectedIndex = 5;
             await Grid("PlanCorrectionGrid", ServerTab.PlanCorrectionsQuietWindowText, "PlanCorrectionsWindowTruncatedBanner", to => Call(tab, "RefreshQueriesAsync", 24, from, to));
 

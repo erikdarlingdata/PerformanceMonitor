@@ -91,11 +91,35 @@ public partial class ServerTab : UserControl
 
     private const string BaselineTimeFormat = "yyyy-MM-dd HH:mm:ss";
 
+    /// <summary>
+    /// #13021: what a comparison grid with no row in either period says: an engine gap or nothing collected, else how much of the
+    /// current window was watched, else that neither period has a row. The baseline banner stays.
+    /// </summary>
+    private async System.Threading.Tasks.Task<string> EmptyComparisonTextAsync(string collectorName, Func<System.Threading.Tasks.Task<WatchVerdict?>> judge)
+    {
+        var text = EmptyPanelText(collectorName, 0, ComparisonBaselineNote.NoRowsInEither);
+        if (text != ComparisonBaselineNote.NoRowsInEither)
+        {
+            return text;
+        }
+
+        try
+        {
+            return (await judge())?.Sentence ?? text;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !ReadScope.IsCancelled)
+        {
+            AppLogger.Info("ServerTab", $"[{_server.DisplayName}] the watched range read failed: {ex.Message}");
+            return WatchVerdict.Unknown.Sentence ?? text;
+        }
+    }
+
     private void SetQueryStatsComparisonMode(bool active, (DateTime From, DateTime To)? baselineRange = null)
     {
         QueryStatsGrid.Visibility = active ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
         QueryStatsComparisonGrid.Visibility = active ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
         QueryStatsComparisonBanner.Visibility = active ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+        ComparisonBaselineNote.ShowEmpty(QueryStatsComparisonEmptyText, QueryStatsEmptyMessage, null);
 
         if (active && baselineRange.HasValue)
         {
@@ -132,6 +156,12 @@ public partial class ServerTab : UserControl
         /* Release walk V12d: a baseline period the store holds nothing for (Yesterday on a store a few hours old) says so. */
         QueryStatsComparisonBanner.Text = ComparisonBaselineNote.Banner(QueryStatsComparisonBanner.Text, items);
         QueryStatsComparisonGrid.ItemsSource = sorted;
+        if (sorted.Count > 0) return;
+
+        ComparisonBaselineNote.ShowEmpty(QueryStatsComparisonEmptyText, QueryStatsEmptyMessage, " ");
+        var emptyText = await EmptyComparisonTextAsync("query_stats", () => JudgeCollectorAsync("query_stats", currentStart, currentEnd));
+        if (_loads.Superseded(nameof(RefreshQueryStatsComparisonAsync), gen)) return;
+        ComparisonBaselineNote.ShowEmpty(QueryStatsComparisonEmptyText, QueryStatsEmptyMessage, emptyText);
     }
 
     private void SetProcStatsComparisonMode(bool active, (DateTime From, DateTime To)? baselineRange = null)
@@ -139,6 +169,7 @@ public partial class ServerTab : UserControl
         ProcedureStatsGrid.Visibility = active ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
         ProcStatsComparisonGrid.Visibility = active ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
         ProcStatsComparisonBanner.Visibility = active ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+        ComparisonBaselineNote.ShowEmpty(ProcStatsComparisonEmptyText, ProcStatsEmptyMessage, null);
 
         if (active && baselineRange.HasValue)
         {
@@ -174,6 +205,12 @@ public partial class ServerTab : UserControl
         /* Release walk V12d: a baseline period the store holds nothing for (Yesterday on a store a few hours old) says so. */
         ProcStatsComparisonBanner.Text = ComparisonBaselineNote.Banner(ProcStatsComparisonBanner.Text, items);
         ProcStatsComparisonGrid.ItemsSource = sorted;
+        if (sorted.Count > 0) return;
+
+        ComparisonBaselineNote.ShowEmpty(ProcStatsComparisonEmptyText, ProcStatsEmptyMessage, " ");
+        var emptyText = await EmptyComparisonTextAsync("procedure_stats", () => JudgeRelationForBannerAsync(QueryWindowRelation.ProcedureStats, currentStart, currentEnd, overRows: false));
+        if (_loads.Superseded(nameof(RefreshProcStatsComparisonAsync), gen)) return;
+        ComparisonBaselineNote.ShowEmpty(ProcStatsComparisonEmptyText, ProcStatsEmptyMessage, emptyText);
     }
 
     private void SetQueryStoreComparisonMode(bool active, (DateTime From, DateTime To)? baselineRange = null)
@@ -181,6 +218,7 @@ public partial class ServerTab : UserControl
         QueryStoreGrid.Visibility = active ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
         QueryStoreComparisonGrid.Visibility = active ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
         QueryStoreComparisonBanner.Visibility = active ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+        ComparisonBaselineNote.ShowEmpty(QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, null);
 
         if (active && baselineRange.HasValue)
         {
@@ -216,6 +254,12 @@ public partial class ServerTab : UserControl
         /* Release walk V12d: a baseline period the store holds nothing for (Yesterday on a store a few hours old) says so. */
         QueryStoreComparisonBanner.Text = ComparisonBaselineNote.Banner(QueryStoreComparisonBanner.Text, items);
         QueryStoreComparisonGrid.ItemsSource = sorted;
+        if (sorted.Count > 0) return;
+
+        ComparisonBaselineNote.ShowEmpty(QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, " ");
+        var emptyText = await EmptyComparisonTextAsync("query_store", () => JudgeCollectorAsync("query_store", currentStart, currentEnd));
+        if (_loads.Superseded(nameof(RefreshQueryStoreComparisonAsync), gen)) return;
+        ComparisonBaselineNote.ShowEmpty(QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, emptyText);
     }
 
     /// <summary>
