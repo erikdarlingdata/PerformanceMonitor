@@ -925,8 +925,8 @@ public sealed class QueryStoreReadBudgetLiveTests
 
         var thrown = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => PassAsync(rig, target, stop.Token, Alpha));
 
-        Assert.IsType<InvalidOperationException>(thrown.InnerException);
         Assert.DoesNotContain(rig.Log.Lines, static l => l.Level >= LogLevel.Warning && l.Text.Contains("plan fetch", StringComparison.Ordinal));
+        Assert.IsType<InvalidOperationException>(thrown.InnerException);
 
         target.FailPlanIds.Clear();
         await PassAsync(rig, target, token, Alpha);
@@ -951,8 +951,8 @@ public sealed class QueryStoreReadBudgetLiveTests
 
         var thrown = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => PassAsync(rig, target, stop.Token, Alpha));
 
-        Assert.IsType<InvalidOperationException>(thrown.InnerException);
         Assert.DoesNotContain(rig.Log.Lines, static l => l.Level >= LogLevel.Warning && l.Text.Contains("text fetch", StringComparison.Ordinal));
+        Assert.IsType<InvalidOperationException>(thrown.InnerException);
 
         target.FailTextIds.Clear();
         await PassAsync(rig, target, token, Alpha);
@@ -973,7 +973,7 @@ public sealed class QueryStoreReadBudgetLiveTests
         target.FailPlanIds.Add(1L);
         var context = new CollectorContext
         {
-            ServerId = LiveServerId, ServerName = "budget", CollectionTime = WholeSecondNow(), Deltas = new CollectorDeltaCalculator(),
+            ServerId = LiveServerId, ServerName = "budget", CollectionTime = WholeSecondNow(), Deltas = new CollectorDeltaCalculator(), CapturePlanXml = true,
         };
 
         await using var store = await rig.Source.OpenConnectionAsync(token);
