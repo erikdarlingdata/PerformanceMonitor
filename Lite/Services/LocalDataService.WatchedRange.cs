@@ -25,6 +25,7 @@ public partial class LocalDataService
 WITH runs AS (
     SELECT collection_time AS t, status AS s, rows_collected AS n, " + CollectorWatchRules.GoodRunPredicateSql + @" AS good,
            " + CollectorWatchRules.LostRunPredicateSql + @" AS lost,
+           " + CollectorWatchRules.RestartedRunPredicateSql + @" AS fresh,
            collection_time > $3 AND collection_time <= $4 AS i
     FROM v_collection_log
     WHERE server_id = $1
@@ -54,7 +55,12 @@ SELECT COUNT(*) FILTER (WHERE good AND i),
        CAST(quantile_disc(pace, 0.5) FILTER (WHERE good AND p IS NOT NULL) AS BIGINT),
        arg_max(s, t) FILTER (WHERE NOT good AND i),
        MAX(t) FILTER (WHERE NOT good AND i),
-       (SELECT MIN(collection_time) FROM v_collection_log)
+       (SELECT MIN(collection_time) FROM v_collection_log),
+       COALESCE(arg_min(fresh, t) FILTER (WHERE good AND t <= $4), false),
+       COALESCE(arg_min(fresh, t) FILTER (WHERE good AND t > $4), false),
+       COUNT(*) FILTER (WHERE good AND fresh AND i AND hole > CAST($5 AS BIGINT) * 60000000),
+       CAST(MAX(hole) FILTER (WHERE good AND fresh AND i) AS BIGINT),
+       arg_max(t, hole) FILTER (WHERE good AND fresh AND i)
 FROM g";
 
     /// <summary>
@@ -181,7 +187,10 @@ FROM prior";
             DateTime? Time(int ordinal) => reader.IsDBNull(ordinal) ? null : DateTime.SpecifyKind(reader.GetDateTime(ordinal), DateTimeKind.Utc);
             long? Number(int ordinal) => reader.IsDBNull(ordinal) ? null : Convert.ToInt64(reader.GetValue(ordinal));
 
+            DateTime? Before(DateTime? to, long? micros) => to?.AddTicks(-(micros ?? 0) * TimeSpan.TicksPerMicrosecond);
+
             var holeTo = Time(9);
+            var freshHoleTo = Time(18);
             range = range with
             {
                 OkRuns = Number(0) ?? 0,
@@ -192,12 +201,17 @@ FROM prior";
                 NextOkUtc = Time(5),
                 RowsStored = Number(6),
                 HoleCount = Number(7) ?? 0,
-                HoleFromUtc = holeTo is { } to && Number(8) is { } longest ? to.AddTicks(-longest * TimeSpan.TicksPerMicrosecond) : null,
+                HoleFromUtc = Before(holeTo, Number(8)),
                 HoleToUtc = holeTo,
                 TypicalMinutes = Number(10) / 60_000_000.0,
                 LastOtherStatus = reader.IsDBNull(11) ? null : reader.GetString(11),
                 LastOtherUtc = Time(12),
                 LogFromUtc = Time(13),
+                FirstOkFresh = reader.GetBoolean(14),
+                NextOkFresh = reader.GetBoolean(15),
+                FreshHoleCount = Number(16) ?? 0,
+                FreshHoleFromUtc = Before(freshHoleTo, Number(17)),
+                FreshHoleToUtc = freshHoleTo,
             };
         }
     }

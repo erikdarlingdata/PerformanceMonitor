@@ -50,6 +50,7 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
         var historyEdge = Held() with { FirstOkUtc = Start.AddHours(5), LogFromUtc = Start.AddHours(5).AddMinutes(-1) };
         var thresholdOff = none with { CollectorName = "blocked_process_report", CatchesUp = true, OtherRuns = 3, LostRuns = 3, LastOtherStatus = "SUCCESS", LastOtherUtc = End };
         var limit = TimeSpan.FromHours(1);
+        var freshHole = caughtUp with { FreshHoleCount = 1, FreshHoleFromUtc = Start.AddHours(3), FreshHoleToUtc = Start.AddHours(6) };
         foreach (var (name, range, kind) in new (string, WatchedRange, WatchKind)[]
         {
             ("held", Held(), WatchKind.AllClear),
@@ -83,6 +84,16 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
             ("a start before the run history", historyEdge, WatchKind.PartlyWatched),
             ("the blocked process threshold at 0", thresholdOff, WatchKind.EveryRunFailed),
             ("not started", notStarted, WatchKind.NotWatched),
+            ("a late start at a fresh run", lateStart with { PriorOkUtc = null, FirstOkFresh = true }, WatchKind.PartlyWatched),
+            ("a late start at a fresh run, with a run before it", lateStart with { FirstOkFresh = true }, WatchKind.PartlyWatched),
+            ("a late start that was caught up, then a restart", lateStart with { NextOkUtc = End.AddMinutes(5), NextOkFresh = true }, WatchKind.AllClear),
+            ("stopped, then a fresh run", stoppedThenCaughtUp with { NextOkFresh = true }, WatchKind.PartlyWatched),
+            ("down over the whole range, then a fresh run", none with { CatchesUp = true, PriorOkUtc = Start.AddHours(-2), NextOkUtc = End.AddMinutes(5), HeldFromUtc = Start, NextOkFresh = true }, WatchKind.NotWatched),
+            ("a hole that ends at a fresh run", freshHole, WatchKind.PartlyWatched),
+            ("a caught up night, then a restart with no pause", caughtUp with { FreshHoleFromUtc = End.AddHours(-2), FreshHoleToUtc = End.AddHours(-2).AddMinutes(1) }, WatchKind.AllClear),
+            ("fresh runs with no pause", Held(catchesUp: true) with { FirstOkFresh = true, NextOkUtc = End.AddMinutes(1), NextOkFresh = true }, WatchKind.AllClear),
+            ("a fresh run on a slower schedule", freshHole with { TypicalMinutes = 240 }, WatchKind.AllClear),
+            ("a fresh run and a lost run", freshHole with { LostRuns = 1 }, WatchKind.PartlyWatched),
         })
         {
             var verdict = range.Judge();
@@ -91,6 +102,8 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
         }
 
         Assert.Equal("This range has not started yet, so nothing was watched.", notStarted.Judge().Sentence);
+        Assert.EndsWith(" The longest gap in it is 3:00 to 6:00.", freshHole.Judge(t => t.ToString("H:mm")).Sentence, StringComparison.Ordinal);
+        Assert.EndsWith(" The longest gap in it is 2:00 to 8:00.", (freshHole with { LostRuns = 1 }).Judge(t => t.ToString("H:mm")).Sentence, StringComparison.Ordinal);
         var stopped = Held() with { LastOkUtc = Start.AddHours(2) };
         Assert.Equal("Only 2026-05-01 00:00:00 UTC to 2026-05-01 02:00:00 UTC was watched, and nothing was found in it.", stopped.Judge().Sentence);
         Assert.Equal("Only 0:00 to 2:00 was watched.", stopped.Judge(t => t.Hour + ":00", overRows: true).Sentence);
