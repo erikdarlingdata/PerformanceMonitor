@@ -830,16 +830,17 @@ public partial class ViewerServerTab
         /* #6750: when the interval tables served below raw's floor, the banner names where the cost baseline started, not raw's floor.
            The read has awaited the probe already, so swapping the task here loses nothing. */
         floorTask = ServedStartOr(read, floorTask);
+        var gridNamesStart = false;
         if (read.Rows.Count == 0)
         {
-            EmptyState.SetText(QueryStoreRegressionsGrid,
-                await _dataService.EmptyRangeClaimAsync(_server.ServerId, "query_store", startUtc, endUtc, readRaw: read.Source == "raw")
-                ?? (floorTask.IsCompletedSuccessfully ? QueryStoreRegressionsStartAfterRangeText(floorTask.Result, endUtc) : null)
-                ?? QueryStoreRegressionsEmptyText);
+            var claim = await _dataService.EmptyRangeClaimAsync(_server.ServerId, "query_store", startUtc, endUtc, readRaw: read.Source == "raw");
+            var afterRange = floorTask.IsCompletedSuccessfully ? QueryStoreRegressionsStartAfterRangeText(floorTask.Result, endUtc) : null;
+            gridNamesStart = claim is null && afterRange is not null;
+            EmptyState.SetText(QueryStoreRegressionsGrid, claim ?? afterRange ?? QueryStoreRegressionsEmptyText);
         }
 
         ShowQueryStoreRegressionsRows(read);
-        await ShowQueryStoreRegressionsDataStartAsync(QueryStoreRegressionsTruncationBanner, floorTask, startUtc, endUtc);
+        await ShowQueryStoreRegressionsDataStartAsync(QueryStoreRegressionsTruncationBanner, floorTask, startUtc, endUtc, gridNamesStart);
         AddQueryStoreRegressionsEmptyBaselineNote(QueryStoreRegressionsTruncationBanner, floorTask, startUtc, endUtc);
         AddQueryStoreRegressionsAfterEndNote(QueryStoreRegressionsTruncationBanner, read);
         SetQueryStoreRegressionsDefaultSort();
@@ -974,13 +975,15 @@ public partial class ViewerServerTab
     /// <param name="probe">The grid's data-start probe, started beside its read.</param>
     /// <param name="startUtc">The start of the RANGE the grid just drew (not of its baseline).</param>
     /// <param name="endUtc">The end of that range.</param>
-    internal static async Task ShowQueryStoreRegressionsDataStartAsync(TextBlock banner, Task<DateTime?> probe, DateTime startUtc, DateTime endUtc)
+    /// <param name="gridNamesStart">The empty grid already says the data starts after the range, so the banner does not repeat it (#13075).</param>
+    internal static async Task ShowQueryStoreRegressionsDataStartAsync(
+        TextBlock banner, Task<DateTime?> probe, DateTime startUtc, DateTime endUtc, bool gridNamesStart = false)
     {
         var since = await DataStartOrNullAsync(probe, "Query Store Regressions");
         if (QueryStoreRegressionsStartAfterRangeText(since, endUtc) is { } afterRange)
         {
             banner.Text = afterRange;
-            banner.Visibility = Visibility.Visible;
+            banner.Visibility = gridNamesStart ? Visibility.Collapsed : Visibility.Visible;
             return;
         }
 
