@@ -7,7 +7,7 @@
  */
 
 import { el, readToolWithinKeptHistory, keptWindowStrip, mount, truncate, loadingStrip, readErrorStrip, emptyStrip, plainEmptyStrip, disclosure, noticeStrip, leftOutNoteStrip, chartNoteText, trendHeadNote, fmtInt, fmtMs, localTime, windowFromHours, queryWaitFilter, setQueryWaitFilter } from "../../util.js";
-import { setPanelSignal, getPanelSignal, VIZ } from "../../panels.js";
+import { setPanelSignal, getPanelSignal, drawController, VIZ } from "../../panels.js";
 import { activeQueriesSnapshotSlot, SNAPSHOT_ROW_CAP } from "../active-snapshots.js";
 import { activeQueriesLiveBar } from "../active-live.js";
 import { zoomableLineChart, chartZoomScope, SERIES_COLORS } from "../../charts.js";
@@ -205,10 +205,9 @@ export function tagFilteredCard(kind, build, cmp = null) {
   let drawing = null;
   const draw = () => {
     if (drawing) drawing.abort();
-    const mine = new AbortController();
-    drawing = mine;
     const outer = getPanelSignal();
-    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true, signal: mine.signal });
+    const mine = drawController(outer);
+    drawing = mine;
     const picker = el("div", { class: "picker-row" }, [tagFilterPicker(kind, draw), ...(cmp ? [compareControl(draw, slot)] : [])]);
     setPanelSignal(mine.signal);
     const card = cmp && comparePick.value !== "off" ? compareDrawn(kind, cmp, null, "Query Store", picker, mine.signal, () => build(picker, draw)) : build(picker, draw);

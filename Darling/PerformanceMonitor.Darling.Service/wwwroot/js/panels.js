@@ -120,6 +120,18 @@ export function getPanelSignal() {
   return panelSignal;
 }
 
+/** A controller for one draw of a panel: `outer` aborts it, and aborting it first takes its listener off `outer`, so a panel drawn many times
+ *  on one page leaves nothing behind on the page's signal (#13107). */
+export function drawController(outer) {
+  const mine = new AbortController();
+  if (outer) {
+    const end = () => mine.abort();
+    outer.addEventListener("abort", end, { once: true });
+    mine.signal.addEventListener("abort", () => outer.removeEventListener("abort", end), { once: true });
+  }
+  return mine;
+}
+
 /* #13034: true when a panel's own sentence must give way because its read left events uncounted; the reply's message says so. A panel over one
    half of a read (`windowKey`) is left out: the loss is counted over both halves. */
 const saysLoss = (desc, res) => !!(desc.emptyWins && !desc.windowKey && res.status === "empty" && res.hints && res.hints.ring_buffer_loss);
