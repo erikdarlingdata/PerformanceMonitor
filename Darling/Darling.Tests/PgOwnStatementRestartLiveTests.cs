@@ -220,7 +220,7 @@ public sealed class PgOwnStatementRestartLiveTests
             Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the own-statement tests.");
             var ct = TestContext.Current.CancellationToken;
 
-            var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+            var scratch = await ScratchPostgres.CreateAsync(cs!, ct, emptyStore: true);
             var store = new NpgsqlConnection(cs);
             await store.OpenAsync(ct);
             await PgMigrations.MigrateAsync(store, ct);

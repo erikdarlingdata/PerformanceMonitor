@@ -152,7 +152,7 @@ public sealed class PgOwnStatementRoleLiveTests
     {
         /* #1776 own-store: the target is a scratch database of its own (CREATE EXTENSION would leave residue in the shared
            store); the store tables the fetch writes and the readers read are the shared store's, cleaned by server id. */
-        var scratch = await ScratchPostgres.CreateAsync(cs, ct);
+        var scratch = await ScratchPostgres.CreateAsync(cs, ct, emptyStore: true);
         await using var store = new NpgsqlConnection(cs);
         await store.OpenAsync(ct);
         await PgMigrations.MigrateAsync(store, ct);
