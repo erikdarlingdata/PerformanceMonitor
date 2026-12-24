@@ -23,7 +23,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #10227, split out of <see cref="LegacyQueryStoreHourlyFreezeTests"/> by #10583 so the CI packer can put it on another leg: the
-/// pending ANALYZE cut by the finish budget during a lock wait, in the first chunk and in the last. Each cut waits out the 20 s finish
+/// pending ANALYZE cut by the finish budget during a lock wait, in the first chunk and in the last. Each cut waits out the finish
 /// budget, which is most of the time these tests take. The fixed anchor, the store each test arranges and the helpers are the parent
 /// class's.
 /// </summary>
@@ -48,7 +48,7 @@ public sealed class LegacyQueryStorePendingAnalyzeBudgetTests
             await using (var holder = await HoldChunkAsync(connectionString, chunks[0].Name, ct))
             {
                 Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
-                    connection, first, Reached, ct, finishBudget: BudgetBelowTheLockTimeout));
+                    connection, first, Reached, ct, finishBudget: ShortBudgetBelowTheLockTimeout));
                 var once = (await MarkerAsync(connection, ct))!;
                 Assert.Equal(marker.Low, once.AnalyzeFrom);
                 Assert.Equal(chunks[0].Start, once.AnalyzeCut);
@@ -58,7 +58,7 @@ public sealed class LegacyQueryStorePendingAnalyzeBudgetTests
                 Assert.Equal(0, await TimescaleSupport.ReadQueryStoreDailyCopyFailuresAsync(connection, ct));
 
                 Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
-                    connection, second, Reached, ct, finishBudget: BudgetBelowTheLockTimeout));
+                    connection, second, Reached, ct, finishBudget: ShortBudgetBelowTheLockTimeout));
             }
 
             var skipped = (await MarkerAsync(connection, ct))!;
@@ -94,14 +94,14 @@ public sealed class LegacyQueryStorePendingAnalyzeBudgetTests
             await using (var holder = await HoldChunkAsync(connectionString, chunks[^1].Name, ct))
             {
                 Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
-                    connection, skips, Reached, ct, finishBudget: BudgetBelowTheLockTimeout));
+                    connection, skips, Reached, ct, finishBudget: ShortBudgetBelowTheLockTimeout));
                 var once = (await MarkerAsync(connection, ct))!;
                 Assert.Equal(chunks[^1].Start, once.AnalyzeFrom);
                 Assert.Equal(chunks[^1].Start, once.AnalyzeCut);
                 Assert.Equal(0, skips.CountAtLevel(LogLevel.Warning));
 
                 Assert.Equal(QueryStoreDailyCopyOutcome.Done, await TimescaleSupport.CopyLegacyQueryStoreDailyAsync(
-                    connection, skips, Reached, ct, finishBudget: BudgetBelowTheLockTimeout));
+                    connection, skips, Reached, ct, finishBudget: ShortBudgetBelowTheLockTimeout));
             }
 
             var done = (await MarkerAsync(connection, ct))!;

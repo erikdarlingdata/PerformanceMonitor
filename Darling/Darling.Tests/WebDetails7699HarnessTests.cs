@@ -97,11 +97,12 @@ public sealed class WebDetails7699HarnessTests
     {
         var run = Result.Value;
         var time = run.GetProperty("captionToday7").GetString();
-        Assert.Equal($"Hourly averages until {time}, then one point per collection.", run.GetProperty("captionToday").GetString());
+        const string CountsTwice = " A Query Store interval that was collected in more than one hour counts in each of them, so the hourly points can be too high.";
+        Assert.Equal($"Hourly averages until {time}, then one point per collection.{CountsTwice}", run.GetProperty("captionToday").GetString());
         // A seam on another day names the day.
         var earlier = run.GetProperty("captionEarlier").GetString()!;
         Assert.StartsWith("Hourly averages until ", earlier, StringComparison.Ordinal);
-        Assert.EndsWith($", {time}, then one point per collection.", earlier, StringComparison.Ordinal);
+        Assert.EndsWith($", {time}, then one point per collection.{CountsTwice}", earlier, StringComparison.Ordinal);
         Assert.Equal(JsonValueKind.Null, run.GetProperty("captionNone").ValueKind);
     }
 }
