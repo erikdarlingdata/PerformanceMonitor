@@ -379,8 +379,8 @@ internal static class DarlingMcpWindowNotice
 
     /// <summary>
     /// #12948: an empty <paramref name="answer"/> with the sentence of a <paramref name="verdict"/> that is not an all-clear at the end of its
-    /// <c>message</c>, and that verdict's window keys in <c>hints</c>. An all-clear returns the answer as it was. A range whose rows are
-    /// not held gets the sentence alone (#13036). Lite's twin is <c>McpQueryTools.WithWatchSentence</c>.
+    /// <c>message</c>, and that verdict's window keys in <c>hints</c>. An all-clear returns the answer as it was. A range of which
+    /// nothing was watched or held gets the sentence alone (#13036). Lite's twin is <c>McpQueryTools.WithWatchSentence</c>.
     /// </summary>
     internal static string WithWatchSentence(string answer, WatchVerdict verdict, DateTime windowEnd)
     {
@@ -389,8 +389,9 @@ internal static class DarlingMcpWindowNotice
             return answer;
         }
 
-        node["message"] = verdict.Kind == WatchKind.NotHeld ? verdict.Sentence : $"{node["message"]?.GetValue<string>().TrimEnd()} {verdict.Sentence}".TrimStart();
-        node["hints"] = (JsonNode)AttachToHints(node["hints"] as JsonObject ?? new JsonObject(), default(McpWindowNotice).Judged(verdict, windowEnd));
+        var notice = default(McpWindowNotice).Judged(verdict, windowEnd);
+        node["message"] = string.IsNullOrEmpty(notice.EffectiveStart) ? verdict.Sentence : $"{node["message"]?.GetValue<string>().TrimEnd()} {verdict.Sentence}".TrimStart();
+        node["hints"] = (JsonNode)AttachToHints(node["hints"] as JsonObject ?? new JsonObject(), notice);
         return node.ToJsonString(McpHelpers.JsonOptions);
     }
 

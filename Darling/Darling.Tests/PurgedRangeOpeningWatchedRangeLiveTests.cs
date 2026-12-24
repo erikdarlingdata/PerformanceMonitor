@@ -77,8 +77,27 @@ public sealed class PurgedRangeOpeningWatchedRangeLiveTests
             Assert.Contains("no run succeeded", stored, StringComparison.Ordinal);
 
             var byQuery = Message(await DarlingMcpPlanCorrectionTools.GetPlanCorrections(postgres, name, 12, as_of: asOf, query_id: 42, cancellationToken: ct));
-            Assert.StartsWith("No plan correction rows matched query_id 42 in the window.", byQuery, StringComparison.Ordinal);
+            Assert.DoesNotContain("No plan correction rows matched", byQuery, StringComparison.Ordinal);
+            Assert.Contains("no run succeeded", byQuery, StringComparison.Ordinal);
             Assert.DoesNotContain(NeverStored, byQuery, StringComparison.Ordinal);
+        });
+
+    /// <summary>A range with no good run opens with that fact, and the count of failed runs follows it. A range with no run at all says only that.</summary>
+    [Fact]
+    public async Task WaitingTasks_OverARangeWithNoGoodRun_OpensWithThat_AndKeepsTheFailedCount_AgainstDevPostgres() =>
+        await RunAsync("waits-unwatched", "waiting_tasks", "failed", async (postgres, connection, name, end, ct) =>
+        {
+            var asOf = end.AddHours(-1).ToString("yyyy-MM-ddTHH:mm:ssZ");
+            var failed = Message(await DarlingMcpSessionTools.GetWaitingTasks(postgres, name, 12, as_of: asOf, cancellationToken: ct));
+            Assert.StartsWith("The ", failed, StringComparison.Ordinal);
+            Assert.InRange(failed.IndexOf("no run succeeded", StringComparison.Ordinal), 0, failed.IndexOf("did not succeed", StringComparison.Ordinal));
+
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "DELETE FROM collection_log WHERE server_id = $1 AND collector_name = 'waiting_tasks' AND collection_time BETWEEN $2 AND $3",
+                ServerIdHelper.GetDeterministicHashCode(name), DarlingMcpTestData.Naive(end.AddHours(-20)), DarlingMcpTestData.Naive(end.AddMinutes(-30)));
+            Assert.Equal(
+                "The waiting_tasks collector did not run in this range, so nothing was watched.",
+                Message(await DarlingMcpSessionTools.GetWaitingTasks(postgres, name, 12, as_of: asOf, cancellationToken: ct)));
         });
 
     /// <summary>The service and the Viewer say the same of an overhead block whose waits and clerk captures are purged beside database rows.</summary>

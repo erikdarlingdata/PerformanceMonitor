@@ -84,7 +84,7 @@ public sealed class DarlingMcpPlanCorrectionTools
         }
 
         return noQueryRows is not null
-            ? noQueryRows + watched
+            ? notice.AfterText(noQueryRows)
             : notice.QuietUnlessCut(
                 factual: $"No plan correction data was collected for {serverName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}", coveredClaim: ".");
     }

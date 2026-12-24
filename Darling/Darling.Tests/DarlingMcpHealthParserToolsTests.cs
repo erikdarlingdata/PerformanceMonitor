@@ -413,8 +413,9 @@ VALUES ($1,$2,$3,$4,$5,$6)", CollectionIdGenerator.Next(), new DateTime(2026, 7,
             Assert.True(conditions.GetProperty("source_observed").GetBoolean());
             Assert.Equal(DateTime.SpecifyKind(t, DateTimeKind.Utc).ToString("o"), conditions.GetProperty("last_captured_at").GetString());
             Assert.True(conditions.GetProperty("events_in_window").GetInt32() > 0);
-            /* #12948: the plant logs no run of the collector, so the healthy-answer claim gives way. */
-            Assert.Equal("The system_health_events collector did not run in this range, so nothing was watched.", conditions.GetProperty("message").GetString());
+            /* #12948: the plant logs no run of the collector, so the healthy-answer claim gives way. #13036: the count of captured events stays. */
+            Assert.StartsWith($"{conditions.GetProperty("events_in_window").GetInt32()} ", conditions.GetProperty("message").GetString()!, StringComparison.Ordinal);
+            Assert.EndsWith(". The system_health_events collector did not run in this range, so nothing was watched.", conditions.GetProperty("message").GetString()!, StringComparison.Ordinal);
 
             await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "system_health_events", DateTime.UtcNow.AddHours(-25), DateTime.UtcNow, ct);
             var broker = JsonDocument.Parse(await DarlingMcpHealthParserTools.GetMemoryBroker(postgres, ServerName)).RootElement;
