@@ -92,44 +92,15 @@ public sealed class StatementScrubBlockingTimingTests
     /// anything a loaded machine produces.</summary>
     private const double HangBackstopSeconds = 60;
 
-    /// <summary>The size of the quadratic self-test's base run and the load of the tests that size from a base run.</summary>
+    /// <summary>The size of a run whose session and not its time is under test.</summary>
     private const int Quarter = StatementCollectionCensusTests.SmallBytes / 4;
-
-    /// <summary>How many times the base run's own cost the quadratic self-test waits at the base size: its pair ratios are
-    /// (1 + 4x) / (1 + x) for x of this, 3.57 at 6, against the limit of 2.5.</summary>
-    private const double QuadraticOverLinear = 6;
-
-    /// <summary>The least the quadratic self-test waits at the base size, in seconds: about four 15.6 ms Windows scheduler
-    /// quanta, so its base run is never the noise of a single one.</summary>
-    private const double QuadraticBaseWaitMinimumSeconds = 0.06;
-
-    /// <summary>The most the quadratic self-test waits at the base size, so a measured run that a stall slowed cannot make
-    /// the big runs (16 times the wait) last minutes.</summary>
-    private const double QuadraticBaseWaitMaximumSeconds = 0.25;
-
-    /// <summary>The planted cost over the linear cost, at the base size, that the quadratic self-test needs its median pair
-    /// to have reached before the rate verdict counts: a pair reads 3.0 at 2 and 2.5 at 1, where the check passes.</summary>
-    private const double QuadraticMinimumAchievedGrowth = 2;
-
-    /// <summary>How many times an unloaded run's own rate the load test adds to each loaded run, per megabyte. The load is a
-    /// busy-wait on the clock and both runs of a pair carry the same load, so what moves a pair's ratio is a disturbance of
-    /// one run over that run's length. The load is most of that length, so a larger multiple spreads a disturbance over a
-    /// longer run, and one that lands in the wait ends it early and costs the run nothing.</summary>
-    private const double LoadOverUnloadedRate = 10;
-
-    /// <summary>The most the load test counts an unloaded run's rate at when it sizes a pair's load, so an unloaded run that a
-    /// stall slowed cannot become a long busy-wait: the load adds at most <see cref="LoadOverUnloadedRate"/> times this per
-    /// megabyte (0.6 s) to the 24 MB the nine loaded runs read, about 15 s in all. The fastest unloaded run at 0.4 s/MB or
-    /// more (the 0.6 of the most load, over the 1.5 the fastest loaded run must reach beyond the limit) leaves the load too
-    /// small to exercise the check, and the test says so.</summary>
-    private const double LoadSizingRateCapSecondsPerMegabyte = 0.06;
 
     /// <summary>One timed read and write of a buffer: the seconds it took, its size, its output, whether the context it read
     /// under started the product's own statement filter session, and the values the statement filter left unjudged
     /// (budget spent) and the matches that timed out in it (both 0 on a clean run).</summary>
     private sealed record TimedRun(
         double Seconds, double Megabytes, int Count, StatementScrubRecordingWriter Writer, bool DefaultSession = true,
-        long Unjudged = 0, long TimedOut = 0, double CpuSeconds = 0, double GcPauseSeconds = 0)
+        long Unjudged = 0, long TimedOut = 0)
     {
         public double SecondsPerMegabyte => Seconds / Megabytes;
     }
@@ -137,11 +108,11 @@ public sealed class StatementScrubBlockingTimingTests
     /// <summary>Holds this process at High priority class for the life of the scope and restores the class after (#10412).
     /// The timing collection runs alone, so the only programs that compete with a timed run are others on the host. At the
     /// normal class a run of a few quanta is descheduled by whatever else is runnable, so its wall time is a draw from the
-    /// host's queue and not a rate: a 4 MB run is hit more often than a 1 MB run, so the fastest 4 MB run reads as growth,
-    /// and a planted wait's runs are stretched unevenly, so the self-test's premise fails. At High the timed thread runs
-    /// when it is ready, ahead of every normal-class process, so a run's time is its own work. The scope does nothing off
-    /// Windows: the contention it answers is the Windows gate's, and on Linux a priority above normal is a negative nice that
-    /// needs a privilege the runner lacks (setting it throws) and applies per thread, so it would not reach the timed work.</summary>
+    /// host's queue and not a rate: a 4 MB run is hit more often than a 1 MB run, so the fastest 4 MB run reads as growth.
+    /// At High the timed thread runs when it is ready, ahead of every normal-class process, so a run's time is its own
+    /// work. The scope does nothing off Windows: the contention it answers is the Windows gate's, and on Linux a priority
+    /// above normal is a negative nice that needs a privilege the runner lacks (setting it throws) and applies per thread,
+    /// so it would not reach the timed work.</summary>
     private sealed class RaisedPriority : IDisposable
     {
         private readonly Process? _process;
@@ -181,36 +152,28 @@ public sealed class StatementScrubBlockingTimingTests
 
     /// <summary>Times the collector's read and write of one blocked-process buffer of about <paramref name="bytes"/>. The
     /// input is built and the heap collected before the clock starts, so the previous run's garbage never lands on this
-    /// one. <paramref name="afterRow"/> runs after each written row. A cancelled <paramref name="cancellation"/> stops the
-    /// read and the write.</summary>
-    private static async Task<TimedRun> TimeBprAsync(
-        int bytes, Action<StatementScrubRecordingWriter>? afterRow = null, CancellationToken cancellation = default)
+    /// one. A cancelled <paramref name="cancellation"/> stops the read and the write.</summary>
+    private static async Task<TimedRun> TimeBprAsync(int bytes, CancellationToken cancellation)
     {
         var (reader, count, size) = StatementCollectionCensusTests.BprInput(bytes);
         var context = ClockContext();
         GC.Collect();
-        var cpuBefore = Environment.CpuUsage.TotalTime;
-        var pausedBefore = GC.GetTotalPauseDuration();
         var watch = Stopwatch.StartNew();
-        var (_, writer) = await StatementCollectionCensusTests.RunBprAsync(context, reader, afterRow, cancellation);
+        var (_, writer) = await StatementCollectionCensusTests.RunBprAsync(context, reader, cancellation: cancellation);
         var seconds = watch.Elapsed.TotalSeconds;
-        var cpu = (Environment.CpuUsage.TotalTime - cpuBefore).TotalSeconds;
-        var paused = (GC.GetTotalPauseDuration() - pausedBefore).TotalSeconds;
         return new TimedRun(
             seconds, size / 1_000_000.0, count, writer, StatementCollectionCensusTests.StartsTheDefaultSession(context),
-            Measured(context, CollectorContext.StatementScrubUnjudgedMeasurement), Measured(context, CollectorContext.StatementScrubTimeoutsMeasurement),
-            cpu, paused);
+            Measured(context, CollectorContext.StatementScrubUnjudgedMeasurement), Measured(context, CollectorContext.StatementScrubTimeoutsMeasurement));
     }
 
     /// <summary>The deadlock-graph twin of <see cref="TimeBprAsync"/>.</summary>
-    private static async Task<TimedRun> TimeDeadlocksAsync(
-        int bytes, Action<StatementScrubRecordingWriter>? afterRow = null, CancellationToken cancellation = default)
+    private static async Task<TimedRun> TimeDeadlocksAsync(int bytes, CancellationToken cancellation)
     {
         var (reader, count, size) = StatementCollectionCensusTests.GraphInput(bytes);
         var context = ClockContext();
         GC.Collect();
         var watch = Stopwatch.StartNew();
-        var (_, writer) = await StatementCollectionCensusTests.RunDeadlocksAsync(context, reader, afterRow, cancellation);
+        var (_, writer) = await StatementCollectionCensusTests.RunDeadlocksAsync(context, reader, cancellation: cancellation);
         var seconds = watch.Elapsed.TotalSeconds;
         return new TimedRun(
             seconds, size / 1_000_000.0, count, writer, StatementCollectionCensusTests.StartsTheDefaultSession(context),
@@ -274,9 +237,9 @@ public sealed class StatementScrubBlockingTimingTests
     private static Task<TimedRun> LoneRunAsync(Func<int, CancellationToken, Task<TimedRun>> time, int bytes, string what) =>
         TimeWithinBackstopAsync(time, bytes, $"{what} ({F(bytes / 1_000_000.0, "F2")} MB run)", TimeSpan.FromSeconds(HangBackstopSeconds));
 
-    private static Task<TimedRun> ReportsAsync(int bytes, CancellationToken cancellation) => TimeBprAsync(bytes, null, cancellation);
+    private static Task<TimedRun> ReportsAsync(int bytes, CancellationToken cancellation) => TimeBprAsync(bytes, cancellation);
 
-    private static Task<TimedRun> GraphsAsync(int bytes, CancellationToken cancellation) => TimeDeadlocksAsync(bytes, null, cancellation);
+    private static Task<TimedRun> GraphsAsync(int bytes, CancellationToken cancellation) => TimeDeadlocksAsync(bytes, cancellation);
 
     /// <summary>Why the timed runs of <paramref name="label"/> are not the clean runs the rule compares, or null: a value left
     /// unjudged (the budget ran out) or a match that timed out makes a run cheaper than a clean one, and the rule keeps the
@@ -358,12 +321,6 @@ public sealed class StatementScrubBlockingTimingTests
     private static string F(double value, string format) => value.ToString(format, CultureInfo.InvariantCulture);
 
     private static string Join(IEnumerable<double> values, string format) => string.Join(", ", values.Select(v => F(v, format)));
-
-    /// <summary>Each run's wall time, the process's processor time over it and the time the collector paused it for, in
-    /// seconds: a run whose wall time outran its processor time was waiting off the processor, and one whose pause time did
-    /// was waiting on the collector.</summary>
-    private static string Spent(IEnumerable<TimedRun> runs) =>
-        string.Join(" ", runs.Select(r => $"{F(r.Seconds, "F3")}/{F(r.CpuSeconds, "F3")}/{F(r.GcPauseSeconds, "F3")}"));
 
     /// <summary>The message for a buffer whose big runs are not linear against their base runs, or null.</summary>
     private static string? RateFailure(string label, IReadOnlyList<TimedRun> baselines, IReadOnlyList<TimedRun> bigs)
@@ -704,68 +661,6 @@ public sealed class StatementScrubBlockingTimingTests
         Assert.True(delayToken.IsCancellationRequested, "the backstop's delay was still live after its run ended");
     }
 
-    /// <summary>The load the load test sizes from an unloaded run is <see cref="LoadOverUnloadedRate"/> times that run's rate
-    /// per megabyte, the floor when the rate is under it and the cap when a stall pushed the rate past it, spread over the
-    /// run's rows.</summary>
-    [Fact]
-    public void TheLoadSizedFromAnUnloadedRun_NeverExceedsTheMultipleOfTheCap()
-    {
-        Assert.Equal(LoadOverUnloadedRate * 0.05, LoadPerRow(Synthetic(0.05, 1)), 9);
-        Assert.Equal(LoadOverUnloadedRate * BaselineFloorSecondsPerMegabyte, LoadPerRow(Synthetic(0.005, 1)), 9);
-        Assert.Equal(LoadOverUnloadedRate * LoadSizingRateCapSecondsPerMegabyte, LoadPerRow(Synthetic(5.0, 1)), 9);
-    }
-
-    /// <summary>The wait per row times the run's rows is the whole run's load: the multiple of the rate per megabyte times
-    /// the megabytes, whatever the row count, so a run of 640 rows and 1.6 MB waits that much in all and not 640 times it.</summary>
-    [Fact]
-    public void TheLoadSizedFromAnUnloadedRun_SpreadsTheMultipleOfTheRateOverTheRunsRows()
-    {
-        var run = new TimedRun(0.08, 1.6, 640, new StatementScrubRecordingWriter());
-
-        Assert.Equal(LoadOverUnloadedRate * 0.05 * 1.6, LoadPerRow(run) * 640, 9);
-    }
-
-    // ---- the quadratic self-test's premise ------------------------------------------------------------------------
-
-    /// <summary>The planted cost over the linear cost at the base size, as a pair's own ratio reads it: a pair of
-    /// (1 + 4x) / (1 + x) gives x = (r - 1) / (4 - r), and a ratio of 4 or more is unbounded.</summary>
-    private static double AchievedGrowth(double pairRatio) =>
-        pairRatio >= 4 ? double.PositiveInfinity : (pairRatio - 1) / (4 - pairRatio);
-
-    /// <summary>Null when the median pair reached <see cref="QuadraticMinimumAchievedGrowth"/> of planted cost over linear
-    /// cost, otherwise why the run does not exercise the check. Below it the check can legitimately pass (a pair reads 2.5
-    /// at 1), so a red self-test there would blame the check for a cost the host's load swallowed.</summary>
-    private static string? PlantedCostShortfall(IReadOnlyList<TimedRun> baselines, IReadOnlyList<TimedRun> bigs)
-    {
-        var achieved = Median(PairRatios(baselines, bigs).Select(AchievedGrowth));
-        return achieved >= QuadraticMinimumAchievedGrowth
-            ? null
-            : $"the planted cost reached only x{F(achieved, "F2")} of the linear cost in the median pair (pair ratios {Join(PairRatios(baselines, bigs), "F2")}), under the x{F(QuadraticMinimumAchievedGrowth, "F0")} this test needs, so it does not exercise the check";
-    }
-
-    /// <summary>A planted cost of about the linear cost reads exactly the limit, which the check passes: the premise guard
-    /// names that, and is silent at the cost the sizing aims for.</summary>
-    [Fact]
-    public void APlantedCostUnderTwiceTheLinearCost_DoesNotExerciseTheCheck()
-    {
-        // x of 1: base runs at L(1 + x) = 0.2 s/MB and big runs at L(1 + 4x) = 0.499 s/MB, L being 0.1: every pair reads 2.495.
-        var thin = Runs(0.25, 0.2, 0.2, 0.2, 0.2, 0.2);
-        var thinBig = Runs(1, 0.499, 0.499, 0.499, 0.499, 0.499);
-        Assert.Null(RateFailure("reports", thin, thinBig));
-        var shortfall = PlantedCostShortfall(thin, thinBig);
-        Assert.NotNull(shortfall);
-        Assert.Contains("the planted cost reached only x0.99", shortfall, StringComparison.Ordinal);
-
-        // x of 6, the sizing's aim: base 0.7 and big 2.5 s/MB, every pair 3.57.
-        var planted = Runs(0.25, 0.7, 0.7, 0.7, 0.7, 0.7);
-        var plantedBig = Runs(1, 2.5, 2.5, 2.5, 2.5, 2.5);
-        Assert.Null(PlantedCostShortfall(planted, plantedBig));
-        Assert.NotNull(RateFailure("reports", planted, plantedBig));
-
-        // A pair at 4 or more (a base run that carried no planted cost) counts as unbounded.
-        Assert.Equal(double.PositiveInfinity, AchievedGrowth(41));
-    }
-
     // ---- the verdict rule against a three-run rule: a seeded model, no clock -------------------------------------
 
     /// <summary>
@@ -1004,220 +899,50 @@ public sealed class StatementScrubBlockingTimingTests
         Assert.True(violations.Count == 0, string.Join(" | ", violations));
     }
 
-    // ---- the statistic on real runs ------------------------------------------------------------------------------
+    // ---- the check over the guard's sizes, with the seconds set by the test ---------------------------------------
 
-    /// <summary>The wait after each row of the load the load test applies to a pair, from the unloaded run the pair is sized
-    /// from: <see cref="LoadOverUnloadedRate"/> times that run's rate per megabyte, never under the floor and never over
-    /// <see cref="LoadSizingRateCapSecondsPerMegabyte"/>, spread over its rows.</summary>
-    private static double LoadPerRow(TimedRun unloaded)
+    /// <summary>What one row costs the linear collector below, in seconds: its base rate is over the floor.</summary>
+    private const double SecondsPerRow = 0.0002;
+
+    /// <summary>The guard's alternation over runs of the guard's own sizes and row counts. Each run's seconds come from
+    /// <paramref name="seconds"/> (the run's number from 0, its rows, the base run's rows) and not from a clock, so the
+    /// verdict does not depend on the host (#13104).</summary>
+    private static Task<(List<TimedRun> Baselines, List<TimedRun> Bigs)> AlternateSetRunsAsync(Func<int, int, int, double> seconds)
     {
-        var rate = Math.Min(Math.Max(unloaded.SecondsPerMegabyte, BaselineFloorSecondsPerMegabyte), LoadSizingRateCapSecondsPerMegabyte);
-        return LoadOverUnloadedRate * rate * unloaded.Megabytes / unloaded.Count;
+        var (_, smallRows, smallSize) = StatementCollectionCensusTests.BprInput(StatementCollectionCensusTests.SmallBytes);
+        var (_, bigRows, bigSize) = StatementCollectionCensusTests.BprInput(StatementCollectionCensusTests.BigBytes);
+        var number = 0;
+        return AlternateAsync(
+            (bytes, _) =>
+            {
+                var (rows, size) = bytes == StatementCollectionCensusTests.SmallBytes ? (smallRows, smallSize) : (bigRows, bigSize);
+                return Task.FromResult(new TimedRun(seconds(number++, rows, smallRows), size / 1_000_000.0, rows, new StatementScrubRecordingWriter()));
+            },
+            StatementCollectionCensusTests.SmallBytes, StatementCollectionCensusTests.BigBytes, Pairs);
     }
 
-    /// <summary>Busy-waits <paramref name="seconds"/>: a stand-in for another process taking the processor.</summary>
-    private static void Spin(double seconds)
+    /// <summary>A collector that does work over every earlier row for each new one fails the check, and one whose work
+    /// follows its rows passes. The quadratic part is twice the linear part at the base size, so a pair reads
+    /// (1 + 4 * 2) / (1 + 2), about 3.</summary>
+    [Fact]
+    public async Task ACollectorWhoseWorkGrowsWithTheSquareOfItsRows_FailsTheRateCheck_AndALinearOnePasses()
     {
-        var until = Stopwatch.GetTimestamp() + (long)(seconds * Stopwatch.Frequency);
-        while (Stopwatch.GetTimestamp() < until)
-        {
-        }
+        var linear = await AlternateSetRunsAsync((_, rows, _) => SecondsPerRow * rows);
+        var quadratic = await AlternateSetRunsAsync((_, rows, baseRows) => SecondsPerRow * rows * (1 + (2.0 * rows / baseRows)));
+
+        Assert.Equal(0, PairsOnTheFloor(linear.Baselines));
+        Assert.Null(RateFailure("reports", linear.Baselines, linear.Bigs));
+        Assert.NotNull(RateFailure("reports", quadratic.Baselines, quadratic.Bigs));
     }
 
-    /// <summary>
-    /// A linear collector passes the rate check under a load that starts after the first base run and stays. The load is a
-    /// delay after every row written by every run but the first base run. Each pair's delay is sized from the unloaded run
-    /// it pairs with, at <see cref="LoadOverUnloadedRate"/> times that run's rate (or the floor, if larger, and never past
-    /// <see cref="LoadSizingRateCapSecondsPerMegabyte"/>) per megabyte, so both runs of the pair carry the same delay per
-    /// megabyte at both sizes: the first pair's from the first base run, every later pair's from a fresh unloaded run of the
-    /// base size measured just before the pair. A host that slows after the first run slows the load with it, and a stall on
-    /// one unloaded run moves the load of one pair and not the others'. The runs go through the same collector, alternation
-    /// and check as the real guard. The load is held to its size against the fastest unloaded run of all, so a first run a
-    /// stall slowed cannot make the load read smaller than it is.
-    /// </summary>
+    /// <summary>A linear collector passes under a load that makes every run after the first base run eleven times as slow:
+    /// the first pair alone reads as growth, and the veto keeps the check green.</summary>
     [Fact]
     public async Task ALinearCollectorUnderALoadThatStartsAfterTheFirstBaseline_PassesTheRateCheck()
     {
-        using var priority = new RaisedPriority();
-        await WarmedUpAsync();
-        await LoneRunAsync(ReportsAsync, StatementCollectionCensusTests.SmallBytes, "the reports warm-up");
+        var loaded = await AlternateSetRunsAsync((number, rows, _) => SecondsPerRow * rows * (number == 0 ? 1 : 11));
 
-        var calls = 0;
-        var loadPerRow = 0.0;
-        var unloaded = new List<TimedRun>();
-        var loads = new List<double>();
-        async Task<TimedRun> Time(int bytes, CancellationToken cancellation)
-        {
-            var startsAPair = calls++ % 2 == 0;
-            if (calls == 1)
-            {
-                var clean = await TimeBprAsync(bytes, null, cancellation);
-                unloaded.Add(clean);
-                loadPerRow = LoadPerRow(clean);
-                loads.Add(loadPerRow);
-                return clean;
-            }
-
-            if (startsAPair)
-            {
-                var fresh = await TimeBprAsync(StatementCollectionCensusTests.SmallBytes, null, cancellation);
-                unloaded.Add(fresh);
-                loadPerRow = LoadPerRow(fresh);
-                loads.Add(loadPerRow);
-            }
-
-            var seconds = loadPerRow;
-            return await TimeBprAsync(bytes, _ => Spin(seconds), cancellation);
-        }
-
-        var reports = await AlternateAsync(Time, StatementCollectionCensusTests.SmallBytes, StatementCollectionCensusTests.BigBytes, Pairs);
-
-        var loadOverUnloaded = reports.Bigs.Min(r => r.SecondsPerMegabyte)
-            / Math.Max(unloaded.Min(r => r.SecondsPerMegabyte), BaselineFloorSecondsPerMegabyte);
-        var described =
-            $"time under a load that starts after the first baseline (the fastest loaded run is x{F(loadOverUnloaded, "F2")} the fastest of {unloaded.Count} unloaded runs, "
-            + $"unloaded {Join(unloaded.Select(r => r.SecondsPerMegabyte), "F3")} s/MB): "
-            + Describe("reports", reports.Baselines, reports.Bigs)
-            + $"; load per row {Join(loads, "F6")} s; "
-            + $"{F(reports.Baselines[0].Megabytes, "F2")} MB runs wall/cpu/gc pause s {Spent(reports.Baselines)}; {F(reports.Bigs[0].Megabytes, "F2")} MB runs {Spent(reports.Bigs)}";
-        TestContext.Current.SendDiagnosticMessage(described);
-
-        // The load is as large as the test says against the fastest unloaded run: the veto, not the load's size, is what keeps the check green.
-        // Each message carries the whole diagnostic line: Assert.Null cuts the failure it is handed to about fifty characters.
-        Assert.True(
-            loadOverUnloaded > RateGrowthLimit,
-            $"the load reached only x{F(loadOverUnloaded, "F2")} the fastest unloaded run, so this test does not exercise the check. {described}");
-        var failure = RateFailure("reports", reports.Baselines, reports.Bigs);
-        Assert.True(failure is null, $"{failure}. {described}");
-    }
-
-    /// <summary>A wait after each row written that grows with the rows written so far: row k waits k times
-    /// <paramref name="secondsPerRowPair"/>, so n rows wait n(n+1)/2 times it in all. It is the cost of a collector that
-    /// does work over every earlier row for each new one, and it is set by the clock, so how fast this host hashes or
-    /// copies cannot move it. Each call returns a counter of its own: one per run.</summary>
-    private static Action<StatementScrubRecordingWriter> QuadraticWait(double secondsPerRowPair)
-    {
-        var rows = 0;
-        return _ => Spin(secondsPerRowPair * ++rows);
-    }
-
-    /// <summary>The wait per row pair of a planted run, sized from <paramref name="unplanted"/>, the unplanted run of the base
-    /// size measured just before it: at the base size the wait is <see cref="QuadraticOverLinear"/> times that run's cost,
-    /// within <see cref="QuadraticBaseWaitMinimumSeconds"/> and <see cref="QuadraticBaseWaitMaximumSeconds"/>, spread over its
-    /// n(n+1)/2 row pairs.</summary>
-    private static double QuadraticSecondsPerRowPair(TimedRun unplanted)
-    {
-        var baseWait = Math.Clamp(QuadraticOverLinear * unplanted.Seconds, QuadraticBaseWaitMinimumSeconds, QuadraticBaseWaitMaximumSeconds);
-        return baseWait / (unplanted.Count * (unplanted.Count + 1) / 2.0);
-    }
-
-    /// <summary>The collector of the quadratic self-test, over <paramref name="time"/>: before every run, planted or not, an
-    /// unplanted run of the base size measures what the host charges for the linear part now, and the run carries a wait
-    /// sized from that run alone. No run is sized from an earlier one. <paramref name="sized"/> sees each unplanted run and
-    /// the wait per row pair it sized.</summary>
-    private static Func<int, CancellationToken, Task<TimedRun>> PlantedCollector(
-        Func<int, Action<StatementScrubRecordingWriter>?, CancellationToken, Task<TimedRun>> time, Action<TimedRun, double>? sized = null)
-    {
-        return async (bytes, cancellation) =>
-        {
-            var unplanted = await time(Quarter, null, cancellation);
-            var secondsPerRowPair = QuadraticSecondsPerRowPair(unplanted);
-            sized?.Invoke(unplanted, secondsPerRowPair);
-            return await time(bytes, QuadraticWait(secondsPerRowPair), cancellation);
-        };
-    }
-
-    /// <summary>The wait at the base size is six times the unplanted run's cost within its clamps: under 10 ms of cost it is
-    /// the 0.06 s minimum, at 20 ms it is 0.12 s, and a stalled run of 5 s cannot make it more than the 0.25 s maximum.</summary>
-    [Fact]
-    public void ThePlantedWaitAtTheBaseSize_IsSixTimesTheUnplantedRun_WithinItsClamps()
-    {
-        double WaitAtBase(double unplantedSeconds)
-        {
-            var run = new TimedRun(unplantedSeconds, 0.25, 200, new StatementScrubRecordingWriter());
-            return QuadraticSecondsPerRowPair(run) * 200 * 201 / 2.0;
-        }
-
-        Assert.Equal(QuadraticBaseWaitMinimumSeconds, WaitAtBase(0.001), 9);
-        Assert.Equal(QuadraticOverLinear * 0.02, WaitAtBase(0.02), 9);
-        Assert.Equal(QuadraticBaseWaitMaximumSeconds, WaitAtBase(5.0), 9);
-    }
-
-    /// <summary>Each planted run's wait follows the unplanted run just before it, so a host whose cost grows after the first
-    /// run (every later run costs four times the first here) cannot shrink the planted cost against the linear cost: the
-    /// median pair still reaches the growth the self-test needs. A wait sized once from the first run leaves the planted cost
-    /// at 1.5 times the linear cost, under the 2 the test needs.</summary>
-    [Fact]
-    public async Task EachPlantedRunsWaitIsSizedFromTheUnplantedRunJustBeforeIt_WhenLaterRunsCostFourTimesTheFirst()
-    {
-        var calls = 0;
-        var secondsPerRowPair = 0.0;
-        var unplantedSeconds = new List<double>();
-        Task<TimedRun> Time(int bytes, Action<StatementScrubRecordingWriter>? load, CancellationToken cancellation)
-        {
-            var rate = calls++ == 0 ? 0.04 : 0.16;
-            var megabytes = bytes / 1_000_000.0;
-            var rows = bytes / 1000;
-            var wait = load is null ? 0.0 : secondsPerRowPair * rows * (rows + 1) / 2.0;
-            return Task.FromResult(new TimedRun((rate * megabytes) + wait, megabytes, rows, new StatementScrubRecordingWriter()));
-        }
-
-        var collector = PlantedCollector(
-            Time,
-            (unplanted, wait) =>
-            {
-                secondsPerRowPair = wait;
-                unplantedSeconds.Add(unplanted.Seconds);
-            });
-        var alternation = await AlternateAsync(collector, Quarter, Quarter * 4, Pairs);
-
-        Assert.Equal(Pairs * 2, unplantedSeconds.Count);
-        Assert.Equal(0.04 * Quarter / 1_000_000.0, unplantedSeconds[0], 9);
-        Assert.All(unplantedSeconds.Skip(1), seconds => Assert.Equal(0.16 * Quarter / 1_000_000.0, seconds, 9));
-        Assert.Null(PlantedCostShortfall(alternation.Baselines, alternation.Bigs));
-        Assert.NotNull(RateFailure("reports", alternation.Baselines, alternation.Bigs));
-    }
-
-    /// <summary>
-    /// The rate check is red for a collector whose work after each row it writes grows with the rows before it, outside
-    /// the statement filter, where no count of the filter's work can see it. The check, the collector and the input are
-    /// the ones the real guard uses, at a quarter and a full megabyte so the quadratic term stays affordable, in the same
-    /// five alternating pairs. The check compares per-megabyte rates, so the sizes only have to be four apart.
-    ///
-    /// <para>The quadratic term is a wait set by the clock. Before every run, planted or not, an unplanted run of the base
-    /// size measures the linear cost now, and the run's wait is sized from that run alone (<see cref="PlantedCollector"/>):
-    /// at the base size <see cref="QuadraticOverLinear"/> times its cost, never under
-    /// <see cref="QuadraticBaseWaitMinimumSeconds"/>, so the base runs are several scheduler quanta long and never the timer
-    /// noise of one. With the quadratic term at <c>x</c> times the linear cost at the base size, each pair's ratio is
-    /// (1 + 4x) / (1 + x), and 2.5 needs x of at least 1. Here x is 6 or more on any host whose base run costs under 40
-    /// ms, whatever the host's speed does between runs. The test asserts that the median pair reached
-    /// <see cref="QuadraticMinimumAchievedGrowth"/> of planted cost before it counts the verdict. The diagnostic line
-    /// carries the measured ratios.</para>
-    /// </summary>
-    [Fact]
-    public async Task ACollectorWhoseWorkGrowsWithTheSquareOfItsRows_FailsTheRateCheck()
-    {
-        using var priority = new RaisedPriority();
-        await WarmedUpAsync();
-        await LoneRunAsync(ReportsAsync, Quarter, "the reports warm-up");
-
-        var unplantedSeconds = new List<double>();
-        var baseWaits = new List<double>();
-        var collector = PlantedCollector(
-            (bytes, load, cancellation) => TimeBprAsync(bytes, load, cancellation),
-            (unplanted, secondsPerRowPair) =>
-            {
-                unplantedSeconds.Add(unplanted.Seconds);
-                baseWaits.Add(secondsPerRowPair * unplanted.Count * (unplanted.Count + 1) / 2.0);
-            });
-
-        var reports = await AlternateAsync(collector, Quarter, Quarter * 4, Pairs);
-
-        TestContext.Current.SendDiagnosticMessage(
-            $"time with a quadratic collector (a wait of {F(baseWaits.Min(), "F3")} to {F(baseWaits.Max(), "F3")} s at the base size, each sized from the unplanted run just before it, {F(unplantedSeconds.Min(), "F3")} to {F(unplantedSeconds.Max(), "F3")} s with nothing planted): "
-            + Describe("reports", reports.Baselines, reports.Bigs));
-        var shortfall = PlantedCostShortfall(reports.Baselines, reports.Bigs);
-        Assert.True(shortfall is null, shortfall);
-        Assert.NotNull(RateFailure("reports", reports.Baselines, reports.Bigs));
+        Assert.True(FastestRate(loaded.Baselines, loaded.Bigs) > RateGrowthLimit, "the load is too small to need the veto");
+        Assert.Null(RateFailure("reports", loaded.Baselines, loaded.Bigs));
     }
 }
