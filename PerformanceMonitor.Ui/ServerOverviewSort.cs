@@ -19,6 +19,8 @@ public enum ServerOverviewSortMode
     Cpu = 0,
     /// <summary>Display name ascending (case-insensitive).</summary>
     Name = 1,
+    /// <summary>Worst health first (default): offline, critical, warning, healthy, then name, as the web fleet page orders.</summary>
+    Severity = 2,
 }
 
 /// <summary>
@@ -27,12 +29,12 @@ public enum ServerOverviewSortMode
 /// </summary>
 public static class ServerOverviewSort
 {
-    public const ServerOverviewSortMode Default = ServerOverviewSortMode.Cpu;
+    public const ServerOverviewSortMode Default = ServerOverviewSortMode.Severity;
 
-    /// <summary>Persisted token for a mode — the enum member name ("Cpu" / "Name").</summary>
+    /// <summary>Persisted token for a mode — the enum member name ("Severity" / "Cpu" / "Name").</summary>
     public static string ToToken(ServerOverviewSortMode mode) => mode.ToString();
 
-    /// <summary>Tolerant parse: case-insensitive; null/empty/unrecognised -> Default (Cpu).</summary>
+    /// <summary>Tolerant parse: case-insensitive; null/empty/unrecognised -> Default (Severity). A saved token wins over the default.</summary>
     public static ServerOverviewSortMode ParseMode(string? token) =>
         !string.IsNullOrWhiteSpace(token)
         && Enum.TryParse<ServerOverviewSortMode>(token, ignoreCase: true, out var mode)
@@ -45,11 +47,18 @@ public static class ServerOverviewSort
         ServerOverviewSortMode mode,
         Func<T, double?> cpuSelector,
         Func<T, string?> nameSelector,
-        Func<T, int> idSelector)
+        Func<T, int> idSelector,
+        Func<T, int>? severityRank = null,
+        Func<T, bool>? advisorySelector = null)
     {
         IOrderedEnumerable<T> ordered =
             mode == ServerOverviewSortMode.Name
                 ? items.OrderBy(x => nameSelector(x) ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+                : mode == ServerOverviewSortMode.Severity
+                ? items
+                    .OrderBy(x => severityRank?.Invoke(x) ?? 0)          // 0 = worst
+                    .ThenByDescending(x => advisorySelector?.Invoke(x) ?? false)
+                    .ThenBy(x => nameSelector(x) ?? string.Empty, StringComparer.OrdinalIgnoreCase)
                 : items
                     .OrderByDescending(x => cpuSelector(x).HasValue)      // no-sample sinks last
                     .ThenByDescending(x => cpuSelector(x) ?? 0.0)          // CPU% descending

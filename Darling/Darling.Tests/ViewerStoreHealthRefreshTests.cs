@@ -195,7 +195,7 @@ public sealed class ViewerStoreHealthRefreshTests
             Assert.DoesNotContain("Loading", tablesHeader, StringComparison.Ordinal);
             Assert.Equal(Visibility.Collapsed, tab.TablesMessage.Visibility);
             Assert.Equal(Visibility.Collapsed, tab.IndexesMessage.Visibility);
-            Assert.Equal(Visibility.Collapsed, tab.CoverageMessage.Visibility);
+            Assert.Equal("All partitions have every index of their parent, and none is invalid.", tab.CoverageMessage.Text);
             Assert.StartsWith("Last refreshed ", tab.LastRefreshedIndicator.Text, StringComparison.Ordinal);
 
             reads.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -207,7 +207,7 @@ public sealed class ViewerStoreHealthRefreshTests
             Assert.Single(tab.CoverageDataGrid.Items);
             Assert.Equal(Visibility.Collapsed, tab.TablesMessage.Visibility);
             Assert.Equal(Visibility.Collapsed, tab.IndexesMessage.Visibility);
-            Assert.Equal(Visibility.Collapsed, tab.CoverageMessage.Visibility);
+            Assert.Equal("All partitions have every index of their parent, and none is invalid.", tab.CoverageMessage.Text);
             Assert.Equal(tablesHeader, tab.HeaderText.Text);
             Assert.Equal(indexesHeader, tab.IndexHeaderText.Text);
             Assert.Equal(verdict, tab.ReadinessTextBlock.Text);
@@ -359,7 +359,7 @@ public sealed class ViewerStoreHealthRefreshTests
             await tab.RefreshAsync(force: true);
             Assert.Equal([true], calls);
             Assert.Equal(Visibility.Visible, tab.AutovacuumSettingsTextBlock.Visibility);
-            Assert.Equal(StoreHealthRows.AutovacuumSettingsText(settings), tab.AutovacuumSettingsTextBlock.Text);
+            Assert.Equal(StoreHealthRows.AutovacuumSettingsShortText(settings), tab.AutovacuumSettingsTextBlock.Text);
             Assert.EndsWith(
                 ", tables and indexes read " + ViewerTimeHelper.RefreshedStamp(settingsAt, ViewerTimeHelper.CurrentDisplayMode),
                 tab.LastRefreshedIndicator.Text, StringComparison.Ordinal);

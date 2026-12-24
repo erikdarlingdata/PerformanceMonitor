@@ -106,7 +106,11 @@ public partial class ViewerServerTab
         await LoadActiveQueriesSlicerAsync(startUtc, endUtc, note, timer);
     }
 
-    private const string NoActiveQueriesText = "No active queries in the selected time window.";
+    /// <summary>For the newest stored batch, which has no range to judge.</summary>
+    private Task ShowSnapshotGridNoteAsync(int rowCount) =>
+        ShowGridNoteAsync(QuerySnapshotsGrid, "query_snapshots", rowCount, NoActiveQueriesText);
+
+    private const string NoActiveQueriesText = "No active queries in this window.";
 
     /// <summary>The Active Queries range's <see cref="EmptyRangeNoteAsync"/>, read at most once: a grid and a slicer over one range share it.</summary>
     private Lazy<Task<string?>> ActiveQueriesNote(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer) =>
@@ -118,7 +122,7 @@ public partial class ViewerServerTab
         _activeQueriesSlicerData = data;
         _activeQueriesSlicerMetric = "Sessions";
         if (data.Count == 0)
-            ActiveQueriesSlicer.ShowEmpty(await note.Value ?? "No active query samples in the selected time window.");
+            ActiveQueriesSlicer.ShowEmpty(await note.Value ?? "No active query samples in this window.");
         else
             ActiveQueriesSlicer.LoadData(data, "Sessions", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
     }
@@ -242,6 +246,7 @@ public partial class ViewerServerTab
             LatestSnapshotIndicator.Text = batchTime.HasValue
                 ? $"Latest snapshot: {ViewerTimeHelper.FormatForDisplay(batchTime.Value, "yyyy-MM-dd HH:mm:ss")}"
                 : "No snapshots stored";
+            await ShowSnapshotGridNoteAsync(rows.Count);
         }
         catch (Exception ex)
         {

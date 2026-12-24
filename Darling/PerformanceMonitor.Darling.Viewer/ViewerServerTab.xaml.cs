@@ -83,6 +83,7 @@ public partial class ViewerServerTab : UserControl
     internal const int PgIoInnerTabIndex = 23;
     internal const int PgReplicationInnerTabIndex = 24;
     internal const int PgStorageInnerTabIndex = 25;
+    internal const int PgTimelineInnerTabIndex = 26;
 
     private readonly ViewerDataService _dataService;
     private DarlingServer _server;
@@ -393,6 +394,8 @@ public partial class ViewerServerTab : UserControl
 
         /* Compare works on three Queries sub-tabs only; off everywhere else (walk finding V10b). */
         UpdateCompareDropdownState();
+
+        _alertReadsAsked = false; // #12805: opening a tab asks for the alerting reads again
 
         /* #8647: the sub-tab just picked says "Loading..." where its empty-state sentence goes until its first read returns. */
         ShowFirstPaintLoading();
@@ -774,6 +777,9 @@ public partial class ViewerServerTab : UserControl
                     break;
                 case PgStorageInnerTabIndex:
                     await LoadPgStorageAsync(timer);
+                    break;
+                case PgTimelineInnerTabIndex:
+                    await LoadPgTimelineAsync();
                     break;
 
                 case OverviewInnerTabIndex:

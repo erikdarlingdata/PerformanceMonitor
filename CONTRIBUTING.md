@@ -418,6 +418,21 @@ WPF-specific:
 - Keep code-behind focused on UI logic
 - Services handle data access and business logic
 
+### Screen Text and Layout
+
+These rules apply to the web dashboard, the Viewer and Lite.
+
+1. Give each panel a visible title and at most one help line of about 80 characters. Put longer text in a tooltip or behind "More detail".
+2. State the time range of the page once. A panel states a time only when its data differs from that range.
+3. In an empty panel, show one short sentence.
+4. Say that nothing happened only when the collector ran. If it did not run, say that no data was collected.
+5. Keep each warning in the visible sentence. A tooltip can repeat a warning, but it must not be the only place that has it.
+6. Join facts with commas. Do not use dots as separators, and do not use capitals for emphasis.
+7. Use the same word and the same color for the same thing on all three screens.
+8. Do not show collector names, table names or raw codes. Write "Duplicate", not `duplicate_index`.
+9. Do not cut off a value that can carry a warning.
+10. When you change the text or layout of a panel, change it on every screen that has the panel. If one screen must differ, write the reason in the pull request.
+
 ---
 
 ## Pull Request Process

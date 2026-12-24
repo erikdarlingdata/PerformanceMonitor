@@ -113,6 +113,11 @@ public static class QueryTagSectionWatch
         return block;
     }
 
+    /// <summary>Whether <paramref name="message"/> is a sentence <see cref="Apply"/> wrote, which says more than "None in ...".</summary>
+    public static bool IsVerdict(string? message, IReadOnlyDictionary<(string Section, int ServerId), WatchVerdict>? unwatched) =>
+        message is not null && unwatched is not null
+        && unwatched.Values.Any(v => v.Sentence is { } sentence && message.EndsWith(sentence, StringComparison.Ordinal));
+
     /// <summary>"N of M servers measured": a server whose section is <c>unavailable</c> adds nothing, and one that does not collect it is not counted.</summary>
     private static string? MeasuredNote(Dictionary<string, object?> block)
     {

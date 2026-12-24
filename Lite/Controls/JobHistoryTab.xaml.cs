@@ -243,7 +243,7 @@ public partial class JobHistoryTab : UserControl
 
             var displayCount = JobHistoryDataGrid.ItemsSource is ICollection<JobHistoryRow> coll ? coll.Count : all.Count;
             /* #12948: one server's empty range is worded once its verdict is there, not called quiet first. */
-            NoJobsMessage.Text = all.Count == 0 && serverId is not null ? "" : NoJobsText;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(NoJobsMessage, all.Count == 0 && serverId is not null ? "" : NoJobsText);
             NoJobsMessage.Visibility = displayCount == 0 ? Visibility.Visible : Visibility.Collapsed;
             RunTimeHeaderText.Text = TimeColumnTitle.For("Run Time", ServerTimeHelper.CurrentDisplayMode, all.Any(r => r.MixedServers)); // D5: the column names its clock
             DataGridHeaderFit.Apply(JobHistoryDataGrid); // #6136: the longer title widens its column
@@ -275,17 +275,17 @@ public partial class JobHistoryTab : UserControl
 
             LoadingMessage.Visibility = Visibility.Collapsed;
             if (NoJobsMessage.Text.Length == 0)
-                NoJobsMessage.Text = WatchVerdict.Unknown.Sentence;
+                PerformanceMonitor.Ui.EmptyState.SetMessage(NoJobsMessage, WatchVerdict.Unknown.Sentence);
         }
     }
 
-    internal const string NoJobsText = "No job runs recorded in the selected time range";
+    internal const string NoJobsText = "No job runs recorded in this window.";
 
     /// <summary>An empty grid says how much of its range was watched (#12948), and the banner does not repeat it.</summary>
     internal static void ShowNoJobsWatched(TextBlock message, TextBlock banner, int rows, WatchVerdict? watched)
     {
         var sentence = rows == 0 ? watched?.Sentence : null;
-        message.Text = sentence ?? NoJobsText;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(message, sentence ?? NoJobsText);
         if (sentence is not null)
         {
             banner.Visibility = Visibility.Collapsed;
@@ -440,7 +440,7 @@ public partial class JobHistoryTab : UserControl
             {
                 var s = statuses[0];
                 AgentStatusIndicator.Text = s.IsAgentProblem || s.AgentRunning
-                    ? $"Agent: {s.StatusDisplay} · Next run: {s.NextScheduledRunLocal}"
+                    ? $"Agent: {s.StatusDisplay}, next run: {s.NextScheduledRunLocal}"
                     : $"Agent: {s.StatusDisplay}";
                 AgentStatusIndicator.Foreground = s.IsAgentProblem ? alertBrush : okBrush;
             }

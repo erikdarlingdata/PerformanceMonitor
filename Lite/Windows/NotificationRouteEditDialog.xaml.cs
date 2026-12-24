@@ -29,7 +29,7 @@ namespace PerformanceMonitorLite.Windows;
 public partial class NotificationRouteEditDialog : Window
 {
     private const string RestoreTable = "notification_routes";
-    private const string ExactMetricChoice = "Exact metric name...";
+    private const string ExactMetricChoice = "Exact metric name…";
     private const string WildcardChoice = "Every metric (*)";
     private const string AgentInheritChoice = "Inherit";
     private const string AgentOffChoice = "Off";

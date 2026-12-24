@@ -499,6 +499,9 @@ internal static class McpHelpers
     public const string QueryStoreNoIntervalInPanelWindow =
         "This list has no Query Store interval that started in the selected time window. An interval that began earlier and ran into the window is not listed. Try a wider window.";
 
+    /// <summary>#12805: what those panels show on screen. <see cref="QueryStoreNoIntervalInPanelWindow"/> is the tooltip.</summary>
+    public const string QueryStoreNoIntervalInPanelWindowShort = "No interval in this list began in this window.";
+
     /// <summary>
     /// The <c>empty</c> answer for an <c>execution_type</c> filter that matched nothing while the same read without it returns
     /// rows, a measured zero. <paramref name="scopeText"/> (#5245) replaces the <c>in database 'X'</c> text for a multi-database read.

@@ -544,7 +544,7 @@ public sealed class ViewerFleetRollupBuilderTests
         var warning = rollup.WorstServers.Single(w => w.DisplayName == "w1");
 
         Assert.Equal("Offline", offline.BandLabel);
-        Assert.Equal("#FF888888", offline.BandBrush.Color.ToString());   // grey (the card's Unknown palette)
+        Assert.Equal("#FFE57373", offline.BandBrush.Color.ToString());   // red, as on every surface (#12805)
         Assert.Equal("Critical", critical.BandLabel);
         Assert.Equal("#FFE57373", critical.BandBrush.Color.ToString());  // red
         Assert.Equal("Warning", warning.BandLabel);

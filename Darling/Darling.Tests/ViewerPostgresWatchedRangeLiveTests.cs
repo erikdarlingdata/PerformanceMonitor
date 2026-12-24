@@ -46,7 +46,7 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
         ("LoadPgIoTrendAsync", "PgIoTrendNote", "No I/O samples for the busiest backend and context in this window.", false),
         ("LoadPgActivityTrendsAsync", "PgDatabaseTrendNote", "No differenced intervals for the busiest database in this window.", false),
         ("LoadPgActivityTrendsAsync", "PgQueryDurationTrendNote", "No statement recorded execution time in this window, so there is nothing to follow.", false),
-        ("LoadPgReplicationStatsAsync", "PgReplicationStatsNote", "No standby was streaming from this server in this window. On a REPLICA", false),
+        ("LoadPgReplicationStatsAsync", "PgReplicationStatsNote", "No standby was streaming from this server in this window.", false),
         ("LoadPgVacuumMainAsync", "PgSessionStatesNote", "No session held a transaction open", false),
         ("LoadPgVacuumMainAsync", "PgXminNote", "Nothing held the xmin horizon back in this window.", false),
         ("LoadPgVacuumMainAsync", "PgAutovacuumNote", "No table reported an autovacuum backlog in this window.", false),
@@ -64,7 +64,7 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
         ("LoadPgInstanceEventsAsync", "PgInstanceEventsNote", "No control-plane event was stored in this window.", true),
         ("LoadPgWaitStatsAsync", "PgWaitsNote", "No wait time was recorded for this server in this window.", true),
         ("LoadPgWaitTrendAsync", "PgWaitTrendNote", "There is no wait time to chart in this window.", true),
-        ("LoadPgReplicationStatsAsync", "PgReplicationStatsNote", "No standby was streaming from this server in this window. Aurora readers", true),
+        ("LoadPgReplicationStatsAsync", "PgReplicationStatsNote", "No standby was streaming from this server in this window.", true),
     ];
 
     /// <summary>Runs from the range's start to <paramref name="runsForPercent"/> of it. A null sentence keeps the healthy one.
@@ -104,8 +104,15 @@ FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, inte
                     /* An Aurora server never lists a standby, watched or not. */
                     if (sentence is null || (aurora && panel.Note == "PgReplicationStatsNote"))
                     {
-                        /* The advice note opens with what the advice is built from. */
-                        Assert.StartsWith(panel.Healthy, panel.Note == "PgVacuumAdviceNote" ? text[Math.Max(0, text.Length - panel.Healthy.Length)..] : text, StringComparison.Ordinal);
+                        /* The advice note opens with what the advice is missing, so its answer can be in the help text. */
+                        if (panel.Note == "PgVacuumAdviceNote")
+                        {
+                            Assert.Contains(panel.Healthy, text, StringComparison.Ordinal);
+                        }
+                        else
+                        {
+                            Assert.StartsWith(panel.Healthy, text, StringComparison.Ordinal);
+                        }
                     }
                     else
                     {
@@ -164,7 +171,11 @@ FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, inte
                             await (Task)method.Invoke(tab, arguments)!;
                         }
 
-                        check(name => ((TextBlock)tab.FindName(name)).Text);
+                        check(name =>
+                        {
+                            var block = (TextBlock)tab.FindName(name);
+                            return block.Text + "\n" + System.Windows.Automation.AutomationProperties.GetHelpText(block);
+                        });
                     }
                     finally
                     {

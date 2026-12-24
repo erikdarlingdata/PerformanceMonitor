@@ -202,6 +202,44 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
     };
 
     [Fact]
+    public void AnExclusionListPast256Entries_IsNamed_AndKeepsTheStoredList()
+    {
+        StaTestThread.Run(() =>
+        {
+            var before = typeof(App)
+                .GetProperties(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly)
+                .Where(p => p.GetSetMethod() is not null)
+                .ToDictionary(p => p, p => p.GetValue(null));
+            try
+            {
+                var window = NewWindow();
+                var logins = (TextBox)window.FindName("AlertLrqExcludedLoginsBox");
+                var prefixes = (TextBox)window.FindName("AlertLrqExcludedProgramNamePrefixesBox");
+                logins.Text = prefixes.Text = "kept";
+                var clean = new SettingsValidationErrors();
+                window.ApplyAlertSettings(new JsonObject(), clean);
+                Assert.Empty(clean.Messages);
+
+                logins.Text = prefixes.Text = string.Join(",", Enumerable.Range(0, 257).Select(i => "n" + i));
+                var errors = new SettingsValidationErrors();
+                window.ApplyAlertSettings(new JsonObject(), errors);
+                Assert.Equal(2, errors.Count);
+                Assert.Contains(logins, errors.Sources);
+                Assert.Contains(prefixes, errors.Sources);
+                Assert.Equal(new[] { "kept" }, App.AlertLongRunningQueryExcludedLogins);
+                Assert.Equal(new[] { "kept" }, App.AlertLongRunningQueryExcludedProgramNamePrefixes);
+            }
+            finally
+            {
+                foreach (var (setting, value) in before)
+                {
+                    setting.SetValue(null, value);
+                }
+            }
+        });
+    }
+
+    [Fact]
     public void ARefusedNumberBox_IsNamed_AndKeepsTheStoredValue()
     {
         StaTestThread.Run(() =>

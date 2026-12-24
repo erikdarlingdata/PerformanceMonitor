@@ -108,6 +108,22 @@ public class DailyHealthBandTests
         }
     }
 
+    /// <summary>#12805: a day whose only gap is a collector that the engine does not run blames the engine, not a part of the day.</summary>
+    [Fact]
+    public void ADayWhoseOnlyGapIsTheEngine_NamesTheEngine_NotAPartOfTheDay()
+    {
+        var start = new DateTime(2026, 7, 1, 0, 0, 0, DateTimeKind.Utc);
+        var whole = new WatchVerdict(WatchKind.AllClear, null, start, start.AddDays(1));
+        var part = new WatchVerdict(WatchKind.PartlyWatched, "Only a part was watched.", start, start.AddHours(8));
+        var gap = WatchVerdict.NotRunByEngine("deadlocks");
+        string Said(WatchVerdict blocking) =>
+            DailySummaryRetention.ShortNote(DailySummaryDataState.PartlyWatched, new DailySummaryWatch(blocking, gap))!;
+
+        Assert.Contains("engine does not run", Said(whole), StringComparison.Ordinal);
+        Assert.DoesNotContain("part of", Said(whole), StringComparison.Ordinal);
+        Assert.Contains("part of", Said(part), StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// Each remaining Critical trigger alone, over a finished 24-hour day (#3539 A2 made every count
     /// trigger window-aware, so the window is declared): severe memory pressure on presence; sustained

@@ -39,7 +39,7 @@ public sealed record QueryTagTreeItem(QueryTagRow Tag, int Depth, IReadOnlyList<
 /// </summary>
 public sealed class ManageQueryTagsModel(LocalDataService data)
 {
-    public const string TakesEffectNote = "Saved. The tag map applies this on its next pass.";
+    public const string TakesEffectNote = "Saved. Changes show after the next tag update.";
 
     private readonly LocalDataService _data = data;
 
