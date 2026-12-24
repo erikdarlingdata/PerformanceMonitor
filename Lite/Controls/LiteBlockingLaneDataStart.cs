@@ -56,10 +56,10 @@ internal static class LiteBlockingLaneDataStart
 
     /// <summary>#12948: the lane draws both series, so both must have been watched. A series whose collector never runs here makes no claim.</summary>
     internal static async Task<PerformanceMonitor.Common.WatchVerdict?> JudgeAsync(
-        LocalDataService dataService, int serverId, DateTime startUtc, DateTime endUtc, TimeZoneInfo zone)
+        LocalDataService dataService, int serverId, DateTime startUtc, DateTime endUtc, TimeZoneInfo zone, bool overRows = true)
     {
-        var blocking = await ServerTab.JudgeRelationAsync(dataService, serverId, QueryWindowRelation.BlockedProcessReports, startUtc, endUtc, zone);
-        var deadlocks = await ServerTab.JudgeRelationAsync(dataService, serverId, QueryWindowRelation.Deadlocks, startUtc, endUtc, zone);
+        var blocking = await ServerTab.JudgeRelationAsync(dataService, serverId, QueryWindowRelation.BlockedProcessReports, startUtc, endUtc, zone, overRows: overRows);
+        var deadlocks = await ServerTab.JudgeRelationAsync(dataService, serverId, QueryWindowRelation.Deadlocks, startUtc, endUtc, zone, overRows: overRows);
         return blocking is null || deadlocks is null ? blocking ?? deadlocks : PerformanceMonitor.Common.WatchVerdict.Both(deadlocks, blocking);
     }
 

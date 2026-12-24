@@ -541,6 +541,18 @@ internal static class McpHelpers
         : watched.Kind == WatchKind.PartlyWatched ? ", so this is a measured zero only over what was watched. " + watched.Sentence
         : ". " + watched.Sentence;
 
+    /// <summary>
+    /// #13021: a data reply with the verdict's window keys at its top level, for rows that hold nothing the reader looks for. An all-clear
+    /// returns the reply as it was.
+    /// </summary>
+    public static string WithWatchVerdict(string reply, WatchVerdict watched, DateTime windowEnd)
+    {
+        ArgumentNullException.ThrowIfNull(watched);
+        return watched.IsAllClear
+            ? reply
+            : JsonSerializer.Serialize(WatchedHints(System.Text.Json.Nodes.JsonNode.Parse(reply), watched, windowEnd), JsonOptions);
+    }
+
     /// <summary>#12948: <paramref name="hints"/> with the verdict's window keys in them. An all-clear leaves them as they are.</summary>
     private static object? WatchedHints(object? hints, WatchVerdict watched, DateTime windowEnd)
     {

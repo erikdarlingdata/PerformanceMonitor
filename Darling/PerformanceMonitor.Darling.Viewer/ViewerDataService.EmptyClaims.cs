@@ -85,8 +85,8 @@ public sealed partial class ViewerDataService
 
     /// <summary>
     /// The sentence for an empty screen whose range was not watched to its end or whose rows are gone, or null for a watched range.
-    /// A screen that read a rollup (<paramref name="readRaw"/> false) can show rows older than the raw ones judged here, so it takes
-    /// only the sentence for a range in which no run succeeded.
+    /// A screen that read a rollup (<paramref name="readRaw"/> false) is judged on the collector's runs alone, because a rollup keeps
+    /// rows the raw table lost.
     /// </summary>
     internal async Task<string?> EmptyRangeClaimAsync(
         int serverId, string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw, CancellationToken cancellationToken = default)
@@ -94,8 +94,30 @@ public sealed partial class ViewerDataService
         var verdict = await CollectorWatchReader.JudgeAsync(
             _dataSource, serverId, null, collectorName, startUtc, endUtc,
             at => ViewerTimeHelper.FormatForDisplay(at, EmptyClaimTimeFormat),
-            onFailure: ex => ViewerLogger.Warn("Viewer", $"{collectorName} watched range read failed: {ex.Message}"), cancellationToken: cancellationToken);
-        return readRaw || verdict.Kind is WatchKind.EveryRunFailed or WatchKind.NotWatched ? verdict.Sentence : null;
+            onFailure: ex => ViewerLogger.Warn("Viewer", $"{collectorName} watched range read failed: {ex.Message}"),
+            heldElsewhere: !readRaw, cancellationToken: cancellationToken);
+        return verdict.Sentence;
+    }
+
+    /// <summary>The time one analysis pass looks back.</summary>
+    private static readonly TimeSpan s_analysisWindow = TimeSpan.FromHours(4);
+
+    /// <summary>
+    /// #13021: why an analysis with no findings is not "All clear", or null when it is: the collector that measures a pass's coverage
+    /// did not watch the last <see cref="s_analysisWindow"/>, or no pass has finished in it.
+    /// </summary>
+    internal async Task<string?> UnwatchedAnalysisNoteAsync(
+        int serverId, bool isPostgres, AnalysisStateMarker state, Func<DateTime, string> formatTime, CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+        var start = now - s_analysisWindow;
+        var verdict = await CollectorWatchReader.JudgeAsync(
+            _dataSource, serverId, null, isPostgres ? "pg_database_stats" : "wait_stats", start, now, formatTime, overRows: true,
+            onFailure: ex => ViewerLogger.Warn("Recommendations", $"watched range read failed: {ex.Message}"), cancellationToken: cancellationToken);
+        return verdict.Sentence
+            ?? (state.AnalysisTimeUtc < start
+                ? $"The last analysis finished on {formatTime(state.AnalysisTimeUtc)}, so newer data has not been analyzed."
+                : null);
     }
 
     private const string TraceFlagRunFactsSql = """

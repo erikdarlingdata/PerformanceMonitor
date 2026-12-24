@@ -49,6 +49,18 @@ public partial class ViewerServerTab
         string collectorName, int rowCount, string healthyEmptyText, DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer) =>
         (await WatchedPanelNotePartsAsync(collectorName, rowCount, healthyEmptyText, healthyEmptyText, startUtc, endUtc, timer)).Text;
 
+    /// <summary>The autovacuum panel's verdict and its range, which the Recommendations panel loaded after it takes over (#13021).</summary>
+    private (DateTime StartUtc, DateTime EndUtc, WatchVerdict? Watched) _pgAutovacuumWatched;
+
+    /// <summary>#13021: what the Recommendations note says with no advice. The advice is built from the autovacuum collector's rows.</summary>
+    private async Task<string> VacuumAdviceEmptyTextAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
+    {
+        var known = _pgAutovacuumWatched.StartUtc == startUtc && _pgAutovacuumWatched.EndUtc == endUtc ? _pgAutovacuumWatched.Watched : null;
+        var watched = known ?? await PgWatchedAsync("pg_autovacuum_stats", 0, startUtc, endUtc, timer);
+        var (text, _) = PgRangeNote(watched, PgDisplay.NoVacuumAdviceText, string.Empty);
+        return PanelNoteParts("pg_autovacuum_stats", 0, text, string.Empty).Text;
+    }
+
     /// <summary>#12948: the empty standby grid's note. Aurora never lists a standby there, watched or not, so its explanation stands.</summary>
     private async Task<string> ReplicationStatsEmptyNoteAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
     {
