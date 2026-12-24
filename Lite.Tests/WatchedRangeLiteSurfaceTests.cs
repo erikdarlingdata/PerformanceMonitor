@@ -692,6 +692,49 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)",
         });
     }
 
+    /// <summary>#13021: the four Performance Trends charts. A watched range read after a stopped one gets its own look back.</summary>
+    [Theory]
+    [InlineData(Held)]
+    [InlineData(Stopped)]
+    [InlineData(Failed)]
+    public async Task PerformanceTrends_Empty_SayWhatWasWatched(string shape)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(shape, 24, "query_stats", "procedure_stats", "query_store");
+        var from = Naive(_end.AddHours(-24));
+
+        WithTab(async tab =>
+        {
+            var problems = new System.Collections.Generic.List<string>();
+            ((System.Windows.Controls.TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = 0;
+
+            async Task CheckAsync(DateTime to, bool watched)
+            {
+                typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(tab, [from, to]);
+                await Call(tab, "RefreshQueriesAsync", 24, from, to);
+                foreach (var name in new[] { "QueryDurationTrendChart", "ProcDurationTrendChart", "QueryStoreDurationTrendChart", "ExecutionCountTrendChart" })
+                {
+                    var chart = (ScottPlot.WPF.WpfPlot)tab.FindName(name);
+                    var card = (PerformanceMonitor.Ui.ChartPanel)chart.Parent;
+                    var drawn = System.Linq.Enumerable.Any(chart.Plot.GetPlottables());
+                    if (card.IsEmpty == watched || drawn != watched
+                        || (!watched && !card.EmptyText.Contains(shape == Stopped ? "was watched" : "no run succeeded", StringComparison.Ordinal)))
+                    {
+                        problems.Add($"{name} to {to:HH:mm}, drawn {drawn}, said: {card.EmptyText}");
+                    }
+                }
+            }
+
+            await CheckAsync(Naive(_end), shape == Held);
+            if (shape == Stopped)
+            {
+                await CheckAsync(from.AddHours(12), watched: true);
+            }
+
+            Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+        });
+    }
+
     /// <summary>#13021: the Lock Wait, latch and spinlock trends and the two snapshot grids. A watched range read after a stopped one gets its own look back.</summary>
     [Theory]
     [InlineData(Held)]

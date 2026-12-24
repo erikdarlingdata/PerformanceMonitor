@@ -445,11 +445,18 @@ FROM generate_series(1, " + samples + ") g",
                 "UPDATE memory_pressure_events SET memory_indicators_process = 1, memory_indicators_system = 0 WHERE server_name = $1", WindowName("lowonly"));
             await WindowFloorLiveHarness.SeedWatchedAsync(c, WindowName("lowonly"), WindowCollector, end.AddHours(-6), end, ct);
 
-            var partly = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "lowonly", 24, end));
+            var reply = await CallWindowAsync(ds, "lowonly", 24, end);
+            var partly = WindowFloorLiveHarness.Parse(reply);
             Assert.Equal("partly_watched", partly.GetProperty("window_state").GetString());
             Assert.StartsWith("Only ", partly.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
             Assert.DoesNotContain("nothing was found", partly.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
             Assert.Equal(1, partly.GetProperty("events").GetArrayLength());
+
+            /* The page reads the same sentence, so its panel names the part that was watched. */
+            var page = WindowFloorLiveHarness.Parse(await WebDataStartNote.AddAsync(
+                ds, "get_memory_pressure_events", WindowName("lowonly"), 24, WebDataStartNote.FormatWindowEnd(end), reply, null, ct));
+            Assert.Equal("partly_watched", page.GetProperty("window_state").GetString());
+            Assert.Equal(partly.GetProperty("truncation_note").GetString(), page.GetProperty("truncation_note").GetString());
 
             await WindowFloorLiveHarness.SeedWatchedAsync(c, WindowName("lowonly"), WindowCollector, end.AddHours(-25), end, ct);
             var watched = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "lowonly", 24, end));

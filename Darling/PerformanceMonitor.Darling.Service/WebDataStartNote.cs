@@ -585,6 +585,13 @@ internal static class WebDataStartNote
     private static readonly string[] ToolWindowFloorKeys = ["effective_start", "window_truncated", "truncation_note"];
 
     /// <summary>
+    /// #13021: whether a data answer says that its range was not watched to the end. Its keys name the part that was, which the page
+    /// shows in place of its own all-clear, so they stay.
+    /// </summary>
+    private static bool SaysRangeWasNotWatched(JsonObject payload) =>
+        payload["window_state"] is JsonValue word && word.TryGetValue<string>(out var state) && state != "all_clear";
+
+    /// <summary>
     /// Removes the tool's own window-floor keys from a data answer (an <c>empty</c> status keeps its copy under <c>hints</c>,
     /// which the page does not read), so a tool's <c>window_truncated: false</c> can neither hide the web's capped note nor
     /// stand in for it.
@@ -626,6 +633,11 @@ internal static class WebDataStartNote
         {
             if (JsonNode.Parse(result) is JsonObject own && ToolWindowFloorKeys.Any(own.ContainsKey))
             {
+                if (SaysRangeWasNotWatched(own))
+                {
+                    return result;
+                }
+
                 StripToolWindowFloor(own);
                 return own.ToJsonString(McpHelpers.JsonOptions);
             }
@@ -670,6 +682,12 @@ internal static class WebDataStartNote
             {
                 return answered;
             }
+        }
+
+        /* A list at its row cap still gets the capped note below, which names the oldest row on the page. */
+        if (payload is not null && !CappedByRead.ContainsKey(tool) && SaysRangeWasNotWatched(payload))
+        {
+            return result;
         }
 
         /* Strips the parsed copy: a note goes out on it. The early returns below send `result` itself, and AddAsync strips the
