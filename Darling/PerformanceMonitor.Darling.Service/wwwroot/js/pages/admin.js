@@ -1818,7 +1818,7 @@ export function noteDecisionOutcome(verb, noteId, res) {
 
 /* The last decision's one-line answer, kept in module scope so the 60 s repaint and the re-read after a decision show it. */
 let notesStatus = null;
-/* The strip it was last drawn in. The Approve and Reject buttons sit below the whole list, so a refusal is brought into view (#13014). */
+/* The strip it was last drawn in. The Approve and Reject buttons sit in the rows below it, so a refusal is brought into view (#13014). */
 let noteStatusShown = null;
 let notesBusy = false;
 
