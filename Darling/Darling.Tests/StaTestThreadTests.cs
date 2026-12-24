@@ -631,6 +631,22 @@ public sealed class StaTestThreadTests
         Assert.Equal(7, StaTestThread.Run(() => 7));
     }
 
+    /// <summary>#13013: a failed assertion does not hide what the queued work threw, which is often why it failed.</summary>
+    [Fact]
+    public void ABodyThatFailsAfterItsQueuedWorkThrew_ReportsBoth_TheBodysOwnFailureFirst()
+    {
+        var thrown = Assert.Throws<AggregateException>(() => StaTestThread.Run(() =>
+        {
+            var dispatcher = Dispatcher.CurrentDispatcher;
+            dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => throw new FormatException("queued work failed")));
+            StaTestThread.WaitForIdle(dispatcher, TimeSpan.FromSeconds(10));
+            ThrowFromNamedFrame();
+        }));
+
+        Assert.Equal(new[] { "boom from the body", "queued work failed" }, thrown.InnerExceptions.Select(e => e.Message));
+        Assert.Contains(nameof(ThrowFromNamedFrame), thrown.InnerExceptions[0].StackTrace);
+    }
+
     [Fact]
     public async Task EnterExclusive_KeepsABodyOut_UntilItIsDisposed()
     {
