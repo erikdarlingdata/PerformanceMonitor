@@ -2985,7 +2985,8 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
     /// #5240: marks a secret slot of a store-row server when darling.json declares that same reference, in that same slot,
     /// for the same server id, the one case where an owned reference may resolve (<see cref="DarlingSecrets.ResolvePassword"/>).
     /// Nothing in the row can set a mark. The row must also agree with the entry on the connection settings plus engine, so
-    /// a reference the file declares for one connection is never sent to another.
+    /// a reference the file declares for one connection is never sent to another. The PgBouncer password never goes to the
+    /// main host, so its slot has its own match (<see cref="DeclaresPgBouncerPassword"/>).
     /// </summary>
     internal static void MarkSlotsTheFileDeclares(MonitoredServer server, DarlingConfig bootstrap)
     {
@@ -2997,12 +2998,19 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
                 continue;
             }
 
+            var sameServer = declared.ServerId == server.ServerId
+                || string.Equals(declared.DisplayName, server.DisplayName, StringComparison.OrdinalIgnoreCase);
+            if (sameServer && DeclaresPgBouncerPassword(declared, server))
+            {
+                server.PgBouncerEncryptedPasswordDeclaredByFile = true;
+            }
+
             if (ServerConnectionIdentity.Differ(ConnectionIdentityOf(declared), ConnectionIdentityOf(server)))
             {
                 /* #9693: the file declares this same reference for this server (by id, or by name when a changed host or database
                    gave the entry another id) with other connection settings. The reference stays unused, and the mark below
                    only lets the refusal say that the settings differ instead of that the reference is the service's own. */
-                if ((declared.ServerId == server.ServerId || string.Equals(declared.DisplayName, server.DisplayName, StringComparison.OrdinalIgnoreCase))
+                if (sameServer
                     && declared.EncryptedPasswordDeclaredByFile
                     && DarlingSecrets.DeclaresSecretText(server.EncryptedPassword)
                     && string.Equals(declared.EncryptedPassword, server.EncryptedPassword, StringComparison.Ordinal))
@@ -3042,19 +3050,25 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
             {
                 server.HypotheticalIndexEncryptedPasswordDeclaredByFile = true;
             }
-
-            /* #12844: the PgBouncer password is declared for these addresses, this login and this mode. The entry's own encrypt
-               mode and trust flag are part of the connection comparison above. */
-            if (declared.PgBouncerEncryptedPasswordDeclaredByFile
-                && string.Equals(Targets.PgBouncerSettings.Normalize(declared.PgBouncer), Targets.PgBouncerSettings.Normalize(server.PgBouncer), StringComparison.Ordinal)
-                && string.Equals(declared.PgBouncerUsername ?? string.Empty, server.PgBouncerUsername ?? string.Empty, StringComparison.Ordinal)
-                && string.Equals(Targets.PgBouncerSettings.Normalize(declared.PgBouncerEncryptMode), Targets.PgBouncerSettings.Normalize(server.PgBouncerEncryptMode), StringComparison.OrdinalIgnoreCase)
-                && DarlingSecrets.DeclaresSecretText(server.PgBouncerEncryptedPassword)
-                && string.Equals(declared.PgBouncerEncryptedPassword, server.PgBouncerEncryptedPassword, StringComparison.Ordinal))
-            {
-                server.PgBouncerEncryptedPasswordDeclaredByFile = true;
-            }
         }
+    }
+
+    /// <summary>
+    /// #12844: whether the entry declares the row's PgBouncer reference for the same destination: the same addresses, login,
+    /// encrypt modes and trust setting. The entry's own encrypt mode counts because a blank PgBouncer mode falls back to it.
+    /// </summary>
+    private static bool DeclaresPgBouncerPassword(MonitoredServer declared, MonitoredServer server)
+    {
+        var fileSide = ConnectionIdentityOf(declared);
+        var rowSide = ConnectionIdentityOf(server);
+        return declared.PgBouncerEncryptedPasswordDeclaredByFile
+            && DarlingSecrets.DeclaresSecretText(server.PgBouncerEncryptedPassword)
+            && string.Equals(declared.PgBouncerEncryptedPassword, server.PgBouncerEncryptedPassword, StringComparison.Ordinal)
+            && string.Equals(Targets.PgBouncerSettings.Normalize(declared.PgBouncer), Targets.PgBouncerSettings.Normalize(server.PgBouncer), StringComparison.Ordinal)
+            && string.Equals(declared.PgBouncerUsername ?? string.Empty, server.PgBouncerUsername ?? string.Empty, StringComparison.Ordinal)
+            && string.Equals(Targets.PgBouncerSettings.Normalize(declared.PgBouncerEncryptMode), Targets.PgBouncerSettings.Normalize(server.PgBouncerEncryptMode), StringComparison.OrdinalIgnoreCase)
+            && string.Equals(fileSide.EncryptMode, rowSide.EncryptMode, StringComparison.OrdinalIgnoreCase)
+            && fileSide.TrustServerCertificate == rowSide.TrustServerCertificate;
     }
 
     /// <summary>The routes SELECT, public so the viewer's writer and the tests can pin column parity against it (as

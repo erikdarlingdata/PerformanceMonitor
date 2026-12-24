@@ -210,6 +210,13 @@ public sealed class StoreConfigProviderConnectionMatchTests
     [InlineData("pgbouncer mode", false)]
     [InlineData("encrypt mode", false)]
     [InlineData("trust certificate", false)]
+    [InlineData("reference", false)]
+    [InlineData("server", false)]
+    [InlineData("host", true)]
+    [InlineData("port", true)]
+    [InlineData("database", true)]
+    [InlineData("username", true)]
+    [InlineData("host and id", true)]
     public void ThePgBouncerDeclaredMark_NeedsTheRowToNameTheSameSettings(string differs, bool marked)
     {
         var entry = Entry();
@@ -217,18 +224,27 @@ public sealed class StoreConfigProviderConnectionMatchTests
         entry.PgBouncerUsername = "stats";
         entry.PgBouncerEncryptedPassword = DeclaredReference;
         entry.PgBouncerEncryptedPasswordDeclaredByFile = true;
-        var row = RowLike(entry, null);
+        var row = RowLike(entry, DeclaredReference);
+        entry.EncryptedPassword = DeclaredReference;
         row.PgBouncer = differs == "address" ? "pgb-2.example.test" : entry.PgBouncer;
         row.PgBouncerUsername = differs == "user" ? "other" : entry.PgBouncerUsername;
-        row.PgBouncerEncryptedPassword = DeclaredReference;
+        row.PgBouncerEncryptedPassword = differs == "reference" ? "env:DARLING_TEST_OTHER_REFERENCE_12844" : DeclaredReference;
         row.PgBouncerEncryptMode = differs == "pgbouncer mode" ? "Optional" : null;
-        if (differs is "encrypt mode" or "trust certificate")
+        if (differs is "encrypt mode" or "trust certificate" or "host" or "port" or "database" or "username")
         {
             Change(differs, row);
+        }
+
+        if (differs is "server" or "host and id")
+        {
+            row.StoredServerId = entry.ServerId + 1;
+            Change("host", row);
+            row.Name = differs == "server" ? "beta" : entry.Name;
         }
 
         StoreConfigProvider.MarkSlotsTheFileDeclares(row, new DarlingConfig { Servers = [entry] });
 
         Assert.Equal(marked, row.PgBouncerEncryptedPasswordDeclaredByFile);
+        Assert.Equal(differs is "nothing" or "address" or "user" or "pgbouncer mode" or "reference", row.EncryptedPasswordDeclaredByFile);
     }
 }

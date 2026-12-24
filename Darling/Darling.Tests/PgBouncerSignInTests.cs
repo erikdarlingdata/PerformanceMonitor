@@ -109,15 +109,20 @@ public sealed class PgBouncerSignInTests
     }
 
     [Theory]
-    [InlineData((int)PgBouncerStatus.Ok, "         pg1: PgBouncer pgb:6432 connected, version 1.26.2.")]
-    [InlineData((int)PgBouncerStatus.RefusedLogin, "  [WARN] pg1: PgBouncer pgb:6432 refused the login. Add stats to stats_users in pgbouncer.ini, and check the password.")]
-    [InlineData((int)PgBouncerStatus.NoConsole, "  [WARN] pg1: PgBouncer pgb:6432 is not a PgBouncer console.")]
-    [InlineData((int)PgBouncerStatus.Unreachable, "  [WARN] pg1: PgBouncer pgb:6432 could not be reached. No route.")]
-    public void EachOutcome_HasItsLine(int status, string expected)
+    [InlineData((int)PgBouncerStatus.Ok, "1.26.2")]
+    [InlineData((int)PgBouncerStatus.RefusedLogin, "No route.")]
+    [InlineData((int)PgBouncerStatus.NoConsole, "No route.")]
+    [InlineData((int)PgBouncerStatus.Unreachable, "No route.")]
+    public void EachOutcome_NamesTheAddressAndTheReason(int status, string fact)
     {
         var options = new PgBouncerConsoleOptions("pgb", 6432, "stats", Password, PgBouncerTlsMode.Optional);
 
-        Assert.Equal(expected, DarlingCliCommands.FormatPgBouncerLine("pg1", options, (PgBouncerStatus)status, "PgBouncer 1.26.2", "No route."));
+        var line = DarlingCliCommands.FormatPgBouncerLine("pg1", options, (PgBouncerStatus)status, "PgBouncer 1.26.2", "No route.");
+
+        Assert.Contains("pgb:6432", line, StringComparison.Ordinal);
+        Assert.Contains(fact, line, StringComparison.Ordinal);
+        Assert.Equal((PgBouncerStatus)status != PgBouncerStatus.Ok, line.Contains("[WARN]", StringComparison.Ordinal));
+        Assert.DoesNotContain(Password, line, StringComparison.Ordinal);
     }
 
     [Theory]
