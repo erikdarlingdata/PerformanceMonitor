@@ -272,6 +272,7 @@ public sealed class DarlingMcpJobHistoryToolLiveTests
         }
 
         var ids = $"{ServerA}, {ServerB}, {ServerC}";
+        await DarlingMcpTestData.ExecAsync(c, ct, $"DELETE FROM collection_log WHERE server_id IN ({ids})");
         await DarlingMcpTestData.ExecAsync(c, ct, $"DELETE FROM job_history WHERE server_id IN ({ids})");
         await DarlingMcpTestData.ExecAsync(c, ct, $"DELETE FROM agent_status WHERE server_id IN ({ids})");
         await DarlingMcpTestData.ExecAsync(c, ct, $"DELETE FROM server_properties WHERE server_id IN ({ids})");
