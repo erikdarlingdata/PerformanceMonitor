@@ -412,6 +412,26 @@ public sealed class QueryTagUsageBehaviourTests
         Assert.Contains("Fleet total", fleet.GetProperty("pgText").GetString(), StringComparison.Ordinal);
     }
 
+    /// <summary>#12948: a section whose range was not watched to its end is its sentence, never "None in" and never a table of zeros.</summary>
+    [Fact]
+    public void AnUnwatchedDeadlockSection_IsItsSentenceAlone()
+    {
+        const string failed = "did not run in this range";
+        const string partly = "Only this morning was watched";
+        var cards = Run().GetProperty("unwatched").EnumerateArray().ToList();
+        Assert.All(cards, card => Assert.Equal(0, card.GetProperty("tables").GetInt32()));
+        var text = cards.Select(card => card.GetProperty("text").GetString()!).ToList();
+        Assert.Contains(failed, text[0], StringComparison.Ordinal);
+        Assert.Contains(partly, text[1], StringComparison.Ordinal);
+        Assert.All(text.Take(2), t => Assert.DoesNotContain("None in", t, StringComparison.Ordinal));
+        Assert.Contains(failed, text[2], StringComparison.Ordinal);
+        Assert.Contains(partly, text[2], StringComparison.Ordinal);
+        Assert.Contains("None in", text[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("Fleet total", text[2], StringComparison.Ordinal);
+        Assert.Contains("(1 of 2 servers measured)", Run().GetProperty("unwatchedTotal").GetString(), StringComparison.Ordinal);
+        Assert.Contains(failed, Run().GetProperty("unwatchedPg").GetString(), StringComparison.Ordinal);
+    }
+
     private sealed class RowComparer : System.Collections.Generic.IEqualityComparer<string[]>
     {
         public bool Equals(string[]? x, string[]? y) => x is not null && y is not null && x.SequenceEqual(y);

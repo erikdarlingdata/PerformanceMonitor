@@ -265,7 +265,8 @@ public static class EmptyState
         existing.Visibility = allHidden ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    /// <summary>A chart is often wrapped in a Border for its margin; the text then sits in the Border's cell.</summary>
+    /// <summary>A chart is often wrapped in a Border for its margin; the text then sits in the Border's cell. In a card it sits in the
+    /// plot's cell, under the card's title.</summary>
     private static FrameworkElement Anchor(FrameworkElement surface)
     {
         FrameworkElement anchor = surface;
@@ -274,7 +275,7 @@ public static class EmptyState
             anchor = border;
         }
 
-        return anchor;
+        return anchor.Parent is ChartPanel { PlotCell: { } cell } ? cell : anchor;
     }
 
     /// <summary>Two surfaces in one cell (the Memory Grants charts are stacked by row, but a cell can hold two) each get their own text.</summary>

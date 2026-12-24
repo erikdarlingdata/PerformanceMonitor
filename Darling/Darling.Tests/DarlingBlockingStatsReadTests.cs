@@ -83,12 +83,13 @@ public sealed class DarlingBlockingStatsReadTests
 
             var healthy = await DarlingMcpDataTools.GetBlockingStats(dataSource, ServerName, 24);
             var healthyDoc = JsonDocument.Parse(healthy);
-            Assert.Equal("empty", healthyDoc.RootElement.GetProperty("status").GetString());
+            Assert.Equal("unavailable", healthyDoc.RootElement.GetProperty("status").GetString());
             var healthyText = healthyDoc.RootElement.GetProperty("message").GetString()!;
             /* #4966: the store's only run is 20 minutes old, so a 24-hour window is CUT, and a cut window may not say clear. */
             Assert.True(healthyDoc.RootElement.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
-            Assert.Equal($"No blocking or deadlocks recorded for {ServerName} in the last 24 hours. {McpHelpers.CutWindowNothingMessage}", healthyText);
-            Assert.NotEqual(JsonValueKind.Null, healthyDoc.RootElement.GetProperty("hints").GetProperty("effective_start").ValueKind);
+            /* #12948: the deadlock collector never ran, so the answer names it rather than counting its zero. */
+            Assert.StartsWith($"No blocking or deadlocks recorded for {ServerName} in the last 24 hours. The deadlocks collector did not run in this range", healthyText, StringComparison.Ordinal);
+            Assert.Equal("not_watched", healthyDoc.RootElement.GetProperty("hints").GetProperty("windows").GetProperty("deadlocks").GetProperty("state").GetString());
             Assert.DoesNotContain("NEVER", healthyText, StringComparison.Ordinal);
 
             /*
@@ -100,6 +101,13 @@ public sealed class DarlingBlockingStatsReadTests
                 working.
             */
             await SeedDeadlockAsync(connection, ct, HoursAgo(48));
+            /* #12948: both halves watched over the whole hour. */
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-3)));
+            for (var minutes = 1; minutes <= 71; minutes += 10)
+            {
+                await SeedCollectorRunAsync(connection, ct, "blocked_process_report", MinutesAgo(minutes));
+                await SeedCollectorRunAsync(connection, ct, "deadlocks", MinutesAgo(minutes));
+            }
 
             var quiet = await DarlingMcpDataTools.GetBlockingStats(dataSource, ServerName, 1);
             var quietDoc = JsonDocument.Parse(quiet);
@@ -259,9 +267,16 @@ public sealed class DarlingBlockingStatsReadTests
         await RunWindowAsync("empty", async (c, ds, end) =>
         {
             await SeedWindowAsync(c, "empty", end, end.AddHours(-2));
-            await DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken,
-                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ($1,$2,$3,'blocked_process_report',$4,10,'SUCCESS',0)",
-                CollectionIdGenerator.Next(), ServerIdHelper.GetDeterministicHashCode(WindowName("empty")), WindowName("empty"), DarlingMcpTestData.Naive(end.AddMinutes(-5)));
+            /* #12948: both halves ran from two hours before the end. */
+            for (var minutes = 0; minutes <= 120; minutes += 10)
+            {
+                foreach (var collector in new[] { "blocked_process_report", "deadlocks" })
+                {
+                    await DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken,
+                        "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) VALUES ($1,$2,$3,$5,$4,10,'SUCCESS',0)",
+                        CollectionIdGenerator.Next(), ServerIdHelper.GetDeterministicHashCode(WindowName("empty")), WindowName("empty"), DarlingMcpTestData.Naive(end.AddMinutes(-minutes)), collector);
+                }
+            }
             var root = WindowFloorLiveHarness.Parse(await CallWindowAsync(ds, "empty", 6, end));
             Assert.Equal("empty", root.GetProperty("status").GetString());
             var hints = root.GetProperty("hints");

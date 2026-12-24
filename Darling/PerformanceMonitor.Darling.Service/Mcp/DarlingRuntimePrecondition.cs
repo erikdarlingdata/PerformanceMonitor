@@ -251,6 +251,18 @@ ORDER BY lower(database_name), database_name";
         string serverName,
         string collectorName,
         string what,
+        (DateTime StartUtc, DateTime EndUtc)? range = null,
+        CancellationToken cancellationToken = default) =>
+        (await HealthyEmptyAsync(postgres, serverId, serverName, collectorName, what, range, cancellationToken))?.Message;
+
+    /// <summary><see cref="HealthyEmptyMessageAsync"/> with the range's <c>window_state</c>, for a caller that answers with the envelope (#12948).</summary>
+    public static async Task<HealthyEmpty?> HealthyEmptyAsync(
+        NpgsqlDataSource postgres,
+        int serverId,
+        string serverName,
+        string collectorName,
+        string what,
+        (DateTime StartUtc, DateTime EndUtc)? range = null,
         CancellationToken cancellationToken = default)
     {
         string? status;
@@ -267,7 +279,18 @@ ORDER BY lower(database_name), database_name";
             return null;
         }
 
-        return CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc);
+        var message = CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc);
+        if (message is null || range is not { } asked)
+        {
+            return message is null ? null : new HealthyEmpty(message, null);
+        }
+
+        /* #12948: one clean run says nothing for the part of the range nobody watched. */
+        var watched = await CollectorWatchReader.JudgeAsync(
+            postgres, serverId, null, collectorName, asked.StartUtc, asked.EndUtc, cancellationToken: cancellationToken);
+        return new HealthyEmpty(
+            CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc, watched)!,
+            watched.IsAllClear ? null : watched.State);
     }
 
     /// <summary>

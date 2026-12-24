@@ -520,8 +520,7 @@ public sealed class DarlingMcpPgServerStateTools
 
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, McpHelpers.Status(
                         "empty",
-                        McpHelpers.QuietUnlessCut(
-                            emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                        emptyNotice.QuietUnlessCut(
                             factual: $"No lock activity sampled on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}"
                                 + ". This is a SAMPLE of pg_locks rather than an event log",
                             coveredClaim: ", so this is the "
@@ -1227,8 +1226,7 @@ public sealed class DarlingMcpPgServerStateTools
 
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, McpHelpers.Status(
                         "empty",
-                        McpHelpers.QuietUnlessCut(
-                            emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                        emptyNotice.QuietUnlessCut(
                             factual: $"No configuration parameter changed value on {resolved.DisplayName} "
                                 + $"{McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                             coveredClaim: ". That is a real finding rather than missing data - this "

@@ -242,6 +242,8 @@ public partial class JobHistoryTab : UserControl
             var choicesApplied = ApplyKnownCategoriesAsync(categoriesTask, choicesKey, gen, all);
 
             var displayCount = JobHistoryDataGrid.ItemsSource is ICollection<JobHistoryRow> coll ? coll.Count : all.Count;
+            /* #12948: one server's empty range is worded once its verdict is there, not called quiet first. */
+            NoJobsMessage.Text = all.Count == 0 && serverId is not null ? "" : NoJobsText;
             NoJobsMessage.Visibility = displayCount == 0 ? Visibility.Visible : Visibility.Collapsed;
             RunTimeHeaderText.Text = TimeColumnTitle.For("Run Time", ServerTimeHelper.CurrentDisplayMode, all.Any(r => r.MixedServers)); // D5: the column names its clock
             DataGridHeaderFit.Apply(JobHistoryDataGrid); // #6136: the longer title widens its column
@@ -260,7 +262,9 @@ public partial class JobHistoryTab : UserControl
             /* #4966: the rows are bound and the loading note is down; the note comes last, from the read (all). Status and Category are
                applied in the read, ahead of the row cap (#5703), so a full page of matching runs names its oldest run and the cap label
                counts the same rows. A probe that fails costs the note and never the grid. */
-            await ShowDataStartNoteAsync(serverId, readClocks, startUtc, rangeEndUtc ?? nowUtc, all, gen);
+            var watched = await ShowDataStartNoteAsync(serverId, readClocks, startUtc, rangeEndUtc ?? nowUtc, all, gen);
+            if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return;
+            ShowNoJobsWatched(NoJobsMessage, JobHistoryWindowTruncatedBanner, all.Count, watched);
             await RefreshPickerDataStartAsync(oldestRead, gen);
             await choicesApplied;
         }
@@ -270,6 +274,21 @@ public partial class JobHistoryTab : UserControl
             if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return;
 
             LoadingMessage.Visibility = Visibility.Collapsed;
+            if (NoJobsMessage.Text.Length == 0)
+                NoJobsMessage.Text = WatchVerdict.Unknown.Sentence;
+        }
+    }
+
+    internal const string NoJobsText = "No job runs recorded in the selected time range";
+
+    /// <summary>An empty grid says how much of its range was watched (#12948), and the banner does not repeat it.</summary>
+    internal static void ShowNoJobsWatched(TextBlock message, TextBlock banner, int rows, WatchVerdict? watched)
+    {
+        var sentence = rows == 0 ? watched?.Sentence : null;
+        message.Text = sentence ?? NoJobsText;
+        if (sentence is not null)
+        {
+            banner.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -279,24 +298,27 @@ public partial class JobHistoryTab : UserControl
     /// One server uses the read's clock (<see cref="LocalDataService.ReadJobHistoryClockAsync"/>). All Servers names "UTC" or "local"
     /// and probes the whole set (<see cref="LocalDataService.GetJobHistoryDataStartAsync"/>). A superseded load writes nothing.
     /// </summary>
-    private async System.Threading.Tasks.Task ShowDataStartNoteAsync(
+    private async System.Threading.Tasks.Task<WatchVerdict?> ShowDataStartNoteAsync(
         int? serverId, IReadOnlyDictionary<int, ServerClock> readClocks, DateTime startUtc, DateTime endUtc,
-        IReadOnlyCollection<JobHistoryRow> read, int gen)
+        List<JobHistoryRow> read, int gen)
     {
-        if (_dataService == null) return;
+        if (_dataService == null) return null;
         var service = _dataService;
 
         /* One clock read: for one server the note is worded on the clock the read windowed on, handed back by the read. */
         var mode = ServerTimeHelper.CurrentDisplayMode;
         var zone = JobHistoryZone(serverId, mode, readClocks, null);
 
-        if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return;
+        if (_loads.Superseded(nameof(LoadJobsAsync), gen)) return null;
 
-        await ShowJobHistoryDataStartAsync(
+        return await ShowJobHistoryDataStartAsync(
             JobHistoryWindowTruncatedBanner,
             () => System.Threading.Tasks.Task.Run(() => service.GetJobHistoryDataStartAsync(serverId, startUtc, endUtc)),
             startUtc, endUtc, read, zone, zoneWord: serverId is null ? MultiServerTime.MixedZoneWord(mode) : null,
-            superseded: () => _loads.Superseded(nameof(LoadJobsAsync), gen));
+            superseded: () => _loads.Superseded(nameof(LoadJobsAsync), gen),
+            /* #12948: one server's collector can be judged. All Servers has no one sentence for the fleet and keeps the start alone. */
+            judge: serverId is not { } one ? null : () => System.Threading.Tasks.Task.Run(() =>
+                ServerTab.JudgeRelationAsync(service, one, QueryWindowRelation.JobHistory, startUtc, endUtc, zone, overRows: read.Count > 0)));
     }
 
     /// <summary>
@@ -349,9 +371,11 @@ public partial class JobHistoryTab : UserControl
     /// <param name="zone">The zone the time is worded in, to the second.</param>
     /// <param name="zoneWord">"UTC" or "local" ending the All Servers text, null for a single server.</param>
     /// <param name="superseded">True when a newer load started, checked after the probe and before the banner is written.</param>
-    internal static System.Threading.Tasks.Task ShowJobHistoryDataStartAsync(
+    /// <param name="judge">How much of the window was watched (#12948), or null for no claim.</param>
+    internal static async System.Threading.Tasks.Task<WatchVerdict?> ShowJobHistoryDataStartAsync(
         TextBlock banner, Func<System.Threading.Tasks.Task<DateTime?>> probe, DateTime startUtc, DateTime endUtc,
-        IReadOnlyCollection<JobHistoryRow> read, TimeZoneInfo zone, string? zoneWord, Func<bool>? superseded = null)
+        IReadOnlyCollection<JobHistoryRow> read, TimeZoneInfo zone, string? zoneWord, Func<bool>? superseded = null,
+        Func<System.Threading.Tasks.Task<WatchVerdict?>>? judge = null)
     {
         var runTimes = read.Where(r => r.RunDateTimeUtc.HasValue).Select(r => r.RunDateTimeUtc!.Value).ToList();
 
@@ -363,7 +387,8 @@ public partial class JobHistoryTab : UserControl
             }
         }
 
-        return ServerTab.CappedGridBannerAsync(runTimes, RowCap, t => t,
+        WatchVerdict? watched = null;
+        await ServerTab.CappedGridBannerAsync(runTimes, RowCap, t => t,
             oldestRowShown =>
             {
                 ServerTab.ApplyCappedWindowFloorToBanner(banner, oldestRowShown, startUtc, zone);
@@ -372,11 +397,13 @@ public partial class JobHistoryTab : UserControl
             async () =>
             {
                 var floor = await ServerTab.ProbeWindowFloorOrNullAsync(probe, "Job History", startUtc, endUtc);
+                watched = judge is null ? null : await judge();
                 if (superseded?.Invoke() == true) return;
 
-                ServerTab.ApplyWindowFloorToBanner(banner, ServerTab.EarlierOfFloorAndRowShown(floor, ServerTab.EarliestRowShown(runTimes, t => t)), startUtc, zone);
+                ServerTab.ApplyWindowFloorToBanner(banner, ServerTab.EarlierOfFloorAndRowShown(floor, ServerTab.EarliestRowShown(runTimes, t => t)), startUtc, zone, watched, endUtc);
                 Word();
             });
+        return watched;
     }
 
     /// <summary>

@@ -1,0 +1,255 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using Npgsql;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
+using ScottPlot.WPF;
+using Xunit;
+
+namespace Darling.Tests;
+
+/* #1776 own-store: each test mints its own scratch database through ScratchPostgres. */
+/// <summary>
+/// #12948: the SQL Server tab's event surfaces, loaded by their own methods over an empty range. A range watched to its end keeps
+/// the surface's own words. One watched partway, one where every run failed and one whose rows were purged each say so instead.
+/// </summary>
+[Collection("application-theme")]
+public sealed class ViewerWatchedRangeEmptyLiveTests
+{
+    private const int ServerId = -129481;
+    private const string ServerName = "viewer-watched-range";
+
+    private static readonly string[] AllCollectors =
+    [
+        "blocked_process_report", "dmv_blocking_snapshot", "deadlocks", "query_snapshots", "plan_correction", "long_query_completions",
+        "system_health_events", "default_trace_events", "server_config", "database_config", "trace_flags",
+    ];
+
+    [Theory]
+    [InlineData("held", 24, null)]
+    [InlineData("partway", 24, "was watched, and nothing was found in it.")]
+    [InlineData("partway", 1, "was watched, and nothing was found in it.")]
+    [InlineData("failed", 24, "no run succeeded")]
+    [InlineData("purged", 24, "its rows are no longer stored")]
+    public async Task AnEmptySurface_SaysItsOwnWords_OnlyForARangeWatchedToItsEnd(string state, int hours, string? sentence)
+    {
+        await RunAsync(hours, async (connection, start, end) =>
+        {
+            foreach (var collector in AllCollectors)
+            {
+                await SeedRunsAsync(connection, collector, start, state == "partway" ? start.AddMinutes(hours * 20) : end,
+                    state == "failed" ? "ERROR" : "SUCCESS", state == "purged" ? 5 : 0);
+            }
+        }, texts =>
+        {
+            foreach (var (surface, (text, own)) in texts)
+            {
+                if (sentence is null)
+                {
+                    Assert.True(own == text, $"{surface}: {text}");
+                }
+                else
+                {
+                    Assert.True(text?.Contains(sentence, StringComparison.Ordinal) == true, $"{surface}: {text}");
+                }
+            }
+        }, zeroLines: sentence is null, endsDaysAgo: state == "purged" ? 20 : 0);
+    }
+
+    /// <summary>The blocking surfaces list DMV snapshot rows too, so the snapshot collector alone watches their range.</summary>
+    [Fact]
+    public async Task TheBlockingSurfaces_KeepTheirWords_WhenTheSnapshotCollectorAloneWatchedTheRange()
+    {
+        await RunAsync(24, async (connection, start, end) =>
+        {
+            await SeedRunsAsync(connection, "blocked_process_report", start, start.AddHours(8), "SUCCESS", 0);
+            await SeedRunsAsync(connection, "dmv_blocking_snapshot", start, end, "SUCCESS", 0);
+            await SeedRunsAsync(connection, "deadlocks", start, end, "SUCCESS", 0);
+        }, texts =>
+        {
+            foreach (var surface in new[] { "BlockedProcessReportGrid", "BlockingSlicer", "BlockingTrendChart" })
+            {
+                Assert.Equal(texts[surface].Own, texts[surface].Text);
+            }
+        }, zeroLines: true);
+    }
+
+    private static async Task RunAsync(
+        int hours, Func<NpgsqlConnection, DateTime, DateTime, Task> seed, Action<Dictionary<string, (string? Text, string? Own)>> check, bool zeroLines, int endsDaysAgo = 0)
+    {
+        var baseConnection = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnection), "Set DARLING_TEST_PG to run the live viewer watched-range tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnection!, ct);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var now = DateTime.UtcNow.AddDays(-endsDaysAgo).AddMinutes(-2);
+        var end = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, DateTimeKind.Utc);
+        var start = end.AddHours(-hours);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_major_version, created_date, modified_date) VALUES ($1, $2, $2, TRUE, 16, $3, $3)",
+            ServerId, ServerName, Naive(start.AddDays(-30)));
+        /* Ten days kept: a range that ended 20 days ago is purged. */
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO config.config_collector_schedules (server_id, collector_name, frequency_minutes, retention_days, enabled) SELECT NULL, c, 5, 10, TRUE FROM unnest($1::text[]) AS c",
+            new object[] { AllCollectors });
+        await seed(connection, start, end);
+
+        InTheme(async () =>
+        {
+            var store = new ViewerServerStore(Path.Combine(Path.GetTempPath(), "WatchedRange_" + Guid.NewGuid().ToString("N") + ".json"));
+            var tab = new ViewerServerTab(viewer, new DarlingServer(ServerId, ServerName, ServerName, isEnabled: true, sqlMajorVersion: 16), serverStore: store);
+            try
+            {
+                Named<TimeRangePicker>(tab, "RangePicker").Value = TimeRangeSpec.FixedRange(start, end);
+                var texts = await LoadAllAsync(tab, Naive(start), Naive(end));
+                check(texts);
+                foreach (var chart in new[] { "BlockingTrendChart", "DeadlockTrendChart" })
+                {
+                    Assert.Equal(zeroLines, Named<WpfPlot>(tab, chart).Plot.GetPlottables<ScottPlot.Plottables.Scatter>().Any());
+                }
+            }
+            finally
+            {
+                tab.Dispose();
+            }
+        });
+    }
+
+    /// <summary>Every surface's text after its own load, beside the words it says for an all-clear.</summary>
+    private static async Task<Dictionary<string, (string? Text, string? Own)>> LoadAllAsync(ViewerServerTab tab, DateTime start, DateTime end)
+    {
+        var texts = new Dictionary<string, (string? Text, string? Own)>();
+
+        string[] grids = ["BlockedProcessReportGrid", "DeadlockGrid", "QuerySnapshotsGrid", "PlanCorrectionGrid"];
+        var ownGrid = grids.ToDictionary(g => g, g => EmptyState.GetText(Named<DataGrid>(tab, g)));
+        string[] messages =
+        [
+            "SchedulerIssuesNoDataMessage", "SevereErrorsNoDataMessage", "MemoryConditionsNoDataMessage", "MemoryBrokerNoDataMessage",
+            "MemoryNodeOomNoDataMessage", "SignificantWaitsNoDataMessage", "CpuTasksNoDataMessage", "IoIssuesNoDataMessage",
+            "DefaultTraceNoDataMessage", "ServerConfigChangesNoDataMessage", "DatabaseConfigChangesNoDataMessage", "TraceFlagChangesNoDataMessage",
+        ];
+        var ownMessage = messages.ToDictionary(m => m, m => Named<TextBlock>(tab, m).Text);
+
+        foreach (var ranged in new[] { "LoadBlockedProcessReportsAsync", "LoadDeadlocksAsync", "LoadActiveQueriesAsync", "LoadPlanCorrectionsAsync" })
+        {
+            await Load(tab, ranged, start, end, null);
+        }
+
+        foreach (var load in new[]
+        {
+            "LoadSchedulerIssuesAsync", "LoadSevereErrorsAsync", "LoadMemoryConditionsAsync", "LoadMemoryBrokerAsync", "LoadMemoryNodeOomAsync",
+            "LoadSignificantWaitsAsync", "LoadCpuTasksAsync", "LoadIoIssuesAsync", "LoadDefaultTraceEventsAsync", "LoadConfigChangesAsync",
+            "LoadLongQueriesAsync",
+        })
+        {
+            await Load(tab, load, [null]);
+        }
+
+        Named<TabControl>(tab, "BlockingSubTabs").SelectedIndex = 0;
+        await Load(tab, "LoadBlockingAsync", [null]);
+
+        foreach (var grid in grids)
+        {
+            /* A grid under a slicer leaves the screen to the slicer's message, so its own wording is read off the grid. */
+            texts[grid] = (grid == "PlanCorrectionGrid" ? ShownText(tab, grid) : EmptyState.GetText(Named<DataGrid>(tab, grid)), ownGrid[grid]);
+        }
+
+        foreach (var message in messages)
+        {
+            texts[message] = (Named<TextBlock>(tab, message).Text, ownMessage[message]);
+        }
+
+        texts["LongQueryCompletionsGrid"] = (ShownText(tab, "LongQueryCompletionsGrid"), LongQueriesEmptyText.Text(traceEnabled: true));
+        texts["BlockingSlicer"] = (Named<TimeRangeSlicerControl>(tab, "BlockingSlicer").EmptyText, "No blocked process reports in the selected time window.");
+        texts["DeadlockSlicer"] = (Named<TimeRangeSlicerControl>(tab, "DeadlockSlicer").EmptyText, "No deadlocks in the selected time window.");
+        texts["ActiveQueriesSlicer"] = (Named<TimeRangeSlicerControl>(tab, "ActiveQueriesSlicer").EmptyText, "No active query samples in the selected time window.");
+        /* A watched range keeps the plot, with its zero line, and no card text. */
+        foreach (var chart in new[] { "BlockingTrendChart", "DeadlockTrendChart" })
+        {
+            var card = Assert.IsType<ChartPanel>(Named<WpfPlot>(tab, chart).Parent);
+            texts[chart] = (card.IsEmpty ? card.EmptyText : null, null);
+        }
+
+        return texts;
+    }
+
+    /// <summary>The empty sentence on screen over a grid, or null when none is.</summary>
+    private static string? ShownText(ViewerServerTab tab, string surface)
+    {
+        DependencyObject? at = Named<FrameworkElement>(tab, surface);
+        while (at is not null)
+        {
+            if (at is Panel panel && panel.Children.OfType<TextBlock>().FirstOrDefault(t => t.Name == EmptyState.ElementName + "_" + surface
+                && t.Visibility == Visibility.Visible) is { } text)
+            {
+                return text.Text;
+            }
+
+            at = LogicalTreeHelper.GetParent(at);
+        }
+
+        return null;
+    }
+
+    private static Task SeedRunsAsync(NpgsqlConnection connection, string collector, DateTime from, DateTime to, string status, int rows) =>
+        DarlingMcpTestData.ExecAsync(connection, TestContext.Current.CancellationToken,
+            "INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected) " +
+            "SELECT $1 + row_number() OVER (), $2, $3, $4, t, 10, $5, CASE WHEN $5 = 'ERROR' THEN 'boom' END, $6 FROM generate_series($7::timestamp, $8::timestamp, INTERVAL '5 minutes') AS t",
+            CollectionIdGenerator.Next() + (long)Array.IndexOf(AllCollectors, collector) * 10_000, ServerId, ServerName, collector, status, rows, Naive(from), Naive(to));
+
+    private static DateTime Naive(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
+
+    private static void InTheme(Func<Task> body) => StaTestThread.Run(async () =>
+    {
+        var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        ResourceDictionary[] theme =
+        [
+            new() { Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml") },
+            new() { Source = ThemeManager.SharedStylesUri },
+        ];
+        foreach (var dictionary in theme)
+        {
+            app.Resources.MergedDictionaries.Add(dictionary);
+        }
+
+        try
+        {
+            await body();
+        }
+        finally
+        {
+            foreach (var dictionary in theme)
+            {
+                app.Resources.MergedDictionaries.Remove(dictionary);
+            }
+        }
+    });
+
+    private static Task Load(ViewerServerTab tab, string method, params object?[] args) =>
+        (Task)typeof(ViewerServerTab).GetMethods(BindingFlags.Instance | BindingFlags.NonPublic)
+            .Single(m => m.Name == method && m.GetParameters().Length == args.Length)
+            .Invoke(tab, args)!;
+
+    private static T Named<T>(FrameworkElement tab, string name) => (T)tab.FindName(name);
+}

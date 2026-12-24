@@ -40,7 +40,7 @@ public sealed class DarlingMcpQueryTagRollupTools
     private const int MaxLimit = 200;
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_resource_use_by_tag"), Description("Rolls resource use up by query tag, one section per source: plan_cache, query_store, procedures, blocking_reports, blocking_snapshots, deadlocks. SECTIONS ARE NEVER SUMMED: the plan cache and Query Store count the same executions. Each section has tag rows (own figure and subtree figure), an untagged row and a total. Omit server_name for the fleet. tag limits the answer to that tag's subtree. <<GUIDE>> Rolls resource use up by query tag from the tag map (config.query_tag_map); nothing is evaluated at read time, so a rule change shows after the map's next pass. The PostgreSQL section is the exception: it evaluates the rules at read time over the stored session samples, so a rule change re-tags its whole window at once. Sections: plan_cache (cpu_ms, duration_ms, logical_reads, logical_writes, executions), query_store (the same plus peak_memory_pages, a maximum not a sum; read only when hours_back is 24 or more, or when the window starts more than 4 days ago), procedures (as plan_cache), blocking_reports and blocking_snapshots (blocked_ms is wait time on the blocked side's tag, caused_ms the same wait on the blocking side's tag; in blocking_reports each wait counts once at its longest report and the blocked_reports and caused_reports counts are waits, while the snapshot figures repeat a still-open wait once per sample), deadlocks (deadlocks and processes: a deadlock counts once for each tag among its processes, so the rows do not add up to the total). Within a section the tag rows' own figures plus untagged add up to total; a subtree figure is a tag plus its children, a parent's own figure leaves its children out. A key tagged on one server is untagged on another. Fleet answers list each server and give fleet_total per section. With tag set there is no untagged row and total is that tag's subtree. truncated says a section held more tag rows than limit; scan_truncated says the deadlock graphs read hit their ceiling. In the query_store section, effective_start is where its figures start, and window_truncated true means they start later than the window asked for: either the interval table's retention floor cut the start, or hours at the start are still being built into the hourly Query Store table. In the second case backlog_hours_waiting counts the hours still being built (an hour the builder cannot build soon is not one of them: an hour in back-off after a failed build, or one an open writer of the interval table holds back, is read from the interval table as before), hours_left_out counts the whole hours the read leaves out from the window's start (it can be larger, because it also counts every other hour before the start, among them the hours the interval table's floor cut), and backlog_note says the same in one sentence. A section status of empty means no rows in the window; unavailable means the source does not exist in this store yet or, for query_store, one of three things: its table is missing, the window is under the 24-hour minimum its interval table is read for (ask for hours_back 24 or more), or the interval table's gate refused a server (no coverage row, a pending batch, history that starts after the window, or a failed decision; the section names that server). PostgreSQL targets are read in a section of their own, pg_active_sessions: stored active-session samples counted per tag (active_session_samples, and waiting_session_samples of those with a wait event) over the window (window_start, window_end], in sampled sessions, never CPU time and never summed with another section. Tags come from the rules whose field has a PostgreSQL meaning: application (application_name), login (user), host (client address) and database; object, text and text_tag rules do not apply to PostgreSQL. Sessions no rule tags are the untagged row. The session table stores a session only past the collector's floors, so the figures are a lower bound. pg_stat_statements strips comments, so statement-level totals from it are not tagged. A mixed fleet answers both arms, each in its own unit; in the six SQL Server sections a PostgreSQL server that returned no rows reads not_collected with the engine reason, and a scope of PostgreSQL targets that returned no SQL Server rows answers pg_active_sessions alone. A server that is a readable secondary Darling does not collect Query Store from (the same gate get_query_store_top answers through) reads not_collected in its query_store section only, with that reason: its other sections keep their rows, and it is never named as a section not served or refused by the interval table, because the exclusion is by design and no coverage row will ever appear for it; a readable secondary that does hold Query Store rows in the window keeps them. The sections answer independently: the top-level status is unavailable only when every section is, empty when every served section is empty, and a top-level message names any section not served. A store that defines no query tag answers empty with that reason and no sections: nothing is read, because every row would be untagged.")]
+    [McpServerTool(Name = "get_resource_use_by_tag"), Description("Rolls resource use up by query tag, one section per source: plan_cache, query_store, procedures, blocking_reports, blocking_snapshots, deadlocks. SECTIONS ARE NEVER SUMMED: the plan cache and Query Store count the same executions. Each section has tag rows (own figure and subtree figure), an untagged row and a total. Omit server_name for the fleet. tag limits the answer to that tag's subtree. <<GUIDE>> Rolls resource use up by query tag from the tag map (config.query_tag_map); nothing is evaluated at read time, so a rule change shows after the map's next pass. The PostgreSQL section is the exception: it evaluates the rules at read time over the stored session samples, so a rule change re-tags its whole window at once. Sections: plan_cache (cpu_ms, duration_ms, logical_reads, logical_writes, executions), query_store (the same plus peak_memory_pages, a maximum not a sum; read only when hours_back is 24 or more, or when the window starts more than 4 days ago), procedures (as plan_cache), blocking_reports and blocking_snapshots (blocked_ms is wait time on the blocked side's tag, caused_ms the same wait on the blocking side's tag; in blocking_reports each wait counts once at its longest report and the blocked_reports and caused_reports counts are waits, while the snapshot figures repeat a still-open wait once per sample), deadlocks (deadlocks and processes: a deadlock counts once for each tag among its processes, so the rows do not add up to the total). Within a section the tag rows' own figures plus untagged add up to total; a subtree figure is a tag plus its children, a parent's own figure leaves its children out. A key tagged on one server is untagged on another. Fleet answers list each server and give fleet_total per section. With tag set there is no untagged row and total is that tag's subtree. truncated says a section held more tag rows than limit; scan_truncated says the deadlock graphs read hit their ceiling. In the query_store section, effective_start is where its figures start, and window_truncated true means they start later than the window asked for: either the interval table's retention floor cut the start, or hours at the start are still being built into the hourly Query Store table. In the second case backlog_hours_waiting counts the hours still being built (an hour the builder cannot build soon is not one of them: an hour in back-off after a failed build, or one an open writer of the interval table holds back, is read from the interval table as before), hours_left_out counts the whole hours the read leaves out from the window's start (it can be larger, because it also counts every other hour before the start, among them the hours the interval table's floor cut), and backlog_note says the same in one sentence. A section status of empty means no rows in the window (window_state partly_watched: only the part its message names was watched); unavailable means the collector of a blocking or deadlock section did not watch the window (the message says why), the source does not exist in this store yet or, for query_store, one of three things: its table is missing, the window is under the 24-hour minimum its interval table is read for (ask for hours_back 24 or more), or the interval table's gate refused a server (no coverage row, a pending batch, history that starts after the window, or a failed decision; the section names that server). PostgreSQL targets are read in a section of their own, pg_active_sessions: stored active-session samples counted per tag (active_session_samples, and waiting_session_samples of those with a wait event) over the window (window_start, window_end], in sampled sessions, never CPU time and never summed with another section. Tags come from the rules whose field has a PostgreSQL meaning: application (application_name), login (user), host (client address) and database; object, text and text_tag rules do not apply to PostgreSQL. Sessions no rule tags are the untagged row. The session table stores a session only past the collector's floors, so the figures are a lower bound. pg_stat_statements strips comments, so statement-level totals from it are not tagged. A mixed fleet answers both arms, each in its own unit; in the six SQL Server sections a PostgreSQL server that returned no rows reads not_collected with the engine reason, and a scope of PostgreSQL targets that returned no SQL Server rows answers pg_active_sessions alone. A server that is a readable secondary Darling does not collect Query Store from (the same gate get_query_store_top answers through) reads not_collected in its query_store section only, with that reason: its other sections keep their rows, and it is never named as a section not served or refused by the interval table, because the exclusion is by design and no coverage row will ever appear for it; a readable secondary that does hold Query Store rows in the window keeps them. The sections answer independently: the top-level status is unavailable only when every section is, empty when every served section is empty, and a top-level message names any section not served. A store that defines no query tag answers empty with that reason and no sections: nothing is read, because every row would be untagged.")]
     public static Task<string> GetResourceUseByTag(
         NpgsqlDataSource postgres,
         [Description("Server name or display name. Omit for the whole fleet.")] string? server_name = null,
@@ -126,6 +126,8 @@ public sealed class DarlingMcpQueryTagRollupTools
                when it is known which servers came back with no rows in any section (withRows) and so are asked the engine question. */
             var builds = new List<Func<IReadOnlyDictionary<int, string>, Dictionary<string, object?>>>();
             var withRows = new HashSet<int>();
+            /* #12948: the servers with rows in each section that was read. */
+            var rowsBySection = new Dictionary<string, HashSet<int>>();
             /* #7376: the Query Store section's own not_collected map, apart from the all-sections engine map (a readable secondary still has plan
                cache, blocking and deadlock data, so only this one section changes). qsRefusedNoRows are the servers the interval-table gate refused
                that came back with no Query Store rows: only those are asked the readable-secondary question, after the read (the contract in
@@ -184,7 +186,8 @@ public sealed class DarlingMcpQueryTagRollupTools
 
                 anyWork |= facts.Count > 0;
                 anyData |= HasMatch(facts, tags, tagFilter);
-                withRows.UnionWith(facts.Select(f => f.ServerId));
+                rowsBySection[section.Name] = facts.Select(f => f.ServerId).ToHashSet();
+                withRows.UnionWith(rowsBySection[section.Name]);
                 builds.Add(nc => Merge(Wrap(section, source, fleet, scope, names, tags, tagFilter, limit, facts, facts.Count == 0 ? "empty" : "ok",
                     facts.Count == 0 ? "No rows in the window." : null, null, nc), disclosure));
             }
@@ -232,6 +235,7 @@ public sealed class DarlingMcpQueryTagRollupTools
 
                 if (!unavailable)
                 {
+                    rowsBySection[QueryTagRollupSection.QueryStore.Name] = facts.Select(f => f.ServerId).ToHashSet();
                     qsRefusedNoRows.AddRange(refused.Keys.Where(id => !facts.Any(f => f.ServerId == id)));
                 }
 
@@ -325,7 +329,8 @@ public sealed class DarlingMcpQueryTagRollupTools
                 var (deadlocks, scanTruncated) = deadlockResult;
                 anyWork |= deadlocks.Count > 0;
                 anyData |= HasMatchDeadlocks(deadlocks, tags, tagFilter);
-                withRows.UnionWith(deadlocks.Select(d => d.ServerId));
+                rowsBySection[QueryTagRollupSection.Deadlocks.Name] = deadlocks.Select(d => d.ServerId).ToHashSet();
+                withRows.UnionWith(rowsBySection[QueryTagRollupSection.Deadlocks.Name]);
                 builds.Add(nc => WrapDeadlocks(fleet, scope, names, tags, tagFilter, limit, deadlocks, scanTruncated, nc));
             }
             else
@@ -360,18 +365,43 @@ public sealed class DarlingMcpQueryTagRollupTools
                 }
             }
 
+            Dictionary<string, object?>? pgBlock = null;
+            if (pgScope.Count > 0)
+            {
+                (pgBlock, var pgFacts) = await BuildPgSessionSectionAsync(
+                    postgres, fleet, pgScope, names, tags, tagFilter, limit, windowStart, windowEnd, cancellationToken);
+                if (pgFacts is not null)
+                {
+                    anyWork |= pgFacts.Count > 0;
+                    anyData |= HasMatch(pgFacts, tags, tagFilter);
+                    rowsBySection[QueryTagRollupSection.PgActiveSessions.Name] = pgFacts.Select(f => f.ServerId).ToHashSet();
+                }
+            }
+
+            /* #12948: an empty section is an all-clear only for a server whose collector watched the window. The rollups and the interval table
+               keep their rows longer than the raw tables, so a section they serve is judged on its runs alone. */
+            var refusedQueryStore = (await queryStoreRead).Refused;
+            var unwatched = await QueryTagSectionWatch.JudgeAsync(
+                name => rowsBySection.GetValueOrDefault(name) is not { } withSectionRows ? null
+                    : name == QueryTagRollupSection.PgActiveSessions.Name
+                        ? pgScope.Select(s => s.ServerId).Where(id => !withSectionRows.Contains(id))
+                        : scope.Select(s => s.ServerId).Where(id => !pgIds.Contains(id) && !notCollected.ContainsKey(id) && !withSectionRows.Contains(id)
+                            && !(name == QueryTagRollupSection.QueryStore.Name && refusedQueryStore.ContainsKey(id))),
+                pairs => CardWatchReader.JudgePairsAsync(
+                    postgres, pairs,
+                    (_, collector) => collector == "query_store" || (collector == "query_stats" && planRoute.Hourly) || (collector == "procedure_stats" && procRoute.Hourly),
+                    windowStart, windowEnd, McpCommandDeadlines.ReadSeconds,
+                    onFailure: ex => logger?.LogWarning(ex, "The watched range of the query tag sections could not be read"), cancellationToken: cancellationToken));
+            var named = scope.Select(s => (s.ServerId, names[s.ServerId])).ToList();
+
             /* #12363: a scope of PostgreSQL targets that returned no SQL Server row has no SQL Server section to show; a mixed fleet, or a
                server whose registry row says PostgreSQL but that holds SQL Server rows (#7374), shows both arms, each in its own unit. */
             var sections = pgScope.Count == scope.Count && withRows.Count == 0
                 ? new List<object>()
-                : builds.Select(b => (object)b(notCollected)).ToList();
-            if (pgScope.Count > 0)
+                : builds.Select(b => (object)QueryTagSectionWatch.Apply(b(notCollected), named, fleet, unwatched)).ToList();
+            if (pgBlock is not null)
             {
-                var (pgBlock, pgFacts) = await BuildPgSessionSectionAsync(
-                    postgres, fleet, pgScope, names, tags, tagFilter, limit, windowStart, windowEnd, cancellationToken);
-                anyWork |= pgFacts is { Count: > 0 };
-                anyData |= pgFacts is not null && HasMatch(pgFacts, tags, tagFilter);
-                sections.Add(pgBlock);
+                sections.Add(QueryTagSectionWatch.Apply(pgBlock, pgScope.Select(s => (s.ServerId, names[s.ServerId])).ToList(), fleet, unwatched));
             }
 
             if (!anyWork)
@@ -395,10 +425,21 @@ public sealed class DarlingMcpQueryTagRollupTools
                there to read. */
             var notice = await ReadWindowNoticeAsync(postgres, fleet ? null : scope[0].ServerName, windowStart, windowEnd, emptyAnswer: !anyData, logger, cancellationToken);
 
+            /* #12948: with no work found, the first section that was not watched to the window's end speaks for the answer. When no section that
+               this scope collects could answer, neither can the whole. */
+            var asked = sections.OfType<Dictionary<string, object?>>().Where(s => s["status"] as string != "not_collected").ToList();
+            var noneAnswered = asked.Count > 0 && asked.All(s => s["status"] as string == "unavailable");
+            var unwatchedSection = anyWork ? null
+                : asked.Where(s => s.ContainsKey("window_state")).OrderBy(s => s["status"] as string != "unavailable").FirstOrDefault();
+
             var payload = new Dictionary<string, object?>();
             if (!anyData)
             {
-                payload["status"] = "empty";
+                payload["status"] = noneAnswered ? "unavailable" : "empty";
+                if (unwatchedSection is not null)
+                {
+                    payload["window_state"] = unwatchedSection["window_state"];
+                }
             }
 
             payload["scope"] = fleet ? "fleet" : "server";
@@ -421,6 +462,11 @@ public sealed class DarlingMcpQueryTagRollupTools
                 var emptyMessage = !anyWork
                     ? "No resource use was collected in the window" + (fleet ? " on any server." : " on this server.")
                     : $"No collected work carries query tag '{tags.First(t => t.Id == tagFilter!.Value).Name}' in the window" + (fleet ? " on any server." : " on this server.");
+                if (unwatchedSection?["message"] is string watchSentence)
+                {
+                    emptyMessage += " " + watchSentence;
+                }
+
                 payload["message"] = notServed.Count > 0 ? emptyMessage + " Sections not served: " + NotServedText(notServed) : emptyMessage;
             }
             else if (notServed.Count > 0)

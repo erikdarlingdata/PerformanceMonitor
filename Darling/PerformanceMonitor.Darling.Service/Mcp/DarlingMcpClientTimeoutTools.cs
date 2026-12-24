@@ -69,7 +69,8 @@ public sealed class DarlingMcpClientTimeoutTools
                true negative. The unmet-engine answer above stays bare, so a collector that never ran here is not read as a quiet window. */
             Task<McpWindowNotice> NoticeAsync(bool emptyAnswer) => DarlingMcpWindowNotice.ReadAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, "attention_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
-                windowStart, windowEnd, "attention_events", emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken);
+                windowStart, windowEnd, "attention_events", emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken,
+                watched: emptyAnswer ? DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, windowStart, windowEnd, logger, cancellationToken, Collector) : null);
 
             if (kind == ClientTimeoutsKind.NotObserved)
             {
@@ -88,7 +89,7 @@ public sealed class DarlingMcpClientTimeoutTools
                 if (window.Counts.Count == 0
                     && ClientTimeoutsRead.NewestRunIsFresh(window, windowEnd)
                     && await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, Collector, "client timeout counts", cancellationToken) is { } healthyEmpty)
+                        postgres, resolved.ServerId, resolved.DisplayName, Collector, "client timeout counts", (windowStart, windowEnd), cancellationToken) is { } healthyEmpty)
                 {
                     var healthyNotice = await NoticeAsync(emptyAnswer: true);
                     return await DarlingMcpWindowNotice.FinishEmptyAsync(
@@ -106,9 +107,11 @@ public sealed class DarlingMcpClientTimeoutTools
             if (kind == ClientTimeoutsKind.Quiet)
             {
                 var quietNotice = await NoticeAsync(emptyAnswer: true);
+                /* #12948: a count of zero covers the runs there were, so the part nobody watched is said after it. */
+                var unwatched = quietNotice.WatchSentence is { } sentence ? " " + sentence : "";
                 return await DarlingMcpWindowNotice.FinishEmptyAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, windowEnd,
-                    McpHelpers.Status("empty", ClientTimeoutsRead.EmptyMessage(resolved.DisplayName, reading!, hours_back), quietNotice.AsHints()),
+                    McpHelpers.Status("empty", ClientTimeoutsRead.EmptyMessage(resolved.DisplayName, reading!, hours_back) + unwatched, quietNotice.AsHints()),
                     quietNotice, cancellationToken, windowStart);
             }
 

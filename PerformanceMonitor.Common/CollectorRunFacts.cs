@@ -58,10 +58,13 @@ public sealed record CollectorRunFacts(
     /// <item>Two or more, none inside: <c>unavailable</c>, because the collector did not look at this window.</item>
     /// </list>
     /// A positive <paramref name="databasesLeftOut"/> (dropped databases, #5633) limits the <c>empty</c> claim to the databases
-    /// the server still has.
+    /// the server still has. A <paramref name="watched"/> verdict that is not an all-clear ends the <c>empty</c> sentence (#12948).
     /// </summary>
-    public (string Status, string Message) ProcedureStatsEmpty(int hoursBack, int databasesLeftOut = 0)
+    public (string Status, string Message) ProcedureStatsEmpty(int hoursBack, int databasesLeftOut = 0, WatchVerdict? watched = null)
     {
+        /* #12948: runs in one part of the range say nothing for the part nobody watched. */
+        var notWatched = watched is { IsAllClear: false } ? " " + watched.Sentence : "";
+
         if (!HasDeltaBaseline)
         {
             return ("unavailable",
@@ -74,14 +77,14 @@ public sealed record CollectorRunFacts(
                deny rows the collector did record there. Say what was measured: nothing in the databases it still has. */
             return ("empty",
                 string.Create(CultureInfo.InvariantCulture,
-                    $"No procedure ran {McpHelpers.InTheLast($"{hoursBack}h")} in a database this server still has: the procedure_stats collector ran successfully {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the window and recorded nothing for them."));
+                    $"No procedure ran {McpHelpers.InTheLast($"{hoursBack}h")} in a database this server still has: the procedure_stats collector ran successfully {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the window and recorded nothing for them.{notWatched}"));
         }
 
         if (SuccessfulRunsInWindow is > 0)
         {
             return ("empty",
                 string.Create(CultureInfo.InvariantCulture,
-                    $"No procedure executed {McpHelpers.InTheLast($"{hoursBack}h")} that matches this request: the procedure_stats collector ran successfully {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the window and recorded nothing for it."));
+                    $"No procedure executed {McpHelpers.InTheLast($"{hoursBack}h")} that matches this request: the procedure_stats collector ran successfully {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} in the window and recorded nothing for it.{notWatched}"));
         }
 
         var last = LastSuccessUtc is { } at ? string.Create(CultureInfo.InvariantCulture, $" (its last successful run was {at:yyyy-MM-dd HH:mm:ss} UTC)") : "";
@@ -97,25 +100,30 @@ public sealed record CollectorRunFacts(
     /// is for a collector whose first run stores nothing.
     /// </summary>
     public string? RanFoundNothing(string collectorName, int hoursBack, string found, string? scope = null, bool requireDeltaBaseline = false,
-        string? storedRowsExplanation = null)
+        string? storedRowsExplanation = null, WatchVerdict? watched = null)
     {
         if (SuccessfulRunsInWindow is not > 0 || (requireDeltaBaseline && !HasDeltaBaseline))
         {
             return null;
         }
 
+        /* #12948: runs in one part of the range say nothing for the part nobody watched. */
+        var notWatched = watched is { IsAllClear: false } ? watched.Sentence : null;
+
         /* #9341: the runs stored rows, so the collector did find something. An empty ranking over them is a filter or a window
            placement, never "found no X to store". The caller's explanation says which one, when it knows. */
         if (RowsCollectedInWindow is > 0)
         {
             var storedAll = scope is null ? "" : " across all databases";
+            /* #12948: the run log counts rows that retention has removed since, so only the rows still stored were searched. */
+            var searched = notWatched is null ? "none of them" : "none of those still stored";
             return string.Create(CultureInfo.InvariantCulture,
-                $"{collectorName} ran {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} and stored {CountText.Plural(RowsCollectedInWindow ?? 0, "row")}{storedAll}, but none of them match this request. {storedRowsExplanation ?? "Check the filters, or try a wider window."}");
+                $"{collectorName} ran {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} and stored {CountText.Plural(RowsCollectedInWindow ?? 0, "row")}{storedAll}, but {searched} match this request. {storedRowsExplanation ?? "Check the filters, or try a wider window."}{(notWatched is null ? "" : " " + notWatched)}");
         }
 
         var verdict = scope is null ? $"found no {found} to store" : $"stored no {found} for {scope}";
         return string.Create(CultureInfo.InvariantCulture,
-            $"{collectorName} ran {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} and {verdict}. This is not a collection gap: collection health showing successful runs that stored no rows is consistent with it.");
+            $"{collectorName} ran {CountText.Plural(SuccessfulRunsInWindow ?? 0, "time")} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} and {verdict}. {notWatched ?? "This is not a collection gap: collection health showing successful runs that stored no rows is consistent with it."}");
     }
 
     /// <summary>

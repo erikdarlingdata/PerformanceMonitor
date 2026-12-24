@@ -65,6 +65,7 @@ public sealed class WebWindowNotHeldBehaviourTests
     [Theory]
     [InlineData("pastWindow", "The store holds no data for this window")]
     [InlineData("nothingKept", "Nothing was read for this window.")]
+    [InlineData("nothingWatched", "Nothing was read for this window.")]
     public void AWindowThatIsNotHeld_SaysSo_AndDrawsNoAllClear(string shape, string sentence)
     {
         var answer = Run().GetProperty(shape);
@@ -80,7 +81,7 @@ public sealed class WebWindowNotHeldBehaviourTests
     }
 
     [Fact]
-    public void APartlyHeldWindow_KeepsTheAllClear_WithTheNoteOnTheAllClearOnly()
+    public void APartlyHeldWindow_DrawsTheNote_InPlaceOfThePanelsAllClear()
     {
         var answer = Run().GetProperty("partly");
         foreach (var first in new[] { answer.GetProperty("horizon")[0], answer.GetProperty("sessions")[0], answer.GetProperty("tile") })
@@ -88,10 +89,10 @@ public sealed class WebWindowNotHeldBehaviourTests
             Assert.StartsWith("Only the newer part of the window was read.", first.GetString()!, StringComparison.Ordinal);
         }
 
-        Assert.EndsWith("Nothing held the horizon.", answer.GetProperty("horizon")[0].GetString()!, StringComparison.Ordinal);
-        Assert.EndsWith("No session held one.", answer.GetProperty("sessions")[0].GetString()!, StringComparison.Ordinal);
+        Assert.DoesNotContain("Nothing held the horizon.", answer.GetProperty("horizon")[0].GetString()!, StringComparison.Ordinal);
+        Assert.DoesNotContain("No session held one.", answer.GetProperty("sessions")[0].GetString()!, StringComparison.Ordinal);
         Assert.Equal("No holder to list.", answer.GetProperty("horizon")[1].GetString());
-        Assert.Equal("No sessions to list.", answer.GetProperty("sessions")[1].GetString());
+        Assert.Equal("Only the newer part of the window was read.", answer.GetProperty("sessions")[1].GetString());
         Assert.StartsWith("None reported", answer.GetProperty("blockingRow").GetString()!, StringComparison.Ordinal);
     }
 
@@ -103,5 +104,41 @@ public sealed class WebWindowNotHeldBehaviourTests
         Assert.Equal("Nothing held the horizon.", answer.GetProperty("tile").GetString());
         Assert.Equal("No session held one.", answer.GetProperty("sessions")[0].GetString());
         Assert.Equal("None reported in this window.", answer.GetProperty("blockingRow").GetString());
+    }
+
+    /// <summary>#12948: each place that says "nothing happened" in its own words says it only for a range that was watched to its end.</summary>
+    [Theory]
+    [InlineData("held", null)]
+    [InlineData("partway", "was watched, and nothing was found in it.")]
+    [InlineData("failed", "ran 24 times in this range and no run succeeded")]
+    [InlineData("purged", "its rows are no longer stored.")]
+    public void EveryPlace_SaysNothingHappened_OnlyForARangeWatchedToItsEnd(string state, string? sentence)
+    {
+        string[] ownWords = ["ALLCLEAR", "No blocking or deadlocks in this window.", "No findings in this window.", "No writes in this window.", "No deadlocks in this window.", "No blocking in this window."];
+        var places = Run().GetProperty("claims").GetProperty(state).EnumerateObject().ToArray();
+        Assert.Equal(15, places.Length);
+        foreach (var place in places)
+        {
+            var text = place.Value.GetString()!;
+            if (sentence is null)
+            {
+                Assert.True(ownWords.Any(w => text.Contains(w, StringComparison.Ordinal)), place.Name + ": " + text);
+                Assert.DoesNotContain("watched", text, StringComparison.Ordinal);
+                continue;
+            }
+
+            Assert.True(text.Contains(sentence, StringComparison.Ordinal), place.Name + ": " + text);
+            Assert.All(ownWords, w => Assert.False(text.Contains(w, StringComparison.Ordinal), place.Name + ": " + text));
+        }
+    }
+
+    /// <summary>#12948: the reply's own reason comes first, and a range nobody could judge is no all-clear.</summary>
+    [Fact]
+    public void AReplysOwnReason_IsShown_AndAnUnknownRangeIsNoAllClear()
+    {
+        var reasons = Run().GetProperty("reasons");
+        Assert.Equal("Not on this engine.", reasons.GetProperty("gate").GetString());
+        Assert.Equal("Tool finding.", reasons.GetProperty("finding").GetString());
+        Assert.Equal("It is not known whether this whole range was watched.", reasons.GetProperty("unknown").GetString());
     }
 }

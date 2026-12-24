@@ -112,9 +112,31 @@ public sealed class McpUncoveredWindowToolTests : IClassFixture<SharedDuckDbFixt
 
         if (claim is not null)
         {
-            Assert.Equal("empty", status);
+            /* Nobody watched the window, so the answer says that and is no all-clear (#12948). */
+            Assert.Equal("unavailable", status);
+            Assert.Contains("so nothing was watched", root.GetProperty("message").GetString()!, StringComparison.Ordinal);
             Assert.DoesNotContain(claim, root.GetProperty("message").GetString()!, StringComparison.Ordinal);
         }
+    }
+
+    /// <summary>#12948: a server sampled before, whose every run in the window failed, is not a quiet one.</summary>
+    [Theory]
+    [InlineData("get_query_duration_trend", "query_stats", "query_stats")]
+    [InlineData("get_procedure_duration_trend", "procedure_stats", "procedure_stats")]
+    [InlineData("get_query_store_duration_trend", "query_store_stats", "query_store")]
+    public async Task OlderRows_AndOnlyFailedRunsInTheWindow_AnswersUnavailable(string tool, string table, string collector)
+    {
+        var now = DateTime.UtcNow;
+        await SeedRowAsync(table, now.AddHours(-48));
+        await SeedRunsAsync(collector, now.AddHours(-49), now.AddHours(-48));
+        await SeedRunsAsync(collector, now.AddHours(-25), now.AddMinutes(-1), status: "ERROR");
+        await SeedRunsAsync("server_properties", now.AddMinutes(-1), now.AddMinutes(-1));
+
+        var root = JsonDocument.Parse(await CallAsync(tool, now)).RootElement;
+
+        Assert.Contains("no run succeeded", root.GetProperty("message").GetString()!, StringComparison.Ordinal);
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
+        Assert.Equal("every_run_failed", root.GetProperty("window_state").GetString());
     }
 
     [Theory]
@@ -251,7 +273,7 @@ public sealed class McpUncoveredWindowToolTests : IClassFixture<SharedDuckDbFixt
     }
 
     /// <summary>A successful run of <paramref name="collector"/> that stored <paramref name="rows"/> rows, every 10 minutes.</summary>
-    private async Task SeedRunsAsync(string collector, DateTime first, DateTime last, int rows = 0)
+    private async Task SeedRunsAsync(string collector, DateTime first, DateTime last, int rows = 0, string status = "SUCCESS")
     {
         using var readLock = _duckDb.AcquireReadLock();
         using var connection = _duckDb.CreateConnection();
@@ -259,7 +281,7 @@ public sealed class McpUncoveredWindowToolTests : IClassFixture<SharedDuckDbFixt
         using var command = connection.CreateCommand();
         command.CommandText = $@"
 INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
-SELECT {_nextId} + row_number() OVER (), {_serverId}, '{ServerName}', '{collector}', g.t, 12, 'SUCCESS', {rows}
+SELECT {_nextId} + row_number() OVER (), {_serverId}, '{ServerName}', '{collector}', g.t, 12, '{status}', {rows}
 FROM generate_series(TIMESTAMP '{last:yyyy-MM-dd HH:mm:ss}', TIMESTAMP '{first:yyyy-MM-dd HH:mm:ss}', INTERVAL (-10) MINUTE) AS g(t)";
         await command.ExecuteNonQueryAsync();
         _nextId += 10_000;

@@ -520,7 +520,7 @@ public sealed class DarlingMcpPgSessionStatesTools
         {
             /* No offline sentence in front (#12963): the rows were recorded, so "nothing was recorded" would be false. */
             return McpHelpers.Status(
-                "empty",
+                "unavailable",
                 DarlingMcpWindowNotice.NotHeldFinding(
                     "session", "no session can be shown", kept.CapturesTotal,
                     $"{(kept.CapturesWithSessions == 0 ? "none" : kept.CapturesWithSessions.ToString(CultureInfo.InvariantCulture))} of them found one"),
@@ -529,7 +529,9 @@ public sealed class DarlingMcpPgSessionStatesTools
                     hints.server,
                     hints.hours_back,
                     effective_start = notice.EffectiveStart,
+                    effective_end = notice.EffectiveEnd,
                     window_truncated = notice.WindowTruncated,
+                    window_state = notice.WindowState,
                     truncation_note = notice.TruncationNote,
                 });
         }
@@ -538,8 +540,7 @@ public sealed class DarlingMcpPgSessionStatesTools
         {
             return await DarlingServerOfflineNote.EmptyAsync(postgres, serverId, displayName, end, McpHelpers.Status(
                 "empty",
-                McpHelpers.QuietUnlessCut(
-                    notice.WindowTruncated, notice.EffectiveStart,
+                notice.QuietUnlessCut(
                     factual: $"No session held a transaction open past the collector's floor on {displayName} "
                         + $"{McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}, across {CountText.Plural(kept.CapturesTotal, "capture")}",
                     coveredClaim: ". This is the healthy "
@@ -557,7 +558,9 @@ public sealed class DarlingMcpPgSessionStatesTools
                     hints.first_capture_at,
                     hints.last_capture_at,
                     effective_start = notice.EffectiveStart,
+                    effective_end = notice.EffectiveEnd,
                     window_truncated = notice.WindowTruncated,
+                    window_state = notice.WindowState,
                     truncation_note = notice.TruncationNote,
                 }), cancellationToken, start);
         }

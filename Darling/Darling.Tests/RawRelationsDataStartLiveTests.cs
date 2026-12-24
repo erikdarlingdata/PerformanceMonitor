@@ -105,7 +105,7 @@ public sealed class RawRelationsDataStartLiveTests : IClassFixture<ScheduleFloor
         }
 
         AssertNotHeld(await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(
-            _store.DataSource!, name, hours_back: 24, metric: "logical_reads", as_of: AsOf(end), cancellationToken: Ct), "unavailable");
+            _store.DataSource!, name, hours_back: 24, metric: "logical_reads", as_of: AsOf(end), cancellationToken: Ct));
     }
 
     [Fact]
@@ -120,11 +120,11 @@ public sealed class RawRelationsDataStartLiveTests : IClassFixture<ScheduleFloor
             await RunAsync(c, id, name, collector, end, rows: 5);
         }
 
-        AssertNotHeld(await DarlingMcpPgWaitTools.GetPgWaitStats(_store.DataSource!, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct), "empty");
-        AssertNotHeld(await DarlingMcpPgStatementTools.GetPgTopQueries(_store.DataSource!, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct), "empty");
+        AssertNotHeld(await DarlingMcpPgWaitTools.GetPgWaitStats(_store.DataSource!, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct));
+        AssertNotHeld(await DarlingMcpPgStatementTools.GetPgTopQueries(_store.DataSource!, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct));
 
         var candidates = await DarlingMcpPgIndexCandidateTools.GetPgIndexCandidates(_store.DataSource!, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct);
-        AssertNotHeld(candidates, "empty");
+        AssertNotHeld(candidates);
         using var doc = JsonDocument.Parse(candidates);
         Assert.All(doc.RootElement.GetProperty("sources").EnumerateArray(), s => Assert.Equal("unavailable", s.GetProperty("state").GetString()));
     }
@@ -163,13 +163,13 @@ public sealed class RawRelationsDataStartLiveTests : IClassFixture<ScheduleFloor
         }
 
         var source = _store.DataSource!;
-        AssertNotHeld(await DarlingMcpPgWaitTools.GetPgWaitStats(source, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct), "empty");
-        AssertNotHeld(await DarlingMcpPgStatementTools.GetPgTopQueries(source, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct), "empty");
-        AssertNotHeld(await DarlingMcpPgBlockingTools.GetPgBlocking(source, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct), "empty");
-        AssertNotHeld(await DarlingMcpPgXminTools.GetPgXminHorizon(source, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct), "empty");
-        AssertNotHeld(await DarlingMcpPgSessionStatesTools.GetPgSessionStates(source, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct), "empty");
+        AssertNotHeld(await DarlingMcpPgWaitTools.GetPgWaitStats(source, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct));
+        AssertNotHeld(await DarlingMcpPgStatementTools.GetPgTopQueries(source, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct));
+        AssertNotHeld(await DarlingMcpPgBlockingTools.GetPgBlocking(source, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct));
+        AssertNotHeld(await DarlingMcpPgXminTools.GetPgXminHorizon(source, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct));
+        AssertNotHeld(await DarlingMcpPgSessionStatesTools.GetPgSessionStates(source, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct));
         AssertNotHeld(await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(
-            source, name, hours_back: 24, metric: "logical_reads", as_of: AsOf(end), cancellationToken: Ct), "unavailable");
+            source, name, hours_back: 24, metric: "logical_reads", as_of: AsOf(end), cancellationToken: Ct));
     }
 
     [Theory]
@@ -197,7 +197,7 @@ public sealed class RawRelationsDataStartLiveTests : IClassFixture<ScheduleFloor
                 "Query Store", "no query can be ranked"),
         };
 
-        AssertNotHeld(json, "empty");
+        AssertNotHeld(json);
         Assert.Equal(DarlingMcpWindowNotice.NotHeldFinding(rowsName, unknown, 2), MessageOf(json));
     }
 
@@ -231,7 +231,7 @@ public sealed class RawRelationsDataStartLiveTests : IClassFixture<ScheduleFloor
 
         var json = await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(_store.DataSource!, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct);
 
-        AssertNotHeld(json, "unavailable");
+        AssertNotHeld(json);
         Assert.Equal(DarlingMcpWindowNotice.NotHeldFinding("Query Store", "there is nothing to compare", 2), MessageOf(json));
     }
 
@@ -267,7 +267,7 @@ public sealed class RawRelationsDataStartLiveTests : IClassFixture<ScheduleFloor
 
         var json = await DarlingMcpFinOpsTools.GetFinOps(_store.DataSource!, "high_impact", name, hours_back: 168, cancellationToken: Ct);
 
-        AssertNotHeld(json, "empty");
+        AssertNotHeld(json);
         Assert.Equal(DarlingMcpWindowNotice.NotHeldFinding("query stats", "no query can be ranked", 1), MessageOf(json));
     }
 
@@ -282,7 +282,7 @@ public sealed class RawRelationsDataStartLiveTests : IClassFixture<ScheduleFloor
 
         var json = await DarlingMcpQueryHeatmapTools.GetQueryHeatmap(_store.DataSource!, name, hours_back: 168, metric: "logical_reads", cancellationToken: Ct);
 
-        AssertNotHeld(json, "unavailable");
+        AssertNotHeld(json);
         Assert.Equal(
             DarlingServerOfflineNote.LeadFor(name, last, Now.AddDays(-100), Now) + " " + DarlingMcpWindowNotice.NotHeldFinding("query stats", "the grid cannot be drawn", 1),
             MessageOf(json));
@@ -321,12 +321,13 @@ public sealed class RawRelationsDataStartLiveTests : IClassFixture<ScheduleFloor
 
     private static string AsOf(DateTime naiveUtc) => WebDataStartNote.FormatWindowEnd(DateTime.SpecifyKind(naiveUtc, DateTimeKind.Utc));
 
-    private static void AssertNotHeld(string json, string status)
+    private static void AssertNotHeld(string json)
     {
         using var doc = JsonDocument.Parse(json);
-        Assert.True(doc.RootElement.GetProperty("status").GetString() == status, json);
+        Assert.True(doc.RootElement.GetProperty("status").GetString() == "unavailable", json);
         Assert.True(doc.RootElement.TryGetProperty("hints", out var hints) && hints.ValueKind == JsonValueKind.Object, json);
         Assert.True(hints.GetProperty("window_truncated").GetBoolean(), json);
+        Assert.True(hints.GetProperty("window_state").GetString() == "not_held", json);
         Assert.True(hints.GetProperty("effective_start").ValueKind == JsonValueKind.Null, json);
     }
 

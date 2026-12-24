@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Globalization;
+using PerformanceMonitor.Common;
 using System.Linq;
 
 namespace PerformanceMonitor.Collectors;
@@ -378,19 +379,30 @@ public static class CollectorRuntimePrecondition
     /// <param name="status">The <c>collection_log</c> status of that collector's most recent run.</param>
     /// <param name="errorMessage">That run's stored note, if any.</param>
     /// <param name="observedUtc">When that run happened.</param>
+    /// <param name="watched">The verdict on the range the read asked for (#12948), or null for a read with no range. One clean run is
+    /// no all-clear for a range that was not watched to its ends.</param>
     public static string? HealthyEmptyMessage(
         string serverName,
         string collectorName,
         string what,
         string? status,
         string? errorMessage,
-        DateTime? observedUtc)
+        DateTime? observedUtc,
+        WatchVerdict? watched = null)
     {
         if (observedUtc is not DateTime at
             || !string.Equals(status, "SUCCESS", StringComparison.OrdinalIgnoreCase)
             || (!string.IsNullOrWhiteSpace(errorMessage) && !CollectorMeasurementNote.IsMeasurementsOnly(errorMessage)))
         {
             return null;
+        }
+
+        if (watched is { IsAllClear: false })
+        {
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "No {0} are stored for {1}. The {2} collector's newest run ({3:yyyy-MM-dd HH:mm:ss} UTC) completed and found none. {4}",
+                what, serverName, collectorName, at, watched.Sentence);
         }
 
         return string.Format(

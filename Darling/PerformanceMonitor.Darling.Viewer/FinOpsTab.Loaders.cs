@@ -568,12 +568,23 @@ public partial class FinOpsTab
 
     // ── High Impact ──
 
+    /// <summary>#12948: the empty text of a panel over query_stats, which says so when no run in the range succeeded.</summary>
+    private async Task SetQueryStatsEmptyTextAsync(TextBlock message, string usual, int rowCount, int hoursBack)
+    {
+        if (rowCount == 0)
+        {
+            var now = DateTime.UtcNow;
+            message.Text = await _dataService.EmptyRangeClaimAsync(_server.ServerId, "query_stats", now.AddHours(-hoursBack), now, readRaw: true) ?? usual;
+        }
+    }
+
     private async Task LoadFinOpsHighImpactAsync() => await LoadFinOpsHighImpactAsync(null);
 
     private async Task LoadFinOpsHighImpactAsync(ViewerLoadTimer? timer)
     {
         var hoursBack = HoursBackFromPicker(FinOpsHighImpactTimeRangeCombo);
         var data = await ViewerServerTab.Timed(timer, "high impact queries read", _dataService.GetHighImpactQueriesAsync(_server.ServerId, hoursBack));
+        await SetQueryStatsEmptyTextAsync(FinOpsHighImpactNoDataMessage, "No high-impact queries found for this time range.", data.Count, hoursBack);
         ViewerServerTab.ClientStep(timer, "high impact queries bind", () =>
         {
             _finopsHighImpactFilterMgr!.UpdateData(data);
@@ -654,6 +665,7 @@ public partial class FinOpsTab
             }
         }
 
+        await SetQueryStatsEmptyTextAsync(FinOpsExpensiveQueriesNoDataMessage, "No expensive queries found", data.Count, hoursBack);
         _finopsExpensiveQueriesFilterMgr!.UpdateData(data);
         FinOpsExpensiveQueriesNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 

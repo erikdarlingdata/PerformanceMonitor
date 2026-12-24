@@ -455,14 +455,17 @@ public sealed class DarlingMcpSchemaTools
             if (fetched.Count == 0)
             {
                 return await MissStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, resolution, true, cancellationToken)
-                    ?? DarlingMcpWindowNotice.FinishEmpty(
+                    ?? McpHelpers.WatchedStatus(DarlingMcpWindowNotice.FinishEmpty(
                         McpHelpers.Status(
                             "empty",
-                            $"No schema change was recorded in the {CountText.Plural(hours_back, "hour")} ending {Utc(windowEnd)}"
-                            + (database is null ? string.Empty : " for " + database)
-                            + (include_baseline ? "." : ", apart from baseline versions (include_baseline lists them)."),
+                            /* #12948: a range that was not watched to its end says so in the message, not only in hints. */
+                            notice.QuietUnlessCut(
+                                factual: $"No schema change was recorded in the {CountText.Plural(hours_back, "hour")} ending {Utc(windowEnd)}"
+                                    + (database is null ? string.Empty : " for " + database)
+                                    + (include_baseline ? string.Empty : ", apart from baseline versions (include_baseline lists them)"),
+                                coveredClaim: "."),
                             notice.AsHints()),
-                        notice);
+                        notice));
             }
 
             var (rows, hasMore) = McpHelpers.BoundPage(fetched, limit);

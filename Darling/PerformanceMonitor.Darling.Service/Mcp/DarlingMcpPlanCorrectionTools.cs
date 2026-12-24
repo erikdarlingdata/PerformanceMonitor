@@ -136,12 +136,15 @@ public sealed class DarlingMcpPlanCorrectionTools
 
             if (tuning.Count == 0 && rows.Count == 0)
             {
+                /* #12948: nothing recommended counts only over the part of the range the collector watched. */
+                notice = notice.Judged(await DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, windowStart, now, logger, cancellationToken, "plan_correction")(), now);
+                var watched = notice.WatchSentence is { } sentence ? " " + sentence : "";
                 return McpHelpers.WithDatabase(
                            await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "plan_correction", cancellationToken)
                            /* #10204: the collector's newest run recorded a named precondition: say what to fix instead of an empty or unavailable answer. */
                            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "plan_correction", cancellationToken),
                            databaseFilter.Describe())
-                    ?? await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.StatusForDatabase("empty",
+                    ?? await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.StatusForDatabase("empty", (
                         /* #10845: under a query_id the empty answer names the filter, whatever the tuning snapshot holds. */
                         queryId is long emptyQueryId
                             ? !databaseFilter.IsAll
@@ -151,7 +154,7 @@ public sealed class DarlingMcpPlanCorrectionTools
                         : !databaseFilter.IsAll
                             ? $"No plan correction data found{DarlingMcpBlockingTools.ForChosenDatabases(databaseFilter)}."
                             /* #7813: the version decides the sentence, read from the registry the way the PVS tool reads it. */
-                            : PerformanceMonitor.Collectors.PlanCorrectionCollector.NoRowsMessage(await DarlingMcpPvsTools.ReadTargetAsync(postgres, resolved.ServerId, cancellationToken)),
+                            : PerformanceMonitor.Collectors.PlanCorrectionCollector.NoRowsMessage(await DarlingMcpPvsTools.ReadTargetAsync(postgres, resolved.ServerId, cancellationToken))) + watched,
                         databaseFilter.Describe(), /* #5244 review L2: the echo rides on an empty answer too */
                         notice.AsHints()), cancellationToken, windowStart);
             }

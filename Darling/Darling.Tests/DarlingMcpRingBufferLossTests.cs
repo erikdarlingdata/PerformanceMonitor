@@ -211,8 +211,11 @@ VALUES ($1,$2,$3,$4,$2,'rpc_completed','testdb',5000000,'EXEC p')",
     public async Task GetDeadlockTrend_EmptyCleanWindow_KeepsTheAllClear_AgainstDevPostgres() =>
         await RunAsync("trend-empty-clean", async (c, ds, name, end) =>
         {
-            await SeedRunAsync(DeadlocksCollector.Instance.Name, end.AddHours(-3), null, c, name);
-            await SeedRunAsync(DeadlocksCollector.Instance.Name, end.AddMinutes(-2), null, c, name);
+            /* #12948: runs over the whole range, so it was watched to its end. */
+            for (var hours = 0; hours <= 24; hours++)
+            {
+                await SeedRunAsync(DeadlocksCollector.Instance.Name, end.AddHours(-hours).AddMinutes(-2), null, c, name);
+            }
 
             var message = Parse(await DarlingMcpBlockingTools.GetDeadlockTrend(ds, name, 24, AsOf(end))).GetProperty("message").GetString()!;
 

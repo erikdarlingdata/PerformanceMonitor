@@ -799,6 +799,7 @@ public partial class ServerTab : UserControl
                 qsRows =>
                 {
                     _queryStoreFilterMgr!.UpdateData(qsRows);
+                    _queryStoreGridRows = qsRows.Count;
                     TabFirstLoad.RowsHanded();
                     SetDefaultSortIfNone(QueryStoreGrid, "TotalDurationMs", ListSortDirection.Descending);
                     /* #4284: UTC comparison and banner window, computed once -- see the twin comment
@@ -807,7 +808,11 @@ public partial class ServerTab : UserControl
                 },
                 () => { _ = LoadQueryStoreSlicerAsync(ct); },
                 () => RefreshQueryStoreComparisonAsync(windowStart, windowEnd),
-                () => RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStoreStats, QueryStoreWindowTruncatedBanner, windowStart, windowEnd, ct: ct),
+                async () =>
+                {
+                    await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStoreStats, QueryStoreWindowTruncatedBanner, windowStart, windowEnd, ct: ct);
+                    HideBannerSaidByStrip(QueryStoreSlicer, QueryStoreWindowTruncatedBanner, _queryStoreGridRows);
+                },
                 ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -854,7 +859,8 @@ public partial class ServerTab : UserControl
                         /* Where the stored snapshots start, over the SAME UTC window the grid just read
                            (GetLatestQuerySnapshotsAsync goes through GetTimeRange like the three grids below). */
                         var (windowStart4, windowEnd4) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-                        await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, windowStart4, windowEnd4);
+                        await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, windowStart4, windowEnd4, overRows: snapshots.Count > 0);
+                        HideBannerSaidByStrip(ActiveQueriesSlicer, ActiveQueriesWindowTruncatedBanner, snapshots.Count);
                     }
                     break;
                 case TopQueriesByDurationSubTabIndex: // Top Queries by Duration
@@ -872,6 +878,7 @@ public partial class ServerTab : UserControl
                         var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(0, topQueriesStart, topQueriesEnd);
                         await RefreshQueryStatsComparisonAsync(windowStart, windowEnd);
                         await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QueryStats, QueryStatsWindowTruncatedBanner, windowStart, windowEnd);
+                        HideBannerSaidByStrip(QueryStatsSlicer, QueryStatsWindowTruncatedBanner, queryStats.Count);
                     }
                     break;
                 case 3: // Top Procedures by Duration
@@ -885,7 +892,8 @@ public partial class ServerTab : UserControl
                            on the Top Queries case above. */
                         var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                         await RefreshProcStatsComparisonAsync(windowStart, windowEnd);
-                        await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.ProcedureStats, ProcStatsWindowTruncatedBanner, windowStart, windowEnd);
+                        await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.ProcedureStats, ProcStatsWindowTruncatedBanner, windowStart, windowEnd, overRows: procStats.Count > 0);
+                        HideBannerSaidByStrip(ProcStatsSlicer, ProcStatsWindowTruncatedBanner, procStats.Count);
                         await UpdateProcStatsLeftOutBannerAsync(procStats.Count, procLeftOut, windowStart, windowEnd);
                     }
                     break;
@@ -896,7 +904,8 @@ public partial class ServerTab : UserControl
                     _planCorrectionFilterMgr!.UpdateData(planCorrections);
                     SetDefaultSortIfNone(PlanCorrectionGrid, "Score", ListSortDirection.Descending);
                     /* #4966: where the stored plan corrections start, over the SAME UTC window the grid read. */
-                    await RefreshPlanCorrectionsBannerAsync(planCorrections, hoursBack, fromDate, toDate);
+                    await ShowEmptyGridWatchedAsync(PlanCorrectionGrid, PlanCorrectionsWindowTruncatedBanner, planCorrections.Count, PlanCorrectionsOwnText(PlanCorrectionTarget()),
+                        () => RefreshPlanCorrectionsBannerAsync(planCorrections, hoursBack, fromDate, toDate));
                     break;
                 case 6: // Query Heatmap
                     var hmMetric = (HeatmapMetric)HeatmapMetricCombo.SelectedIndex;
@@ -929,12 +938,51 @@ public partial class ServerTab : UserControl
     /// <see cref="PerformanceMonitor.Collectors.CollectorContext.EventFallbackWindow"/> before the storing run. The Query
     /// Heatmap passes its first column's start (<see cref="FirstColumnDrawn"/>, #4966).</para>
     /// </summary>
-    private async System.Threading.Tasks.Task RefreshWindowTruncatedBannerAsync(QueryWindowRelation relation, TextBlock banner, DateTime startUtc, DateTime endUtc, DateTime? earliestRowShownUtc = null, bool includeAlsoCovered = true, CancellationToken ct = default)
+    private async System.Threading.Tasks.Task<WatchVerdict?> RefreshWindowTruncatedBannerAsync(QueryWindowRelation relation, TextBlock banner, DateTime startUtc, DateTime endUtc, DateTime? earliestRowShownUtc = null, bool includeAlsoCovered = true, bool overRows = true, CancellationToken ct = default)
     {
         var floor = await ProbeWindowFloorOrNullAsync(
             () => Task.Run(() => _dataService.GetQueryWindowFloorAsync(relation, _serverId, startUtc, endUtc, includeAlsoCovered: includeAlsoCovered, cancellationToken: ct)),
             $"[{_server.DisplayName}] {relation}", startUtc, endUtc, ct);
-        ApplyWindowFloorToBanner(banner, EarlierOfFloorAndRowShown(floor, earliestRowShownUtc), startUtc, GetPickerZone());
+        var watched = await JudgeRelationForBannerAsync(relation, startUtc, endUtc, includeAlsoCovered, overRows, ct);
+        ApplyWindowFloorToBanner(banner, EarlierOfFloorAndRowShown(floor, earliestRowShownUtc), startUtc, GetPickerZone(), watched, endUtc);
+        return watched;
+    }
+
+    /// <summary><see cref="JudgeRelationAsync"/> with this tab's server facts and display zone.</summary>
+    private async System.Threading.Tasks.Task<WatchVerdict?> JudgeRelationForBannerAsync(
+        QueryWindowRelation relation, DateTime startUtc, DateTime endUtc, bool includeAlsoCovered = true, bool overRows = true, CancellationToken ct = default)
+    {
+        var zone = GetPickerZone();
+        var watched = await Task.Run(() => JudgeRelationAsync(_dataService, _serverId, relation, startUtc, endUtc, zone, includeAlsoCovered, _awsRdsKind, _sqlMajorVersion, overRows));
+        ct.ThrowIfCancellationRequested();
+        return watched;
+    }
+
+    /// <summary>
+    /// #12948: how much of the window the relation's collectors watched, worded for a banner above rows in <paramref name="zone"/>.
+    /// Null, no claim, for a relation the probe reads by rows alone, for collectors that never run on this engine (the grid's own
+    /// note says so) and for a cancelled read. Either source of a two-source relation can show the window was watched.
+    /// </summary>
+    internal static async System.Threading.Tasks.Task<WatchVerdict?> JudgeRelationAsync(
+        LocalDataService dataService, int serverId, QueryWindowRelation relation, DateTime startUtc, DateTime endUtc, TimeZoneInfo zone,
+        bool includeAlsoCovered = true, PerformanceMonitor.Collectors.AwsRdsKind awsRdsKind = PerformanceMonitor.Collectors.AwsRdsKind.None, int sqlMajorVersion = 0, bool overRows = true)
+    {
+        WatchVerdict? verdict = null;
+        foreach (var source in new QueryWindowRelation?[] { relation, includeAlsoCovered ? LocalDataService.QueryWindowRelationAlsoCoveredBy(relation) : null })
+        {
+            if (source is not { } from
+                || LocalDataService.QueryWindowRelationCollector(from) is not { } collector
+                || await McpEngineCapability.NotCollectedStatusAsync(dataService, serverId, "", collector, awsRdsKind, sqlMajorVersion) is not null)
+            {
+                continue;
+            }
+
+            var one = await Task.Run(() => dataService.JudgeWatchedRangeAsync(serverId, collector, startUtc, endUtc,
+                t => PerformanceMonitor.Ui.DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss"), overRows));
+            verdict = verdict is null ? one : WatchVerdict.Either(verdict, one);
+        }
+
+        return ReadScope.IsCancelled ? null : verdict;
     }
 
     /// <summary>
@@ -1006,13 +1054,17 @@ public partial class ServerTab : UserControl
     /// (<see cref="ApplyCappedWindowFloorToBanner"/>). Below its cap it is <see cref="RefreshWindowTruncatedBannerAsync"/>,
     /// handed the oldest row shown (<see cref="EarlierOfFloorAndRowShown"/>, #4989). The decision is <see cref="CappedGridBannerAsync{T}"/>.
     /// </summary>
-    private System.Threading.Tasks.Task RefreshCappedGridBannerAsync<T>(
+    private async System.Threading.Tasks.Task<WatchVerdict?> RefreshCappedGridBannerAsync<T>(
         QueryWindowRelation relation, TextBlock banner, DateTime startUtc, DateTime endUtc,
-        IReadOnlyCollection<T> rows, int rowCap, Func<T, DateTime> rowTimeUtc, DateTime? cappedSourceOldestUtc = null, CancellationToken ct = default) =>
-        CappedGridBannerAsync(rows, rowCap, rowTimeUtc,
+        IReadOnlyCollection<T> rows, int rowCap, Func<T, DateTime> rowTimeUtc, DateTime? cappedSourceOldestUtc = null, CancellationToken ct = default)
+    {
+        WatchVerdict? watched = null;
+        await CappedGridBannerAsync(rows, rowCap, rowTimeUtc,
             oldestRowShown => ApplyCappedWindowFloorToBanner(banner, oldestRowShown, startUtc, GetPickerZone()),
-            () => RefreshWindowTruncatedBannerAsync(relation, banner, startUtc, endUtc, EarliestRowShown(rows, rowTimeUtc), ct: ct),
+            async () => watched = await RefreshWindowTruncatedBannerAsync(relation, banner, startUtc, endUtc, EarliestRowShown(rows, rowTimeUtc), overRows: rows.Count > 0, ct: ct),
             cappedSourceOldestUtc);
+        return watched;
+    }
 
     /// <summary>
     /// #4966: the decision inside <see cref="RefreshCappedGridBannerAsync{T}"/>. A read at its cap
@@ -1036,14 +1088,34 @@ public partial class ServerTab : UserControl
     /// <summary>
     /// The verdict and banner for one probe result: the 90-minute slack of <see cref="McpQueryTools.IsWindowTruncated"/> (as the
     /// MCP tools use), then the "Showing since" text. A floor at or before the window's start and a null floor (nothing to report
-    /// on) both hide the banner. A capped grid at its cap goes through <see cref="ApplyCappedWindowFloorToBanner"/> instead.
+    /// on) both hide the banner, unless <paramref name="watched"/> says the window was not watched (#12948): then its sentence shows.
+    /// A window that only started late and was watched to <paramref name="endUtc"/> keeps "Showing since". A capped grid at its cap goes through <see cref="ApplyCappedWindowFloorToBanner"/> instead.
     /// internal so tests can drive it without the UserControl.
     /// </summary>
-    internal static bool ApplyWindowFloorToBanner(TextBlock banner, DateTime? floor, DateTime startUtc, TimeZoneInfo zone)
+    internal static bool ApplyWindowFloorToBanner(TextBlock banner, DateTime? floor, DateTime startUtc, TimeZoneInfo zone,
+        WatchVerdict? watched = null, DateTime? endUtc = null)
     {
         var truncated = McpQueryTools.IsWindowTruncated(floor, startUtc);
         SetWindowTruncatedBanner(banner, truncated, floor ?? startUtc, zone);
-        return truncated;
+        if (watched?.Sentence is not { } sentence)
+        {
+            return truncated;
+        }
+
+        if (truncated && watched.ToUtc is { } to && to >= endUtc)
+        {
+            /* #12948: a late start with a hole after it: the start keeps its words and the hole is named too. */
+            var hole = sentence.IndexOf(" The longest gap", StringComparison.Ordinal);
+            banner.Text += hole < 0 ? "" : "." + sentence[hole..];
+        }
+        else
+        {
+            banner.Text = sentence;
+            banner.Visibility = System.Windows.Visibility.Visible;
+        }
+
+        banner.TextWrapping = System.Windows.TextWrapping.Wrap;
+        return true;
     }
 
     /// <summary>
@@ -1164,7 +1236,8 @@ public partial class ServerTab : UserControl
                     var pressureEvents = await Task.Run(() => _dataService.GetMemoryPressureEventsAsync(_serverId, hoursBack, fromDate, toDate));
                     UpdateMemoryPressureEventsChart(pressureEvents, hoursBack, fromDate, toDate);
                     /* #4966: where the stored events start, over the SAME UTC window the chart read. */
-                    await RefreshMemoryPressureEventsBannerAsync(hoursBack, fromDate, toDate);
+                    await ShowEmptyPanelWatchedAsync(MemoryPressureEventsNoDataMessage, MemoryPressureEventsWindowTruncatedBanner,
+                        () => RefreshMemoryPressureEventsBannerAsync(pressureEvents.Count, hoursBack, fromDate, toDate));
                     break;
                 case 4: // Plan Cache (#8169: under Memory, as in the Viewer)
                     await RefreshPlanCacheAsync(hoursBack, fromDate, toDate);
@@ -1253,7 +1326,7 @@ public partial class ServerTab : UserControl
                         /* Where the stored waiting-task rows start, over the SAME UTC window both charts read
                            (GetWaitingTaskTrendAsync and GetBlockedSessionTrendAsync both take it from GetTimeRange). */
                         var (windowStart5, windowEnd5) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-                        await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.WaitingTasks, CurrentWaitsWindowTruncatedBanner, windowStart5, windowEnd5);
+                        await RefreshCurrentWaitsBannerAsync(cwd.Result.Count, cwb.Result.Count, windowStart5, windowEnd5);
                     }
                     break;
                 case BlockedProcessReportsSubTabIndex: // Blocked Process Reports
@@ -1294,7 +1367,7 @@ public partial class ServerTab : UserControl
                     UpdateDeadlockWaitChart(bdsSeverity.Result, hoursBack, fromDate, toDate);
                     UpdateDeadlockTotalWaitChart(bdsSeverity.Result, hoursBack, fromDate, toDate);
                     UpdateBlockingStatsSummary(bdsStats.Result, bdsCount.Result, bdsSeverity.Result);
-                    await RefreshBlockingStatsBannersAsync(bdsStats.Result, bdsSeverity.Result, hoursBack, fromDate, toDate, SelectedDatabaseFilter);
+                    await RefreshBlockingStatsBannersAsync(bdsStats.Result, bdsSeverity.Result, bdsCount.Result.Sum(d => (long)d.Count), hoursBack, fromDate, toDate, SelectedDatabaseFilter);
                     break;
             }
             /* Always keep alert badge current when Blocking tab is visible */
@@ -1313,6 +1386,7 @@ public partial class ServerTab : UserControl
 
     private async System.Threading.Tasks.Task LoadBlockingSlicerAsync()
     {
+        var load = BeginStripLoad(BlockingSlicer);
         try
         {
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
@@ -1322,7 +1396,11 @@ public partial class ServerTab : UserControl
             _blockingSlicerMetric = "Events";
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
             if (data.Count == 0)
-                BlockingSlicer.ShowEmpty(NothingNote ?? "No blocked process reports in the selected time window.");
+            {
+                var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+                await ShowEmptyStripWatchedAsync(BlockingSlicer, load, BlockedProcessReportsWindowTruncatedBanner, "No blocked process reports in the selected time window.", NothingNote,
+                    () => JudgeRelationForBannerAsync(QueryWindowRelation.BlockedProcessReports, windowStart, windowEnd, overRows: false));
+            }
             else
                 BlockingSlicer.LoadData(data, "Blocking Events", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
         }
@@ -1336,6 +1414,7 @@ public partial class ServerTab : UserControl
 
     private async System.Threading.Tasks.Task LoadDeadlockSlicerAsync()
     {
+        var load = BeginStripLoad(DeadlockSlicer);
         try
         {
             var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
@@ -1343,7 +1422,11 @@ public partial class ServerTab : UserControl
             var data = await Task.Run(() => _dataService.GetDeadlockSlicerDataAsync(_serverId, hoursBack, fromDate, toDate));
             var (slicerStart, slicerEnd) = PerformanceMonitor.Ui.TimeWindows.ChartAxis(hoursBack, fromDate, toDate, DateTime.UtcNow);
             if (data.Count == 0)
-                DeadlockSlicer.ShowEmpty(NothingNote ?? "No deadlocks in the selected time window.");
+            {
+                var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
+                await ShowEmptyStripWatchedAsync(DeadlockSlicer, load, DeadlocksWindowTruncatedBanner, "No deadlocks in the selected time window.", NothingNote,
+                    () => JudgeRelationForBannerAsync(QueryWindowRelation.Deadlocks, windowStart, windowEnd, overRows: false));
+            }
             else
                 DeadlockSlicer.LoadData(data, "Deadlocks", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
         }

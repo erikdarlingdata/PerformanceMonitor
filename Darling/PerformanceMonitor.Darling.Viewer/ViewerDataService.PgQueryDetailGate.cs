@@ -32,7 +32,7 @@ public static class ViewerPgQueryDetailGate
     internal static async Task<(string Status, string Message)?> DecideAsync(
         string collector, string serverName, int hoursBack, string? engineNote,
         Func<Task<string?>> readPreconditionNote, Func<Task<CollectorRunFacts>> readRunFacts, Func<Task<bool>> readAnalysisPassRan,
-        Func<Task<string?>>? readRdsEndpointGap = null)
+        Func<Task<string?>>? readRdsEndpointGap = null, Func<Task<WatchVerdict>>? readWatched = null)
     {
         if (collector == PgQueryDetailRead.AnalysisPassCollector)
         {
@@ -59,7 +59,8 @@ public static class ViewerPgQueryDetailGate
         }
 
         var facts = await readRunFacts();
-        return facts.RanFoundNothing(collector, hoursBack, "rows for this statement", null, false, null) is { } ran
+        var watched = readWatched is not null && facts.SuccessfulRunsInWindow is > 0 ? await readWatched() : null;
+        return facts.RanFoundNothing(collector, hoursBack, "rows for this statement", null, false, null, watched) is { } ran
             ? (PgQueryDetailStatus.Empty, ran)
             : (PgQueryDetailStatus.Unavailable, $"The {collector} collector recorded no successful run on {serverName} in this window, so there is nothing to say about this statement from it.");
     }
@@ -130,7 +131,9 @@ public sealed partial class ViewerDataService
                 {
                     return null;
                 }
-            });
+            },
+            () => CollectorWatchReader.JudgeAsync(
+                _dataSource, server.ServerId, null, collector, startUtc, endUtc, at => PgDisplay.Timestamp(at), cancellationToken: ViewerReadScope.Effective(cancellationToken)));
     }
 
     private async Task<CollectorRunFacts> ReadPgQueryDetailRunFactsAsync(

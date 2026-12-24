@@ -137,7 +137,7 @@ public sealed class DarlingMcpPgWindowD8aLiveTests
             (c, ds, end) => body(c, ds, end, Name(t.Read, window)));
 
     private static Task SeedServerAsync(NpgsqlConnection c, Tool t, string name, DateTime created, DateTime? runsFrom, DateTime end) =>
-        WindowFloorLiveHarness.SeedServerAsync(c, name, created, t.Collector, runsFrom, 30, end, [t.Table], TestContext.Current.CancellationToken);
+        WindowFloorLiveHarness.SeedServerAsync(c, name, created, t.Collector, runsFrom, 10, end, [t.Table], TestContext.Current.CancellationToken);
 
     /// <summary>
     /// #7878, #7910: stores the row, then makes the run that wrote it the collector's newest, because the four state reads call a row
@@ -257,8 +257,54 @@ public sealed class DarlingMcpPgWindowD8aLiveTests
             Assert.Equal("empty", root.GetProperty("status").GetString());
             Assert.True(root.GetProperty("hints").GetProperty("window_truncated").GetBoolean(), root.ToString());
             var message = root.GetProperty("message").GetString()!;
-            Assert.EndsWith(". " + McpHelpers.CutWindowNothingMessage, message, StringComparison.Ordinal);
+            Assert.EndsWith(" was watched, and nothing was found in it.", message, StringComparison.Ordinal);
             Assert.DoesNotContain("genuine all-clear", message, StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>
+    /// #12948: "no counter moved" and "genuine all-clear" need a range watched to its end. The database read answers empty only with two
+    /// snapshots in the range, so its failed range is the unavailable answer other tests cover.
+    /// </summary>
+    [Theory]
+    [InlineData("get_pg_io_stats", "held", "empty")]
+    [InlineData("get_pg_io_stats", "stopped", "empty")]
+    [InlineData("get_pg_io_stats", "failed", "unavailable")]
+    [InlineData("get_pg_io_stats", "purged", "empty")]
+    [InlineData("get_pg_database_stats", "held", "empty")]
+    [InlineData("get_pg_database_stats", "stopped", "empty")]
+    [InlineData("get_pg_database_stats", "purged", "empty")]
+    public async Task AnEmptyAnswer_SaysWhatWasWatched_AgainstDevPostgres(string read, string state, string status)
+    {
+        var t = Of(read);
+        await RunAsync(t, "watch" + state, async (c, ds, end, name) =>
+        {
+            await WindowFloorLiveHarness.SeedWatchStateAsync(c, name, t.Collector, state, end, [t.Table], TestContext.Current.CancellationToken);
+            if (read == "get_pg_database_stats")
+            {
+                foreach (var snap in state == "purged" ? new[] { end.AddHours(-3), end.AddHours(-2) } : new[] { end.AddHours(-24).AddMinutes(10), end.AddHours(-13) })
+                {
+                    await Exec(c,
+                        "INSERT INTO pg_database_stats (collection_id, collection_time, server_id, server_name, database_name, xact_commit, xact_rollback, blks_read, blks_hit, temp_files, temp_bytes, deadlocks) VALUES ($1, $2, $3, $4, 'app', 1000, 0, 0, 0, 0, 0, 0)",
+                        CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(snap), Id(name), name);
+                }
+            }
+            else if (state == "purged")
+            {
+                foreach (var snap in new[] { end.AddHours(-3), end.AddHours(-2) })
+                {
+                    await Exec(c,
+                        "INSERT INTO pg_io_stats (collection_id, collection_time, server_id, server_name, backend_type, object_type, context, reads, read_time_ms, writes, write_time_ms, writebacks, writeback_time_ms, extends, extend_time_ms, op_bytes, hits, evictions, reuses, fsyncs, fsync_time_ms, stats_reset, read_bytes, write_bytes, extend_bytes) VALUES ($1, $2, $3, $4, 'client backend', 'relation', 'normal', $5, 0.0, 0, 0.0, 0, 0, 0, 0, 8192, 0, 0, 0, 0, 0, NULL, 0, 0, 0)",
+                        CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(snap), Id(name), name, 10L);
+                }
+            }
+
+            var root = WindowFloorLiveHarness.Parse(await t.Call(ds, name, 24, end));
+
+            Assert.Equal(status, root.GetProperty("status").GetString());
+            var io = read == "get_pg_io_stats";
+            WindowFloorLiveHarness.AssertWatchState(root, root.GetProperty(io ? "finding" : "message").GetString()!, state,
+                io ? " and no counter moved between them." : " - so this is a genuine all-clear rather than missing data.");
         });
     }
 
@@ -279,7 +325,7 @@ public sealed class DarlingMcpPgWindowD8aLiveTests
             var hints = root.GetProperty("hints");
             Assert.True(hints.GetProperty("window_truncated").GetBoolean());
             Assert.Equal(JsonValueKind.Null, hints.GetProperty("effective_start").ValueKind);
-            Assert.Contains("no collection of " + t.Table, hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
+            Assert.Contains("The " + t.Collector + " collector did not run in this range", hints.GetProperty("truncation_note").GetString(), StringComparison.Ordinal);
         });
     }
 

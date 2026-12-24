@@ -365,8 +365,8 @@ public sealed class DarlingMcpPlanForcePrecheckTools
             {
                 compare = plans.FirstOrDefault(p => p.PlanId == wanted);
                 if (compare is null)
-                    return DarlingMcpWindowNotice.FinishEmpty(
-                        McpHelpers.Status("empty", $"compare_plan_id {wanted} has no Query Store history for query_id {query_id} in the window searched.", notice.AsHints()), notice);
+                    return McpHelpers.WatchedStatus(DarlingMcpWindowNotice.FinishEmpty(
+                        McpHelpers.Status("empty", $"compare_plan_id {wanted} has no Query Store history for query_id {query_id} in the window searched.", notice.AsHints()), notice));
             }
             else
             {

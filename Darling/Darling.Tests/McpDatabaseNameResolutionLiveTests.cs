@@ -73,6 +73,7 @@ public sealed class McpDatabaseNameResolutionLiveTests
         {
             var serverId = ServerIdHelper.GetDeterministicHashCode(server);
             await DarlingMcpTestData.RegisterServerAsync(connection, serverId, server, ct);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, server, "long_query_completions", now.AddHours(-25), now, ct);
 
             /* Two long queries in SalesDB, one in each of the two names that differ only by case and one in a database no list
                names (dropped since), on both servers. */

@@ -224,6 +224,11 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
     {
         var lastSuccess = DateTime.UtcNow.AddDays(-3);
         await SeedAsync(lastSuccess);
+        for (var run = lastSuccess.AddMinutes(-315); run <= lastSuccess.AddHours(-1); run = run.AddMinutes(15))
+        {
+            await SeedCollectionLogAsync("deadlocks", run, "SUCCESS");
+        }
+
         var service = new LocalDataService(_duckDb);
 
         var inside = JsonDocument.Parse(await McpBlockingTools.GetDeadlocks(

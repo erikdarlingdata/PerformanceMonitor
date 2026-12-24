@@ -495,7 +495,7 @@ VALUES ($1, $2, $3, $4, $2, $5, $6)",
         AssertNothingHeld(root.GetProperty("hints"));
         var message = root.GetProperty("message").GetString()!;
         Assert.StartsWith("No " + eventType + " events were captured for " + ServerName, message, StringComparison.Ordinal);
-        Assert.EndsWith(". " + McpHelpers.CutWindowNothingReadMessage, message, StringComparison.Ordinal);
+        Assert.EndsWith("so nothing was watched.", message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -535,7 +535,7 @@ VALUES ($1, $2, $3, $4, $2, $5, $6)",
 
         var root = Root(await CallAsync(tool));
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         AssertNothingHeld(root.GetProperty("hints"));
     }
 
@@ -551,7 +551,7 @@ VALUES ($1, $2, $3, $4, $2, $5, $6)",
 
         var root = Root(await CallAsync(tool, hoursBack: 1));
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         AssertNothingHeld(root.GetProperty("hints"));
     }
 
@@ -610,14 +610,15 @@ VALUES ($1, $2, $3, $4, $2, $5, $6)",
         AssertNoReachKey(root);
     }
 
-    /// <summary>An empty answer over a window the store holds no collection in: not covered, and no start to name.</summary>
+    /// <summary>An empty answer over a window with no run in it: not covered, and no start to name.</summary>
     private static void AssertNothingHeld(JsonElement root)
     {
         Assert.True(root.GetProperty("window_truncated").GetBoolean());
         Assert.Equal(JsonValueKind.Null, root.GetProperty("effective_start").ValueKind);
         var note = root.GetProperty("truncation_note").GetString();
         Assert.NotNull(note);
-        Assert.Contains($"holds no collection of {Table}", note, StringComparison.Ordinal);
+        Assert.StartsWith($"The {Table} collector did not run in ", note, StringComparison.Ordinal);
+        Assert.EndsWith("so nothing was watched.", note, StringComparison.Ordinal);
         AssertNoReachKey(root);
     }
 
@@ -869,11 +870,11 @@ VALUES ($1, $2, $3, 'system_health_events', $4, 12, 'SUCCESS', 0, $5)",
 
     /* #6827: the check now answers for the read's own window. A collector whose NEWEST run is truncated but sits before the
        window (stale, nothing since) used to be `unavailable` on that run. No run inside the window read its events and none
-       after its end did, so it is `empty` with the cut-window claim: the window's own runs are the witness. */
+       after its end did, so it says nothing was watched: the window's own runs are the witness. */
     [Theory]
     [InlineData(Tool.SystemHealth)]
     [InlineData(Tool.SignificantWaits)]
-    public async Task AStaleCollector_WhoseNewestTruncatedRunIsBeforeTheWindow_IsEmptyAndSaysTheWindowIsCut(Tool tool)
+    public async Task AStaleCollector_WhoseNewestTruncatedRunIsBeforeTheWindow_SaysNothingWasWatched(Tool tool)
     {
         await _duckDb.InitializeFromTemplateAsync();
         await SeedEventAsync(tool, Anchor.AddDays(-20));
@@ -884,13 +885,12 @@ VALUES ($1, $2, $3, 'system_health_events', $4, 12, 'SUCCESS', 0, $5)",
 
         var root = Root(await CallAsync(tool, hoursBack: 1));
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         var message = root.GetProperty("message").GetString()!;
         Assert.DoesNotContain("NOT an all-clear", message, StringComparison.Ordinal);
         var hints = root.GetProperty("hints");
         Assert.True(hints.GetProperty("window_truncated").GetBoolean());
-        var start = hints.TryGetProperty("effective_start", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
-        Assert.Contains(McpHelpers.CutWindowClaim(start), message, StringComparison.Ordinal);
+        Assert.EndsWith("so nothing was watched.", message, StringComparison.Ordinal);
     }
 
     /* #6650: events of the tool's type WERE read in the window and its gate dropped them. The truncation answer must say
@@ -958,6 +958,13 @@ VALUES ($1, $2, $3, 'system_health_events', $4, 12, 'SUCCESS', 0, 'ring_buffer_t
 INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
 VALUES ($1, $2, $3, 'system_health_events', $4, 12, $5, 0, $6)",
             _nextId++, _serverId, ServerName, Naive(Anchor), status, note);
+        /* #12948: the true negative needs the whole window watched, so the collector ran through it as well. */
+        await ExecuteAsync(@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)
+SELECT $1 + row_number() OVER (), $2, $3, 'system_health_events', $4::TIMESTAMP - to_minutes(g.m * 5), 12, $5, 0, $6
+FROM range(1, 2305) AS g(m)",
+            _nextId, _serverId, ServerName, Naive(Anchor), status, note);
+        _nextId += 10_000;
 
         var root = Root(await CallAsync(tool));
 

@@ -92,6 +92,37 @@ public sealed class ChartPanel : ContentControl
     /// <summary>The one sentence an empty card shows.</summary>
     public string EmptyText { get => (string)GetValue(EmptyTextProperty); set => SetValue(EmptyTextProperty, value); }
 
+    /// <summary>
+    /// Puts <paramref name="unwatched"/>, the sentence for a range that was not watched, in place of the plot and drops the plot's flat zero
+    /// line and its all-clear text. Null gives the plot back (#12948).
+    /// </summary>
+    public static void ShowUnwatched(ScottPlot.WPF.WpfPlot chart, string? unwatched)
+    {
+        System.ArgumentNullException.ThrowIfNull(chart);
+        if (unwatched is not null)
+        {
+            chart.Plot.Clear();
+            chart.Refresh();
+            EmptyState.Show(chart, false);
+        }
+
+        if (chart.Parent is ChartPanel card)
+        {
+            card.EmptyText = unwatched ?? string.Empty;
+            card.IsEmpty = unwatched is not null;
+        }
+    }
+
+    /// <summary>What holds the plot in the card's own grid, so a text can share its cell. Null before the card has its style.</summary>
+    internal FrameworkElement? PlotCell
+    {
+        get
+        {
+            ApplyTemplate();
+            return GetTemplateChild("PART_Plot") as FrameworkElement;
+        }
+    }
+
     private Border? _card;
     private FrameworkElement? _header;
 

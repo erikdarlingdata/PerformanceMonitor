@@ -700,7 +700,7 @@ public sealed class DarlingMcpJobHistoryToolLiveTests
     }
 
     [Fact]
-    public async Task UnknownServer_Refused_AndAServerWithNoRuns_IsEmpty()
+    public async Task UnknownServer_Refused_AndAServerWithNoRuns_IsUnavailable()
     {
         Assert.SkipWhen(string.IsNullOrEmpty(Cs), "Set DARLING_TEST_PG to run the live job-history tests.");
         var ct = TestContext.Current.CancellationToken;
@@ -717,7 +717,7 @@ public sealed class DarlingMcpJobHistoryToolLiveTests
             Assert.DoesNotContain("\"runs\"", unknown, StringComparison.Ordinal);
 
             var empty = await DarlingMcpJobTools.GetJobHistory(postgres, NameC, as_of: AsOfText, cancellationToken: ct);
-            Assert.Equal("empty", DarlingMcpTestData.StatusOf(empty));
+            Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(empty));   /* no collector run is logged, so nothing was watched (#12948) */
             ok = true;
         }
         finally
@@ -806,7 +806,7 @@ public sealed class DarlingMcpJobHistoryToolLiveTests
 
             /* A server with no snapshot at all is unknown too, with no capture time (its answer is empty, so the state is under hints). */
             var none = JsonDocument.Parse(await DarlingMcpJobTools.GetJobHistory(postgres, NameC, as_of: AsOfText, cancellationToken: ct)).RootElement;
-            Assert.Equal("empty", none.GetProperty("status").GetString());
+            Assert.Equal("unavailable", none.GetProperty("status").GetString());
             var hints = none.GetProperty("hints");
             Assert.Equal(JsonValueKind.Null, hints.GetProperty("agent_running").ValueKind);
             Assert.Equal("unknown (no recent status)", hints.GetProperty("agent_status_desc").GetString());
@@ -853,7 +853,7 @@ public sealed class DarlingMcpJobHistoryToolLiveTests
 
             /* An empty window still says what the Agent is doing: that is when "no jobs ran" needs the reason. */
             var empty = JsonDocument.Parse(await DarlingMcpJobTools.GetJobHistory(postgres, NameA, job_name: "no such job", as_of: AsOfText, cancellationToken: ct)).RootElement;
-            Assert.Equal("empty", empty.GetProperty("status").GetString());
+            Assert.Equal("unavailable", empty.GetProperty("status").GetString());
             var hints = empty.GetProperty("hints");
             Assert.False(hints.GetProperty("agent_running").GetBoolean());
             Assert.Equal("Stopped", hints.GetProperty("agent_status_desc").GetString());
@@ -1002,7 +1002,7 @@ public sealed class DarlingMcpJobHistoryToolLiveTests
 
             /* An empty answer keeps its own hints, without the Agent fields. */
             var empty = JsonDocument.Parse(await DarlingMcpJobTools.GetJobHistory(postgres, NameA, job_name: "no such job", as_of: AsOfText, cancellationToken: ct)).RootElement;
-            Assert.Equal("empty", empty.GetProperty("status").GetString());
+            Assert.Equal("unavailable", empty.GetProperty("status").GetString());
             Assert.True(empty.GetProperty("hints").TryGetProperty("window_truncated", out var absent4));
             Assert.False(empty.GetProperty("hints").TryGetProperty("agent_running", out var absent5));
             ok = true;
@@ -1029,11 +1029,11 @@ public sealed class DarlingMcpJobHistoryToolLiveTests
     private static string CapturedOf(DateTime utc) => utc.ToString("o", CultureInfo.InvariantCulture);
 
     /* An answer with no run in its window carries the Agent state under hints (the seeded runs are all in March, so a
-       window that ends near now is empty). */
-    private static JsonElement HintsOf(string body)
+       window that ends near now is empty). One named server with no run logged reads unavailable, and the fleet read is empty (#12948). */
+    private static JsonElement HintsOf(string body, string status = "unavailable")
     {
         var root = JsonDocument.Parse(body).RootElement;
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal(status, root.GetProperty("status").GetString());
         return root.GetProperty("hints");
     }
 
@@ -1105,7 +1105,7 @@ public sealed class DarlingMcpJobHistoryToolLiveTests
             /* The fleet counts servers that have a snapshot at or before the anchor: these two are not listed, as unknown or at all. */
             var fleetThen = JsonDocument.Parse(await DarlingMcpJobTools.GetJobHistory(postgres, as_of: AsOfText, cancellationToken: ct)).RootElement;
             Assert.DoesNotContain("jobhist-", fleetThen.GetProperty("agents_not_running").ToString(), StringComparison.Ordinal);
-            var fleetNow = HintsOf(await DarlingMcpJobTools.GetJobHistory(postgres, cancellationToken: ct));
+            var fleetNow = HintsOf(await DarlingMcpJobTools.GetJobHistory(postgres, cancellationToken: ct), "empty");
             Assert.True(fleetNow.GetProperty("agents_total").GetInt32() - fleetThen.GetProperty("agents_total").GetInt32() >= 2,
                 "the two seeded servers are counted now and not at the March anchor");
             ok = true;
@@ -1138,7 +1138,7 @@ public sealed class DarlingMcpJobHistoryToolLiveTests
 
             /* An anchor between Alpha's two snapshots counts Alpha as not running, with the older capture time. Bravo has no
                snapshot yet at the anchor, so it is left out of the counts rather than listed as unknown. */
-            var then = HintsOf(await DarlingMcpJobTools.GetJobHistory(postgres, as_of: AsOfOf(now.AddMinutes(-10)), cancellationToken: ct));
+            var then = HintsOf(await DarlingMcpJobTools.GetJobHistory(postgres, as_of: AsOfOf(now.AddMinutes(-10)), cancellationToken: ct), "empty");
             var notRunningThen = then.GetProperty("agents_not_running").EnumerateArray()
                 .Where(a => a.GetProperty("server").GetString()!.StartsWith("jobhist-", StringComparison.Ordinal)).ToList();
             Assert.Equal(new[] { NameA }, notRunningThen.Select(a => a.GetProperty("server").GetString()!).ToArray());
@@ -1147,7 +1147,7 @@ public sealed class DarlingMcpJobHistoryToolLiveTests
             Assert.Equal(CapturedOf(stoppedAt), notRunningThen[0].GetProperty("captured_at").GetString());
 
             /* Now both are running: neither is listed, and the two running Agents are counted. */
-            var current = HintsOf(await DarlingMcpJobTools.GetJobHistory(postgres, cancellationToken: ct));
+            var current = HintsOf(await DarlingMcpJobTools.GetJobHistory(postgres, cancellationToken: ct), "empty");
             Assert.DoesNotContain("jobhist-", current.GetProperty("agents_not_running").ToString(), StringComparison.Ordinal);
             Assert.True(current.GetProperty("agents_running").GetInt32() - then.GetProperty("agents_running").GetInt32() >= 2,
                 "Alpha and Bravo are running now; at the anchor Alpha was stopped and Bravo had no snapshot");

@@ -325,6 +325,21 @@ public sealed class LiteRecommendationsViewModel
     }
 
     /// <summary>
+    /// The view-model of a pass that just ran (#12948). <paramref name="notAllClear"/> says why its empty result is not "All clear"
+    /// (<see cref="WindowCoverage.NotAllClearNote"/>): with no card it takes the all-clear's place, and with cards it joins the note above them.
+    /// </summary>
+    public static LiteRecommendationsViewModel FromGenerated(
+        IReadOnlyList<LiteRecommendationItem> items, ServerClock? serverClock, string? notAllClear, string? replicaNote)
+    {
+        if (notAllClear is not null && items.Count == 0)
+        {
+            return WindowEmpty(string.IsNullOrWhiteSpace(replicaNote) ? notAllClear : notAllClear + " " + replicaNote);
+        }
+
+        return FromItems(items, serverClock).WithReplicaNote(string.Join(" ", new[] { notAllClear, replicaNote }.Where(n => !string.IsNullOrWhiteSpace(n))));
+    }
+
+    /// <summary>
     /// Groups the reader's severity-sorted list into one collapsible section per INCIDENT: cards sharing an
     /// <see cref="LiteRecommendationItem.IncidentId"/> form one group headed by their highest-severity finding. A finding with no
     /// incident id is its own single-card group. Groups appear in severity order. A group expands unless it is Info-only.

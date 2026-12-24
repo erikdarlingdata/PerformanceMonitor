@@ -118,8 +118,7 @@ public sealed class DarlingMcpTrendTools
                 var memoryAnswer = await DarlingTrendReader.HasAnyMemoryStatAsync(postgres, resolved.ServerId, cancellationToken)
                     ? McpHelpers.Status(
                         "empty",
-                        McpHelpers.QuietUnlessCut(
-                            emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                        emptyNotice.QuietUnlessCut(
                             factual: $"No memory samples recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                             coveredClaim: ". This server HAS collected memory stats before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent samples."),
                         emptyNotice.AsHints())
@@ -360,9 +359,11 @@ public sealed class DarlingMcpTrendTools
                 {
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.StatusForDatabase(
                         "empty",
-                        scope is not null
+                        /* #12948: a range that was not watched to its end says so here too. */
+                        (scope is not null
                             ? TrendPayloads.FileIoScopeEmptyMessage(resolved.DisplayName, scope, hours_back)
-                            : FileIoChosenDatabasesEmptyMessage(resolved.DisplayName, hours_back),
+                            : FileIoChosenDatabasesEmptyMessage(resolved.DisplayName, hours_back))
+                        + (emptyNotice.WatchSentence is { } scopedWatch ? " " + scopedWatch : string.Empty),
                         echo,
                         emptyNotice.AsHints()), cancellationToken, start);
                 }
@@ -371,8 +372,7 @@ public sealed class DarlingMcpTrendTools
                 var fileIoAnswer = everCollected
                     ? McpHelpers.StatusForDatabase(
                         "empty",
-                        McpHelpers.QuietUnlessCut(
-                            emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                        emptyNotice.QuietUnlessCut(
                             factual: $"No file I/O samples recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                             coveredClaim: ". This server HAS collected file I/O stats before, so this window is genuinely quiet rather than broken: widen hours_back, or read it as no measurable read or write activity on any file in this window."),
                         echo, emptyNotice.AsHints())
@@ -1023,11 +1023,12 @@ public sealed class DarlingMcpTrendTools
 
                     /* #10212: query_store can finish a run with nothing to store, so a newest run that succeeded and no sample ever stored is a true
                        negative: empty, as get_query_store_top answers it. Lite's twin. */
-                    var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "query_store", "Query Store intervals", cancellationToken);
+                    var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyAsync(
+                        postgres, resolved.ServerId, resolved.DisplayName, "query_store", "Query Store intervals", (startUtc, now), cancellationToken);
                     if (healthyEmpty != null)
                     {
-                        return EmptyStatus("empty", healthyEmpty, disclosure, databases);
+                        return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now,
+                            EmptyStatus("empty", healthyEmpty.Message, disclosure, databases, healthyEmpty.WindowState), cancellationToken, startUtc);
                     }
 
                     return EmptyStatus(
@@ -1045,13 +1046,15 @@ public sealed class DarlingMcpTrendTools
                 */
                 if (route.UseRollup && route.RollupFloorUtc is DateTime head && head > startUtc)
                 {
+                    var servedWatch = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(postgres, resolved.ServerId, head, now, heldElsewhere: true, cancellationToken);
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus(
                         "empty",
-                        $"No Query Store samples were recorded for {ScopedServer(resolved.DisplayName, databases)} between {head:o} (the oldest hour the corrected rollup has materialized), and the end of the window. This server HAS been sampled before, so that stretch is genuinely quiet; the part of the window before {head:o} is unserved rather than quiet (the rollup has not materialized it and this read no longer ranks the raw slab for it): run --backfill-rollups to materialize it. Widening hours_back finds newer samples only; it cannot reach the unserved head.",
-                        disclosure, databases), cancellationToken, startUtc);
+                        $"No Query Store samples were recorded for {ScopedServer(resolved.DisplayName, databases)} between {head:o} (the oldest hour the corrected rollup has materialized), and the end of the window. {QuietStretch(servedWatch)}; the part of the window before {head:o} is unserved rather than quiet (the rollup has not materialized it and this read no longer ranks the raw slab for it): run --backfill-rollups to materialize it. Widening hours_back finds newer samples only; it cannot reach the unserved head.",
+                        WithWatch(disclosure, servedWatch), databases, WatchedState(servedWatch)), cancellationToken, startUtc);
                 }
 
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus("empty", QuietWindowMessage(ScopedServer(resolved.DisplayName, databases), hours_back, "Query Store"), disclosure, databases), cancellationToken, startUtc);
+                var watch = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(postgres, resolved.ServerId, startUtc, now, heldElsewhere: route is { UseRollup: true, RollupFloorUtc: not null }, cancellationToken);
+                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus("empty", QuietWindowMessage(ScopedServer(resolved.DisplayName, databases), hours_back, "Query Store", watch), WithWatch(disclosure, watch), databases, WatchedState(watch)), cancellationToken, startUtc);
             }
 
             var trendReply = SerializeTrend(resolved.DisplayName, hours_back, points, disclosure,
@@ -1128,7 +1131,8 @@ public sealed class DarlingMcpTrendTools
         CancellationToken cancellationToken) =>
         DarlingMcpWindowNotice.ReadAsync(
             () => DarlingMcpWindowNotice.Probe(postgres, table, serverName, startUtc, windowEndUtc, cancellationToken),
-            startUtc, windowEndUtc, table, emptyAnswer: emptyAnswer, cancellationToken: cancellationToken);
+            startUtc, windowEndUtc, table, emptyAnswer: emptyAnswer, cancellationToken: cancellationToken,
+            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, table, serverName, startUtc, windowEndUtc, null, cancellationToken));
 
     /// <summary>
     /// <paramref name="disclosure"/> of an EMPTY answer, made to agree with the shared window-floor probe (#7010): when the store does not
@@ -1374,7 +1378,7 @@ public sealed class DarlingMcpTrendTools
     /// says which tier it read and how far it reached, because "nothing here" means different things from a four-day raw tier and a
     /// ninety-day rollup.
     /// </summary>
-    private static string EmptyStatus(string status, string message, TrendDisclosure disclosure, DatabaseFilter databases)
+    private static string EmptyStatus(string status, string message, TrendDisclosure disclosure, DatabaseFilter databases, string? windowState = null)
     {
         var envelope = new Dictionary<string, object?>
         {
@@ -1385,6 +1389,11 @@ public sealed class DarlingMcpTrendTools
             ["database_name"] = databases.Describe(),
         };
         disclosure.WriteTo(envelope);
+        if (windowState is not null)
+        {
+            envelope["window_state"] = windowState;
+        }
+
         return JsonSerializer.Serialize(envelope, McpHelpers.JsonOptions);
     }
 
@@ -1450,8 +1459,34 @@ public sealed class DarlingMcpTrendTools
         serverName + DarlingMcpBlockingTools.ForChosenDatabases(databases);
 
     /// <summary>The two-state sentence pair the trio shares with Lite's twins, word for word (#2484, #2485).</summary>
-    private static string QuietWindowMessage(string serverName, int hours_back, string what) =>
-        $"No {what} samples were recorded for {serverName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. This server HAS been sampled before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent samples.";
+    private static string QuietWindowMessage(string serverName, int hours_back, string what, WatchVerdict watch) =>
+        $"No {what} samples were recorded for {serverName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. "
+        + (watch.IsAllClear
+            ? "This server HAS been sampled before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent samples."
+            : watch.Sentence);
+
+    /// <summary>What an empty stretch of a window says of itself (#12948): quiet only when this server's collector watched it to its end.</summary>
+    private static string QuietStretch(WatchVerdict watch) =>
+        watch.IsAllClear ? "This server HAS been sampled before, so that stretch is genuinely quiet" : watch.Sentence!.TrimEnd('.');
+
+    private static Task<WatchVerdict> JudgeAsync(
+        NpgsqlDataSource postgres, string serverName, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken) =>
+        CollectorWatchReader.JudgeAsync(postgres, null, serverName, collectorName, startUtc, endUtc, cancellationToken: cancellationToken);
+
+    /// <summary>The <c>window_state</c> of an empty answer, null for an all-clear. <see cref="McpHelpers.WatchedStatus"/> reads it to change the status word (#12948).</summary>
+    private static string? WatchedState(WatchVerdict watch) => watch.IsAllClear ? null : watch.State;
+
+    /// <summary>The disclosure of an empty answer, made to agree with the watched-range sentence beside it (#12948).</summary>
+    private static TrendDisclosure WithWatch(TrendDisclosure disclosure, WatchVerdict watch)
+    {
+        if (watch.IsAllClear)
+        {
+            return disclosure;
+        }
+
+        var from = watch.FromUtc ?? disclosure.WindowEndUtc;
+        return disclosure with { Truncated = true, EffectiveStartUtc = from > disclosure.EffectiveStartUtc ? from : disclosure.EffectiveStartUtc };
+    }
 
     private static string NeverSampledMessage(string serverName, string what, string checkThis) =>
         $"No {what} samples have EVER been recorded for {serverName}. This is not an empty window: nothing at all has been stored for this server, so it is NOT a quiet server. {checkThis}";
@@ -1490,11 +1525,11 @@ public sealed class DarlingMcpTrendTools
         {
             /* #6453: no row EVER stored is a true negative, not "unavailable", when the collector's newest run completed
                clean: it looked and the server had nothing to report, which collection health calls HEALTHY. */
-            var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
-                postgres, serverId, serverName, collectorName, $"{what} samples", cancellationToken);
+            var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyAsync(
+                postgres, serverId, serverName, collectorName, $"{what} samples", (startUtc, windowEndUtc), cancellationToken);
             if (healthyEmpty != null)
             {
-                return EmptyStatus("empty", healthyEmpty, disclosure, databases);
+                return EmptyStatus("empty", healthyEmpty.Message, disclosure, databases, healthyEmpty.WindowState);
             }
 
             return EmptyStatus("unavailable", NeverSampledMessage(serverName, what, checkThis), disclosure, databases);
@@ -1529,17 +1564,21 @@ public sealed class DarlingMcpTrendTools
         */
         var pastRawHorizon = route.RawRetentionApplies && startUtc < route.ResolvedAtUtc - TimescaleSupport.RawRetentionSpan;
         var rawReaches = route.RawReaches(startUtc) ?? !pastRawHorizon;
-        if (rawReaches)
+        /* A window that ends before the store's oldest row has no served stretch to name, so its logged runs answer for all of it (#12948). */
+        var endsBeforeHistory = !pastRawHorizon && route.Coverage.RawOldestUtc >= windowEndUtc;
+        if (rawReaches || endsBeforeHistory)
         {
-            return EmptyStatus("empty", QuietWindowMessage(scoped, hours_back, what), disclosure, databases);
+            var watch = await JudgeAsync(postgres, probeServerName, collectorName, startUtc, windowEndUtc, cancellationToken);
+            return EmptyStatus("empty", QuietWindowMessage(scoped, hours_back, what, watch), WithWatch(disclosure, watch), databases, WatchedState(watch));
         }
 
         if (!pastRawHorizon && route.Coverage.RawOldestUtc is DateTime storeOldest)
         {
+            var heldWatch = await JudgeAsync(postgres, probeServerName, collectorName, storeOldest, windowEndUtc, cancellationToken);
             return EmptyStatus(
                 "empty",
-                $"No {what} samples were recorded for {scoped} between {storeOldest:o}: the oldest {route.RawTable} row this store holds for any server, and the end of the window. This server HAS been sampled before, so that stretch is genuinely quiet; the part of the window before {storeOldest:o} predates the store's history rather than being quiet, and widening hours_back cannot reach it.",
-                disclosure, databases);
+                $"No {what} samples were recorded for {scoped} between {storeOldest:o}: the oldest {route.RawTable} row this store holds for any server, and the end of the window. {QuietStretch(heldWatch)}; the part of the window before {storeOldest:o} predates the store's history rather than being quiet, and widening hours_back cannot reach it.",
+                WithWatch(disclosure, heldWatch), databases, WatchedState(heldWatch));
         }
 
         /* Past the horizon on the raw route with the rollup present: coverage put the read here because the
