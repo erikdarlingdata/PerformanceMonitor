@@ -59,7 +59,7 @@ public sealed class QueryFleetSummaryQueryStoreExactLiveTests
         {
             await connection.OpenAsync(ct);
             await PgMigrations.MigrateAsync(connection, ct);
-            Assert.SkipWhen(!await TimescaleSupport.TryEnableAsync(connection, null, ct), "The live #13108 tests need TimescaleDB.");
+            Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The live #13108 tests need TimescaleDB.");
             await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
             await ExecAsync(connection, "SELECT _timescaledb_functions.stop_background_workers()", ct);
