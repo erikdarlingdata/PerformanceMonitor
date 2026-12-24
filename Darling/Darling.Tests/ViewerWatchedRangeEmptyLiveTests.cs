@@ -160,7 +160,7 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
         {
             "LoadSchedulerIssuesAsync", "LoadSevereErrorsAsync", "LoadMemoryConditionsAsync", "LoadMemoryBrokerAsync", "LoadMemoryNodeOomAsync",
             "LoadSignificantWaitsAsync", "LoadCpuTasksAsync", "LoadIoIssuesAsync", "LoadDefaultTraceEventsAsync", "LoadConfigChangesAsync",
-            "LoadLongQueriesAsync",
+            "LoadLongQueriesAsync", "LoadSystemHealthChartsAsync",
         })
         {
             await Load(tab, load, [null]);
@@ -178,6 +178,14 @@ public sealed class ViewerWatchedRangeEmptyLiveTests
         foreach (var message in messages)
         {
             texts[message] = (Named<TextBlock>(tab, message).Text, ownMessage[message]);
+        }
+
+        /* #13043: these two sub-tabs hold charts, which a watched range keeps and any other gives up to the message. */
+        foreach (var name in new[] { "CorruptionEvents", "ContentionEvents" })
+        {
+            var message = Named<TextBlock>(tab, name + "NoDataMessage");
+            Assert.NotEqual(message.Visibility, Named<Grid>(tab, name + "Charts").Visibility);
+            texts[name] = (message.Visibility == Visibility.Visible ? message.Text : null, null);
         }
 
         texts["LongQueryCompletionsGrid"] = (ShownText(tab, "LongQueryCompletionsGrid"), LongQueriesEmptyText.Text(traceEnabled: true));
