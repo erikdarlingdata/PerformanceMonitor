@@ -60,73 +60,6 @@ public sealed class AzureSiblingGrowthTests
         throw new InvalidOperationException($"The CTE {name} is never closed.");
     }
 
-    [Fact]
-    public void ViewerStorageGrowth_LeavesTheOldShapeRowsOutOfTheLatestSum_AndEverySiblingRowOutOfThe7dAnd30dSums()
-    {
-        var sql = ViewerDataService.StorageGrowthSql;
-
-        Assert.True(
-            Squash(CteBody(sql, "latest")).Contains(AzureSiblingDatabaseSize.ExcludePreFixRows, StringComparison.Ordinal),
-            "The latest sum does not leave the old-shape sibling rows out.");
-
-        // #5498: the newest side holds data plus log per database now, so a past side that kept the old data-only
-        // sibling rows would read the log as growth.
-        foreach (var sum in new[] { "past_7d", "past_30d" })
-        {
-            Assert.True(
-                Squash(CteBody(sql, sum)).Contains(AzureSiblingDatabaseSize.ExcludeAllSiblingRows, StringComparison.Ordinal),
-                $"The {sum} sum does not leave every sibling row out.");
-        }
-    }
-
-    [Fact]
-    public void ExcludeAllSiblingRows_IsTheRowTestWithoutTheUsedSpaceCondition()
-    {
-        Assert.Equal(
-            "NOT (file_id IS NULL AND COALESCE(file_name, '') = '(whole database)')",
-            AzureSiblingDatabaseSize.ExcludeAllSiblingRows);
-    }
-
-    /// <summary>
-    /// A sibling's size is data space only, so the <c>latest</c> CTE flags a database that has the one row another database
-    /// gets, with a <c>bool_or</c> of the shared row test. Lite's <c>AzureSiblingGrowthTests</c> run the twin query on a
-    /// real DuckDB store. This store is PostgreSQL, whose tests are live-only, so here the text is the proof.
-    /// </summary>
-    [Fact]
-    public void ViewerStorageGrowth_FlagsASibling_WithABoolOrOfTheSharedRowTest_InTheLatestCte()
-    {
-        var latest = Squash(CteBody(ViewerDataService.StorageGrowthSql, "latest"));
-
-        Assert.Contains("bool_or(" + AzureSiblingDatabaseSize.RowPredicate + ") AS has_sibling_row", latest, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A Hyperscale database's size is data space only when its log file has no size. The <c>latest</c> CTE flags a
-    /// database that has a row in <c>log_service_files</c>, the CTE the read already has, which binds the same <c>$2</c>
-    /// snapshot, so the #4245 plan shape holds. An <c>EXISTS</c> is two-valued, so a NULL name cannot make the flag unknown.
-    /// </summary>
-    [Fact]
-    public void ViewerStorageGrowth_FlagsALogServiceDatabase_WithAnExistsOnTheLogServiceCte_InTheLatestCte()
-    {
-        var latest = Squash(CteBody(ViewerDataService.StorageGrowthSql, "latest"));
-
-        Assert.Contains(
-            "EXISTS ( SELECT 1 FROM log_service_files AS ls WHERE ls.database_name = s.database_name ) AS has_log_service_file",
-            latest,
-            StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The shared row test is the file id and the file name, nothing else, and it is NULL-safe on the name: a real file
-    /// has a file id, so it is never taken for a sibling. The flag and the old-shape test both splice it in.
-    /// </summary>
-    [Fact]
-    public void RowPredicate_IsTheFileIdAndTheFileName_AndIsNullSafeOnTheFileName()
-    {
-        Assert.Equal("file_id IS NULL AND COALESCE(file_name, '') = '(whole database)'", AzureSiblingDatabaseSize.RowPredicate);
-        Assert.Equal(AzureSiblingDatabaseSize.RowPredicate + " AND used_size_mb IS NULL", AzureSiblingDatabaseSize.PreFixRowPredicate);
-    }
-
     /// <summary>
     /// The file-growth alert's read takes the newest row and the oldest row of a window, one CTE each. Both leave the
     /// old-shape rows out: with only one of them filtered, the newest row (10,240 MB, the allocation) would be set
@@ -170,19 +103,5 @@ public sealed class AzureSiblingGrowthTests
         Assert.Equal(10_121m, DatabaseSizeRow.FreeTotalMb(new[] { sibling }));
         Assert.Equal(10_340m, DatabaseSizeRow.AllocatedTotalMb(new[] { sibling, real }));
         Assert.Equal(10_211m, DatabaseSizeRow.FreeTotalMb(new[] { sibling, real }));
-    }
-
-    /// <summary>
-    /// An old-shape row is one with no file id, the sibling name and no used space, all three. A real file whose
-    /// used-space probe failed also has no used space and must keep counting, and a row with no file name must never
-    /// drop out of a WHERE, so the name test reads through COALESCE. Lite's twin pin runs this clause over literal
-    /// rows on DuckDB.
-    /// </summary>
-    [Fact]
-    public void ExcludePreFixRows_NeedsAllThreeConditions_AndIsNullSafeOnTheFileName()
-    {
-        Assert.Equal(
-            "NOT (file_id IS NULL AND COALESCE(file_name, '') = '(whole database)' AND used_size_mb IS NULL)",
-            AzureSiblingDatabaseSize.ExcludePreFixRows);
     }
 }

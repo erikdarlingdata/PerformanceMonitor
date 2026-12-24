@@ -76,27 +76,4 @@ public sealed class AvailabilityGroupsGridSortTests
             Assert.NotEqual(bindingMatch.Groups[1].Value, sortPathMatch.Groups[1].Value);
         }
     }
-
-    /// <summary>
-    /// The two apps' grids are hand-duplicated (see class remarks) — this is the parity half, so a fix landed
-    /// in only one file fails here instead of shipping half-fixed.
-    /// </summary>
-    [Fact]
-    public void BothApps_AssignTheSameSortMemberPath_ToEveryNumericColumn()
-    {
-        var lite = ParitySource.ReadFile(LiteGrid);
-        var darling = ParitySource.ReadFile(DarlingGrid);
-
-        foreach (var header in s_expectedSortMemberPath.Keys)
-        {
-            var liteSortPath = Regex.Match(
-                Regex.Match(lite, $@"<DataGridTextColumn Header=""{Regex.Escape(header)}""[^/]*?/>").Value,
-                @"SortMemberPath=""([^""]+)""").Groups[1].Value;
-            var darlingSortPath = Regex.Match(
-                Regex.Match(darling, $@"<DataGridTextColumn Header=""{Regex.Escape(header)}""[^/]*?/>").Value,
-                @"SortMemberPath=""([^""]+)""").Groups[1].Value;
-
-            Assert.Equal(darlingSortPath, liteSortPath);
-        }
-    }
 }

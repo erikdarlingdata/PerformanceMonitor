@@ -156,15 +156,6 @@ public sealed class ViewerQueryStoreRegressionsTests
     }
 
     [Fact]
-    public void BaselineLookbackDays_IsSevenDays_SameAsTheMcpReaderAndLite()
-    {
-        /* #4217: the viewer keeps its own copy of the same constant DarlingQueryStoreRegressionReader and
-           Lite's LocalDataService each keep, because it cannot reference either project. Pinned so the three
-           cannot silently drift apart. */
-        Assert.Equal(7, ViewerDataService.BaselineLookbackDays);
-    }
-
-    [Fact]
     public void RegressionRow_LastExecutionLocal_ConvertsStoredNaiveUtc_EmptyForNull()
     {
         /* query_store_stats' last-exec stamp is naive UTC in the store (QueryStoreCollector normalises

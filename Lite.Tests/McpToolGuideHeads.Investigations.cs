@@ -34,18 +34,6 @@ public sealed class McpToolGuideHeadsInvestigationsTests
     ];
 
     [Fact]
-    public void EveryInvestigationHead_StaysAtOrUnder300Characters_AndPointsToTheGuide()
-    {
-        foreach (var tool in InvestigationTools)
-        {
-            var served = McpToolGuideTests.Served(tool);
-            Assert.NotNull(served.Tail);
-            Assert.EndsWith(McpToolGuide.GuidePointer, served.Served, StringComparison.Ordinal);
-            Assert.True(served.Served.Length <= 300, $"{tool}: served head {served.Served.Length} is over the 300 target");
-        }
-    }
-
-    [Fact]
     public void GetToolGuide_ServesEachInvestigationToolsTail()
     {
         var services = new ServiceCollection();

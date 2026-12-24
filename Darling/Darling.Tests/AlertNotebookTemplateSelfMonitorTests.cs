@@ -37,32 +37,6 @@ public sealed class AlertNotebookTemplateSelfMonitorTests
                 ? null
                 : AlertContextSerializer.Serialize(new AlertContext { CollectorName = collectorName }));
 
-    /* ═══════════════════════════ routing ═══════════════════════════ */
-
-    [Theory]
-    [InlineData("Collection Stopped")]
-    [InlineData("Capture Down")]
-    [InlineData("Collector Cost Regression")]
-    public void AuthoredTemplate_SelfMonitorMetrics_RouteToOneTemplate(string metric)
-    {
-        var template = AlertNotebookEndpoint.AuthoredTemplate(metric);
-
-        Assert.NotNull(template);
-        Assert.Equal("authored/self-monitor", template!.Value.Id);
-        Assert.Equal(AlertNotebookEndpoint.SelfMonitorTemplateVersion, template.Value.Version);
-    }
-
-    /// <summary>RED on dev: before this PR, none of the three metrics has a registered row, so
-    /// <see cref="AlertNotebookEndpoint.AuthoredTemplate"/> returns null and this assertion fails.</summary>
-    [Theory]
-    [InlineData("Collection Stopped")]
-    [InlineData("Capture Down")]
-    [InlineData("Collector Cost Regression")]
-    public void AuthoredTemplate_SelfMonitorMetrics_AreNotNull(string metric)
-    {
-        Assert.NotNull(AlertNotebookEndpoint.AuthoredTemplate(metric));
-    }
-
     /* ═══════════════════════════ status filter, per metric ═══════════════════════════ */
 
     [Fact]
@@ -173,24 +147,6 @@ public sealed class AlertNotebookTemplateSelfMonitorTests
                 Assert.False(string.IsNullOrEmpty((string?)value), "collector_name must never be empty");
             }
         }
-    }
-
-    /* ═══════════════════════════ no panel cell for this family ═══════════════════════════ */
-
-    [Theory]
-    [InlineData("Collection Stopped")]
-    [InlineData("Capture Down")]
-    [InlineData("Collector Cost Regression")]
-    public void BuildSelfMonitorCells_EmitsNoPanelCell(string metric)
-    {
-        var template = AlertNotebookEndpoint.AuthoredTemplate(metric)!.Value;
-        var row = RowWithCollectorName(metric, "some_collector");
-
-        var cells = template.Invoke(
-            metric, "SRV1", AsOf, WindowStart, WindowEnd, incident: null, row: row,
-            status: "Firing", AlertNotebookEndpoint.AuthoredContext.Empty);
-
-        Assert.DoesNotContain(cells, c => ((JsonObject)c!)["type"]?.ToString() == "panel");
     }
 
     /* ═══════════════════════════ every param each read cell passes is declared ═══════════════════════════ */

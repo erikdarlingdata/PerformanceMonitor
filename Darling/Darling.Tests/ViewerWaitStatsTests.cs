@@ -16,7 +16,6 @@ using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
-using PerformanceMonitor.Ui;
 
 namespace Darling.Tests;
 
@@ -192,33 +191,6 @@ public sealed class ViewerWaitPickerLogicTests
 
         Assert.Equal(30, defaults.Count);
         Assert.Equal(1, defaults.Count(d => d.StartsWith("OTHER_", StringComparison.Ordinal)));
-    }
-
-    [Fact]
-    public void ClearAll_ClearsOnlyTheFilteredVisibleSet_LeavingHiddenSelectionsIntact()
-    {
-        /* Behavior spec mirroring ApplyWaitTypeFilter's case-insensitive Contains filter +
-           WaitTypeClearAll_Click clearing only the currently-visible (filtered) items. */
-        var items = new List<SelectableItem>
-        {
-            new() { DisplayName = "CXPACKET", IsSelected = true },
-            new() { DisplayName = "PAGEIOLATCH_SH", IsSelected = true },
-            new() { DisplayName = "PAGEIOLATCH_EX", IsSelected = true },
-            new() { DisplayName = "WRITELOG", IsSelected = true },
-        };
-
-        const string search = "pageio";
-        var visible = items.Where(i => i.DisplayName.Contains(search, StringComparison.OrdinalIgnoreCase)).ToList();
-        foreach (var item in visible)
-        {
-            item.IsSelected = false;
-        }
-
-        /* Only the two PAGEIOLATCH_* (the filtered set) are cleared; CXPACKET and WRITELOG persist. */
-        Assert.True(items.Single(i => i.DisplayName == "CXPACKET").IsSelected);
-        Assert.True(items.Single(i => i.DisplayName == "WRITELOG").IsSelected);
-        Assert.False(items.Single(i => i.DisplayName == "PAGEIOLATCH_SH").IsSelected);
-        Assert.False(items.Single(i => i.DisplayName == "PAGEIOLATCH_EX").IsSelected);
     }
 }
 

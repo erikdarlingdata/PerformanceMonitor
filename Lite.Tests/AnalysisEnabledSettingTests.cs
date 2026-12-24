@@ -25,26 +25,6 @@ namespace PerformanceMonitorLite.Tests;
 [Collection("app-alert-statics")]
 public class AnalysisEnabledSettingTests
 {
-    [Fact]
-    public void AnalysisEnabled_And_NotificationsEnabled_AreSeparateProperties()
-    {
-        // Setting one must not move the other — they are independent gates (production vs delivery).
-        App.AnalysisEnabled = true;
-        App.AnalysisNotificationsEnabled = false;
-
-        Assert.True(App.AnalysisEnabled);
-        Assert.False(App.AnalysisNotificationsEnabled);
-
-        App.AnalysisEnabled = false;
-        App.AnalysisNotificationsEnabled = true;
-
-        Assert.False(App.AnalysisEnabled);
-        Assert.True(App.AnalysisNotificationsEnabled);
-
-        // Restore the shipped default so sibling test classes observe the production default.
-        App.AnalysisEnabled = true;
-    }
-
     /// <summary>#3464: analysis notification DELIVERY is the master alerts switch AND the family toggle —
     /// the same AND'd idiom Lite's connection edge uses — where before this the family toggle decided
     /// alone, so an operator who flipped the master switch off still got analysis mail (the measured

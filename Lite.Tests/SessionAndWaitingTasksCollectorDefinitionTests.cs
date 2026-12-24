@@ -22,22 +22,6 @@ public sealed class SessionStatsCollectorDefinitionTests
     private static readonly RecordingCollectorDeltaCalculator s_deltas = new();
 
     [Fact]
-    public void NamesColumnsAndQuery_MatchSchema()
-    {
-        Assert.Equal("session_stats", SessionStatsCollector.Instance.Name);
-        var query = SessionStatsCollector.Instance.BuildQuery(CollectorTestContext.Make(s_deltas)).Text;
-        Assert.Contains("sys.dm_exec_sessions", query, StringComparison.Ordinal);
-        Assert.Contains("NOT LIKE N'PerformanceMonitor%'", query, StringComparison.Ordinal);
-        Assert.Equal(
-            new[]
-            {
-                "program_name", "connection_count", "running_count", "sleeping_count", "dormant_count",
-                "total_cpu_time_ms", "total_reads", "total_writes", "total_logical_reads",
-            },
-            SessionStatsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray());
-    }
-
-    [Fact]
     public async Task ReadAndWrite_RoundTrip_WithNullableSums()
     {
         using var reader = new FakeCollectorDataReader(

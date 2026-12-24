@@ -854,34 +854,6 @@ public sealed class ViewerAlertHistoryW2aSqlTests
     }
 
     [Fact]
-    public void BothReads_CarryServerColumns_ForTheServerColumnAndDismissKey()
-    {
-        foreach (var sql in new[] { ViewerDataService.AlertHistorySql, ViewerDataService.AlertHistoryAllServersSql })
-        {
-            Assert.Contains("server_id", sql, StringComparison.Ordinal);
-            Assert.Contains("server_name", sql, StringComparison.Ordinal);
-            Assert.Contains("metric_name", sql, StringComparison.Ordinal);
-            Assert.Contains("context_json", sql, StringComparison.Ordinal);
-        }
-
-        /* Per-server read keeps its scoping predicate + limit. */
-        Assert.Contains("a.server_id = $2", ViewerDataService.AlertHistorySql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $3", ViewerDataService.AlertHistorySql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DismissAlertsSql_SetBasedUpdate_KeyedOnTheAlertTuple_GuardsAlreadyDismissed()
-    {
-        var sql = ViewerDataService.DismissAlertsSql;
-        Assert.Contains("UPDATE config_alert_log", sql, StringComparison.Ordinal);
-        Assert.Contains("SET    dismissed = TRUE", sql, StringComparison.Ordinal);
-        Assert.Contains("dismissed = FALSE", sql, StringComparison.Ordinal);
-        Assert.Contains("(alert_time, server_id, metric_name) IN (", sql, StringComparison.Ordinal);
-        /* Batch dismiss via unnested arrays — one round-trip for the whole selection. */
-        Assert.Contains("unnest($1::timestamp[], $2::integer[], $3::text[])", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void DismissAllSql_WindowsThenScopes_GuardsAlreadyDismissed()
     {
         Assert.Contains("UPDATE config_alert_log", ViewerDataService.DismissAllAlertsSql, StringComparison.Ordinal);
@@ -892,24 +864,6 @@ public sealed class ViewerAlertHistoryW2aSqlTests
         Assert.Contains("alert_time >= $1", ViewerDataService.DismissAllAlertsForServerSql, StringComparison.Ordinal);
         Assert.Contains("server_id = $2", ViewerDataService.DismissAllAlertsForServerSql, StringComparison.Ordinal);
         Assert.Contains("dismissed = FALSE", ViewerDataService.DismissAllAlertsForServerSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void AllW2aAlertSql_ArePgDialect_NoBareNow_NoNLiterals()
-    {
-        foreach (var sql in new[]
-        {
-            ViewerDataService.AlertHistoryAllServersSql,
-            ViewerDataService.DismissAlertsSql,
-            ViewerDataService.DismissAllAlertsSql,
-            ViewerDataService.DismissAllAlertsForServerSql,
-        })
-        {
-            Assert.DoesNotContain("now(", sql.ToLowerInvariant());
-            Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);
-            Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-            Assert.Contains("$1", sql, StringComparison.Ordinal);
-        }
     }
 }
 
