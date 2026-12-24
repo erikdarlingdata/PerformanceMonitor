@@ -318,13 +318,15 @@ public sealed class ViewerQueryStoreShortOldWindowLiveTests
     }
 
     /// <summary>#13062: a table row with no interval start has no place in the trend, so where raw no longer holds the range the table does not answer.</summary>
-    [Fact]
-    public async Task Trend_LeavesTheTableAlone_WhenARowHasNoIntervalStart()
+    [Theory]
+    [InlineData("")]
+    [InlineData(", collection_time = @at")]
+    public async Task Trend_LeavesTheTableAlone_WhenARowHasNoIntervalStart(string collectedLater)
     {
         var ct = TestContext.Current.CancellationToken;
         await using var rig = await StartAsync(ct, timescale: false);
         await DropDaySFromRawAsync(rig, ct);
-        await ExecAsync(rig, "UPDATE collect.query_store_interval_wide SET interval_start_time_utc = NULL WHERE server_id = @server_id AND query_id = 1", null, ct);
+        await ExecAsync(rig, $"UPDATE collect.query_store_interval_wide SET interval_start_time_utc = NULL{collectedLater} WHERE server_id = @server_id AND query_id = 1", End.AddHours(1), ct);
         await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
 
         var trend = await viewer.GetQueryStoreDurationTrendAsync(ServerId, S, End, literalEndUtc: End, cancellationToken: ct);
