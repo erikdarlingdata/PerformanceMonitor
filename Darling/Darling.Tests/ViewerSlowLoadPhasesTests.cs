@@ -332,6 +332,47 @@ public sealed class ViewerSlowLoadPhasesTests
         Assert.True(startedBeforeRelease, "the Resource Semaphore reads did not start while the Plan Cache read was still out");
     }
 
+    /// <summary>#13021: a pressure chart with no bar gives its plot to the watched-range sentence (here the unknown one: the store answers nothing).</summary>
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    public void MemoryPressureChart_WithNoBar_SaysWhatWasWatched(int indicator, bool saysIt)
+    {
+        ViewerServerTab? shown = null;
+        var isEmpty = false;
+        var text = "";
+        LoadTabAndReadTheLine(
+            new DarlingServer(1, "memory-watched", "memory-watched", true, null),
+            tab =>
+            {
+                shown = tab;
+                tab.MemoryReadsOverride = new ViewerServerTab.MemoryTabReads(
+                    () => Task.FromResult<MemoryStatsRow?>(null),
+                    (_, _) => Task.FromResult(new List<MemoryTrendPoint>()),
+                    (_, _) => Task.FromResult(new List<MemoryGrantTrendPoint>()),
+                    (_, _) => Task.FromResult(new List<string>()),
+                    (_, _) => Task.FromResult(new List<MemoryGrantChartPoint>()),
+                    (_, _) => Task.FromResult((DateTime?)null),
+                    (_, _) => Task.FromResult(new List<MemoryPressureEventRow> { new(DateTime.UtcNow.AddHours(-1), "RESOURCE_MEM_STEADY", indicator, 0) }),
+                    (_, _, _) => Task.FromResult(new Dictionary<string, List<MemoryClerkTrendPoint>>()),
+                    (_, _) =>
+                    {
+                        /* The nested Plan Cache load starts after the pressure chart has its words. */
+                        var panel = (PerformanceMonitor.Ui.ChartPanel)shown!.MemoryPressureEventsChart.Parent;
+                        (isEmpty, text) = (panel.IsEmpty, panel.EmptyText);
+                        return Task.FromResult(new List<PlanCacheTrendPoint>());
+                    },
+                    (_, _) => Task.FromResult(new List<PlanCacheGroupRow>()),
+                    (_, _) => Task.FromResult(new PlanCacheSummary(0, 0, null)),
+                    (_, _) => Task.FromResult(new List<MemoryGrantWindowRow>()),
+                    (_, _) => Task.FromResult(new List<ResourceSemaphoreRow>()));
+            },
+            tab => InnerTabIndexOf(tab, "Memory"));
+
+        Assert.Equal(saysIt, isEmpty);
+        Assert.Equal(saysIt ? PerformanceMonitor.Common.WatchVerdict.Unknown.Sentence : "", text);
+    }
+
     /// <summary>Loads one inner tab of a server tab whose reads <paramref name="seam"/> has replaced, on a clock that always writes its line, and returns the line.</summary>
     private static string LoadTabAndReadTheLine(DarlingServer server, Action<ViewerServerTab> seam, Func<ViewerServerTab, int> tabIndex)
     {

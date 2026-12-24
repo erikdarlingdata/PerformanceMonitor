@@ -84,22 +84,21 @@ public partial class ViewerServerTab
                 }
             }
 
-            var model = await Task.Run(async () =>
+            var (model, pairRows) = await Task.Run(async () =>
             {
                 var rows = await _dataService.GetBlockingPairRowsAsync(_server.ServerId, start, end);
                 var reconstruction = BlockingChainReconstructor.Reconstruct(
                     rows, maxDepth: 50, maxPairs: 5000, stepBudget: 100_000, scopeByMonitorLoop: true);
-                return BlockingChainViewerProjection.BuildModelForSession(
-                    reconstruction, monitorLoop, spid, ecid, ViewerTimeHelper.ForServerClockDisplay);
+                return (BlockingChainViewerProjection.BuildModelForSession(
+                    reconstruction, monitorLoop, spid, ecid, ViewerTimeHelper.ForServerClockDisplay), rows.Count);
             });
 
             if (model == null)
             {
+                var text = await _dataService.NoBlockChainTextAsync(_server.ServerId, spid, pairRows, start, end, BannerTime);
                 MessageBox.Show(
                     Window.GetWindow(this)!,
-                    $"No reconstructable blocking chain for SPID {spid} in this window.\n\n" +
-                    "The session may not have been blocked (or blocking) in any captured blocked-process " +
-                    "report or DMV blocking snapshot in this window.",
+                    text,
                     "No Block Chain",
                     MessageBoxButton.OK,
                     MessageBoxImage.Information);

@@ -35,7 +35,7 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
 
     private static readonly string[] Collectors = ["pg_database_stats", "pg_statement_stats", "pg_wait_stats", "pg_io_stats", "pg_replication_stats",
         "pg_server_config", "pg_log_events", "pg_deadlocks", "pg_session_states", "pg_xmin_horizon", "pg_autovacuum_stats", "pg_replication_slots",
-        "pg_subscription_stats", "pg_table_bloat_stats", "pg_index_usage_stats", "pg_instance_events", "pg_wait_sampling", "pg_progress"];
+        "pg_subscription_stats", "pg_table_bloat_stats", "pg_index_usage_stats", "pg_instance_events", "pg_wait_sampling", "pg_progress", "pg_index_gaps"];
 
     /// <summary>Each load, its note, the start of the sentence it keeps for a watched range, and whether only Aurora has it.</summary>
     private static readonly (string Load, string Note, string Healthy, bool Aurora)[] Panels =
@@ -59,6 +59,8 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
         ("LoadPgStorageMainAsync", "PgIndexUsageNote", "No index of at least 64 KB was recorded on this server in this window.", false),
         ("LoadPgWaitSamplingAsync", "PgWaitSamplingNote", "No wait samples were taken for this server in this window.", false),
         ("LoadPgProgressAsync", "PgProgressNote", "No index build, ANALYZE, CLUSTER, base backup or COPY was running", false),
+        ("LoadPgIndexGapsAsync", "PgIndexGapsNote", "No duplicate index, overlapping index or foreign key without an index was stored in this window.", false),
+        ("LoadPgVacuumAdviceAsync", "PgVacuumAdviceNote", "No vacuum recommendations for this window.", false),
         ("LoadPgInstanceEventsAsync", "PgInstanceEventsNote", "No control-plane event was stored in this window.", true),
         ("LoadPgWaitStatsAsync", "PgWaitsNote", "No wait time was recorded for this server in this window.", true),
         ("LoadPgWaitTrendAsync", "PgWaitTrendNote", "There is no wait time to chart in this window.", true),
@@ -102,7 +104,15 @@ FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, inte
                     /* An Aurora server never lists a standby, watched or not. */
                     if (sentence is null || (aurora && panel.Note == "PgReplicationStatsNote"))
                     {
-                        Assert.StartsWith(panel.Healthy, text, StringComparison.Ordinal);
+                        /* The advice note opens with what the advice is missing, so its answer can be in the help text. */
+                        if (panel.Note == "PgVacuumAdviceNote")
+                        {
+                            Assert.Contains(panel.Healthy, text, StringComparison.Ordinal);
+                        }
+                        else
+                        {
+                            Assert.StartsWith(panel.Healthy, text, StringComparison.Ordinal);
+                        }
                     }
                     else
                     {
@@ -161,7 +171,11 @@ FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, inte
                             await (Task)method.Invoke(tab, arguments)!;
                         }
 
-                        check(name => ((TextBlock)tab.FindName(name)).Text);
+                        check(name =>
+                        {
+                            var block = (TextBlock)tab.FindName(name);
+                            return block.Text + "\n" + System.Windows.Automation.AutomationProperties.GetHelpText(block);
+                        });
                     }
                     finally
                     {

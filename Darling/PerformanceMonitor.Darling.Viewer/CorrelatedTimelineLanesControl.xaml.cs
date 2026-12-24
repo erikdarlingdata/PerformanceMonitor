@@ -101,6 +101,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
             chart.Refresh();
             // Disable zoom/pan/drag but keep mouse events for crosshair
             chart.UserInputProcessor.UserActionResponses.Clear();
+            chart.SizeChanged += (_, _) => WrapUnwatchedLane(chart);
             SetupLaneDrillDown(chart);
         }
 
@@ -333,6 +334,16 @@ public partial class CorrelatedTimelineLanesControl : UserControl
                 blockingTask.IsCompletedSuccessfully ? blockingTask.Result.Select(d => d.Time) : [],
                 deadlockTask.IsCompletedSuccessfully ? deadlockTask.Result.Select(d => d.Time) : [], timer);
 
+            /* #13021: an empty lane says "nothing here" only for a watched range. A lane whose read failed keeps its failure note. */
+            List<(ScottPlot.WPF.WpfPlot Chart, (string, string?)[] Sides)> emptyLanes = [];
+            if (cpuTask.IsCompletedSuccessfully && cpuTask.Result.Count == 0) emptyLanes.Add((CpuChart, [("cpu_utilization", null)]));
+            if (waitTask.IsCompletedSuccessfully && waitTask.Result.Count == 0) emptyLanes.Add((WaitStatsChart, [("wait_stats", null)]));
+            if (blockingTask.IsCompletedSuccessfully && deadlockTask.IsCompletedSuccessfully && blockingTask.Result.Count == 0 && deadlockTask.Result.Count == 0)
+                emptyLanes.Add((BlockingChart, [("blocked_process_report", "dmv_blocking_snapshot"), ("deadlocks", null)]));
+            if (memoryTask.IsCompletedSuccessfully && memoryTask.Result.Count == 0) emptyLanes.Add((MemoryChart, [("memory_stats", null)]));
+            if (fileIoTask.IsCompletedSuccessfully && fileIoTask.Result.Count == 0) emptyLanes.Add((FileIoChart, [("file_io_stats", null)]));
+            if (emptyLanes.Count > 0) await ViewerServerTab.Timed(timer, "empty lanes watched range read", ShowUnwatchedLanesAsync(emptyLanes, startUtc, endUtc, cancel));
+
             /* The reads that failed, named in lane order for the host's status line; null when every lane read. A failed baseline
                read alone is logged and is not a failed refresh: its lane drew, and only the band is missing. */
             (string Read, Task Task)[] laneReads =
@@ -382,6 +393,33 @@ public partial class CorrelatedTimelineLanesControl : UserControl
 
         var start = await ViewerBlockingLaneDataStart.ChooseAsync(blockingProbe, deadlockProbe, blockingBars, deadlockBars);
         ViewerServerTab.UpdateTruncationBanner(BlockingLaneDataStartBanner, start, startUtc);
+    }
+
+    private async Task<int> ShowUnwatchedLanesAsync(
+        List<(ScottPlot.WPF.WpfPlot Chart, (string, string?)[] Sides)> emptyLanes, DateTime startUtc, DateTime endUtc, System.Threading.CancellationToken cancel)
+    {
+        if (cancel.IsCancellationRequested)
+            return 0;
+
+        DarlingServer? server = null;
+        try
+        {
+            server = (await _dataService!.GetServersAsync(cancel)).FirstOrDefault(s => s.ServerId == _serverId);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ViewerLogger.Warn("CorrelatedLanes", $"server read for the empty lanes failed: {ex.Message}");
+        }
+
+        foreach (var (chart, sides) in emptyLanes)
+        {
+            var sentence = await _dataService!.EmptyLaneSentenceAsync(server, _serverId, startUtc, endUtc, ViewerServerTab.BannerTime, sides);
+            if (cancel.IsCancellationRequested)
+                return 0;
+            ShowUnwatchedLane(chart, sentence);
+        }
+
+        return emptyLanes.Count;
     }
 
     internal void UpdateBlockingLane(List<(double Time, double Value)> blockingData,
@@ -712,6 +750,38 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     /// <summary>The sentence an empty lane shows, the one the other charts use.</summary>
     private string EmptySentence(ScottPlot.WPF.WpfPlot chart) => $"No {LaneName(chart)} data in this window";
 
+    /// <summary>The empty lanes whose range was not watched, with the whole sentence each one shows (#13021).</summary>
+    private readonly Dictionary<ScottPlot.WPF.WpfPlot, (ScottPlot.Plottables.Annotation Note, string Sentence)> _unwatchedLanes = [];
+
+    /// <summary>Puts <paramref name="unwatched"/> in place of the lane's empty sentence. Null keeps the empty sentence (#13021).</summary>
+    internal void ShowUnwatchedLane(ScottPlot.WPF.WpfPlot chart, string? unwatched)
+    {
+        if (unwatched is null || EmptyNotes(chart).FirstOrDefault() is not { } note)
+            return;
+
+        note.LabelFontSize = UnwatchedFontSize;
+        _unwatchedLanes[chart] = (note, unwatched);
+        WrapUnwatchedLane(chart);
+    }
+
+    /* A lane is short, so the sentence takes a smaller size than the empty one and breaks to the lane's width. */
+    private const float UnwatchedFontSize = 12;
+
+    private void WrapUnwatchedLane(ScottPlot.WPF.WpfPlot chart)
+    {
+        if (!_unwatchedLanes.TryGetValue(chart, out var lane) || !chart.Plot.PlottableList.Contains(lane.Note))
+            return;
+
+        lane.Note.LabelText = ChartCaption.Wrap(lane.Sentence, chart.ActualWidth > 0 ? chart.ActualWidth : 650, UnwatchedFontSize);
+        chart.Refresh();
+    }
+
+    /// <summary>The lane's note that claims an empty window: the empty sentence, or the one that says the range was not watched.</summary>
+    private List<ScottPlot.Plottables.Annotation> EmptyNotes(ScottPlot.WPF.WpfPlot chart) =>
+        chart.Plot.GetPlottables<ScottPlot.Plottables.Annotation>()
+            .Where(a => a.LabelText == EmptySentence(chart) || (_unwatchedLanes.TryGetValue(chart, out var lane) && ReferenceEquals(lane.Note, a)))
+            .ToList();
+
     /// <summary>The lane's name in its empty sentence, the one Initialize uses before the first read.</summary>
     private string LaneName(ScottPlot.WPF.WpfPlot chart) =>
         chart == CpuChart ? "SQL CPU"
@@ -761,7 +831,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
 
     private void AddFailureNote(ScottPlot.WPF.WpfPlot chart, string failureNote)
     {
-        foreach (var empty in chart.Plot.GetPlottables<ScottPlot.Plottables.Annotation>().Where(a => a.LabelText == EmptySentence(chart)).ToList())
+        foreach (var empty in EmptyNotes(chart))
             chart.Plot.Remove(empty);
         var note = chart.Plot.Add.Annotation(failureNote, ScottPlot.Alignment.MiddleCenter);
         note.LabelFontColor = ChartStyle.GetThemeColors().Text;

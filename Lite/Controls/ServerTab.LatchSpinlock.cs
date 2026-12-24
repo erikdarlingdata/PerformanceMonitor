@@ -68,12 +68,29 @@ public partial class ServerTab : UserControl
 
             /* #4966: both trends draw a flat zero over an empty stretch, so each says where its collector's coverage starts.
                The probes run after the charts and grids are bound; one that throws costs only its note. */
-            await RefreshStoredWindowBannerAsync(QueryWindowRelation.LatchStats, LatchStatsWindowTruncatedBanner, hoursBack, fromDate, toDate);
-            await RefreshStoredWindowBannerAsync(QueryWindowRelation.SpinlockStats, SpinlockStatsWindowTruncatedBanner, hoursBack, fromDate, toDate);
+            var latchTrendRows = latchTrendTask.Result.Count;
+            var latchWatched = await RefreshStoredWindowBannerAsync(QueryWindowRelation.LatchStats, LatchStatsWindowTruncatedBanner, hoursBack, fromDate, toDate, latchTrendRows);
+            ShowEmptyChartWatched(LatchStatsChart, LatchStatsWindowTruncatedBanner, latchTrendRows == 0, latchWatched);
+            ShowEmptySnapshotWatched(LatchStatsGrid, latchSnapshotTask.Result.Count, latchWatched);
+
+            var spinlockTrendRows = spinlockTrendTask.Result.Count;
+            var spinlockWatched = await RefreshStoredWindowBannerAsync(QueryWindowRelation.SpinlockStats, SpinlockStatsWindowTruncatedBanner, hoursBack, fromDate, toDate, spinlockTrendRows);
+            ShowEmptyChartWatched(SpinlockStatsChart, SpinlockStatsWindowTruncatedBanner, spinlockTrendRows == 0, spinlockWatched);
+            ShowEmptySnapshotWatched(SpinlockStatsGrid, spinlockSnapshotTask.Result.Count, spinlockWatched);
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshLatchSpinlockAsync failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>An empty snapshot grid gives the watched-range sentence, or the default text for a watched range (#13021).</summary>
+    private static void ShowEmptySnapshotWatched(DataGrid grid, int rowCount, PerformanceMonitor.Common.WatchVerdict? watched)
+    {
+        if (rowCount == 0)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetText(grid, watched?.Sentence);
+            PerformanceMonitor.Ui.EmptyState.Show(grid, isEmpty: true);
         }
     }
 
@@ -82,6 +99,8 @@ public partial class ServerTab : UserControl
     /// <see cref="UpdateLockWaitTrendChart"/>.</summary>
     private void UpdateLatchStatsChart(List<LatchStatsTrendPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
+        GivePlotBack(LatchStatsChart, data.Count > 0);
+
         DateTime rangeStart, rangeEnd;
         if (fromDate.HasValue && toDate.HasValue)
         {
@@ -104,6 +123,8 @@ public partial class ServerTab : UserControl
     /// <see cref="UpdateLatchStatsChart"/>.</summary>
     private void UpdateSpinlockStatsChart(List<SpinlockStatsTrendPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
+        GivePlotBack(SpinlockStatsChart, data.Count > 0);
+
         DateTime rangeStart, rangeEnd;
         if (fromDate.HasValue && toDate.HasValue)
         {

@@ -847,6 +847,7 @@ public partial class ServerTab : UserControl
     {
         ClearChart(LockWaitTrendChart);
         ApplyTheme(LockWaitTrendChart);
+        GivePlotBack(LockWaitTrendChart, data.Count > 0);
 
         DateTime rangeStart, rangeEnd;
         if (fromDate.HasValue && toDate.HasValue)

@@ -394,9 +394,9 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL CPU grid build", () => PgCpuGrid.ItemsSource = rows);
         UpdateTruncationBanner(PgCpuDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL CPU"), startUtc);
         var cpuMinutes = await Timed(timer, "collector schedule read", EffectiveCollectorMinutesAsync("pg_cpu_utilization", 5));
-        PerformanceMonitor.Ui.EmptyState.SetMessage(PgCpuNote, PanelNote("pg_cpu_utilization", rows.Count,
+        PerformanceMonitor.Ui.EmptyState.SetMessage(PgCpuNote, await WatchedPanelNoteAsync("pg_cpu_utilization", rows.Count,
             $"This collector samples AWS Performance Insights {CollectorCadenceText.Every(cpuMinutes)}, so a server added "
-            + "recently may have nothing here yet."));
+            + "recently may have nothing here yet.", startUtc, endUtc, timer));
     }
 
     /// <summary>
@@ -1409,6 +1409,7 @@ public partial class ViewerServerTab
         var xminAsk = PgWatchedAsync("pg_xmin_horizon", xminTask.Result.Rows.Count, startUtc, endUtc, timer);
         var autovacuumAsk = PgWatchedAsync("pg_autovacuum_stats", autovacuumTask.Result.Count, startUtc, endUtc, timer);
         await Task.WhenAll(sessionsAsk, xminAsk, autovacuumAsk);
+        _pgAutovacuumWatched = (startUtc, endUtc, await autovacuumAsk);
         askFanOut.Release();
         UpdateTruncationBanner(PgSessionStatesDataStartBanner, sessionsStart.Start, startUtc);
         UpdateTruncationBanner(PgXminDataStartBanner, xminStart.Start, startUtc);
@@ -1552,10 +1553,10 @@ public partial class ViewerServerTab
             + (window.UnreadableSamples == 0 ? "" : $", {window.UnreadableSamples} not counted because the login could not see other backends");
 
         ShowNote(PgAutovacuumWorkersNote, newest.Count == 0
-            ? PanelNoteParts("pg_autovacuum_workers", 0,
+            ? await WatchedPanelNotePartsAsync("pg_autovacuum_workers", 0,
                 "No autovacuum worker sample was collected for this server in this window.",
                 "No autovacuum worker sample was collected for this server in this window. The collector runs every minute, so a server it has not reached yet has none. "
-                + "It does not run on a read replica, which has no autovacuum.")
+                + "It does not run on a read replica, which has no autovacuum.", startUtc, endUtc, timer)
             : unreadableNewest
                 ? new PanelNoteText("This login cannot see other backends, so the worker count is unknown. GRANT pg_monitor TO <the monitoring login>; fixes it. " + windowLine + ".", null)
                 : rows.Count == 0
@@ -1573,8 +1574,9 @@ public partial class ViewerServerTab
         {
             var section = await Timed(timer, "PostgreSQL vacuum advice read", _dataService.GetPgVacuumAdviceAsync(_server.ServerId, startUtc, endUtc));
             var rows = PgDisplay.VacuumAdvice(section);
+            var emptyText = rows.Count > 0 ? PgDisplay.NoVacuumAdviceText : await VacuumAdviceEmptyTextAsync(startUtc, endUtc, timer);
             ClientStep(timer, "PostgreSQL vacuum advice grid build", () => PgVacuumAdviceGrid.ItemsSource = rows);
-            ShowNote(PgVacuumAdviceNote, new PanelNoteText(PgDisplay.VacuumAdviceNote(section), null));
+            ShowNote(PgVacuumAdviceNote, new PanelNoteText(PgDisplay.VacuumAdviceNote(section, emptyText), null));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1793,10 +1795,16 @@ public partial class ViewerServerTab
         ClientStep(timer, "PostgreSQL write stats grid build", () => PgWriteStatsGrid.ItemsSource = row is null ? null : PgDisplay.WriteStatsRows(row, _server.EngineKind, _server.PostgresMajorVersion));
         /* #4966: the row already holds the window's first sample (WindowStartUtc), so it is the coverage start and needs no probe. */
         UpdateTruncationBanner(PgWriteStatsDataStartBanner, row?.WindowStartUtc, startUtc);
-        PerformanceMonitor.Ui.EmptyState.SetShortened(PgWriteStatsNote, row is null
-            ? "A change needs two collections, so a newly added server shows nothing here yet."
-            : PgDisplay.WriteStatsShortNote(row, _server.EngineKind),
-            row is null ? null : PgDisplay.WriteStatsNote(row, _server.EngineKind));
+        if (row is null)
+        {
+            const string tooFewSamples = "A change needs two collections, so a newly added server shows nothing here yet.";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(PgWriteStatsNote,
+                PgRangeNote(await PgWatchedAsync("pg_write_stats", 0, startUtc, endUtc, timer), tooFewSamples, tooFewSamples).Short);
+            return;
+        }
+
+        PerformanceMonitor.Ui.EmptyState.SetShortened(PgWriteStatsNote,
+            PgDisplay.WriteStatsShortNote(row, _server.EngineKind), PgDisplay.WriteStatsNote(row, _server.EngineKind));
     }
 
     /// <summary>Replication — slot WAL retention and the xmin each slot pins.</summary>
@@ -2123,10 +2131,10 @@ public partial class ViewerServerTab
         var foreignKeys = rows.Count(r => r.Kind == "Foreign key");
 
         ShowNote(PgIndexGapsNote, rows.Count == 0
-            ? PanelNoteParts("pg_index_gaps", 0,
+            ? await WatchedPanelNotePartsAsync("pg_index_gaps", 0,
                 "No duplicate index, overlapping index or foreign key without an index was stored in this window.",
                 "No finding was stored in this window. The collector runs once a day and stores a row only for a finding, so an empty list is either a schema with none or a collector "
-                + "that has not run yet. Collector health on the Overview tab lists its runs.")
+                + "that has not run yet. Collector health on the Overview tab lists its runs.", startUtc, endUtc, timer)
             : new PanelNoteText($"{CountText.Plural(rows.Count - foreignKeys, "redundant index", "redundant indexes")} ({droppable} droppable), {CountText.Plural(foreignKeys, "foreign key")} without an index"
               + ". Scans count from the last statistics reset. Check an index's use before you drop it with DROP INDEX CONCURRENTLY.",
                 "A count of 0 right after a reset says little. A blank count means the usage collector has no row for the index."));

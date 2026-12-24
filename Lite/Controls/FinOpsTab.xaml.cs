@@ -1283,13 +1283,16 @@ public partial class FinOpsTab : UserControl
 
     internal const string HighImpactNoneFound = "No high-impact queries found for this time range.";
 
-    /// <summary>The empty High Impact grid's text: the watched-range sentence when query_stats did not watch the whole range (#12948).</summary>
-    internal static async System.Threading.Tasks.Task<string> HighImpactEmptyTextAsync(LocalDataService dataService, int serverId, int hoursBack, TimeZoneInfo zone)
+    internal const string ExpensiveQueriesNoneFound = "No expensive queries found";
+    internal const string WaitCategoriesNoneFound = "No wait stats data available";
+
+    /// <summary>An empty panel's text: the watched-range sentence when the collector did not watch the whole range, else <paramref name="usual"/> (#12948, #13021).</summary>
+    internal static async System.Threading.Tasks.Task<string> EmptyRangeTextAsync(LocalDataService dataService, int serverId, string collectorName, string usual, int hoursBack, TimeZoneInfo zone)
     {
         var end = DateTime.UtcNow;
-        var verdict = await Task.Run(() => dataService.JudgeWatchedRangeAsync(serverId, "query_stats", end.AddHours(-hoursBack), end,
+        var verdict = await Task.Run(() => dataService.JudgeWatchedRangeAsync(serverId, collectorName, end.AddHours(-hoursBack), end,
             t => ServerTimeHelper.FormatInstant(t, zone, "yyyy-MM-dd HH:mm")));
-        return verdict.Sentence ?? HighImpactNoneFound;
+        return verdict.Sentence ?? usual;
     }
 
     private async System.Threading.Tasks.Task LoadHighImpactQueriesAsync(int serverId, System.Threading.CancellationToken cancellationToken = default)
@@ -1302,7 +1305,7 @@ public partial class FinOpsTab : UserControl
             var hoursBack = LiteTimeRange.HoursBackOf(HighImpactTimeRangePicker, 24);
             var data = await Task.Run(() => _dataService.GetHighImpactQueriesAsync(serverId, hoursBack, cancellationToken));
             var emptyText = data.Count == 0
-                ? await HighImpactEmptyTextAsync(_dataService, serverId, hoursBack, await SelectedServerDayZoneAsync(serverId))
+                ? await EmptyRangeTextAsync(_dataService, serverId, "query_stats", HighImpactNoneFound, hoursBack, await SelectedServerDayZoneAsync(serverId))
                 : HighImpactNoneFound;
             if (_loads.Superseded(nameof(LoadHighImpactQueriesAsync), gen)) return;
             HighImpactNoDataMessage.Text = emptyText;
@@ -1329,7 +1332,11 @@ public partial class FinOpsTab : UserControl
         {
             var hoursBack = LiteTimeRange.HoursBackOf(WaitStatsTimeRangePicker, 24);
             var data = await Task.Run(() => _dataService.GetWaitCategorySummaryAsync(serverId, hoursBack, cancellationToken));
+            var emptyText = data.Count == 0
+                ? await EmptyRangeTextAsync(_dataService, serverId, "wait_stats", WaitCategoriesNoneFound, hoursBack, await SelectedServerDayZoneAsync(serverId))
+                : WaitCategoriesNoneFound;
             if (_loads.Superseded(nameof(LoadWaitCategorySummaryAsync), gen)) return;
+            WaitCategorySummaryNoDataMessage.Text = emptyText;
 
             // Compute proportional cost shares — scaled to time window
             if (_currentServerMonthlyCost > 0 && data.Count > 0)
@@ -1365,7 +1372,11 @@ public partial class FinOpsTab : UserControl
         {
             var hoursBack = LiteTimeRange.HoursBackOf(ExpensiveQueriesTimeRangePicker, 24);
             var data = await Task.Run(() => _dataService.GetExpensiveQueriesAsync(serverId, hoursBack, cancellationToken: cancellationToken));
+            var emptyText = data.Count == 0
+                ? await EmptyRangeTextAsync(_dataService, serverId, "query_stats", ExpensiveQueriesNoneFound, hoursBack, await SelectedServerDayZoneAsync(serverId))
+                : ExpensiveQueriesNoneFound;
             if (_loads.Superseded(nameof(LoadExpensiveQueriesAsync), gen)) return;
+            ExpensiveQueriesNoDataMessage.Text = emptyText;
 
             // Compute proportional cost shares — scaled to time window
             if (_currentServerMonthlyCost > 0 && data.Count > 0)

@@ -126,18 +126,26 @@ public sealed class LiteQueryTagMcpToolTests : IDisposable
         FROM (VALUES ('query_stats'), ('query_store'), ('procedure_stats'), ('blocked_process_report'), ('dmv_blocking_snapshot'), ('deadlocks')) AS c (name), range(0, 1445, 5) AS m
         """, _idA, DateTime.UtcNow);
 
-    [Fact]
-    public async Task ResourceUse_AKnownTagThatMatchesNothing_IsEmptyWithItsOwnMessage()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ResourceUse_AKnownTagThatMatchesNothing_IsEmptyWithItsOwnMessage(bool deadlocksWatched)
     {
         await WatchedAsync();
+        if (!deadlocksWatched)
+        {
+            await ExecAsync("DELETE FROM collection_log WHERE collector_name = 'deadlocks'");
+        }
+
         await _service.CreateQueryTagAsync("Idle", null);
         await PlanAsync(_idA, "0x01", 1_000_000);
 
         var root = Parse(await McpQueryTagUsageTools.GetResourceUseByTag(_service, _serverManager, ServerA, 24, "Idle"));
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal(deadlocksWatched ? "empty" : "unavailable", root.GetProperty("status").GetString());
         var message = root.GetProperty("message").GetString()!;
         Assert.Contains("query tag 'Idle'", message, StringComparison.Ordinal);
+        Assert.Equal(!deadlocksWatched, message.Contains("nothing was watched", StringComparison.Ordinal));
         Assert.DoesNotContain("No query tag is named", message, StringComparison.Ordinal);
         var plan = root.GetProperty("sections").EnumerateArray().Single(s => s.GetProperty("section").GetString() == "plan_cache");
         Assert.False(plan.TryGetProperty("untagged", out _), "a tag filter has no untagged row, even on an empty section");

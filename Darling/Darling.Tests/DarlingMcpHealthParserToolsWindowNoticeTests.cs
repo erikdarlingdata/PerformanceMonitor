@@ -350,7 +350,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7)",
 
             Assert.True(cut.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
             Assert.Equal(JsonValueKind.Null, cut.GetProperty("hints").GetProperty("effective_start").ValueKind);
-            Assert.EndsWith($". The {Collector} collector did not run in this range, so nothing was watched.", cut.GetProperty("message").GetString()!, StringComparison.Ordinal);
+            Assert.Equal($"The {Collector} collector did not run in this range, so nothing was watched.", cut.GetProperty("message").GetString());
         });
 
     /* #6441, the Lite twin is McpWindowNoticeSystemHealthToolTests.ATruncatedRingBuffer_OnTheNewestRun_IsNotCalledQuiet: the same
@@ -607,7 +607,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0, $6)",
             Assert.DoesNotContain("NOT an all-clear", message, StringComparison.Ordinal);
             var hints = root.GetProperty("hints");
             Assert.True(hints.GetProperty("window_truncated").GetBoolean());
-            Assert.EndsWith($". The {Collector} collector did not run in this range, so nothing was watched.", message, StringComparison.Ordinal);
+            Assert.Equal($"The {Collector} collector did not run in this range, so nothing was watched.", message);
         });
 
     /* #6650: events of the tool's type WERE read in the window and its gate dropped them. The truncation answer must say

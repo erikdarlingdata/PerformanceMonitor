@@ -89,7 +89,9 @@ public partial class ProcedureHistoryWindow : Window
             }
             else
             {
-                SummaryText.Text = "No history data found for this procedure in this window.";
+                /* #13021: a range the collector did not watch says so. */
+                PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await _dataService.EmptyRangeClaimAsync(_serverId, "procedure_stats", _startUtc, _endUtc, readRaw: true)
+                    ?? "No history data found for this procedure in this window.");
             }
 
             /* #5449: the chart also plots a 0 for each collector run that stored nothing for this procedure, so a quiet

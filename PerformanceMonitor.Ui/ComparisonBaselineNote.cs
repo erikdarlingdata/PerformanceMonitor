@@ -20,6 +20,23 @@ public static class ComparisonBaselineNote
     /// <summary>Appended to the "Comparing against baseline" banner when the baseline period has no rows.</summary>
     public const string NoBaselineData = " - no data was collected in that period, so there is nothing to compare against";
 
+    /// <summary>#13021: what a comparison grid says with no row in either period, when the current window was watched.</summary>
+    public const string NoRowsInEither = "No rows in this window or in the baseline period.";
+
+    /// <summary>
+    /// #13021: shows <paramref name="text"/> over an empty comparison grid, or hides it when null. The strip above writes its own
+    /// sentence into <paramref name="stripMessage"/>, in the same cell and at any time, so that one is not drawn while this one stands
+    /// or while the grid has rows (<paramref name="hasRows"/>). Over rows, <paramref name="stripNote"/> above the grid carries it instead.
+    /// </summary>
+    public static void ShowEmpty(System.Windows.Controls.TextBlock message, System.Windows.Controls.TextBlock stripMessage,
+        System.Windows.Controls.Border stripNote, string? text, bool hasRows)
+    {
+        message.Text = text ?? "";
+        message.Visibility = text is null ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
+        stripMessage.Opacity = text is null && !hasRows ? 1 : 0;
+        stripNote.Visibility = hasRows ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+    }
+
     /// <summary>True when no item has any baseline executions (an empty list included).</summary>
     public static bool HasNoBaselineData(IEnumerable<ComparisonItemBase> items) =>
         !items.Any(i => i.BaselineExecutionCount > 0);

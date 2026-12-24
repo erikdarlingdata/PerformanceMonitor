@@ -3140,22 +3140,31 @@ internal static class PgDisplay
     internal static string AutovacuumWorkersNote(string newest, string windowLine, long saturatedSamples) =>
         saturatedSamples > 0 ? windowLine + ". " + newest + "." : newest + ". " + windowLine + ".";
 
+    internal const string NoVacuumAdviceText = "No vacuum recommendations for this window.";
+
     /// <summary>
     /// The note over the Recommendations grid, in the words the web page and <c>get_pg_autovacuum_health</c> use: the basis, that the advice is never run
     /// by the product, what limits it, that more tables fell behind than shown when the read was cut, and the large-table caveat when there is advice.
     /// </summary>
-    internal static string VacuumAdviceNote(DarlingPgVacuumAdvice.Section section)
+    internal static string VacuumAdviceNote(DarlingPgVacuumAdvice.Section section, string emptyText = NoVacuumAdviceText)
     {
         /* #12805: a long note shows its first sentence, so what the advice is missing, the answer and a cut read come before the caveats. */
         var parts = new List<string>();
+        /* #13021: a range nobody watched is said first. */
+        var unwatched = section.Result.Items.Count == 0 && emptyText != NoVacuumAdviceText;
+        if (unwatched)
+        {
+            parts.Add(emptyText);
+        }
+
         if (!string.IsNullOrEmpty(section.Result.Limits))
         {
             parts.Add(section.Result.Limits);
         }
 
-        if (section.Result.Items.Count == 0)
+        if (section.Result.Items.Count == 0 && !unwatched)
         {
-            parts.Add("No vacuum recommendations for this window.");
+            parts.Add(emptyText);
         }
 
         if (section.TablesTruncated)

@@ -121,6 +121,11 @@ public partial class WaitDrillDownWindow : Window
         }
     }
 
+    /// <summary>#13021: a range the snapshot collector did not watch says so in place of <paramref name="ownText"/>.</summary>
+    private async System.Threading.Tasks.Task<string> EmptyTextAsync(string ownText) =>
+        await System.Threading.Tasks.Task.Run(() => _dataService.EmptyRangeClaimAsync(
+            _serverId, "query_snapshots", _hoursBack, _fromDate, _toDate, _displayZone)) ?? ownText;
+
     /* #5457: the three loads below read on the pool, not the dispatcher: each read takes the store read lock, which an archive or
        compaction pass can hold, and the window would stop pumping input for as long. */
     private async System.Threading.Tasks.Task LoadDirectDataAsync(WaitClassification classification)
@@ -130,7 +135,7 @@ public partial class WaitDrillDownWindow : Window
 
         if (data.Count == 0)
         {
-            SummaryText.Text = $"No query-level data found for {_waitType} in this window.";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await EmptyTextAsync($"No query-level data found for {_waitType} in this window."));
             return;
         }
 
@@ -155,7 +160,7 @@ public partial class WaitDrillDownWindow : Window
 
         if (data.Count == 0)
         {
-            SummaryText.Text = $"No query snapshots found in this window.";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await EmptyTextAsync("No query snapshots found in this window."));
             return;
         }
 
@@ -177,7 +182,7 @@ public partial class WaitDrillDownWindow : Window
 
         if (waiters.Count == 0)
         {
-            SummaryText.Text = $"No query-level data found for {_waitType} in this window.";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await EmptyTextAsync($"No query-level data found for {_waitType} in this window."));
             return;
         }
 

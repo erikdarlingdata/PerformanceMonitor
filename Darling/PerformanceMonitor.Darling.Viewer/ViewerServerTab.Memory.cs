@@ -106,6 +106,7 @@ public partial class ViewerServerTab
         ClientStep(timer, "Memory pressure events chart draw", () => RenderMemoryPressureEventsChart(pressureTask.Result, startUtc, endUtc));
         await ShowMemoryPressureEventsDataStartAsync(MemoryPressureEventsTruncationBanner, pressureDataStartTask, startUtc, pressureTask.Result);
         await Timed(timer, "Memory pressure events engine gap read", ShowEngineGapAsync(MemoryPressureEventsNoDataMessage, "memory_pressure_events", pressureTask.Result.Count));
+        await ShowMemoryPressureWatchedAsync(pressureTask.Result, startUtc, endUtc);
         ClientStep(timer, "Memory clerk picker build", () => PopulateMemoryClerkPicker(clerkTypesTask.Result));
 
         /* #11847: the clerk chart (one read, from the picker just built), the Plan Cache sub-tab (under Memory, matching the Dashboard's
@@ -445,6 +446,8 @@ public partial class ViewerServerTab
     /// </summary>
     private void RenderMemoryPressureEventsChart(List<MemoryPressureEventRow> data, DateTime startUtc, DateTime endUtc)
     {
+        _pressureRowsShown = data;
+        ChartPanel.ShowUnwatched(MemoryPressureEventsChart, null);
         ClearChart(MemoryPressureEventsChart);
         _memoryPressureEventsHover?.Clear();
         ApplyTheme(MemoryPressureEventsChart);
@@ -574,6 +577,31 @@ public partial class ViewerServerTab
     /// <param name="rows">The rows the read returned.</param>
     internal static Task ShowMemoryPressureEventsDataStartAsync(TextBlock banner, Task<DateTime?> probe, DateTime startUtc, IEnumerable<MemoryPressureEventRow> rows) =>
         ShowEventDataStartAsync(banner, probe, "Memory Pressure Events", startUtc, PressureRowsDrawn(rows).Select(r => (DateTime?)r.SampleTime));
+
+    /// <summary>The rows of the newest pressure chart draw, so a verdict that lands late never words a newer load's chart.</summary>
+    private List<MemoryPressureEventRow>? _pressureRowsShown;
+
+    /// <summary>
+    /// A pressure chart with no bar says how much of its range was watched (#13021). An engine gap answers first, and the banner does not
+    /// repeat the sentence.
+    /// </summary>
+    private async Task ShowMemoryPressureWatchedAsync(List<MemoryPressureEventRow> rows, DateTime startUtc, DateTime endUtc)
+    {
+        if (PressureRowsDrawn(rows).Count > 0 || MemoryPressureEventsNoDataMessage.Visibility == Visibility.Visible)
+        {
+            return;
+        }
+
+        var unwatched = await UnwatchedSentenceAsync("memory_pressure_events", startUtc, endUtc);
+        /* A newer load words its own chart. */
+        if (unwatched is null || !ReferenceEquals(rows, _pressureRowsShown))
+        {
+            return;
+        }
+
+        ChartPanel.ShowUnwatched(MemoryPressureEventsChart, unwatched);
+        MemoryPressureEventsTruncationBanner.Visibility = Visibility.Collapsed;
+    }
 
     /* ========== Memory Clerks Picker (mirrors ViewerServerTab.Perfmon.cs) ========== */
 

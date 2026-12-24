@@ -60,6 +60,8 @@ public partial class ViewerServerTab
            arrival order IS the ranking, and it is left alone until the user sorts a column themselves. */
 
         QueryStoreOverheadGrid.ItemsSource = result.Overhead.Waits;
+        /* No filter manager shows this grid's empty text. A range the collector did not watch says so in its place (#13036). */
+        PerformanceMonitor.Ui.EmptyState.Show(QueryStoreOverheadGrid, result.Overhead.Waits.Count == 0, result.Overhead.WaitsNote);
         ShowQueryStoreOverheadNote(QueryStoreOverheadNote, result.Overhead);
 
         var serverNote = result.Overhead.ServerNote;

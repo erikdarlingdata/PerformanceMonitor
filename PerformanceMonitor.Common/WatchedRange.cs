@@ -94,6 +94,12 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
 /// <param name="MaxCatchup">How far back a catching-up run reads at most, or null for no limit.</param>
 /// <param name="PriorOkUtc">The last good run at most a day before the start, asked only when
 /// <see cref="NeedsPriorRun"/>, and null when a lost run follows it.</param>
+/// <param name="FirstOkFresh">The run at <paramref name="FirstOkUtc"/> is fresh: its capture session (#13020) or the SQL Server whose ring
+/// buffer it reads (#13026) restarted since the run before, so it caught up on nothing older than that.</param>
+/// <param name="NextOkFresh">The run at <paramref name="NextOkUtc"/> is fresh.</param>
+/// <param name="FreshHoleCount">The holes of <paramref name="HoleCount"/> that end at a fresh run.</param>
+/// <param name="FreshHoleFromUtc">The start of the longest one that ends at a fresh run.</param>
+/// <param name="FreshHoleToUtc">Its end.</param>
 public sealed record WatchedRange(
     string CollectorName,
     DateTime StartUtc,
@@ -117,7 +123,12 @@ public sealed record WatchedRange(
     DateTime? ServerAddedUtc = null,
     long? RowsStored = null,
     TimeSpan? MaxCatchup = null,
-    DateTime? PriorOkUtc = null)
+    DateTime? PriorOkUtc = null,
+    bool FirstOkFresh = false,
+    bool NextOkFresh = false,
+    long FreshHoleCount = 0,
+    DateTime? FreshHoleFromUtc = null,
+    DateTime? FreshHoleToUtc = null)
 {
     /// <summary>With fewer good runs than this the median says nothing about the collector's pace.</summary>
     private const int RunsForTypical = 4;
@@ -138,9 +149,9 @@ public sealed record WatchedRange(
     public DateTime? FirstCatchUpUtc => FirstOkUtc ?? NextOkUtc;
 
     /// <summary>The first good run is late, or comes only after the range, but can have stored what happened since the one before the
-    /// range, so the reader fills <see cref="PriorOkUtc"/> (#12948).</summary>
+    /// range, so the reader fills <see cref="PriorOkUtc"/> (#12948). A fresh run cannot have (#13020).</summary>
     public bool NeedsPriorRun =>
-        FirstCatchUpUtc is { } first && (LastOkUtc is null || first > StartUtc + StartGap) && CaughtUp(StartUtc, first);
+        FirstCatchUpUtc is { } first && !(FirstOkUtc is null ? NextOkFresh : FirstOkFresh) && (LastOkUtc is null || first > StartUtc + StartGap) && CaughtUp(StartUtc, first);
 
     /// <summary>The run at <paramref name="nextUtc"/> stored everything since <paramref name="fromUtc"/>.</summary>
     private bool CaughtUp(DateTime fromUtc, DateTime nextUtc) =>
@@ -159,7 +170,7 @@ public sealed record WatchedRange(
         var gap = Gap(StartUtc, EndUtc, IntervalMinutes);
         var startCaughtUp = PriorOkUtc is not null && NeedsPriorRun;
         var lastOk = LastOkUtc ?? (startCaughtUp ? PriorOkUtc : null);
-        var endCaughtUp = lastOk is { } stopped && NextOkUtc is { } next && next <= EndUtc + gap
+        var endCaughtUp = lastOk is { } stopped && NextOkUtc is { } next && !NextOkFresh && next <= EndUtc + gap
             && CaughtUp(stopped > StartUtc ? stopped : StartUtc, next);
         var ends = endCaughtUp || lastOk >= EndUtc - gap;
 
@@ -215,8 +226,8 @@ public sealed record WatchedRange(
             return new(WatchKind.NotHeld, $"The {CollectorName} collector ran in this range, but its rows are no longer stored.");
         }
 
-        var hole = CountsHole();
-        if (from <= StartUtc + StartGap && ends && !hole)
+        var hole = CountedHole();
+        if (from <= StartUtc + StartGap && ends && hole is null)
         {
             return new(WatchKind.AllClear, null, from, to);
         }
@@ -231,14 +242,17 @@ public sealed record WatchedRange(
                 ? $"The run history starts at {time(LogFromUtc!.Value)}, so only {time(from)} to {time(to)} is known to have been watched"
                 : $"Only {time(from)} to {time(to)} was watched")
                 + (overRows ? "." : ", and nothing was found in it.")
-                + (hole ? $" The longest gap in it is {time(HoleFromUtc!.Value)} to {time(HoleToUtc!.Value)}." : ""),
+                + (hole is { } h ? $" The longest gap in it is {time(h.From)} to {time(h.To)}." : ""),
             from, to);
     }
 
-    /// <summary>A hole counts unless the next run caught up on it, or the collector's own pace over the range is that slow.</summary>
-    private bool CountsHole() =>
-        HoleCount > 0
-        && HoleFromUtc is { } from && HoleToUtc is { } to
-        && !CaughtUp(from, to)
-        && (OkRuns < RunsForTypical || TypicalMinutes is not { } typical || (to - from).TotalMinutes > 3 * typical);
+    /// <summary>The longest hole that no run caught up on, or null. When runs catch up, only one that ends at a fresh run is left (#13020).</summary>
+    private (DateTime From, DateTime To)? CountedHole() =>
+        HoleCount > 0 && HoleFromUtc is { } from && HoleToUtc is { } to && !CaughtUp(from, to) && OutlastsPace(from, to) ? (from, to)
+        : FreshHoleCount > 0 && FreshHoleFromUtc is { } freshFrom && FreshHoleToUtc is { } freshTo && OutlastsPace(freshFrom, freshTo) ? (freshFrom, freshTo)
+        : null;
+
+    /// <summary>The hole is longer than the collector's own pace over the range explains.</summary>
+    private bool OutlastsPace(DateTime from, DateTime to) =>
+        (OkRuns < RunsForTypical || TypicalMinutes is not { } typical || (to - from).TotalMinutes > 3 * typical);
 }

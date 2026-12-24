@@ -2059,7 +2059,7 @@ public partial class MainWindow : Window
            24h data-span gate) instead of a false all-clear, and a window-empty pass (#3524/#3551 — the
            marker's false-with-a-message shape) renders "collection appears broken". The marker only decides
            the ZERO-finding case; a server with findings shows them regardless. Null (no pass
-           has finished) and a failed read are no all-clear (#12948). */
+           has finished), a failed read (#12948) and a pass over hours nothing watched (#13021) are no all-clear. */
         var analysisState = await _dataService.GetAnalysisStateAsync(server.ServerId);
 
         /* #4766: the Ask-AI prompt names each finding's window in the SELECTED server's local time, so the cards
@@ -2071,6 +2071,11 @@ public partial class MainWindow : Window
         var serverClock = ViewerTimeHelper.ClockForServerOrMachine(
             await _dataService.GetServerClocksAsync(server.ServerId, System.Threading.CancellationToken.None),
             server.ServerId, TimeZoneInfo.Local, DateTime.UtcNow);
+
+        var unwatchedNote = rows.Count == 0 && analysisState is { ReadFailed: false, InsufficientData: false, WindowEmpty: false }
+            ? await _dataService.UnwatchedAnalysisNoteAsync(server.ServerId, server.IsPostgres, analysisState,
+                at => ViewerTimeHelper.FormatForDisplay(at, ViewerTimeHelper.DisplayZoneFor(ViewerTimeHelper.CurrentDisplayMode, serverClock), "yyyy-MM-dd HH:mm"))
+            : null;
 
         /* #5558: the shared note when this server's node holds a secondary availability group copy of any database. */
         var replicaNote = await _dataService.GetSecondaryReplicaNoteAsync(server.ServerId);
@@ -2093,7 +2098,8 @@ public partial class MainWindow : Window
                 forcePlanStateUnavailableReason: forcePlanStateUnavailableReason,
                 routingLens: _recommendationsRoutingLens,
                 noPassYet: analysisState is null,
-                stateReadFailed: analysisState?.ReadFailed == true).WithReplicaNote(replicaNote));
+                stateReadFailed: analysisState?.ReadFailed == true,
+                unwatchedNote: unwatchedNote).WithReplicaNote(replicaNote));
 
         /* #4766: the status line's time and the zone named after it both come from the selected server's clock in
            the display mode now in force. It used to end in a fixed "(local)" on a time that follows the display

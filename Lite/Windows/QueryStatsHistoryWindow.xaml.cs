@@ -110,7 +110,10 @@ public partial class QueryStatsHistoryWindow : Window
             }
             else
             {
-                SummaryText.Text = "No history data found for this query in this window.";
+                /* #13021: a range the collector did not watch says so. */
+                var emptyZone = _displayZone();
+                PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await System.Threading.Tasks.Task.Run(() => _dataService.EmptyRangeClaimAsync(_serverId, "query_stats", _hoursBack, null, null, emptyZone))
+                    ?? "No history data found for this query in this window.");
             }
 
             UpdateChart();

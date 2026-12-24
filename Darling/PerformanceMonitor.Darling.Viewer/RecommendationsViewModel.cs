@@ -360,7 +360,7 @@ public sealed class RecommendationsViewModel
     /// </summary>
     public string WindowEmptyMessage { get; }
 
-    /// <summary>The words of the <see cref="RecommendationsState.Empty"/> state: all clear only when an analysis pass is on record (#12948).</summary>
+    /// <summary>The words of the <see cref="RecommendationsState.Empty"/> state: all clear only for a finished pass over a watched, recent window (#12948, #13021).</summary>
     public string EmptyMessage { get; private init; } = AllClearMessage;
 
     internal const string AllClearMessage = "All clear. No current recommendations.";
@@ -441,6 +441,7 @@ public sealed class RecommendationsViewModel
     /// <paramref name="serverClock"/> (#4766) sets the Ask-AI window on each card, null meaning UTC.
     /// <paramref name="forcePlanStates"/> and <paramref name="forcePlanStateUnavailableReason"/> render each card's
     /// command (<see cref="BuildCopyPasteSql"/>). <paramref name="routingLens"/> (#10486) judges "Not paged", null none.
+    /// <paramref name="unwatchedNote"/> (#13021) replaces the all-clear, null meaning the last hours were watched and analyzed.
     /// </summary>
     public static RecommendationsViewModel FromFindings(
         IReadOnlyList<ViewerFindingRow> rows, string serverName, ServerClock? serverClock = null,
@@ -448,10 +449,10 @@ public sealed class RecommendationsViewModel
         bool windowEmpty = false, string? windowEmptyMessage = null, bool isPostgres = false,
         IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? forcePlanStates = null,
         string? forcePlanStateUnavailableReason = null, PerformanceMonitor.Notifications.FindingRoutingLens? routingLens = null,
-        bool noPassYet = false, bool stateReadFailed = false)
+        bool noPassYet = false, bool stateReadFailed = false, string? unwatchedNote = null)
     {
         if (rows is null || rows.Count == 0)
-            return ZeroFindingState(insufficientData, insufficientDataMessage, windowEmpty, windowEmptyMessage, noPassYet, stateReadFailed);
+            return ZeroFindingState(insufficientData, insufficientDataMessage, windowEmpty, windowEmptyMessage, noPassYet, stateReadFailed, unwatchedNote);
 
         var items = new List<RecommendationItem>(rows.Count);
         foreach (var row in rows)
@@ -462,7 +463,7 @@ public sealed class RecommendationsViewModel
         }
 
         if (items.Count == 0)
-            return ZeroFindingState(insufficientData, insufficientDataMessage, windowEmpty, windowEmptyMessage, noPassYet, stateReadFailed);
+            return ZeroFindingState(insufficientData, insufficientDataMessage, windowEmpty, windowEmptyMessage, noPassYet, stateReadFailed, unwatchedNote);
 
         AppendCoFired(items);
         return new(GroupByIncident(items, serverClock ?? ServerClock.Utc), RecommendationsState.Loaded, string.Empty);
@@ -475,7 +476,8 @@ public sealed class RecommendationsViewModel
     /// and insufficient-data is checked first defensively.
     /// </summary>
     private static RecommendationsViewModel ZeroFindingState(
-        bool insufficientData, string? insufficientMessage, bool windowEmpty, string? windowEmptyMessage, bool noPassYet, bool stateReadFailed)
+        bool insufficientData, string? insufficientMessage, bool windowEmpty, string? windowEmptyMessage, bool noPassYet, bool stateReadFailed,
+        string? unwatchedNote)
     {
         if (insufficientData)
             return InsufficientData(insufficientMessage);
@@ -483,7 +485,7 @@ public sealed class RecommendationsViewModel
             return WindowEmpty(windowEmptyMessage);
         return new(Array.Empty<RecommendationSectionViewModel>(), RecommendationsState.Empty, string.Empty)
         {
-            EmptyMessage = stateReadFailed ? StateUnreadMessage : noPassYet ? NoAnalysisYetMessage : AllClearMessage
+            EmptyMessage = stateReadFailed ? StateUnreadMessage : noPassYet ? NoAnalysisYetMessage : unwatchedNote ?? AllClearMessage
         };
     }
 

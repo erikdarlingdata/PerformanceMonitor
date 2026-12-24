@@ -96,12 +96,16 @@ public partial class WaitDrillDownWindow : Window
         }
     }
 
+    /// <summary>#13021: a range the snapshot collector did not watch says so in place of <paramref name="ownText"/>.</summary>
+    private async Task<string> EmptyTextAsync(string ownText) =>
+        await _dataService.EmptyRangeClaimAsync(_serverId, "query_snapshots", _fromUtc, _toUtc, readRaw: true) ?? ownText;
+
     private async Task LoadDirectDataAsync(WaitClassification classification)
     {
         var data = await _dataService.GetQuerySnapshotsByWaitTypeAsync(_serverId, _waitType, _fromUtc, _toUtc);
         if (data.Count == 0)
         {
-            SummaryText.Text = $"No query-level data found for {_waitType} in this window.";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await EmptyTextAsync($"No query-level data found for {_waitType} in this window."));
             return;
         }
 
@@ -119,7 +123,7 @@ public partial class WaitDrillDownWindow : Window
         var (totalCount, data) = await _dataService.GetLatestQuerySnapshotsAsync(_serverId, _fromUtc, _toUtc);
         if (data.Count == 0)
         {
-            SummaryText.Text = "No query snapshots found in this window.";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await EmptyTextAsync("No query snapshots found in this window."));
             return;
         }
 
@@ -135,7 +139,7 @@ public partial class WaitDrillDownWindow : Window
         var waiters = await _dataService.GetQuerySnapshotsByWaitTypeAsync(_serverId, _waitType, _fromUtc, _toUtc);
         if (waiters.Count == 0)
         {
-            SummaryText.Text = $"No query-level data found for {_waitType} in this window.";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await EmptyTextAsync($"No query-level data found for {_waitType} in this window."));
             return;
         }
 

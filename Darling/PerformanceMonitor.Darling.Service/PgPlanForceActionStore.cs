@@ -260,9 +260,9 @@ SELECT
     }
 
     /// <summary>
-    /// <see cref="IPlanForceActionStore.TryGetTargetStatesAsync"/> with the statement the MCP surfaces run (#3652),
+    /// <see cref="IPlanForceActionStore.TryGetTargetStatesAsync"/> with the read the MCP surfaces run (#3652),
     /// bounded by <see cref="ServiceCommandDeadlines.PostAnalysisForcePlanSeconds"/> because it holds a sweep permit.
-    /// A store fault is returned as the reason so the journal row carries it.
+    /// A store fault is returned as the reason so the journal row carries it. A failed forced-plan capture read is carried by the states (#13012).
     /// </summary>
     public async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason)> TryGetTargetStatesAsync(
         int serverId, IReadOnlyList<ForcePlanTarget> targets, DateTime nowUtc, CancellationToken ct)
@@ -277,7 +277,7 @@ SELECT
             var states = await DarlingForcePlanTargetStateReader.ReadAsync(
                 _postgres, serverId, targets, nowUtc,
                 commandTimeoutSeconds: ServiceCommandDeadlines.PostAnalysisForcePlanSeconds,
-                cancellationToken: ct);
+                logger: _logger, cancellationToken: ct);
             return (states, null);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
