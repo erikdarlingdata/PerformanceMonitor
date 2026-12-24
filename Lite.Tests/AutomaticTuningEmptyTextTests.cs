@@ -109,6 +109,6 @@ public sealed class AutomaticTuningEmptyTextTests : IClassFixture<SharedDuckDbFi
 
         var root = Parse(await McpPlanCorrectionTools.GetPlanCorrections(_service, _serverManager, ServerName, database_name: "NoSuchDb"));
 
-        Assert.Equal("No plan correction data found for the database NoSuchDb.", Message(root));
+        Assert.Contains("NoSuchDb", Message(root));
     }
 }

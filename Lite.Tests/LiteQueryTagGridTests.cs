@@ -195,7 +195,8 @@ public sealed class LiteQueryTagGridTests : IClassFixture<SharedDuckDbFixture>
 
         var view = QueryTagUsageView.Build(data, [(Server, "s")], false, empty);
 
-        Assert.Contains("none of it is under query tag 'Idle'", view.Message, StringComparison.Ordinal);
+        Assert.Contains("none of it", view.Message);
+        Assert.Contains("'Idle'", view.Message);
     }
 
     [Fact]

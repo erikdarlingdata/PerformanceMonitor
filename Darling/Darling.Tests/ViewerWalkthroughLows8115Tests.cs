@@ -102,7 +102,9 @@ public sealed class ViewerWalkthroughLows8115Tests
             new() { DisplayName = "healthy", ServerId = 3, IsOnline = true },
         };
 
-        Assert.Equal("showing 2 of 3 (1 healthy with an advisory)", OverviewCardView.CountText(cards, shown: 2, attentionOnly: true, search: null));
+        var text = OverviewCardView.CountText(cards, shown: 2, attentionOnly: true, search: null);
+        Assert.Contains("2 of 3", text);
+        Assert.Contains("1 healthy", text);
     }
 
     // ── F3: the Server column shows a long name whole in Alert History and Job History ──

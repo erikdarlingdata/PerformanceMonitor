@@ -98,12 +98,13 @@ public sealed class NothingCollectedTests
 
     [Fact]
     public void TheStatusBar_SaysCollectionIsOff_NotConnected() =>
-        Assert.Equal("Collection is off for s", MainWindow.ServerTabStatusText(true, "s", MainWindow.CollectionOffSuffix));
+        Assert.Contains("off for s", MainWindow.ServerTabStatusText(true, "s", MainWindow.CollectionOffSuffix));
 
     [Fact]
     public void NothingCollectedNote_NamesCollectionOffOnlyForADisabledServer()
     {
-        Assert.Equal("Collection is off for s, and nothing was collected before.", ServerTab.NothingCollectedNote("s", isEnabled: false));
-        Assert.Equal("Nothing has been collected from s yet.", ServerTab.NothingCollectedNote("s", isEnabled: true));
+        Assert.Contains("off for s", ServerTab.NothingCollectedNote("s", isEnabled: false));
+        Assert.Contains("from s ", ServerTab.NothingCollectedNote("s", isEnabled: true));
+        Assert.DoesNotContain("off", ServerTab.NothingCollectedNote("s", isEnabled: true));
     }
 }

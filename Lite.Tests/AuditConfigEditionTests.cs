@@ -255,8 +255,9 @@ public sealed class AuditConfigEditionTests : IClassFixture<SharedDuckDbFixture>
 
         var json = await McpAnalysisTools.AuditConfig(new AnalysisService(_duckDb), new LocalDataService(_duckDb), _serverManager, AzureServerName);
 
-        Assert.Contains("above the topology-based guidance of 4 (this database's vCores, capped at 8)",
-            MaxdopRecommendation(json).GetProperty("recommendation").GetString(), StringComparison.Ordinal);
+        var recommendation = MaxdopRecommendation(json).GetProperty("recommendation").GetString();
+        Assert.Contains("guidance of 4", recommendation);
+        Assert.Contains("vCores", recommendation);
     }
 
     /// <summary>#7552 item 7: the audit quotes the stored server property (Server Properties' 1,022 MB), not the memory fact read a

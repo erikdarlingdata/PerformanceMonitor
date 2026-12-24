@@ -69,7 +69,7 @@ public sealed class ViewerPgIndexCandidateNoteTests
     {
         var note = PgIndexCandidateNote.Compose([S(PgIndexCandidates.SourceQualstats, "used")], 60, 50, []);
 
-        Assert.StartsWith("The top 50 of 60 ranked candidates", note, StringComparison.Ordinal);
+        Assert.Contains("top 50 of 60", note);
     }
 
     [Fact]

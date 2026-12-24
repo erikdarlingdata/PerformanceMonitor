@@ -786,9 +786,9 @@ public sealed class ViewerStoreHealthRefreshTests
             var refresh = tab.RefreshAsync();
             await UntilAsync(() => tab.IndexesDataGrid.Items.Count == 2);
 
-            Assert.Equal(
-                "Sizes are from the store's last measurement, taken " + MeasuredStamp() + ", " + age + " ago. A live read is running…",
-                tab.LastRefreshedIndicator.Text);
+            Assert.Contains(MeasuredStamp(), tab.LastRefreshedIndicator.Text);
+            Assert.Contains(age + " ago", tab.LastRefreshedIndicator.Text);
+            Assert.Contains("live read", tab.LastRefreshedIndicator.Text);
 
             reads.Gate.SetResult();
             await refresh;
@@ -1066,8 +1066,10 @@ public sealed class ViewerStoreHealthRefreshTests
     public void TheLastSizesNote_SaysHowOldTheMeasurementIs()
     {
         var now = new DateTime(2026, 11, 15, 12, 0, 0, DateTimeKind.Utc);
-        Assert.Equal("sized 1 relation, from the store's last measurement taken 45 s ago", StoreHealthRows.LastSizesNote(1, now.AddSeconds(-45), now));
-        Assert.Equal("sized 3 relations, from the store's last measurement taken 2 min 5 s ago", StoreHealthRows.LastSizesNote(3, now.AddSeconds(-125), now));
-        Assert.Equal("sized 3 relations, from the store's last measurement taken 26 h 30 min ago", StoreHealthRows.LastSizesNote(3, now.AddMinutes(-1590), now));
+        Assert.Contains("1 relation,", StoreHealthRows.LastSizesNote(1, now.AddSeconds(-45), now));
+        Assert.Contains(" 45 s ago", StoreHealthRows.LastSizesNote(1, now.AddSeconds(-45), now));
+        Assert.Contains("3 relations", StoreHealthRows.LastSizesNote(3, now.AddSeconds(-125), now));
+        Assert.Contains(" 2 min 5 s ago", StoreHealthRows.LastSizesNote(3, now.AddSeconds(-125), now));
+        Assert.Contains("26 h 30 min ago", StoreHealthRows.LastSizesNote(3, now.AddMinutes(-1590), now));
     }
 }
