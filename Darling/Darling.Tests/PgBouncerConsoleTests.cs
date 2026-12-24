@@ -370,7 +370,7 @@ public class PgBouncerConsoleTests
     }
 
     [Fact]
-    public async Task Config_KeepsOnlyItsThreeKeys()
+    public async Task Config_KeepsOnlyTheKeysItNeeds()
     {
         using var server = new FakePgBouncer().Start();
         server.Replies["SHOW CONFIG"] = Fake.Table(
@@ -379,12 +379,13 @@ public class PgBouncerConsoleTests
             ["default_pool_size", "20"],
             ["max_client_conn", "100"],
             ["query_wait_timeout", "120"],
+            ["so_reuseport", "1"],
             ["auth_file", "/etc/userlist.txt"]);
 
         var reading = await ReadAsync(server, PgBouncerCommand.Config);
 
         Assert.Equal(
-            ["default_pool_size", "max_client_conn", "query_wait_timeout"],
+            ["default_pool_size", "max_client_conn", "query_wait_timeout", "so_reuseport"],
             reading.Results[PgBouncerCommand.Config].Rows.Select(r => r.GetText("key")));
     }
 

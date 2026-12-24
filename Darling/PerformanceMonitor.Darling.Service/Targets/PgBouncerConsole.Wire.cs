@@ -32,7 +32,7 @@ internal static partial class PgBouncerConsole
 
     /* The console holds settings with secrets in them (auth_query and others), so only these keys leave this class. */
     private static bool IsWantedSetting(string? key) =>
-        key is "default_pool_size" or "max_client_conn" or "query_wait_timeout";
+        key is "default_pool_size" or "max_client_conn" or "query_wait_timeout" or "so_reuseport";
 
     /// <summary>Runs one SHOW up to ReadyForQuery. The second value is a note for the reading's message, when there is something to say.</summary>
     private static async Task<(PgBouncerResult Result, string? Note)> RunAsync(
