@@ -16,6 +16,7 @@
  *   #/server/{name}     — one server's detail (Overview)
  *   #/server/{name}/{tab} — one server's detail, opened on a named sub-tab (pages/server-tabs.js)
  *   #/pg-query?server=<name>&queryid=<id>&database=<db> — one PostgreSQL statement: its series, waits, plans and findings (#12273)
+ *   #/pg-logs?server=<name>&hours=<n>&...    — one PostgreSQL server's log: events over time, top lists, event lines (#12817)
  *   #/pg-compare?server=<name>&end=<time>&hours=<1-24>&with=<previous|yesterday|lastweek> — two periods of one server (#12810)
  *   #/alerts            — fleet-wide Alert History
  *   #/investigations    — agent investigation requests, their reports and journal (#5904)
@@ -64,6 +65,8 @@ import { buildPageRefreshControl } from "./refresh-control.js";
 import { renderTriage } from "./pages/triage.js";
 import { renderPgQuery } from "./pages/pg-query.js";
 import { pgQueryRoute } from "./pages/pg-query-link.js";
+import { renderPgLogs } from "./pages/pg-logs.js";
+import { pgLogsRoute } from "./pages/pg-logs-link.js";
 import { renderPgCompare } from "./pages/pg-compare.js";
 import { compareQueryRoute } from "./pages/pg-compare-model.js";
 import { renderEditor } from "./editor.js";
@@ -122,6 +125,8 @@ export function currentRoute() {
   /* #12273: one PostgreSQL statement. The query rides in the hash like the triage link's, and the queryid stays text. */
   const pgQuery = pgQueryRoute(h);
   if (pgQuery) return pgQuery;
+  const pgLogs = pgLogsRoute(h);
+  if (pgLogs) return pgLogs;
   const pgCompare = compareQueryRoute(h);
   if (pgCompare) return pgCompare;
   if (h.startsWith("#/alerts")) return { name: "alerts" };
@@ -185,7 +190,7 @@ function routeServerName(r) {
   if (r.name === "server" && r.param) return r.param;
   if (r.name === "finops" && r.param) return r.param;
   if (r.name === "perfcast") return perfcastPicks(r.rest).server || null;
-  if ((r.name === "pgQuery" || r.name === "pgCompare") && r.server) return r.server;
+  if ((r.name === "pgQuery" || r.name === "pgLogs" || r.name === "pgCompare") && r.server) return r.server;
   return null;
 }
 
@@ -309,6 +314,7 @@ export const ROUTE_RENDERERS = {
   admin: (m, r, o) => renderAdmin(m, r.tab, o),
   triage: (m, r) => renderTriage(m, r.query),
   pgQuery: (m, r) => renderPgQuery(m, r),
+  pgLogs: (m, r) => renderPgLogs(m, r),
   pgCompare: (m, r) => renderPgCompare(m, r),
   views: (m, r, o) => renderViewList(m, o),
   view: (m, r, o) => renderView(m, r.id, o),
@@ -332,7 +338,7 @@ export const ROUTE_RENDERERS = {
  * that card's last-fetched payload instead of re-fetching (the profile it reports changes rarely — a hardware
  * or version change, never per-tick). Every other renderX() call below still ignores it.
  */
-const scopedRoutes = new Set(["fleet", "server", "alerts", "sweeps", "finops", "perfcast", "jobHistory", "investigations", "pgQuery", "pgCompare"]);
+const scopedRoutes = new Set(["fleet", "server", "alerts", "sweeps", "finops", "perfcast", "jobHistory", "investigations", "pgQuery", "pgLogs", "pgCompare"]);
 const scopedNav = new Set(["fleet", "alerts", "sweeps", "finops", "perfcast", "job-history", "investigations"]);
 
 /* The shell's scope verdict for one route. Only a session that says scoped gates anything: it hides every nav link outside

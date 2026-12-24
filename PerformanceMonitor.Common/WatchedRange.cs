@@ -48,6 +48,9 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
     /// not unwatched (#13018).</summary>
     public bool OnlyOlderPartUnknown { get; init; }
 
+    /// <summary>The last good run, when none came near enough to the end of the range, else null (#12817).</summary>
+    public DateTime? StoppedAtUtc { get; init; }
+
     /// <summary>The status of the newest run when none succeeded (<see cref="WatchKind.EveryRunFailed"/>), else null (#13055).</summary>
     public string? LastStatus { get; init; }
 
@@ -296,6 +299,7 @@ public sealed record WatchedRange(
                 + (hole is { } h ? $" The longest gap in it is {time(h.From)} to {time(h.To)}." : ""),
             from, to)
         {
+            StoppedAtUtc = ends ? null : lastOk,
             OnlyOlderPartUnknown = historyEdge && ends && hole is null,
             LongestGap = hole is { } longest ? longest.To - longest.From : TimeSpan.Zero,
         };

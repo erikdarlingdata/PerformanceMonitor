@@ -130,6 +130,7 @@ internal static class WebDataStartNote
            by two tables (CompositeSourcesByRead); this entry names the first. */
         ["get_pg_deadlocks"] = "pg_deadlocks",
         ["get_pg_log_events"] = "pg_log_events",
+        ["get_pg_log_summary"] = "pg_log_events",
         ["get_pg_instance_events"] = "pg_instance_events",
         ["get_blocking"] = "blocked_process_reports",
         ["get_deadlocks"] = "deadlocks",
@@ -334,6 +335,7 @@ internal static class WebDataStartNote
         ["get_pg_kernel_stats"] = null,
         ["get_pg_lock_stats"] = null,
         ["get_pg_log_events"] = "events",
+        ["get_pg_log_summary"] = "summary",
         ["get_pg_plans"] = null,
         ["get_pg_predicate_stats"] = null,
         ["get_pg_progress"] = null,
@@ -424,6 +426,7 @@ internal static class WebDataStartNote
         /* The PostgreSQL event logs, Blocking and Deadlocks (#4966): the window held no event. */
         ["get_pg_deadlocks"] = "empty",
         ["get_pg_log_events"] = "empty",
+        ["get_pg_log_summary"] = "empty",
         ["get_pg_instance_events"] = "empty",
         ["get_blocking"] = "empty",
         ["get_deadlocks"] = "empty",

@@ -133,6 +133,7 @@ This page lists every Darling MCP tool and the store objects that its SQL uses. 
 | `get_pg_connection_trend` | `collect.pg_connection_stats` |
 | `get_pg_lock_stats` | `collect.pg_lock_stats` |
 | `get_pg_log_events` | `collect.pg_log_events` |
+| `get_pg_log_summary` | `collect.pg_log_events` |
 | `get_pg_logging_audit` | `collect.pg_server_config` |
 | `get_pg_plan_capture_readiness` | `collect.pg_plan_capture_readiness` |
 | `get_pg_plans` | `collect.pg_plan_capture`<br>`collect.pg_plan_capture_readiness` |
