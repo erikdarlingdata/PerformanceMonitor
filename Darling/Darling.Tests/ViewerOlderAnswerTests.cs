@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using PerformanceMonitor.Ui;
@@ -41,13 +42,16 @@ public sealed class ViewerOlderAnswerTests
         private readonly string _load;
         private readonly DataGrid _grid;
         private readonly DataGrid _comparison;
+        internal readonly TimeRangeSlicerControl Strip;
+        internal readonly List<(Action Answer, Action Fail)> StripReads = [];
         internal readonly List<(DateTime Start, Action<object> Answer, Action<Exception> Fail)> Reads = [];
         internal readonly List<Action<object>> Comparisons = [];
         internal readonly List<string> Statuses = [];
         internal readonly Func<object> NewRow;
         internal readonly Func<object> NewItem;
 
-        internal HeldGrid(string grid)
+        /// <summary><paramref name="holdStrip"/> false leaves the strip's own read to the missing store, where it fails.</summary>
+        internal HeldGrid(string grid, bool holdStrip = false)
         {
             _tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
             _tab.StatusChanged += Statuses.Add;
@@ -56,6 +60,9 @@ public sealed class ViewerOlderAnswerTests
                 TopQueriesGrid = (start, _) => Hold(start, row => new ViewerRoutedRead<ViewerQueryStatsRow>([(ViewerQueryStatsRow)row], "raw", null)),
                 TopProceduresGrid = (start, _) => Hold(start, row => new ViewerRoutedRead<ViewerProcedureStatsRow>([(ViewerProcedureStatsRow)row], "raw", null)),
                 QueryStoreGrid = (start, _) => Hold(start, row => (new List<ViewerQueryStoreRow> { (ViewerQueryStoreRow)row }, (QueryStoreIntervalWide.WideReadPlan?)null)),
+                TopQueriesSlicer = holdStrip ? (start, _) => HoldStrip(start, buckets => buckets) : null,
+                TopProceduresSlicer = holdStrip ? (start, _) => HoldStrip(start, buckets => buckets) : null,
+                QueryStoreSlicer = holdStrip ? (start, _) => HoldStrip(start, buckets => (buckets, (QueryStoreIntervalWide.WideReadPlan?)null)) : null,
                 QueryStatsComparison = (_, _, _, _) => HoldComparison<QueryStatsComparisonItem>(),
                 ProcStatsComparison = (_, _, _, _) => HoldComparison<ProcedureStatsComparisonItem>(),
                 QueryStoreComparison = (_, _, _, _) => HoldComparison<QueryStatsComparisonItem>(),
@@ -70,6 +77,23 @@ public sealed class ViewerOlderAnswerTests
             NewItem = () => procedures ? new ProcedureStatsComparisonItem() : new QueryStatsComparisonItem();
             _grid = (DataGrid)_tab.FindName(gridName);
             _comparison = (DataGrid)_tab.FindName(comparisonName);
+            Strip = (TimeRangeSlicerControl)_tab.FindName(stats ? "QueryStatsSlicer" : procedures ? "ProcStatsSlicer" : "QueryStoreSlicer");
+        }
+
+        /// <summary>A strip read that answers a day of hourly buckets.</summary>
+        private Task<T> HoldStrip<T>(DateTime start, Func<List<TimeSliceBucket>, T> answerOf)
+        {
+            var held = new TaskCompletionSource<T>();
+            StripReads.Add((() => held.SetResult(answerOf([.. Enumerable.Range(0, 24).Select(hour => new TimeSliceBucket { BucketTime = start.AddHours(hour), Value = 1 })])),
+                () => held.SetException(new InvalidOperationException("strip"))));
+            return held.Task;
+        }
+
+        /// <summary>Marks the second half of the strip, as a drag does, and reads the grid for it.</summary>
+        internal async Task PickSecondHalfAsync(DateTime start)
+        {
+            typeof(TimeRangeSlicerControl).GetField("_rangeStart", Private)!.SetValue(Strip, 0.5);
+            await PickAsync(start.AddHours(12));
         }
 
         private Task<T> Hold<T>(DateTime start, Func<object, T> answerOf)
@@ -196,6 +220,110 @@ public sealed class ViewerOlderAnswerTests
         var whole = held.NewRow();
         held.Reads[2].Answer(whole);
         await UntilAsync(() => ReferenceEquals(whole, held.Row));
+    });
+
+    [Theory]
+    [InlineData("Top Queries")]
+    [InlineData("Top Procedures")]
+    [InlineData("Query Store")]
+    public void ALoadThatEndsAfterAPick_ReadsTheWholeRange_WhenItsStripShowsTheWholeRange(string grid) => RunThemed(async () =>
+    {
+        var held = new HeldGrid(grid, holdStrip: true);
+        var load = await held.LoadAsync(Day);
+        await held.PickAsync(Day.AddHours(5));
+        var picked = held.NewRow();
+        held.Reads[1].Answer(picked);
+        await UntilAsync(() => ReferenceEquals(picked, held.Row));
+
+        held.Reads[0].Answer(held.NewRow());
+        held.StripReads[0].Answer();
+        await load;
+        await UntilAsync(() => held.Reads.Count == 3);
+        Assert.Same(picked, held.Row);
+        Assert.Equal(Day, held.Reads[2].Start);
+    });
+
+    [Theory]
+    [InlineData("Top Queries")]
+    [InlineData("Top Procedures")]
+    [InlineData("Query Store")]
+    public void APickDraws_WhenTheNewerLoadFails(string grid) => RunThemed(async () =>
+    {
+        var held = new HeldGrid(grid);
+        await held.PickAsync(Day.AddHours(5));
+        var load = await held.LoadAsync(Day);
+        var picked = held.NewRow();
+        held.Reads[0].Answer(picked);
+        await UntilAsync(() => ReferenceEquals(picked, held.Row));
+
+        held.Reads[1].Fail(new InvalidOperationException("load"));
+        await Assert.ThrowsAnyAsync<Exception>(() => load);
+        await SettleAsync();
+        Assert.Same(picked, held.Row);
+        Assert.Equal(2, held.Reads.Count);
+    });
+
+    /// <summary>The other two grids empty their strip when its read fails, so only Query Store's strip can keep the pick.</summary>
+    [Fact]
+    public void AFailedStripRead_ReadsThePickedRangeAgain_WhenItsLoadDrewOverThePick() => RunThemed(async () =>
+    {
+        var held = new HeldGrid("Query Store", holdStrip: true);
+        var first = await held.LoadAsync(Day);
+        held.Reads[0].Answer(held.NewRow());
+        held.StripReads[0].Answer();
+        await first;
+        await held.PickSecondHalfAsync(Day);
+        held.Reads[1].Answer(held.NewRow());
+
+        var second = await held.LoadAsync(Day);
+        var whole = held.NewRow();
+        held.Reads[2].Answer(whole);
+        held.StripReads[1].Fail();
+        await Assert.ThrowsAnyAsync<Exception>(() => second);
+        await SettleAsync();
+        Assert.Same(whole, held.Row);
+        await UntilAsync(() => held.Reads.Count == 4);
+        Assert.Equal(Day.AddHours(12), held.Reads[3].Start);
+    });
+
+    [Theory]
+    [InlineData("Top Queries")]
+    [InlineData("Top Procedures")]
+    public void AnOlderLoadsStrip_DoesNotReplaceTheNewerLoads(string grid) => RunThemed(async () =>
+    {
+        var held = new HeldGrid(grid, holdStrip: true);
+        var older = await held.LoadAsync(Day);
+        held.Reads[0].Answer(held.NewRow());
+        await SettleAsync();
+        var newer = await held.LoadAsync(Day.AddDays(2));
+        held.Reads[1].Answer(held.NewRow());
+        held.StripReads[1].Answer();
+        await newer;
+        Assert.Equal(Day.AddDays(2), held.Strip.SelectionStartUtc);
+
+        held.StripReads[0].Answer();
+        await older;
+        Assert.Equal(Day.AddDays(2), held.Strip.SelectionStartUtc);
+    });
+
+    /// <summary>Both reads fail here, because the store's socket does not exist.</summary>
+    [Theory]
+    [InlineData("OnActiveQueriesSlicerChanged")]
+    [InlineData("OnBlockingSlicerChanged")]
+    [InlineData("OnDeadlockSlicerChanged")]
+    public void OnTheOtherStripGrids_OnlyTheNewestPicksFailureIsShown(string pick) => RunThemed(async () =>
+    {
+        var tab = new ViewerServerTab(new ViewerDataService(NoStore), new DarlingServer(31, "older-answer.invalid", "older-answer", true, null)) { SlowLoadSink = _ => { } };
+        var statuses = new List<string>();
+        tab.StatusChanged += statuses.Add;
+        for (var hour = 0; hour < 2; hour++)
+        {
+            typeof(ViewerServerTab).GetMethod(pick, Private)!.Invoke(tab, [null, new SlicerRangeEventArgs(Day.AddHours(hour), Day.AddHours(hour + 1))]);
+        }
+
+        await UntilAsync(() => statuses.Count > 0);
+        await SettleAsync();
+        Assert.Single(statuses);
     });
 
     [Fact]

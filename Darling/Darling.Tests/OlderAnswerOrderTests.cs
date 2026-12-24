@@ -114,9 +114,54 @@ public sealed class OlderAnswerOrderTests
         Assert.True(load.GridNeedsWholeRange(stripIsNarrowed: false));
 
         var newerLoad = reads.BeginLoad();
-        Assert.False(shortPick.IsNewest);
         Assert.False(load.OwnsStrip);
         Assert.False(load.GridNeedsWholeRange(stripIsNarrowed: false));
+        Assert.True(newerLoad.TakeGrid());
+        Assert.False(shortPick.IsNewest);
+        Assert.False(load.TakeGrid());
         Assert.True(newerLoad.IsNewest);
+    }
+
+    [Fact]
+    public void APickKeepsItsAnswer_WhileANewerLoadHasDrawnNothing_AndPicksKeepTheirOwnOrder()
+    {
+        var reads = new StripGridReads();
+        var older = reads.BeginPick();
+        var pick = reads.BeginPick();
+        var load = reads.BeginLoad();
+        Assert.True(pick.IsNewest); // the load can still fail, and then this answer is the only one
+        Assert.False(older.IsNewest);
+        Assert.False(load.GridNeedsPickedRange(stripIsNarrowed: true)); // it drew nothing, so the pick still draws
+    }
+
+    [Fact]
+    public void AFailureAfterALoadDrewOverAPick_AsksForThePickedRange_OnlyFromTheNewestRead()
+    {
+        var reads = new StripGridReads();
+        reads.BeginPick();
+        var load = reads.BeginLoad();
+        Assert.True(load.TakeGrid());
+        Assert.True(load.GridNeedsPickedRange(stripIsNarrowed: true));
+        Assert.False(load.GridNeedsPickedRange(stripIsNarrowed: false));
+
+        var newerLoad = reads.BeginLoad(); // it fails before it draws, and the grid still holds the load before it
+        Assert.False(load.GridNeedsPickedRange(stripIsNarrowed: true));
+        Assert.True(newerLoad.GridNeedsPickedRange(stripIsNarrowed: true));
+
+        reads.BeginPick();
+        Assert.False(newerLoad.GridNeedsPickedRange(stripIsNarrowed: true));
+    }
+
+    [Fact]
+    public void RowsWithoutAStrip_StopOlderReads_AndLeaveTheRunningLoadItsStrip()
+    {
+        var reads = new StripGridReads();
+        var load = reads.BeginLoad();
+        var pick = reads.BeginPick();
+        reads.DrawWithoutStrip();
+        Assert.False(load.TakeGrid());
+        Assert.False(pick.IsNewest);
+        Assert.True(load.OwnsStrip);
+        Assert.False(load.GridNeedsWholeRange(stripIsNarrowed: false));
     }
 }

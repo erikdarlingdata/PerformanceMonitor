@@ -265,6 +265,9 @@ public partial class TimeRangeSlicerControl : UserControl
     /// <summary>True while the selection is less than the whole strip.</summary>
     internal bool IsNarrowed => _data.Count > 0 && (_rangeStart > 0 || _rangeEnd < 1.0);
 
+    /// <summary>#13019: raises the selection again, for a grid that a failed load left on another range.</summary>
+    internal void RaiseSelection() => FireRangeChanged();
+
     public DateTime? SelectionStartUtc => _data.Count > 0 ? UtcAtNorm(_rangeStart) : null;
     public DateTime? SelectionEndUtc => _data.Count > 0 ? UtcAtNorm(_rangeEnd) : null;
 

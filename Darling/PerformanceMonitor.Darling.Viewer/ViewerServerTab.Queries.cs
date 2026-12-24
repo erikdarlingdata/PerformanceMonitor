@@ -196,6 +196,9 @@ public partial class ViewerServerTab
         public Func<DateTime, DateTime, Task<ViewerRoutedRead<ViewerQueryStatsRow>>>? TopQueriesGrid { get; init; }
         public Func<DateTime, DateTime, Task<ViewerRoutedRead<ViewerProcedureStatsRow>>>? TopProceduresGrid { get; init; }
         public Func<DateTime, DateTime, Task<(List<ViewerQueryStoreRow> Rows, QueryStoreIntervalWide.WideReadPlan? Plan)>>? QueryStoreGrid { get; init; }
+        public Func<DateTime, DateTime, Task<List<TimeSliceBucket>>>? TopQueriesSlicer { get; init; }
+        public Func<DateTime, DateTime, Task<List<TimeSliceBucket>>>? TopProceduresSlicer { get; init; }
+        public Func<DateTime, DateTime, Task<(List<TimeSliceBucket> Buckets, QueryStoreIntervalWide.WideReadPlan? Plan)>>? QueryStoreSlicer { get; init; }
         /* #11493: the comparison reads, handed (current start, current end, baseline start, baseline end). */
         public Func<DateTime, DateTime, DateTime, DateTime, Task<List<QueryStatsComparisonItem>>>? QueryStatsComparison { get; init; }
         public Func<DateTime, DateTime, DateTime, DateTime, Task<List<ProcedureStatsComparisonItem>>>? ProcStatsComparison { get; init; }
@@ -241,6 +244,15 @@ public partial class ViewerServerTab
     private readonly StripGridReads _procStatsReads = new();
     private readonly StripGridReads _queryStoreReads = new();
 
+    /// <summary>#13019: after a failed load or strip read, the strip's range is read again when the grid holds the whole range under it.</summary>
+    private static void ReadPickedRangeAgain(StripGridReads.Ticket mine, TimeRangeSlicerControl strip)
+    {
+        if (!ViewerReadScope.Current.IsCancellationRequested && mine.GridNeedsPickedRange(strip.IsNarrowed))
+        {
+            strip.RaiseSelection();
+        }
+    }
+
     private async Task LoadTopQueriesAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
         timer?.Surface = "Queries > Top Queries by Duration";
@@ -250,7 +262,7 @@ public partial class ViewerServerTab
         var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.TopQueriesGrid?.Invoke(startUtc, endUtc) ?? _dataService.GetTopQueriesByCpuRoutedAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter, tags: tagFilter), read => read.Rows.Count);
         /* Walk finding D15: the slicer's read does not depend on the grid's, so it starts beside it and is awaited after the grid
            is bound. It used to start only once the grid read was in, which put its whole round trip behind the grid's. */
-        var slicerTask = Timed(timer, "slicer read", _dataService.GetQueryStatsSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
+        var slicerTask = Timed(timer, "slicer read", QueriesReadsOverride?.TopQueriesSlicer?.Invoke(startUtc, endUtc) ?? _dataService.GetQueryStatsSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
         /* #11493: the comparison read uses neither the grid's answer nor the slicer's, so it starts beside them (null when Compare is None) and
            is awaited where it was before. It used to start only once both were in, which put its whole round trip behind theirs. */
         var comparison = StartQueryStatsComparison(startUtc, endUtc, timer);
@@ -259,7 +271,7 @@ public partial class ViewerServerTab
             await AwaitReadWatchingProbeAsync(dataReadTask, floorTask, "Query Stats");
             var read = dataReadTask.Result;
             var rows = read.Rows;
-            if (mine.IsNewest)
+            if (mine.TakeGrid())
             {
                 _queryStatsFilterMgr!.UpdateData(rows);
                 _queryStatsRowCount = rows.Count;
@@ -285,7 +297,7 @@ public partial class ViewerServerTab
             }
 
             _queryStatsSlicerReadsRollup = slicerReadsRollup;
-            await LoadQueryStatsSlicerAsync(startUtc, endUtc, slicerTask,
+            await LoadQueryStatsSlicerAsync(mine, startUtc, endUtc, slicerTask,
                 () => Timed(timer, "slicer read (retry)", _dataService.GetQueryStatsSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter)));
             if (mine.GridNeedsWholeRange(QueryStatsSlicer.IsNarrowed))
             {
@@ -298,6 +310,7 @@ public partial class ViewerServerTab
                fault in it is not left unobserved, but nothing waits for it. */
             _ = ViewerDataService.ObserveAsync(slicerTask);
             _ = comparison?.Observe();
+            ReadPickedRangeAgain(mine, QueryStatsSlicer);
             throw;
         }
 
@@ -392,7 +405,7 @@ public partial class ViewerServerTab
         var tagFilter = await CurrentQueryTagFilterAsync();
         var floorTask = Timed(timer, "data start", _dataService.GetProcedureStatsWindowFloorAsync(_server.ServerId, startUtc, endUtc));
         var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.TopProceduresGrid?.Invoke(startUtc, endUtc) ?? _dataService.GetTopProceduresByCpuRoutedAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter, tags: tagFilter), read => read.Rows.Count);
-        var slicerTask = Timed(timer, "slicer read", _dataService.GetProcStatsSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
+        var slicerTask = Timed(timer, "slicer read", QueriesReadsOverride?.TopProceduresSlicer?.Invoke(startUtc, endUtc) ?? _dataService.GetProcStatsSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
         /* #11493: the comparison read starts beside the grid and slicer reads (see LoadTopQueriesAsync). */
         var comparison = StartProcStatsComparison(startUtc, endUtc, timer);
         try
@@ -401,7 +414,7 @@ public partial class ViewerServerTab
             var read = dataReadTask.Result;
             var rows = read.Rows;
             await SetProcedureStatsEmptyTextAsync(read, startUtc, endUtc, mine);
-            if (mine.IsNewest)
+            if (mine.TakeGrid())
             {
                 _procStatsFilterMgr!.UpdateData(rows);
             }
@@ -425,7 +438,7 @@ public partial class ViewerServerTab
             }
 
             _procStatsSlicerReadsRollup = slicerReadsRollup;
-            await LoadProcStatsSlicerAsync(startUtc, endUtc, slicerTask,
+            await LoadProcStatsSlicerAsync(mine, startUtc, endUtc, slicerTask,
                 () => Timed(timer, "slicer read (retry)", _dataService.GetProcStatsSlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter)));
             if (mine.GridNeedsWholeRange(ProcStatsSlicer.IsNarrowed))
             {
@@ -438,6 +451,7 @@ public partial class ViewerServerTab
                fault in it is not left unobserved, but nothing waits for it. */
             _ = ViewerDataService.ObserveAsync(slicerTask);
             _ = comparison?.Observe();
+            ReadPickedRangeAgain(mine, ProcStatsSlicer);
             throw;
         }
 
@@ -480,14 +494,14 @@ public partial class ViewerServerTab
            ordinary read (M1) — null tells the gate this end is open. */
         var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.QueryStoreGrid?.Invoke(startUtc, endUtc) ?? _dataService.GetQueryStoreTopQueriesWithReachAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter, literalEndUtc: IsCustomRange ? endUtc : null, tags: tagFilter), read => read.Rows.Count);
         /* Walk finding D15: the slicer's read starts beside the grid's (see LoadTopQueriesAsync). */
-        var slicerTask = Timed(timer, "slicer read", _dataService.GetQueryStoreSlicerWithReachAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
+        var slicerTask = Timed(timer, "slicer read", QueriesReadsOverride?.QueryStoreSlicer?.Invoke(startUtc, endUtc) ?? _dataService.GetQueryStoreSlicerWithReachAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter));
         /* #11493: the comparison read starts beside the grid and slicer reads (see LoadTopQueriesAsync). */
         var comparison = StartQueryStoreComparison(startUtc, endUtc, timer);
         try
         {
             await AwaitReadWatchingProbeAsync(dataReadTask, floorTask, "Query Store");
             var (rows, widePlan) = dataReadTask.Result;
-            if (mine.IsNewest)
+            if (mine.TakeGrid())
             {
                 _queryStoreFilterMgr!.UpdateData(rows);
             }
@@ -532,6 +546,7 @@ public partial class ViewerServerTab
                fault in it is not left unobserved, but nothing waits for it. */
             _ = ViewerDataService.ObserveAsync(slicerTask);
             _ = comparison?.Observe();
+            ReadPickedRangeAgain(mine, QueryStoreSlicer);
             throw;
         }
 
@@ -996,9 +1011,15 @@ public partial class ViewerServerTab
         return null;
     }
 
-    private async Task LoadQueryStatsSlicerAsync(DateTime startUtc, DateTime endUtc, Task<List<TimeSliceBucket>> read, Func<Task<List<TimeSliceBucket>>> again)
+    private async Task LoadQueryStatsSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, Task<List<TimeSliceBucket>> read, Func<Task<List<TimeSliceBucket>>> again)
     {
         var data = await ReadSlicerWithOneRetryAsync("Queries > Top Queries by Duration", read, again);
+        /* #13019: a newer load owns the strip. */
+        if (!mine.OwnsStrip)
+        {
+            return;
+        }
+
         if (data is null)
         {
             _queryStatsSlicerData = new List<TimeSliceBucket>();
@@ -1069,9 +1090,15 @@ public partial class ViewerServerTab
         }
     }
 
-    private async Task LoadProcStatsSlicerAsync(DateTime startUtc, DateTime endUtc, Task<List<TimeSliceBucket>> read, Func<Task<List<TimeSliceBucket>>> again)
+    private async Task LoadProcStatsSlicerAsync(StripGridReads.Ticket mine, DateTime startUtc, DateTime endUtc, Task<List<TimeSliceBucket>> read, Func<Task<List<TimeSliceBucket>>> again)
     {
         var data = await ReadSlicerWithOneRetryAsync("Queries > Top Procedures by Duration", read, again);
+        /* #13019: a newer load owns the strip. */
+        if (!mine.OwnsStrip)
+        {
+            return;
+        }
+
         if (data is null)
         {
             _procStatsSlicerData = new List<TimeSliceBucket>();
