@@ -55,7 +55,7 @@ public sealed class PgLogSummaryLiveTests
     }
 
     private static Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct) =>
-        DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM pg_log_events WHERE server_id = {ServerId}; DELETE FROM servers WHERE server_id = {ServerId};");
+        DarlingMcpTestData.ExecAsync(connection, ct, $"DELETE FROM pg_log_events WHERE server_id = {ServerId}; DELETE FROM pg_server_config WHERE server_id = {ServerId}; DELETE FROM collection_log WHERE server_id = {ServerId}; DELETE FROM servers WHERE server_id = {ServerId};");
 
     [Fact]
     public async Task TheSummary_CountsDistinctEvents_KeepsNullsAsAGroup_FillsEveryStep_AndSaysWhatItCut()
@@ -202,4 +202,116 @@ public sealed class PgLogSummaryLiveTests
             await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
         }
     }
+
+    /// <summary>Seeds a clean server, runs the body with the window's end, and cleans up.</summary>
+    private static async Task WithServerAsync(Func<NpgsqlConnection, NpgsqlDataSource, DateTime, CancellationToken, Task> body)
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), Skip);
+        var ct = TestContext.Current.CancellationToken;
+        var bodySucceeded = false;
+        try
+        {
+            using var connection = new NpgsqlConnection(cs);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await DeleteRowsAsync(connection, ct);
+            await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await using var source = NpgsqlDataSource.Create(cs!);
+            await body(connection, source, LiveClock.AnchoredEndNotAfterNow(), ct);
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) => await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>Log lines through the shipped classifier into the store, all at one time inside the window.</summary>
+    private static async Task StoreAsync(NpgsqlConnection connection, DateTime at, string[] messages, CancellationToken ct)
+    {
+        var stamp = at.ToString("yyyy-MM-dd HH:mm:ss.fff", System.Globalization.CultureInfo.InvariantCulture);
+        var body = string.Concat(messages.Select((m, i) => $"{stamp} UTC [{4100 + i}] {m}\n"));
+        var events = new PgLogEventClassifier(TestLogHashKeys.Fixed).Classify(body);
+        Assert.Equal(messages.Length, events.Count);
+        foreach (var e in events)
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO pg_log_events (collection_id, collection_time, server_id, server_name, occurred_at, family, severity, sqlstate,
+                                             database_name, user_name, application_name, message, raw_line_hash)
+                  VALUES ($1::bigint, $2::timestamp, $3::int, $4::text, $2::timestamp, $5::text, $6::text, $7::text, $8::text, $9::text, $10::text, $11::text, $12::text)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(e.OccurredAtUtc), ServerId, ServerName, e.Family, e.Severity,
+                (object?)e.SqlState ?? DBNull.Value, (object?)e.DatabaseName ?? DBNull.Value, (object?)e.UserName ?? DBNull.Value,
+                (object?)e.ApplicationName ?? DBNull.Value, e.Message, e.RawLineHash);
+        }
+    }
+
+    private static Task SetLocaleAsync(NpgsqlConnection connection, DateTime at, string locale, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO pg_server_config (collection_id, collection_time, server_id, server_name, name, setting) VALUES ($1, $2, $3, $4, 'lc_messages', $5)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), ServerId, ServerName, locale);
+
+    [Fact]
+    public Task FailedSignIns_AreCountedFromLinesWithoutAnErrorCode() => WithServerAsync(async (connection, source, end, ct) =>
+    {
+        await SetLocaleAsync(connection, end.AddHours(-2), "en_US.UTF-8", ct);
+        await StoreAsync(connection, end.AddMinutes(-10),
+        [
+            "FATAL:  password authentication failed for user \"alice\"",
+            "FATAL:  no pg_hba.conf entry for host \"192.0.2.10\", user \"bob\", database \"shop\", no encryption",
+            "FATAL:  role \"carol\" does not exist",
+            "FATAL:  Peer authentication failed for user \"dave\"",
+            "FATAL:  authentication failed for user \"erin\": host rejected",
+            "FATAL:  database \"nowhere\" does not exist",
+            "ERROR:  role \"frank\" does not exist",
+        ], ct);
+
+        var json = await DarlingMcpPgLogEventTools.GetPgLogSummary(source, ServerName, 1, end.ToString("o"), cancellationToken: ct);
+        using var doc = JsonDocument.Parse(json);
+        var rows = doc.RootElement.GetProperty("failed_sign_ins").EnumerateArray().ToList();
+        Assert.Equal(5, rows.Sum(r => r.GetProperty("count").GetInt64()));
+        Assert.Contains(rows, r => r.GetProperty("user").GetString() == "alice");
+        Assert.DoesNotContain(rows, r => r.GetProperty("user").GetString() == "frank");
+    });
+
+    [Theory]
+    [InlineData("de_DE.UTF-8", true)]
+    [InlineData("C", false)]
+    public Task AServerThatLogsInAnotherLanguageWithoutCodes_SaysItCannotCountSignIns(string locale, bool said) => WithServerAsync(async (connection, source, end, ct) =>
+    {
+        await SetLocaleAsync(connection, end.AddHours(-2), locale, ct);
+        await StoreAsync(connection, end.AddMinutes(-10), ["FATAL:  Passwort-Authentifizierung f\u00fcr Benutzer \u00bbalice\u00ab fehlgeschlagen"], ct);
+
+        var json = await DarlingMcpPgLogEventTools.GetPgLogSummary(source, ServerName, 1, end.ToString("o"), cancellationToken: ct);
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal(0, doc.RootElement.GetProperty("failed_sign_ins").GetArrayLength());
+        Assert.Equal(said, doc.RootElement.TryGetProperty("failed_sign_ins_note", out var note) && note.ValueKind == JsonValueKind.String);
+    });
+
+    [Theory]
+    [InlineData(40, true)]
+    [InlineData(2, false)]
+    public Task RowsFromALogThatStoppedBeingRead_CarryTheTimeOfTheLastRead(int minutesBeforeEnd, bool stopped) => WithServerAsync(async (connection, source, end, ct) =>
+    {
+        var lastRead = end.AddMinutes(-minutesBeforeEnd);
+        await StoreAsync(connection, end.AddMinutes(-50), ["ERROR:  boom"], ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT row_number() OVER () + (SELECT COALESCE(MAX(log_id), 0) FROM collection_log), $1, $2, 'pg_log_events', t, 12, 'SUCCESS', 1
+FROM generate_series($4::timestamp, $3::timestamp, interval '-2 minutes') AS t",
+            ServerId, ServerName, DarlingMcpTestData.Naive(end.AddMinutes(-70)), DarlingMcpTestData.Naive(lastRead));
+
+        foreach (var json in new[]
+        {
+            await DarlingMcpPgLogEventTools.GetPgLogSummary(source, ServerName, 1, end.ToString("o"), cancellationToken: ct),
+            await DarlingMcpPgLogEventTools.GetPgLogEvents(source, ServerName, 1, as_of: end.ToString("o"), cancellationToken: ct),
+        })
+        {
+            using var doc = JsonDocument.Parse(json);
+            Assert.Equal(1, doc.RootElement.GetProperty("total_events").GetInt32());
+            var has = doc.RootElement.TryGetProperty("log_last_read_at", out var at) && at.ValueKind == JsonValueKind.String;
+            Assert.Equal(stopped, has);
+            if (stopped) Assert.True((at.GetDateTime().ToUniversalTime() - lastRead).Duration() < TimeSpan.FromSeconds(1));
+        }
+    });
 }

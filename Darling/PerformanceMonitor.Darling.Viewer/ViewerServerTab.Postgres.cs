@@ -1071,6 +1071,14 @@ public partial class ViewerServerTab
             return;
         }
 
+        var lastRead = page.Rows.Count == 0
+            ? null
+            : PgLogSummaryRows.LastReadNote(await _dataService.JudgePgWatchedAsync("pg_log_events", _server.ServerId, startUtc, endUtc, BannerTime), BannerTime);
+        if (!_pgLogEventReads.IsLatest(ticket))
+        {
+            return;
+        }
+
         var (logShort, logFull) = PgRangeNote(watched,
             filter is null ? "No log event was stored in this window." : "No log event matches the filter.",
             "No classified log event was stored in this window. That is the healthy answer for the error "
@@ -1084,7 +1092,8 @@ public partial class ViewerServerTab
             page.Rows.Count == 0
                 ? string.Empty
                 : $"  Showing {page.Rows.Count} of {page.WindowTotal} distinct entries in the window, newest "
-                  + "first. Sightings counts repeat reads of the same line.");
+                  + "first. Sightings counts repeat reads of the same line."
+                  + (lastRead is null ? string.Empty : " " + lastRead));
     }
 
     /// <summary>The Log Summary grid (#12817). With nothing logged it is collapsed, and the Log Events note says why.</summary>

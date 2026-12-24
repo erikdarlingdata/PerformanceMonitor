@@ -60,6 +60,14 @@ public sealed class PgLogsPageBehaviourTests
     private static string Str(JsonElement r, string name) => r.GetProperty(name).GetString()!;
 
     [Fact]
+    public void TheSummary_DrawsTheStoppedLogAndTheUncountableSignIns()
+    {
+        var r = Run("notes");
+        Assert.True(r.GetProperty("stopped").GetBoolean());
+        Assert.True(r.GetProperty("uncoded").GetBoolean());
+    }
+
+    [Fact]
     public void TheAddress_CarriesHardValuesThereAndBack_AndTheStepNarrowsTheRead()
     {
         var r = Run("address");

@@ -152,6 +152,9 @@ function table(columns, rows) {
   ]);
 }
 
+/** The strip that says when the log was last read, when that is too long before the end of the range. */
+const lastReadStrip = (d) => (d.log_last_read_at ? noticeStrip("Log last read " + when(d.log_last_read_at) + ". Later events are missing.") : null);
+
 /** The top lists. A list with no row is left out, and a cut one says "10 of 34". */
 export function buildLists(d, route) {
   const cut = d.other_groups_not_shown || {};
@@ -197,6 +200,8 @@ export function buildSummary(res, route, deps) {
   const d = res.data;
   return el("div", { style: "display:grid;grid-template-columns:minmax(0,1fr);gap:0.75rem;margin-bottom:0.75rem" }, [
     windowFloorStrip(d, { viz: "table" }),
+    lastReadStrip(d),
+    d.failed_sign_ins_note ? noticeStrip(d.failed_sign_ins_note) : null,
     d.collector_cap_note ? noticeStrip(d.collector_cap_note) : null,
     buildChart(d, route, deps),
     buildLists(d, route),
@@ -227,6 +232,7 @@ export function buildEvents(res, route) {
     el("h3", { class: "section-title", text: "Events" }),
     total > rows.length ? el("div", { class: "muted", title: "Newest first", text: fmtInt(rows.length) + " of " + fmtInt(total) }) : null,
     windowFloorStrip(d, { viz: "table" }),
+    lastReadStrip(d),
     /* Detail and Context show only when a line has one. */
     table(EVENT_COLUMNS.filter((c) => !c.key || rows.some((r) => r[c.key])), rows),
   ]);

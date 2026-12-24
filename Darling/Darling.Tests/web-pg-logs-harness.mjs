@@ -44,6 +44,12 @@ const card = (n, key) => n.all((x) => x.tag === "section" && x.attrs["data-part"
 const draw = () => parts.buildSummary({ kind: "data", data: summary }, route, deps);
 
 const scenarios = {
+  notes() {
+    const text = (extra) => parts.buildSummary({ kind: "data", data: { ...summary, ...extra } }, route, deps).textContent;
+    const plain = text({});
+    out.stopped = text({ log_last_read_at: "2026-12-19T02:10:00Z" }).length > plain.length;
+    out.uncoded = text({ failed_sign_ins_note: "NOTE-1" }).includes("NOTE-1");
+  },
   address() {
     const href = link.pgLogsHref({ server: HARD, hours: 48, end: "2026-12-19T00:00:00Z", application: HARD, user: HARD, database: HARD, sqlstate: "28P01", family: "error" });
     const r = link.pgLogsRoute(href + "&junk=1");
