@@ -117,8 +117,8 @@ public sealed class WebPlainTextTests
 
         var page = Run([mcp], out _)[0];
 
-        /* The page also turns the collector's key into its display name, which the desktop text does not. */
-        Assert.Equal(reader.Replace("tempdb_stats", "Tempdb Stats", StringComparison.Ordinal), page);
+        /* The page also turns the collector's key into words, as CollectorWords does on the desktop's screens. */
+        Assert.Equal(reader.Replace("tempdb_stats", "tempdb Stats", StringComparison.Ordinal), page);
         Assert.DoesNotContain("Act on that sentence", page, StringComparison.Ordinal);
     }
 
