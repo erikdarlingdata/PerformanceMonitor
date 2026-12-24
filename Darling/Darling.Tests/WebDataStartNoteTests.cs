@@ -583,7 +583,7 @@ public sealed class WebDataStartNoteTests
     [InlineData("io", "get_pg_io_trend", "")]
     [InlineData("activity", "get_pg_plans", "Captured Plans")]
     [InlineData("overview", "get_pg_autovacuum_health", "Autovacuum Backlog")]
-    [InlineData("vacuum", "get_pg_autovacuum_health", "Autovacuum Backlog|Tables Behind")]
+    [InlineData("vacuum", "get_pg_autovacuum_health", "Autovacuum Backlog|Tables Behind|Recommendations")]
     [InlineData("overview", "get_pg_replication_slots", "Replication Slots")]
     [InlineData("replication", "get_pg_replication_slots", "Slot Summary|Slots")]
     [InlineData("io", "get_pg_write_stats", "Checkpoints and WAL")]
