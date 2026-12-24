@@ -611,7 +611,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)",
         await _duckDb.InitializeFromTemplateAsync();
         await SeedRunsAsync(shape, 24, "query_stats");
 
-        var text = await FinOpsTab.HighImpactEmptyTextAsync(Service(), _serverId, 24, TimeZoneInfo.Utc);
+        var text = await FinOpsTab.EmptyRangeTextAsync(Service(), _serverId, "query_stats", FinOpsTab.HighImpactNoneFound, 24, TimeZoneInfo.Utc);
 
         if (shape == Held)
         {
@@ -621,6 +621,107 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)",
         {
             AssertSentence(shape, text);
         }
+    }
+
+    /// <summary>#13021: the Expensive queries and Wait categories panels, loaded as the tab loads them.</summary>
+    [Theory]
+    [InlineData(Held)]
+    [InlineData(Stopped)]
+    [InlineData(Failed)]
+    public async Task FinOpsPanels_Empty_SayWhatWasWatched(string shape)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(shape, 24, "query_stats", "wait_stats");
+
+        WithTab(async _ =>
+        {
+            var tab = new FinOpsTab();
+            typeof(FinOpsTab).GetField("_dataService", Private)!.SetValue(tab, new LocalDataService(_duckDb));
+            foreach (var (load, name, own) in new[]
+            {
+                ("LoadExpensiveQueriesAsync", "ExpensiveQueriesNoDataMessage", FinOpsTab.ExpensiveQueriesNoneFound),
+                ("LoadWaitCategorySummaryAsync", "WaitCategorySummaryNoDataMessage", FinOpsTab.WaitCategoriesNoneFound),
+            })
+            {
+                await (Task)typeof(FinOpsTab).GetMethod(load, Private)!.Invoke(tab, [_serverId, System.Threading.CancellationToken.None])!;
+                var message = (System.Windows.Controls.TextBlock)tab.FindName(name);
+                Assert.Equal(System.Windows.Visibility.Visible, message.Visibility);
+                if (shape == Held)
+                {
+                    Assert.Equal(own, message.Text);
+                }
+                else
+                {
+                    AssertSentence(shape, message.Text);
+                }
+            }
+        });
+    }
+
+    /// <summary>#13021: the Lock Wait, latch and spinlock trends and the two snapshot grids. A watched range read after a stopped one gets its own look back.</summary>
+    [Theory]
+    [InlineData(Held)]
+    [InlineData(Stopped)]
+    [InlineData(Failed)]
+    public async Task LockWaitLatchAndSpinlock_Empty_SayWhatWasWatched(string shape)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(shape, 24, "wait_stats", "latch_stats", "spinlock_stats", "blocked_process_report", "dmv_blocking_snapshot", "deadlocks");
+        var from = Naive(_end.AddHours(-24));
+
+        WithTab(async tab =>
+        {
+            var problems = new System.Collections.Generic.List<string>();
+            var expected = shape == Stopped ? "was watched" : "no run succeeded";
+            ((System.Windows.Controls.TabControl)tab.FindName("BlockingSubTabControl")).SelectedIndex = 0;
+
+            async Task CheckAsync(DateTime to, bool watched)
+            {
+                typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(tab, [from, to]);
+                await Call(tab, "RefreshBlockingAsync", 24, from, to);
+                await Call(tab, "RefreshLatchSpinlockAsync", 24, from, to);
+
+                foreach (var (name, bannerName) in new[]
+                {
+                    ("LockWaitTrendChart", "LockWaitTrendTruncationBanner"),
+                    ("LatchStatsChart", "LatchStatsWindowTruncatedBanner"),
+                    ("SpinlockStatsChart", "SpinlockStatsWindowTruncatedBanner"),
+                })
+                {
+                    var chart = (ScottPlot.WPF.WpfPlot)tab.FindName(name);
+                    var card = (PerformanceMonitor.Ui.ChartPanel)chart.Parent;
+                    var drawn = System.Linq.Enumerable.Any(chart.Plot.GetPlottables());
+                    if (card.IsEmpty == watched || drawn != watched || (!watched && !card.EmptyText.Contains(expected, StringComparison.Ordinal)))
+                    {
+                        problems.Add($"{name} to {to:HH:mm}, drawn {drawn}, said: {card.EmptyText}");
+                    }
+
+                    if (tab.FindName(bannerName) is System.Windows.Controls.TextBlock { Visibility: System.Windows.Visibility.Visible } banner)
+                    {
+                        problems.Add($"{name} to {to:HH:mm} has a banner: {banner.Text}");
+                    }
+                }
+
+                foreach (var name in new[] { "LatchStatsGrid", "SpinlockStatsGrid" })
+                {
+                    var cell = (System.Windows.Controls.Grid)((System.Windows.Controls.DataGrid)tab.FindName(name)).Parent;
+                    var said = string.Join(" | ", System.Linq.Enumerable.Select(System.Linq.Enumerable.Where(
+                        System.Linq.Enumerable.OfType<System.Windows.Controls.TextBlock>(cell.Children), t => t.Visibility == System.Windows.Visibility.Visible), t => t.Text));
+                    if (watched ? said != PerformanceMonitor.Ui.EmptyState.DefaultGridText : !said.Contains(expected, StringComparison.Ordinal))
+                    {
+                        problems.Add($"{name} to {to:HH:mm} said: {said}");
+                    }
+                }
+            }
+
+            await CheckAsync(Naive(_end), shape == Held);
+            if (shape == Stopped)
+            {
+                await CheckAsync(from.AddHours(12), watched: true);
+            }
+
+            Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+        });
     }
 
     [Theory]

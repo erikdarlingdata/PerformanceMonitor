@@ -58,7 +58,7 @@ public sealed class ViewerUnwatchedChartsLiveTests
                 SELECT row_number() OVER (), id, 's' || id, c, now() AT TIME ZONE 'utc' - make_interval(mins => m), 10, CASE id WHEN {Watched} THEN 'SUCCESS' ELSE 'ERROR' END, 0
                 FROM unnest(ARRAY[{Watched}, {Failed}]) AS id,
                      unnest(ARRAY['cpu_utilization', 'wait_stats', 'memory_stats', 'file_io_stats', 'blocked_process_report', 'dmv_blocking_snapshot', 'deadlocks',
-                                  'query_stats', 'procedure_stats', 'query_store']) AS c,
+                                  'query_stats', 'procedure_stats', 'query_store', 'latch_stats', 'spinlock_stats']) AS c,
                      generate_series(0, 1560, 5) AS m;
                 """, connection);
             await seed.ExecuteNonQueryAsync(ct);
@@ -77,6 +77,7 @@ public sealed class ViewerUnwatchedChartsLiveTests
                     await using var data = new ViewerDataService(scratch.ConnectionString);
                     await CheckLanesAsync(data, id, problems);
                     await CheckTabAsync(data, id, problems);
+                    await CheckFinOpsAsync(data, id, problems);
                 }
             }
             finally
@@ -150,5 +151,42 @@ public sealed class ViewerUnwatchedChartsLiveTests
 
         Call(tab, "WaitTypeClearAll_Click", tab, new RoutedEventArgs());
         Check("WaitStatsChart", "every type unticked", unwatched: false);
+
+        await (Task)Call(tab, "LoadLatchSpinlockAsync", [null])!;
+        foreach (var name in new[] { "LatchStats", "SpinlockStats" })
+        {
+            Check(name + "Chart", "no rows", id == Failed);
+            if (((WpfPlot)tab.FindName(name + "Chart")).Plot.GetPlottables().Any() == (id == Failed))
+            {
+                problems.Add($"{id} {name}Chart: only a watched range keeps its zero line");
+            }
+
+            var grid = (System.Windows.Controls.DataGrid)tab.FindName(name + "Grid");
+            var said = ((System.Windows.Controls.Grid)grid.Parent).Children.OfType<System.Windows.Controls.TextBlock>()
+                .Where(t => t.Visibility == Visibility.Visible).Select(t => t.Text).ToList();
+            if (said.Count != 1 || (id == Watched ? said[0] != EmptyState.DefaultGridText : !said[0].Contains(NoRun, StringComparison.Ordinal)))
+            {
+                problems.Add($"{id} {name}Grid said: {string.Join(" | ", said)}");
+            }
+
+            if (((UIElement)tab.FindName(name + "TruncationBanner")).Visibility == Visibility.Visible)
+            {
+                problems.Add($"{id} {name} shows a banner over its empty chart");
+            }
+        }
+    }
+
+    private static async Task CheckFinOpsAsync(ViewerDataService data, int id, List<string> problems)
+    {
+        var tab = new FinOpsTab();
+        typeof(FinOpsTab).GetField("_dataService", Private)!.SetValue(tab, data);
+        typeof(FinOpsTab).GetField("_server", Private)!.SetValue(tab, new DarlingServer(id, "s" + id, "s" + id, true, null));
+        await (Task)Call(tab, "LoadFinOpsWaitCategorySummaryAsync")!;
+        var message = (System.Windows.Controls.TextBlock)tab.FindName("FinOpsWaitCategorySummaryNoDataMessage");
+        if (message.Visibility != Visibility.Visible
+            || (id == Watched ? message.Text != "No wait stats data available" : !message.Text.Contains(NoRun, StringComparison.Ordinal)))
+        {
+            problems.Add($"{id} Wait categories said: {message.Text}");
+        }
     }
 }
