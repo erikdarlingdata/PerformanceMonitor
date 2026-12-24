@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { el, readTool, readToolWithinKeptHistory, mount, errorStrip, readErrorStrip, emptyStrip, noticeStrip, localTime, serverClockTime, dbFilteredEmptyText, fmtStatusWord } from "../../util.js";
+import { el, readTool, readToolWithinKeptHistory, mount, errorStrip, readErrorStrip, noticeStrip, localTime, serverClockTime, dbFilteredEmptyText, fmtStatusWord, plainEmptyStrip } from "../../util.js";
 import { getPanelSignal, VIZ } from "../../panels.js";
 import { panelShell } from "./shared.js";
 
@@ -64,13 +64,13 @@ const SCOPED_CONFIG_COLUMNS = [
 /* The scoped-configuration read groups settings under each database; the grid wants one row per setting. The
    rows live in the panel's closure, not module state, so the 60 s repaint rebuilds them from the read. */
 export function scopedConfigPanel(server) {
-  const { panel, body } = panelShell("Database Scoped Configuration", "Newest snapshot, taken when the service connected", 2, "get_database_scoped_config");
+  const { panel, body } = panelShell("Database Scoped Configuration", "Latest snapshot, taken when the service connected", 2, "get_database_scoped_config");
   const signal = getPanelSignal();
   (async () => {
     const res = await readTool("get_database_scoped_config", { server }, signal);
     if (res.kind === "aborted") return;
     if (res.kind === "error") return mount(body, readErrorStrip(res.message));
-    if (res.kind === "empty") return mount(body, emptyStrip(res.message));
+    if (res.kind === "empty") return mount(body, plainEmptyStrip(res));
     const rows = [];
     for (const db of res.data.databases || [])
       for (const st of db.settings || [])
@@ -185,6 +185,17 @@ const IDENTITY_SCAN_COLUMNS = [
   /* A database not yet scanned has no scan in the window: its last scan before the window (if any) is shown instead. */
   { key: "scanned_at", label: "Last scanned", format: "time", small: true, render: (r) => el("span", { text: identityLastScanned(r) }), sortValue: (r) => r.scanned_at || r.last_scanned_at || "" },
 ];
+/* #12805: the Viewer's status line and band rule (ViewerIdentityCapacityText). */
+const IDENTITY_BANDS_NOTE = "Bands: warning from 70% used or under 30 days left, critical from 90% used or under 7 days left, the worse of the two (the shipped bars, the alert's own percent bars may differ)";
+export function identitySummary(data) {
+  if (!data || !Array.isArray(data.columns) || data.databases_scanned == null) return [];
+  const count = (band) => data.columns.filter((c) => c.excluded !== true && c.band === band).length;
+  const excluded = data.columns.filter((c) => c.excluded === true).length;
+  const line = ["Critical: " + count("critical"), "Warning: " + count("warning"), excluded ? "Excluded: " + excluded : null,
+    "Columns above 10 percent: " + data.columns.length, "Databases scanned: " + data.databases_scanned,
+    "Not yet scanned: " + (data.databases_not_yet_scanned || 0), "Skipped: " + (data.databases_skipped || 0)].filter(Boolean).join("   ");
+  return [el("div", { class: "muted", text: line }), el("div", { class: "muted", text: IDENTITY_BANDS_NOTE })];
+}
 export function identityCapacityPanels(server) {
   const columnsShell = panelShell("Identity Capacity", "Identity columns, every 6 hours", 2, "get_identity_capacity");
   const scanShell = panelShell("Identity Scan State", "per database, newest scan", 2, "get_identity_capacity");
@@ -202,16 +213,17 @@ export function identityCapacityPanels(server) {
       /* "empty" is the one true negative: databases were scanned and none has a column above 10 percent, so the scan list still draws.
          unavailable, precondition and not_collected carry the read's own sentence in both panels. */
       if (res.kind === "empty" && res.status !== "empty") {
-        mount(columnsShell.body, [emptyStrip(res.message)]);
-        mount(scanShell.body, [emptyStrip(res.message)]);
+        mount(columnsShell.body, [plainEmptyStrip(res)]);
+        mount(scanShell.body, [plainEmptyStrip(res)]);
         return;
       }
       const spec = { read: "get_identity_capacity" };
       const truncated = data && data.truncated === true ? noticeStrip("Showing the " + data.columns_returned + " fullest columns. Pick a database to narrow the list.") : null;
       mount(columnsShell.body, [
+        ...identitySummary(data),
         truncated,
         res.kind === "empty"
-          ? emptyStrip(res.message)
+          ? plainEmptyStrip(res)
           : VIZ.table(data, { ...spec, rowsKey: "columns", columns: IDENTITY_COLUMNS, emptyText: "No identity column is above 10 percent used." }),
       ]);
       mount(scanShell.body, [VIZ.table(data, { ...spec, rowsKey: "databases", columns: IDENTITY_SCAN_COLUMNS, emptyText: "No database has been scanned yet." })]);
@@ -367,8 +379,8 @@ const overdueFirst = (rows) => [...rows].map((r) => ({ ...r, platform_label: pla
 });
 export const DATABASE_PROTECTION_SPECS = [
   {
-    title: "Health Checks",
-    subtitle: "full backup 7 days, log backup 60 minutes, CHECKDB 14 days, collected hourly",
+    title: "Database Protection",
+    subtitle: "collected hourly",
     span: 2,
     viz: "stat",
     stats: DATABASE_PROTECTION_STATS,

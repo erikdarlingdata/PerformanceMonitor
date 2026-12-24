@@ -6,16 +6,16 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { el, readTool, mount, readErrorStrip, emptyStrip, noticeStrip } from "../../util.js";
+import { el, readTool, mount, readErrorStrip, emptyStrip, noticeStrip, plainEmptyStrip } from "../../util.js";
 import { getPanelSignal, VIZ, newestFirst } from "../../panels.js";
 import { READ_FIELDS } from "../../read-fields.js";
-import { dailyHealthCalendar } from "../daily-calendar.js";
+import { dailyHealthCalendar, dayNoteStrip } from "../daily-calendar.js";
 import { fillOverviewStrips } from "../overview-strips.js";
 import { panelShell, renderInto } from "./shared.js";
 
 /** #6291: the Overview's five stacked strips (CPU, waits, blocking and deadlocks, buffer pool, file I/O latency): see overview-strips.js. */
 export function overviewStripsPanel(server, ctx) {
-  const { panel, body } = panelShell("Overview timeline", ctx.label, 2, "get_file_io_trend", null, null, null, "strips");
+  const { panel, body } = panelShell("Overview timeline", null, 2, "get_file_io_trend", null, null, null, "strips");
   fillOverviewStrips(body, server, ctx);
   return panel;
 }
@@ -69,10 +69,10 @@ export function dailySummaryPanels(server) {
          as_of); for today's tile the fact is simpler. A server nothing was ever collected for says the same thing
          to both panels, so it is the server's sentence on both. */
       const elsewhere = res.status === "empty" || !!(res.hints && res.hints.collected_elsewhere);
-      mount(tile.body, emptyStrip(elsewhere ? "Nothing has been collected for this server today (UTC)." : res.message));
+      mount(tile.body, elsewhere ? emptyStrip("Nothing has been collected for this server today (UTC).") : plainEmptyStrip(res));
       /* With history elsewhere (#13018) the calendar still opens, every day "no data", and an earlier month can be stepped to (#6294).
          A server nothing was ever collected for has no month to show. */
-      if (!elsewhere) return mount(calendar.body, emptyStrip(res.message));
+      if (!elsewhere) return mount(calendar.body, plainEmptyStrip(res));
       return renderInto(calendar.body, () => dailyHealthCalendar({ server, initial: null, read: (tool, params) => readTool(tool, params, signal), renderTable: (month) => dailyRangeGrid(month.rows, month.missing) }));
     }
 
@@ -83,7 +83,7 @@ export function dailySummaryPanels(server) {
     renderInto(tile.body, () => {
       const today = days.find((day) => day.summary_date === data.to_date);
       return today
-        ? [VIZ.stat(today, { stats: DAILY_STATS }), today.data_note ? noticeStrip(today.data_note) : null].filter(Boolean)
+        ? [VIZ.stat(today, { stats: DAILY_STATS }), dayNoteStrip(today)].filter(Boolean)
         : emptyStrip("Nothing has been collected for this server yet " + (data.to_date ? "on " + data.to_date : "today") + " (UTC).");
     });
 

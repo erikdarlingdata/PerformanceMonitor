@@ -83,13 +83,13 @@ try {
   const switches = (enabled) => ({ can_decide: true, servers: [{ server_id: 1, server_name: "SQL01", engine_kind: "sqlserver", actions: [{ action: "force_plan", valid: true, enabled }] }] });
 
   const forms = {
-    muteBanner: async () => { await page("mute-rules.js", "renderMuteRules", "New rule"); await type("metric_name", "High CPU"); await click(button("Save")); await type("metric_name", "High CPU 2"); },
+    muteBanner: async () => { await page("mute-rules.js", "renderMuteRules", "New Rule"); await type("metric_name", "High CPU"); await click(button("Save")); await type("metric_name", "High CPU 2"); },
     muteField: async () => { answer.body.message = "'metric_name': " + REFUSED; await forms.muteBanner(); },
     muteExists: async () => { answer = { status: 409, body: { status: "already_exists", rule_id: "r1", message: REFUSED } }; await forms.muteBanner(); },
-    muteEmpty: async () => { await page("mute-rules.js", "renderMuteRules", "New rule"); await click(button("Save")); await type("metric_name", "High CPU"); },
-    knownPattern: async () => { await page("known-patterns.js", "renderKnownPatterns", "New known pattern"); await type("note", "A note"); await click(button("Save")); await type("note", "A note 2"); },
-    queryTag: async () => { await page("manage-query-tags.js", "renderManageQueryTags", "New root tag"); await type("name", "t"); await click(button("Save")); await type("name", "t2"); },
-    serverTag: async () => { await page("manage-tags.js", "renderManageTags", "New root tag"); await type("name", "t"); await click(button("Save")); await type("name", "t2"); },
+    muteEmpty: async () => { await page("mute-rules.js", "renderMuteRules", "New Rule"); await click(button("Save")); await type("metric_name", "High CPU"); },
+    knownPattern: async () => { await page("known-patterns.js", "renderKnownPatterns", "New Known Pattern"); await type("note", "A note"); await click(button("Save")); await type("note", "A note 2"); },
+    queryTag: async () => { await page("manage-query-tags.js", "renderManageQueryTags", "New Tag"); await type("name", "t"); await click(button("Save")); await type("name", "t2"); },
+    serverTag: async () => { await page("manage-tags.js", "renderManageTags", "New Tag"); await type("name", "t"); await click(button("Save")); await type("name", "t2"); },
     /* The server id has no box, so its refusal has no field to sit under. */
     muteServerId: async () => { answer.body.message = "'server_id': " + REFUSED; await forms.muteBanner(); },
     slackToken: async () => { const m = await load("pages/admin-slack-bot.js"); tab((repaint) => m.slackBotTokenNodes({ repaint })); await type("botToken", "abc"); await click(button("Save Slack bot tokens")); await type("botToken", "abcd"); },
@@ -101,8 +101,21 @@ try {
     serverActionQuestion: async () => { await built("admin-server-actions.js", "buildServerActions", "/api/server-actions", switches(false)); await click(button("Turn on...")); },
     agentUndo: async () => { await built("admin-agent-changes.js", "buildAgentChanges", "/api/agent-changes", { can_decide: true, enabled: true, changes: [{ called_id: 5, kind: "mute_rule", server_name: "SQL01", can_undo: true }], refusals: [] }); await click(button("Undo")); },
     /* Cancel while the save is out, then the refusal arrives: there is no form left to draw it in. */
-    muteCancelled: async () => { await page("mute-rules.js", "renderMuteRules", "New rule"); await type("metric_name", "High CPU"); const saving = button("Save").fire("click"); await button("Cancel").fire("click"); await saving; await settle(); },
+    muteCancelled: async () => { await page("mute-rules.js", "renderMuteRules", "New Rule"); await type("metric_name", "High CPU"); const saving = button("Save").fire("click"); await button("Cancel").fire("click"); await saving; await settle(); },
     dailyReport: async () => { const m = await load("pages/admin-daily-report.js"); tab((repaint) => m.dailyReportEditor({ enabled: true, send_at: "07:00" }, repaint)); await click(button("Save")); await type("daily-report-title", "t"); },
+    settingsEditor: async () => {
+      const m = await load("pages/admin-settings-edit.js");
+      const setting = "cpu.threshold_percent";
+      tab((repaint) => m.sectionNodes({ title: "CPU", rows: [{ setting, label: "Threshold" }], raw: { [setting]: 80 }, url: "/api/alert-settings", table: () => new FakeNode("table"), repaint }));
+      const retype = async (value) => { const box = main.all((n) => n.attrs["data-setting"] === setting)[0]; box.value = value; await box.fire("input"); };
+      await click(button("Edit")); await retype("900"); await click(button("Save")); await retype("90");
+    },
+    scheduleEditor: async () => {
+      reads["/api/collector-schedules"] = { can_edit: true, collectors: [{ collector: "wait_stats", enabled: true, frequency_minutes: 1, run_at: "", retention_days: 30, default_retention_days: 30, databases: "", source: "Default" }] };
+      const m = await load("pages/admin-schedules.js");
+      const draw = () => m.buildCollectorSchedules(main, () => true, draw);
+      await draw(); await type("frequency_minutes", "5"); await click(button("Save")); await type("frequency_minutes", "6");
+    },
   };
   await forms[process.argv[3]]();
   console.log(JSON.stringify({ scrolls, repaints, writes }));

@@ -119,13 +119,14 @@ internal static class DarlingPgRdsOnlyStatus
 
             return McpHelpers.Status(
                 "not_collected",
-                $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, and the {collectorName} collector has not run for it in the last two days. "
+                $"{serverName} runs {MonitoredEngineKind.DescribeEngineKind(engineKind)}, and this data has not been collected for it in the last two days. "
                 + sourceClause + ", and the service sends it only to a "
                 + "target whose connection host is an Aurora or RDS endpoint. So this server does not collect "
                 + lacking + ". "
                 + "That is an engine capability gap, not a collection outage: checking collection health or enabling a collector cannot change it, with two exceptions."
                 + " One is an RDS instance reached through a custom DNS name or a proxy: monitor it by its own RDS endpoint."
-                + " The other is an RDS endpoint whose collector stopped more than two days ago: get_collector_schedules and get_collection_log show why.");
+                + " The other is an RDS endpoint whose collector stopped more than two days ago: get_collector_schedules and get_collection_log show why."
+                + $" The collector is {collectorName}.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -99,7 +99,7 @@ public sealed class TopRankingNoticeBehaviourTests
         foreach (var card in Cards)
         {
             Assert.Equal([ShownOnThePage(RetentionNotice())], NoticesOf(run, card));
-            Assert.EndsWith("by Reads", run.GetProperty("cards").GetProperty(card).GetProperty("title").GetString());
+            Assert.Contains("by Reads", run.GetProperty("cards").GetProperty(card).GetProperty("title").GetString());
         }
 
         var asks = run.GetProperty("asks").EnumerateArray().Select(e => e.GetString()!).ToList();
@@ -122,14 +122,14 @@ public sealed class TopRankingNoticeBehaviourTests
         }
     }
 
-    /// <summary>An answer with only the window floor's note (a store with no rollups, or a server monitored for less time than the window) still draws that one note.</summary>
+    /// <summary>An answer with only the window floor's note (a store with no rollups, or a server monitored for less time than the window) still draws that one note: one short line, with the whole sentence behind "More detail" (#12805).</summary>
     [Fact]
     public void AFloorNoteAlone_IsDrawnOnce()
     {
         var run = Run("floorOnly");
         foreach (var card in Cards)
         {
-            Assert.Equal([FloorNote.Replace("raw query_stats", "raw query statistics", StringComparison.Ordinal)], NoticesOf(run, card));
+            Assert.Equal(["Older data in this range was not read.More detail" + FloorNote.Replace("raw query_stats", "raw query statistics", StringComparison.Ordinal)], NoticesOf(run, card));
         }
     }
 

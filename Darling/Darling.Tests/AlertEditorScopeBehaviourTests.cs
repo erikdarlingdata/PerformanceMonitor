@@ -59,8 +59,8 @@ public sealed class AlertEditorScopeBehaviourTests
     private static string[] Strings(JsonElement e) => e.EnumerateArray().Select(x => x.GetString()!).ToArray();
 
     [Theory]
-    [InlineData("breach", "Breach samples must be at least 1.")]
-    [InlineData("clear", "Clear samples must be at least 1.")]
+    [InlineData("breach", "Samples to fire must be at least 1.")]
+    [InlineData("clear", "Samples to resolve must be at least 1.")]
     [InlineData("interval", "The evaluation interval must be at least 30 seconds.")]
     public void TextThatIsNotAWholeNumberInRange_BlocksTheSaveAndThePreview(string box, string message)
     {
@@ -104,6 +104,19 @@ public sealed class AlertEditorScopeBehaviourTests
         Assert.Equal(12, preview.GetProperty("rule_id").GetInt32());
         Assert.False(preview.TryGetProperty("definition", out _));
         Assert.True(shape.GetProperty("groupedPreviewChanged").TryGetProperty("definition", out _));
+    }
+
+    [Fact]
+    public void ANewRule_StartsWithTheViewersValues_AndAStoredRuleKeepsItsOwn()
+    {
+        var shape = Run();
+        double[] Starts(string key) => shape.GetProperty(key).EnumerateArray().Select(v => v.GetDouble()).ToArray();
+
+        Assert.Equal(new[] { 0.25, 3, 2 }, Starts("startsNew"));
+        Assert.Equal(new[] { 0.25, 3, 2 }, Starts("startsSeeded"));
+        Assert.Equal(new double[] { 6, 5, 4 }, Starts("startsStored"));
+        // A definition that leaves them out runs with the backend's defaults, so the editor shows those.
+        Assert.Equal(new double[] { 1, 1, 1 }, Starts("startsStoredBare"));
     }
 
     [Fact]

@@ -142,15 +142,14 @@ export function peopleOutcome(res) {
 
 const listOnly = (managed, adminWritesOff) => adminListOnlyNote(managed, "this page lists people only", "To add or change a person", adminWritesOff);
 const CAN_DECIDE =
-  "The people the service knows, the sign-ins that map to each one, and what each one may do. A grant names what the person may do and where: " +
-  "one server, one tag, or all servers. An approve grant lets that person approve the actions an agent proposes, only for the kinds and the scope it names. The other grants are not read yet. " +
-  "An administrator sign-in with no person mapped can approve only on a route that lets one person approve alone. Every change is recorded with your name.";
+  "A grant names what a person may do on one server, one tag or all servers. An approve grant covers only the action kinds it names. " +
+  "The other grants are not read yet. An administrator sign-in with no person can approve only on a route that lets one person approve alone. " +
+  "Changes are recorded with your name.";
 const KEY_NOTE =
-  "Your sign-in key. Give it to an administrator to link this sign-in to your name. It is a hash of your sign-in, and knowing it signs nobody in.";
+  "Your sign-in key. An administrator uses it to link this sign-in to your name. Knowing it signs nobody in.";
 /* #7684 item 13: the closing step is a link to the sign-out path, not a path for the reader to type. */
 const NO_KEY_HEAD =
-  "This session has no sign-in key, so it cannot be linked to a person. The shared web token has none. A person signed in through the identity " +
-  "provider has one: if you are, ";
+  "This session has no sign-in key, so it cannot be linked to a person. The shared web token has none. If you use the identity provider, ";
 const noKeyStrip = () =>
   el("div", { class: "strip notice", role: "status" }, [NO_KEY_HEAD, el("a", { href: "/auth/logout", text: "sign out" }), " and sign in again."]);
 

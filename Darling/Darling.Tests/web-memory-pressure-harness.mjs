@@ -180,6 +180,11 @@ const scenarios = {
     const tab = modules.tabs.SERVER_TABS.find((t) => t.id === "memory");
     return tab.build("SRV1", { hours: 24, label: "last 24 hours" });
   },
+  // Nothing was collected for the range: neither panel may say the server had no pressure.
+  unavailable: () => {
+    answer = () => data({ status: "unavailable", message: "Nothing was collected in this window, so it says nothing about memory pressure." });
+    return modules.tabs.memoryPressurePanels("SRV1", { hours: 6, label: "last 6 hours" });
+  },
   empty: () => {
     answer = () => data({ status: "empty", message: "No memory pressure events found in the requested time range." });
     return modules.tabs.memoryPressurePanels("SRV1", { hours: 6, label: "last 6 hours" });
@@ -211,7 +216,7 @@ console.log(JSON.stringify({
   notices: all(root, "div").filter((n) => n.className === "strip notice").map((n) => n.textContent),
   /* #7558: the chart's note on what a 0 hour means only explains the chart, so it is the quiet caption, not the yellow notice. */
   captions: all(root, "div").filter((n) => n.className === "strip source").map((n) => n.textContent),
-  empties: all(root, "div").filter((n) => /^strip empty( |$)/.test(n.className)).map((n) => n.textContent),
+  empties: all(root, "div").filter((n) => /^strip empty( |$)/.test(n.className || "")).map((n) => n.textContent),
   errors: all(root, "div").filter((n) => n.className === "strip error").map((n) => n.textContent),
   fetches,
   rejections,

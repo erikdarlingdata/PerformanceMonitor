@@ -17,7 +17,7 @@ using PerformanceMonitorLite.Controls;
 using PerformanceMonitorLite.Helpers;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
-using static PerformanceMonitor.Ui.WaitDrillDownHelper;
+using static PerformanceMonitor.Common.WaitDrillDownHelper;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 using PerformanceMonitor.PlanAnalysis;
