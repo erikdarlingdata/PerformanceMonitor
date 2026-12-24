@@ -197,7 +197,7 @@ public sealed class DarlingInstallDirectoryReportTests
 
             /* The needle, named, on its own line. */
             Assert.Contains(lines.Split('\n'), l => l.Contains("not part of the product", StringComparison.Ordinal) && l.Contains(stray, StringComparison.Ordinal));
-            Assert.Equal(1, CountOccurrences(lines, "not part of the product"));
+            Assert.Equal(1, CountOccurrences(lines, "Directory not part of"));
 
             /* The summary counts the stray directory ONLY — the backups are not in this bucket. */
             Assert.Contains("1 director", lines, StringComparison.Ordinal);
