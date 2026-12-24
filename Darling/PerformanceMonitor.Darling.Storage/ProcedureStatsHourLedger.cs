@@ -27,7 +27,7 @@ public static class ProcedureStatsHourLedger
 
     /// <summary>
     /// The store schema version of the rung that creates both tables. The runner checks the store's version against it before it
-    /// names them. <c>ProcedureStatsHourLedgerTests</c> pins it to the registered rung.
+    /// names them.
     /// </summary>
     public const int RungVersion = 300;
 

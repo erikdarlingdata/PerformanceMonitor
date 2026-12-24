@@ -138,6 +138,17 @@ public static class PgSchemaStateStore
         await command.ExecuteNonQueryAsync(ct);
     }
 
+    /// <summary>Gives each planned part without a state row one with no read time, so a part that no pass has finished is still known.</summary>
+    public static async Task SavePlannedAsync(NpgsqlConnection store, int serverId, string[] databaseNames, CancellationToken ct)
+    {
+        await using var command = Command(store, """
+            INSERT INTO pg_schema_capture_state (server_id, database_name)
+            SELECT $1, n FROM unnest($2::text[]) AS n
+            ON CONFLICT (server_id, database_name) DO NOTHING
+            """, serverId, databaseNames);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
     /// <summary>Removes one database's stored objects, and with <paramref name="captureToo"/> its capture state.</summary>
     public static async Task ForgetAsync(NpgsqlConnection store, int serverId, string databaseName, bool captureToo, CancellationToken ct)
     {

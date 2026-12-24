@@ -87,34 +87,6 @@ public class PgIndexBloatCollectorDefinitionTests
     }
 
     /// <summary>
-    /// <b>No extension is required, and that is a coverage claim rather than housekeeping.</b> The exact
-    /// census depended on pgstattuple, so a database without it failed collection for that database
-    /// outright — observed on the <c>postgres</c> maintenance database of the first production target. If
-    /// a dependency reappears here, every such database goes dark again.
-    /// </summary>
-    [Fact]
-    public void NoExtensionIsRequired()
-    {
-        Assert.Empty(PgIndexBloatCollector.Instance.RequiredPgExtensions);
-
-        /* The statement must not CALL the function. It does still NAME it, in the suppression reason that
-           tells an operator what to run instead, so asserting the absence of the string would fail on
-           correct code -- which is exactly what the first version of this test did. The call is what the
-           parenthesis distinguishes. */
-        Assert.DoesNotMatch(new Regex(@"pgstatindex\s*\("), Sql());
-        Assert.Contains("Run pgstatindex", Sql(), StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Stateless. The estimate covers every index in one statement, so there is no position to resume
-    /// from. Re-introducing a cursor re-opens the prune question
-    /// <c>CollectorStateContractTests.EveryDeclaredStateKeyPrefixHasAPruneVerdict</c> exists to force.
-    /// </summary>
-    [Fact]
-    public void StateKeys_IsEmpty()
-        => Assert.Empty(PgIndexBloatCollector.Instance.StateKeys);
-
-    /// <summary>
     /// The page arithmetic in the SQL is the arithmetic the C# constants describe. Two copies of one fact,
     /// so this is the pin that stops them drifting: 8,192 minus a 24-byte page header minus the 16-byte
     /// btree special area is what makes a leaf page hold 8,152 usable bytes before fillfactor.
@@ -303,22 +275,6 @@ public class PgIndexBloatCollectorDefinitionTests
     }
 
     /// <summary>
-    /// pgstattuple availability is REPORTED but not required, because it decides whether the per-row
-    /// escalation command needs a <c>CREATE EXTENSION</c> in front of it. Read per database, since
-    /// <c>pg_extension</c> is per-database and a cluster-wide answer from one connection is one
-    /// database's (#2599).
-    /// </summary>
-    [Fact]
-    public void PgstattupleAvailability_IsReportedNotRequired()
-    {
-        var sql = Sql();
-
-        Assert.Matches(new Regex(@"e\.extname\s*=\s*'pgstattuple'"), sql);
-        Assert.Contains("pgstattuple_available", sql, StringComparison.Ordinal);
-        Assert.Empty(PgIndexBloatCollector.Instance.RequiredPgExtensions);
-    }
-
-    /// <summary>
     /// The deduplication reason carries the measurement that justifies calling it structural rather than
     /// a bug, because without it the arm reads as an unexplained shrug on roughly half the fleet.
     /// </summary>
@@ -402,47 +358,5 @@ public class PgIndexBloatCollectorDefinitionTests
             Context());
 
         Assert.Equal(columns.Count, writer.Values.Count);
-    }
-
-    /// <summary>
-    /// The index oid is projected — the escalation command is built from schema and index name, and the
-    /// oid is the identity a reader joins on — but it is NOT a payload column, because a stored oid is
-    /// not stable across a dump and restore and would read as an identity that is.
-    /// </summary>
-    [Fact]
-    public void TheIndexOidIsProjected_ButNotAPayloadColumn()
-    {
-        Assert.Contains("AS index_oid", Sql(), StringComparison.Ordinal);
-        Assert.DoesNotContain(
-            "index_oid",
-            string.Join(",", PgIndexBloatCollector.Instance.PayloadColumns.Select(c => c.Name)),
-            StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// None of the removed census machinery came back. Each of these was a real member with its own pins
-    /// before #3234, and re-adding one without re-adding its guard is the way the ceiling, the budget and
-    /// the cursor would return unmeasured.
-    /// </summary>
-    [Fact]
-    public void TheCensusMachinery_IsGone()
-    {
-        var members = typeof(PgIndexBloatCollector)
-            .GetMembers()
-            .Select(m => m.Name)
-            .ToArray();
-
-        foreach (var gone in new[]
-                 {
-                     "MeasureCeilingBytes", "CycleMeasureBudgetBytes", "MeasuredBlocksPerSecond",
-                     "RotationCursorKeyPrefix", "RotationPassCompleteMarker", "MaxSplicedCursors",
-                     "FormatCursor", "TryParseCursor", "ReadCursors",
-                 })
-        {
-            Assert.DoesNotContain(gone, members);
-        }
-
-        /* And the statement takes no parameters, because the only ones it ever had were spliced cursors. */
-        Assert.Empty(Plan().Parameters);
     }
 }

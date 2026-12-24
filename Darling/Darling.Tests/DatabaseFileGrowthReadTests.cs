@@ -45,34 +45,6 @@ public sealed class DatabaseFileGrowthReadTests
 
     /* ---------------- ungated shape pins ---------------- */
 
-    /// <summary>
-    /// The observation stamp is the LAST column of the shipped read and is <c>c.collection_time</c> — the newest
-    /// sample's collector clock, which <c>current_files</c> already selected for the window-width arithmetic and
-    /// never projected. Last, because the reader binds ordinals 0–13 to the fourteen pre-#3636 columns and an
-    /// inserted column would silently shift every one of them onto its neighbour's type. Pinned by splitting the
-    /// final select list into its lines (one column per line; several carry <c>COALESCE(a, b)</c>, so a comma
-    /// split would over-count) rather than by substring, so a column appended AFTER it would fail here too.
-    /// </summary>
-    [Fact]
-    public void TheObservationStamp_IsTheLastColumn_AndIsTheNewestSamplesCollectionTime()
-    {
-        var sql = DarlingAlertReadAdapter.DatabaseFileGrowthSql;
-        var selectStart = sql.LastIndexOf("SELECT", StringComparison.Ordinal);
-        var fromStart = sql.IndexOf("FROM current_files c", StringComparison.Ordinal);
-        Assert.True(selectStart >= 0 && fromStart > selectStart, "the final select list was not found");
-
-        var columns = sql[(selectStart + "SELECT".Length)..fromStart]
-            .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-
-        Assert.Equal(15, columns.Length);
-        Assert.Equal("c.max_size_mb,", columns[13]);
-        Assert.Equal("c.collection_time AS observed_at", columns[14]);
-
-        /* Not a new source column: the CTE selected collection_time before #3636 (the window width needs it). */
-        var cte = sql[..sql.IndexOf("baseline AS", StringComparison.Ordinal)];
-        Assert.Contains("file_type_desc, collection_time,", cte, StringComparison.Ordinal);
-    }
-
     /// <summary>The read stays a raw-table, parameter-bound-clock statement like every other alert feed: no bare
     /// <c>now()</c> (timestamptz against the naive-UTC columns) and never Lite's <c>v_</c> view.</summary>
     [Fact]

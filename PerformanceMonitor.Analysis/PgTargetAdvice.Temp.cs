@@ -96,13 +96,13 @@ public static partial class PgTargetAdvice
                     "reported rather than read as a negative rate. The measured figures were not frozen into this finding; " +
                     "get_pg_database_stats carries them per database and get_pg_top_queries lists the statements writing the " +
                     "most temp blocks.",
-                Remediation: WorkMemRemediation(knob, spill: null));
+                Remediation: WorkMemRemediation(knob, spill: null, hasDrillDown: true));
         }
 
         return new AdviceBlock(
             Headline: TempSpillHeadline(spill),
             Investigation: TempSpillEvidence(spill, knob).ToString().TrimEnd(),
-            Remediation: WorkMemRemediation(knob, spill));
+            Remediation: WorkMemRemediation(knob, spill, hasDrillDown: true));
     }
 
     private static AdviceBlock ComposeWorkMem(IReadOnlyDictionary<string, Fact> facts)
@@ -131,7 +131,7 @@ public static partial class PgTargetAdvice
         return new AdviceBlock(
             Headline: $"work_mem is {stated} on this host, and the window spilled {RatePerSec(spill.Value)} to temp files",
             Investigation: TempSpillEvidence(spill, knob).ToString().TrimEnd(),
-            Remediation: WorkMemRemediation(knob, spill));
+            Remediation: WorkMemRemediation(knob, spill, hasDrillDown: false));
     }
 
     private static string TempSpillHeadline(Fact spill)
@@ -219,10 +219,13 @@ public static partial class PgTargetAdvice
         return sb.ToString();
     }
 
-    private static string WorkMemRemediation(Fact? knob, Fact? spill)
+    /// <param name="hasDrillDown">True for the spill card. The work_mem block is also an audit row, which has no drill-down.</param>
+    private static string WorkMemRemediation(Fact? knob, Fact? spill, bool hasDrillDown)
     {
         var sb = new StringBuilder(900);
-        sb.Append("Start from the statements, not the knob: the drill-down names the statements that wrote the most temp " +
+        sb.Append("Start from the statements, not the knob: ")
+          .Append(hasDrillDown ? "the drill-down names" : "get_pg_top_queries lists")
+          .Append(" the statements that wrote the most temp " +
                   "blocks, and a sort that can be avoided (a different join order, a narrower sort key, an existing index " +
                   "that returns rows in the order asked for) or a hash whose estimate was wrong is fixed at the statement. " +
                   "For a statement that legitimately needs more, set work_mem for that session, role or function (SET LOCAL " +

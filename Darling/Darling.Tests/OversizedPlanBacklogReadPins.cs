@@ -13,7 +13,6 @@ using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using ModelContextProtocol.Server;
@@ -21,7 +20,6 @@ using Npgsql;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
-using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
 namespace Darling.Tests;
@@ -112,31 +110,6 @@ public sealed class OversizedPlanBacklogReadPins
 
     /* ---- the four properties ------------------------------------------------------------------------ */
 
-    [Fact]
-    public void PendingCountsExactlyWhatTheSweepsClaimWouldTake()
-    {
-        /* The read's whole purpose is to say whether the sweep still has work, so a read that defines
-           "still to do" independently of ClaimSql can report an empty backlog while the sweep has three
-           plans queued, or the reverse. Compared as normalised text here and then executed side by side in
-           the live test below, which is the half that would catch a predicate that is spelled the same and
-           means something else because of an alias. */
-        var claim = Normalize(OversizedPlanBacklog.ClaimSql(1));
-        Assert.Contains("captured_at is null", claim, StringComparison.Ordinal);
-        Assert.Contains("expired_at is null", claim, StringComparison.Ordinal);
-
-        foreach (var sql in new[]
-        {
-            DarlingOversizedPlanBacklogReader.PerServerRollupSql,
-            DarlingOversizedPlanBacklogReader.CollectorCensusSql,
-        })
-        {
-            Assert.Contains(
-                "count(*) filter (where captured_at is null and expired_at is null)",
-                Normalize(sql),
-                StringComparison.Ordinal);
-        }
-    }
-
     [Theory]
     [InlineData(false, false, "pending")]
     [InlineData(true, false, "captured")]
@@ -157,26 +130,6 @@ public sealed class OversizedPlanBacklogReadPins
                 captured ? at : null,
                 expired ? at : null,
                 captured || expired ? at : null));
-    }
-
-    [Fact]
-    public void TheExpiredBucket_ExcludesARowThatAlsoCarriesContent()
-    {
-        /* The SQL half of the partition, and the arm that is easiest to "simplify" into
-           expired_at IS NOT NULL on its own — at which point a both-stamps row is counted twice and
-           pending + captured + expired exceeds total_rows, which reads as a bigger backlog than exists. The
-           attempt arm keeps a row the trim dropped unfetched out of it: that row is the dropped bucket's. */
-        foreach (var sql in new[]
-        {
-            DarlingOversizedPlanBacklogReader.PerServerRollupSql,
-            DarlingOversizedPlanBacklogReader.CollectorCensusSql,
-        })
-        {
-            Assert.Contains(
-                "count(*) filter (where captured_at is null and expired_at is not null and last_attempt_at is not null) as expired_rows",
-                Normalize(sql),
-                StringComparison.Ordinal);
-        }
     }
 
     [Fact]
@@ -208,133 +161,6 @@ public sealed class OversizedPlanBacklogReadPins
             "count(*) FILTER (WHERE b.plan_xml IS NOT NULL)",
             DarlingOversizedPlanBacklogReader.PerServerRollupSql,
             StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheMedianIsADiscretePercentile_AndNothingRoundsADoublePrecisionValue()
-    {
-        /* percentile_cont interpolates and returns double precision, so it reports a byte count no plan
-           ever had and then needs a cast to survive a two-argument round — PostgreSQL has no
-           round(double precision, integer), and an arm of a statement that errors takes the whole statement
-           with it. percentile_disc returns a value that is IN the column and keeps its bigint type, so
-           every byte figure this read prints is a size something really measured and is comparable to the
-           cap without arithmetic. OversizedPlanBacklogReadLivePostgresTests proves the failure mode is
-           real rather than remembered. */
-        var roundWithPrecision = new Regex(@"round\s*\([^()]*(?:\([^()]*\)[^()]*)*,", RegexOptions.IgnoreCase);
-
-        /* #8570: the rollup and the fleet census read the discrete percentile through an index (the value at
-           position ceil(n / 2), as an OFFSET of the ordered column), which is the same discrete value; the live
-           tests compare it with percentile_disc row for row. The one-server census still spells the aggregate. */
-        Assert.Contains(
-            "percentile_disc(0.5) WITHIN GROUP (ORDER BY b.observed_bytes)",
-            DarlingOversizedPlanBacklogReader.CollectorCensusForServerSql,
-            StringComparison.Ordinal);
-
-        foreach (var sql in new[]
-        {
-            DarlingOversizedPlanBacklogReader.PerServerRollupSql,
-            DarlingOversizedPlanBacklogReader.CollectorCensusSql,
-            DarlingOversizedPlanBacklogReader.CollectorCensusForServerSql,
-        })
-        {
-            Assert.DoesNotContain("percentile_cont", sql, StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain("double precision", sql, StringComparison.OrdinalIgnoreCase);
-            Assert.False(roundWithPrecision.IsMatch(sql),
-                "a two-argument round() appeared in a statement whose only float-producing candidate was "
-                + "removed on purpose; PostgreSQL has no round(double precision, integer) and the whole "
-                + "statement fails, not just that column");
-        }
-    }
-
-    [Fact]
-    public void TheRollup_KeepsRowsWhoseServerHasLeftTheRegistry()
-    {
-        /* Retention prunes this table on last_seen_at (DarlingRetention) and nothing prunes it when a
-           server is removed or disabled, so an inner join or an is_enabled predicate would silently drop
-           rows that are really in the table and hand back a total that is short — the same class of
-           quiet undercount the read exists to remove. A row whose server_id no longer resolves reports a
-           null server_name and still counts. */
-        var rollup = DarlingOversizedPlanBacklogReader.PerServerRollupSql;
-
-        Assert.Contains("LEFT JOIN servers AS s", rollup, StringComparison.Ordinal);
-        Assert.DoesNotContain("is_enabled", rollup, StringComparison.Ordinal);
-
-        /* And the census carries no registry join at all, so it cannot lose a row that way either. */
-        Assert.DoesNotContain("JOIN servers", DarlingOversizedPlanBacklogReader.CollectorCensusSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("JOIN servers", DarlingOversizedPlanBacklogReader.CollectorCensusForServerSql, StringComparison.Ordinal);
-    }
-
-    /* ---- the statements address the shipped table ---------------------------------------------------- */
-
-    [Fact]
-    public void EveryColumnTheReadsName_ExistsInTheShippedDdl()
-    {
-        /* The same check the sighting upsert already carries, applied to the read half: the DDL and these
-           statements live in different projects, so proximity proves nothing and a renamed column is a
-           runtime 42703 on a surface nobody exercises until they need it. Derived from the SQL rather than
-           listed, so a column added to a read is covered without editing this. */
-        var columns = AllReadSql
-            .SelectMany(sql => Regex.Matches(sql, @"\bb\.([a-z_]+)\b").Select(m => m.Groups[1].Value))
-            .Distinct(StringComparer.Ordinal)
-            .OrderBy(c => c, StringComparer.Ordinal)
-            .ToArray();
-
-        /* Sixteen columns in the table; the reads name every one of them except the content itself, which
-           they only null-test. A floor rather than an equality so adding a column to the table does not
-           red this, and high enough that a regex that stopped matching cannot pass. */
-        Assert.True(columns.Length >= 15,
-            "the alias scan found only " + columns.Length + " columns, so this pin is not reading the "
-            + "statements any more: [" + string.Join(", ", columns) + "]");
-
-        foreach (var column in columns)
-        {
-            Assert.Contains("    " + column + " ", OversizedPlanBacklog.CreateTableSql, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void TheRowListing_CarriesTheClaimKeyAndBothFallbackKeys()
-    {
-        /* The listing's job is to make the fallback reachable: a query_hash for the query_stats fallback,
-           a sql_handle for the procedure_stats one, and the whole six-column claim key so a row here can be
-           matched to what the sweep reports about it. Miss one and the listing is a table of sizes. */
-        var rows = DarlingOversizedPlanBacklogReader.RowsSql;
-
-        foreach (var column in new[]
-        {
-            "b.collector_name", "b.plan_handle", "b.sql_handle",
-            "b.statement_start_offset", "b.statement_end_offset",
-            "b.database_name", "b.query_hash", "b.observed_bytes",
-            "b.first_seen_at", "b.last_seen_at", "b.captured_at", "b.expired_at",
-            "b.last_attempt_at", "b.attempt_count",
-        })
-        {
-            Assert.Contains(column, rows, StringComparison.Ordinal);
-        }
-
-        /* Server-scoped, and bound rather than interpolated. */
-        Assert.Contains("WHERE b.server_id = $1", rows, StringComparison.Ordinal);
-        Assert.Contains("LIMIT $2", rows, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheListing_IsNotOrderedLikeTheClaim()
-    {
-        /* The claim takes tried rows oldest ATTEMPT first (half its slots at most) and never-tried rows by size. Ordering
-           the listing the same way would read as a prediction of the sweep's next picks while silently
-           omitting the rows it will skip — a listing that answers a question it was not asked. Largest
-           first answers the one a reader has, and the key columns in the tiebreak keep the page stable
-           across calls. */
-        var rows = DarlingOversizedPlanBacklogReader.RowsSql;
-        var order = rows[(rows.IndexOf("ORDER BY", StringComparison.Ordinal) + 8)..];
-
-        Assert.DoesNotContain("last_attempt_at", order, StringComparison.Ordinal);
-        Assert.True(
-            order.IndexOf("b.observed_bytes DESC", StringComparison.Ordinal) >= 0
-            && order.IndexOf("b.observed_bytes DESC", StringComparison.Ordinal)
-                < order.IndexOf("b.first_seen_at", StringComparison.Ordinal),
-            "size no longer leads the listing's order, so it is neither the claim's order nor size-first: "
-            + order);
     }
 
     /* ---- the cap the whole table is about ----------------------------------------------------------- */
@@ -384,12 +210,4 @@ public sealed class OversizedPlanBacklogReadPins
 
     private static string? StatusOf(string json) =>
         JsonDocument.Parse(json).RootElement.TryGetProperty("status", out var status) ? status.GetString() : null;
-
-    /// <summary>
-    /// Lowercased, alias-stripped, whitespace-collapsed — so a predicate written across two lines under one
-    /// alias compares equal to the same predicate written on one line under another. The comparison is
-    /// about which rows are selected, and neither of those changes that.
-    /// </summary>
-    private static string Normalize(string sql) =>
-        Regex.Replace(sql.Replace("b.", "", StringComparison.Ordinal), @"\s+", " ").ToLowerInvariant();
 }

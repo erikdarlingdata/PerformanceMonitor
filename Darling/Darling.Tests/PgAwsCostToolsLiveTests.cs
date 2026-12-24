@@ -69,24 +69,24 @@ public sealed class PgAwsCostToolsLiveTests
         using (var doc = JsonDocument.Parse(await DarlingMcpFinOpsRecommendationsTools.GetFinOpsRecommendations(postgres, ServerName, cancellationToken: ct)))
         {
             var rows = doc.RootElement.GetProperty("recommendations").EnumerateArray().ToList();
-            Assert.Equal(["Medium", "Medium", "Medium", "Medium", "Low"], rows.Select(r => r.GetProperty("severity").GetString()));
+            Assert.Equal(["Medium", "Medium", "Medium", "Medium"], rows.Select(r => r.GetProperty("severity").GetString()));
             Assert.All(rows, r => Assert.Equal(JsonValueKind.Null, r.GetProperty("est_savings_usd_month").ValueKind));
-            Assert.Equal(["io:finding", "instance_class:finding", "readers:finding"], Checks(doc.RootElement));
+            Assert.Equal(["io:info", "instance_class:finding", "readers:finding"], Checks(doc.RootElement));
         }
 
         using (var doc = JsonDocument.Parse(await DarlingMcpFinOpsTools.GetFinOps(postgres, "optimization", ServerName, cancellationToken: ct)))
         {
             var section = doc.RootElement.GetProperty("aws_cost");
             Assert.Equal("ok", section.GetProperty("status").GetString());
-            Assert.Equal(5, section.GetProperty("recommendations").GetArrayLength());
+            Assert.Equal(4, section.GetProperty("recommendations").GetArrayLength());
         }
 
         await DarlingMcpTestData.ExecAsync(connection, ct, Members, DarlingMcpTestData.Naive(now.AddDays(-3)), ServerId, ServerName, "r1");
 
         using (var doc = JsonDocument.Parse(await DarlingMcpFinOpsRecommendationsTools.GetFinOpsRecommendations(postgres, ServerName, cancellationToken: ct)))
         {
-            Assert.Equal(["io:finding", "instance_class:unavailable", "readers:unavailable"], Checks(doc.RootElement));
-            Assert.Equal(1, doc.RootElement.GetProperty("recommendations").GetArrayLength());
+            Assert.Equal(["io:info", "instance_class:unavailable", "readers:unavailable"], Checks(doc.RootElement));
+            Assert.Equal(0, doc.RootElement.GetProperty("recommendations").GetArrayLength());
         }
     }
 
@@ -115,6 +115,105 @@ public sealed class PgAwsCostToolsLiveTests
         /* The sub-tab is open to the target the read can answer. */
         Assert.Null(FinOpsServerChoice.NotCollectedLine(Server("aurora-postgres"), crossServer: false, recommendations: true));
         Assert.NotNull(FinOpsServerChoice.NotCollectedLine(Server("aurora-postgres"), crossServer: false));
+    }
+
+    private const string Member = """
+        INSERT INTO collect.pg_instance_cluster (collection_id, collection_time, server_id, server_name, row_kind, item_id, role, instance_class,
+            storage_type, min_acu, max_acu)
+        VALUES (1, $1, $2, $3, 'member', $4, $5, 'db.serverless', 'aurora', $6, $7)
+        """;
+
+    /* At the maximum ($4 percent of it) until 3 days ago, then at a quarter of it. */
+    private const string ServerlessCpu = """
+        INSERT INTO collect.pg_cpu_utilization (collection_id, collection_time, server_id, server_name, sample_time, cpu_percent,
+            acu_utilization_percent, serverless_capacity_acu)
+        SELECT 2, t, $2, $3, t, 50, CASE WHEN t < $1::timestamp - interval '3 days' THEN $4 ELSE 25 END, 8
+        FROM generate_series($1::timestamp - interval '30 days', $1::timestamp, interval '1 minute') AS t
+        """;
+
+    /// <summary>Seeds one target and returns what get_finops_recommendations answers.</summary>
+    private static async Task<JsonElement> AnswerAsync(string engineKind, Func<NpgsqlConnection, DateTime, CancellationToken, Task> seed)
+    {
+        var baseCs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to run the live cost tool tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var connection = await postgres.OpenConnectionAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = $2 WHERE server_id = $1", ServerId, engineKind);
+        await seed(connection, DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow), ct);
+
+        using var doc = JsonDocument.Parse(await DarlingMcpFinOpsRecommendationsTools.GetFinOpsRecommendations(postgres, ServerName, cancellationToken: ct));
+        return doc.RootElement.Clone();
+    }
+
+    private static Task MemberAsync(NpgsqlConnection connection, DateTime at, string id, string role, double min, double max, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct, Member, DarlingMcpTestData.Naive(at), ServerId, ServerName, id, role, min, max);
+
+    [Fact]
+    public async Task ARaisedMaximumAcu_StartsTheServerlessCountAgain()
+    {
+        var root = await AnswerAsync("aurora-postgres", async (connection, now, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, ServerlessCpu, DarlingMcpTestData.Naive(now), ServerId, ServerName, 100.0);
+            await MemberAsync(connection, now.AddDays(-20), "w", "writer", 4, 8, ct);
+            await MemberAsync(connection, now.AddDays(-3), "w", "writer", 4, 32, ct);
+            await MemberAsync(connection, now, "w", "writer", 4, 32, ct);
+        });
+
+        Assert.Contains("serverless:unavailable", Checks(root));
+        Assert.Equal(0, root.GetProperty("recommendations").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task AMinimumOfZeroAcu_IsNoFinding()
+    {
+        var root = await AnswerAsync("aurora-postgres", async (connection, now, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, ServerlessCpu, DarlingMcpTestData.Naive(now), ServerId, ServerName, 25.0);
+            await MemberAsync(connection, now, "w", "writer", 0, 32, ct);
+        });
+
+        Assert.Contains("serverless:ok", Checks(root));
+        Assert.Equal(0, root.GetProperty("recommendations").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task AnAuroraInstanceEndpoint_ShowsTheClusterChecksAsUnavailable()
+    {
+        var root = await AnswerAsync("aurora-postgres", async (connection, now, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, ServerlessCpu, DarlingMcpTestData.Naive(now), ServerId, ServerName, 25.0);
+            await MemberAsync(connection, now, "solo", "instance", 4, 32, ct);
+        });
+
+        Assert.Equal(["io:unavailable", "serverless:ok", "readers:unavailable"], Checks(root));
+        Assert.All(root.GetProperty("checks").EnumerateArray().Where(c => c.GetProperty("status").GetString() == "unavailable"),
+            c => Assert.Contains("cluster writer endpoint", c.GetProperty("message").GetString()));
+    }
+
+    [Fact]
+    public async Task IdleReadersOfAMultiAzDbCluster_AreNotToldToBeRemoved()
+    {
+        var root = await AnswerAsync("postgres", async (connection, now, ct) =>
+        {
+            var end = DarlingMcpTestData.Naive(now);
+            await DarlingMcpTestData.ExecAsync(connection, ct, Metrics, end, ServerId, ServerName);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                  VALUES (1, $2, $3, 'pg_instance_cluster', $1, 10, 'SUCCESS', 3)", end, ServerId, ServerName);
+            foreach (var (id, role) in new[] { ("w", "writer"), ("r1", "reader"), ("r2", "reader") })
+            {
+                await MemberAsync(connection, now, id, role, 4, 32, ct);
+            }
+        });
+
+        Assert.Contains("readers:finding", Checks(root));
+        var rows = root.GetProperty("recommendations").EnumerateArray().ToList();
+        Assert.Equal(["Low", "Low"], rows.Select(r => r.GetProperty("severity").GetString()));
+        Assert.All(rows, r => Assert.DoesNotContain("remove", r.GetProperty("detail").GetString()));
     }
 
     private static DarlingServer Server(string engineKind) =>

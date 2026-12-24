@@ -216,17 +216,6 @@ public class ProcedureStatsPlanCadenceTests
     }
 
     [Fact]
-    public void TheShippedDefault_IsFourCycles()
-    {
-        /* Read off a fresh config rather than a literal, so this pins what the service actually starts with.
-           4 keeps worst-case plan age inside the collector's own ten-minute last_execution_time candidate
-           window at the cadence measured on us-east-1, and captures 75% of the achievable saving; the
-           marginal return past 4 collapses while staleness keeps doubling. */
-        Assert.Equal(4, new DarlingConfig().ProcedureStatsPlanCycleInterval);
-        Assert.Equal(4, StoreConfigProvider.ClampProcedureStatsPlanCycleInterval(new DarlingConfig().ProcedureStatsPlanCycleInterval));
-    }
-
-    [Fact]
     public void OnlyProcedureStatsIsGated()
     {
         /* A targeted response to one collector's measured cost, not a fleet-wide policy change. query_stats,

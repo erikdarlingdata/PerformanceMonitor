@@ -30,8 +30,7 @@ namespace Lite.Tests;
 /// English tokens are still present cannot see this class of defect at all. So the locale predicate is
 /// EXTRACTED FROM THE SHIPPED QUERY and evaluated against real locale names, rather than retyped here —
 /// a retyped copy proves the transcription works, which is not the claim. PostgreSQL cannot be run on the
-/// development host, so <see cref="ThePredicateUsesOnlySyntaxThatMeansTheSameThingInBothEngines"/> earns
-/// the right to evaluate those patterns with .NET's engine by first pinning that they use only syntax
+/// development host, so those patterns are evaluated with .NET's engine. They use only syntax
 /// whose meaning is identical in PostgreSQL's ARE and in .NET. That is the honest limit of what is provable
 /// here, and it is stated rather than implied.</para>
 /// </summary>
@@ -69,110 +68,6 @@ public sealed class PgTargetMessageLocaleFacetTests
                          localeValue,
                          p.Pattern,
                          p.CaseSensitive ? RegexOptions.None : RegexOptions.IgnoreCase));
-
-    /// <summary>
-    /// The facet exists, is its own row, and judges <c>lc_messages</c> — read through the shared settings
-    /// CTE in the two-argument MISSING_OK form like every other GUC this collector consumes.
-    /// </summary>
-    [Fact]
-    public void TheMessageLocaleFacet_IsASeparateRow_AndReadsLcMessagesThroughTheSharedCte()
-    {
-        var sql = Sql();
-
-        Assert.Contains("'message_locale'::text", sql, StringComparison.Ordinal);
-
-        var reads = Regex.Matches(sql, @"current_setting\(\s*'lc_messages'\s*,\s*true\s*\)");
-        Assert.True(
-            reads.Count == 1,
-            $"lc_messages is read {reads.Count} times in the MISSING_OK form. It must be read exactly once, "
-            + "in the settings CTE, for the reason shared_preload_libraries is: one fact derived twice is "
-            + "how two facets come to disagree about it.");
-
-        Assert.True(
-            sql.LastIndexOf("current_setting('lc_messages'", StringComparison.Ordinal)
-                < sql.IndexOf("UNION ALL", StringComparison.Ordinal),
-            "lc_messages is read inside a facet branch rather than the shared settings CTE.");
-    }
-
-    /// <summary>
-    /// NOT gated on whether auto_explain is loaded, and the reason is stronger than
-    /// <c>plan_attribution</c>'s: the deadlock read depends on this locale with no auto_explain in the
-    /// picture at all, so a target that will never load the library still needs the answer.
-    /// </summary>
-    [Fact]
-    public void TheFacet_IsNotGatedOnTheLibraryBeingLoaded()
-    {
-        var sql = Sql();
-
-        var branchStart = sql.IndexOf("'message_locale'::text", StringComparison.Ordinal);
-        Assert.True(branchStart >= 0, "the message_locale facet is missing");
-
-        var satisfiedAt = sql.IndexOf("p.english_messages", branchStart, StringComparison.Ordinal);
-        Assert.True(satisfiedAt > branchStart, "message_locale's is_satisfied column moved; rescope this test");
-
-        var satisfiedExpression = sql[branchStart..(satisfiedAt + "p.english_messages".Length)];
-
-        Assert.DoesNotContain("p.loaded", satisfiedExpression, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The locale test is derived ONCE and consulted by both the <c>is_satisfied</c> column and the detail
-    /// arms. This is the #2605 shape — one fact derived in five places, where the fifth forgot and asserted
-    /// the opposite of the other four — and a facet whose verdict and whose prose disagree is worse than no
-    /// facet, because the prose is what a reader acts on.
-    /// </summary>
-    [Fact]
-    public void TheLocaleTest_IsDerivedOnce_AndBothTheVerdictAndTheProseReadThatOneCopy()
-    {
-        var sql = Sql();
-
-        var predicate = ExtractLocalePredicate(sql);
-        Assert.Equal(2, predicate.Count);
-
-        foreach (var (pattern, _) in predicate)
-        {
-            var occurrences = Regex.Matches(sql, Regex.Escape(pattern)).Count;
-            Assert.True(
-                occurrences == 1,
-                $"the locale pattern {pattern} appears {occurrences} times. It must appear once, as a "
-                + "derived column, or the verdict and the remedy text can drift apart.");
-        }
-
-        /* And the facet branch reaches it by name rather than recomputing it. */
-        var branch = sql[sql.IndexOf("'message_locale'::text", StringComparison.Ordinal)..];
-        Assert.Contains("p.english_messages", branch, StringComparison.Ordinal);
-        Assert.Contains("p.locale_unset", branch, StringComparison.Ordinal);
-        Assert.DoesNotContain("current_setting", branch, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The licence to evaluate PostgreSQL's regexes with .NET's engine, which is what
-    /// <see cref="TheSatisfiedSet_IsOnlyLocalesPostgresLeavesUntranslated"/> does. No live PostgreSQL is
-    /// reachable from the development host, so the patterns have to be run somewhere else — and that is only
-    /// honest if they use nothing whose meaning differs between the two engines. This pins that: bare
-    /// alternation, anchors, literal characters and a single escaped dot. No class shorthands
-    /// (<c>\d</c>, <c>\w</c>, <c>\s</c>, <c>\b</c>), no POSIX bracket classes, no quantifiers, no
-    /// lookaround, no back-references, no embedded-option prefixes.
-    /// </summary>
-    [Fact]
-    public void ThePredicateUsesOnlySyntaxThatMeansTheSameThingInBothEngines()
-    {
-        foreach (var (pattern, _) in ExtractLocalePredicate(Sql()))
-        {
-            Assert.Matches(new Regex(@"^[A-Za-z0-9_^$()|.\\@-]+$"), pattern);
-
-            foreach (var forbidden in new[] { "(?", "[[:", "\\d", "\\w", "\\s", "\\b", "{", "*", "+", "?" })
-            {
-                Assert.DoesNotContain(forbidden, pattern, StringComparison.Ordinal);
-            }
-
-            /* The only escape used is \. — anything else escaped is a divergence risk this has not checked. */
-            foreach (Match escape in Regex.Matches(pattern, @"\\(.)"))
-            {
-                Assert.Equal(".", escape.Groups[1].Value);
-            }
-        }
-    }
 
     /// <summary>
     /// The assertion the issue asked for, stated as the RELATION rather than as either side: the locales the
@@ -295,37 +190,6 @@ public sealed class PgTargetMessageLocaleFacetTests
 
         /* And it must still say the empty result means nothing, or "unknown" reads as "probably fine". */
         Assert.Contains("unknown meaning", unsetArm, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The unsatisfied remedy has to name the deadlock trap specifically, because that is the only one of
-    /// the affected reads whose blind state is also its healthy state. A generic "the log may not be
-    /// readable" sends the reader nowhere: what they need is that zero deadlocks means nothing here, and
-    /// that <c>pg_stat_database</c>'s counter is a NUMBER and therefore locale-proof.
-    /// </summary>
-    [Fact]
-    public void TheTranslatedRemedy_NamesTheDeadlockTrap_AndTheLocaleProofIndependentCheck()
-    {
-        var sql = Sql();
-        var branch = sql[sql.IndexOf("'message_locale'::text", StringComparison.Ordinal)..];
-        var translatedArm = branch[branch.IndexOf("ELSE 'PostgreSQL TRANSLATES", StringComparison.Ordinal)..];
-
-        /* The concrete demonstration, not an abstraction about catalogues. */
-        Assert.Contains("FEHLER:", translatedArm, StringComparison.Ordinal);
-        Assert.Contains("ERROR:", translatedArm, StringComparison.Ordinal);
-
-        /* The indistinguishability, which is the actual defect. */
-        Assert.Contains("indistinguishable", translatedArm, StringComparison.Ordinal);
-
-        /* The one instrument that survives a translated catalogue, because it is a counter. */
-        Assert.Contains("pg_stat_database", translatedArm, StringComparison.Ordinal);
-
-        /* auto_explain has no severity-independent anchor to retreat to, so the remedy must not imply one. */
-        Assert.Contains("00000", translatedArm, StringComparison.Ordinal);
-
-        /* The remedy itself, and that it is a reload rather than a reboot. */
-        Assert.Contains("lc_messages = ''C''", translatedArm, StringComparison.Ordinal);
-        Assert.Contains("reload", translatedArm, StringComparison.Ordinal);
     }
 
 

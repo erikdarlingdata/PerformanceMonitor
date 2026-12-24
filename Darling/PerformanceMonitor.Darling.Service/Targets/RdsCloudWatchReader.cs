@@ -50,6 +50,10 @@ public static class RdsCloudWatchReader
     /// <summary>The period a datapoint covers, in seconds. Five minutes is the coarsest period any signal here is published at.</summary>
     internal const int PeriodSeconds = 300;
 
+    /// <summary>How long after its start a <see cref="SignalScope.Reader"/> period is complete: its length, plus the couple of minutes
+    /// CloudWatch can publish late. A stored period is never read again, so an incomplete one is left for the next cycle.</summary>
+    internal static readonly TimeSpan CompleteAfter = TimeSpan.FromSeconds(PeriodSeconds + 120);
+
     /// <summary>Whether a signal is asked of an instance or of the cluster that owns it.</summary>
     public enum SignalScope
     {
@@ -71,7 +75,8 @@ public static class RdsCloudWatchReader
 
     /// <param name="Name">The CloudWatch metric name, also what is stored.</param>
     /// <param name="Unit">The unit the stored value is read in. CloudWatch's data response carries no unit, so this is the metric's documented one.</param>
-    public sealed record Signal(string Name, string Unit, SignalScope Scope);
+    /// <param name="Stat">The CloudWatch statistic of each period.</param>
+    public sealed record Signal(string Name, string Unit, SignalScope Scope, string Stat = "Average");
 
     /// <summary>The fixed signal list, in the order they are asked.</summary>
     public static readonly IReadOnlyList<Signal> Signals = new[]
@@ -84,7 +89,7 @@ public static class RdsCloudWatchReader
         new Signal("ReplicaLag", "seconds", SignalScope.Instance),
         new Signal("VolumeReadIOPs", "count", SignalScope.Cluster),
         new Signal("VolumeWriteIOPs", "count", SignalScope.Cluster),
-        new Signal("DatabaseConnections", "count", SignalScope.Reader),
+        new Signal("DatabaseConnections", "count", SignalScope.Reader, "Maximum"),
         new Signal("CPUUtilization", "percent", SignalScope.Reader),
     };
 
@@ -105,7 +110,7 @@ public static class RdsCloudWatchReader
     /// <param name="readerInstanceIds">The members that are readers. Only they are asked for the <see cref="SignalScope.Reader"/> signals.</param>
     /// <param name="volumeStoredUntilUtc">A cluster: the older of the newest stored times of <see cref="BackfilledMetrics"/>. Null, or older
     /// than <see cref="BackfillLimit"/>, reads that far back.</param>
-    /// <returns>Each signal's newest datapoint in the window, in <see cref="Signals"/> order, then each member's. A
+    /// <returns>Each signal's newest datapoint in the window (a reader signal's newest complete period), in <see cref="Signals"/> order, then each member's. A
     /// <see cref="BackfilledMetrics"/> signal returns every datapoint read, oldest first.</returns>
     public static async Task<IReadOnlyList<RdsMetricPoint>> ReadNewestAsync(
         IAmazonCloudWatch cloudWatch, bool isCluster, string identifier, DateTime nowUtc, CancellationToken cancellationToken,
@@ -159,7 +164,7 @@ public static class RdsCloudWatchReader
                             : DimensionsFor(asked[i].Signal, isCluster, identifier),
                     },
                     Period = PeriodSeconds,
-                    Stat = "Average",
+                    Stat = asked[i].Signal.Stat,
                 },
             });
         }
@@ -225,6 +230,11 @@ public static class RdsCloudWatchReader
 
                         /* A widened window is for the backfilled metrics only: an older point of another signal is not its newest news. */
                         if (start < recent && at < recent)
+                        {
+                            continue;
+                        }
+
+                        if (asked[index].Signal.Scope == SignalScope.Reader && at + CompleteAfter > nowUtc)
                         {
                             continue;
                         }

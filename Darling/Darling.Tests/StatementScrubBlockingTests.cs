@@ -127,12 +127,10 @@ public sealed partial class StatementCollectionCensusTests
         return dataSet.CreateDataReader();
     }
 
-    /// <summary>Reads the reports and writes each row. <paramref name="afterRow"/> runs after every written row: the
-    /// timing guard's self-test plants a collector-level cost there. A cancelled <paramref name="cancellation"/> stops the
-    /// read and the write at the next row.</summary>
+    /// <summary>Reads the reports and writes each row. A cancelled <paramref name="cancellation"/> stops the read and the
+    /// write at the next row.</summary>
     internal static async Task<(List<BlockedProcessReportCollector.Row> Rows, StatementScrubRecordingWriter Writer)> RunBprAsync(
-        CollectorContext context, DataTableReader reader, Action<StatementScrubRecordingWriter>? afterRow = null,
-        CancellationToken cancellation = default)
+        CollectorContext context, DataTableReader reader, CancellationToken cancellation = default)
     {
         var rows = await BlockedProcessReportCollector.Instance.ReadAsync(reader, context, cancellation);
         var writer = new StatementScrubRecordingWriter();
@@ -140,7 +138,6 @@ public sealed partial class StatementCollectionCensusTests
         {
             cancellation.ThrowIfCancellationRequested();
             BlockedProcessReportCollector.Instance.WritePayload(row, writer, context);
-            afterRow?.Invoke(writer);
         }
 
         return (rows, writer);
@@ -148,8 +145,7 @@ public sealed partial class StatementCollectionCensusTests
 
     /// <summary>The deadlock-graph twin of <see cref="RunBprAsync"/>.</summary>
     internal static async Task<(List<DeadlocksCollector.Row> Rows, StatementScrubRecordingWriter Writer)> RunDeadlocksAsync(
-        CollectorContext context, DataTableReader reader, Action<StatementScrubRecordingWriter>? afterRow = null,
-        CancellationToken cancellation = default)
+        CollectorContext context, DataTableReader reader, CancellationToken cancellation = default)
     {
         var rows = await DeadlocksCollector.Instance.ReadAsync(reader, context, cancellation);
         var writer = new StatementScrubRecordingWriter();
@@ -157,7 +153,6 @@ public sealed partial class StatementCollectionCensusTests
         {
             cancellation.ThrowIfCancellationRequested();
             DeadlocksCollector.Instance.WritePayload(row, writer, context);
-            afterRow?.Invoke(writer);
         }
 
         return (rows, writer);

@@ -61,7 +61,7 @@ public sealed class ProcedureStatsHourLedgerLiveTests
 
         public static async Task<Rig> OpenAsync(CancellationToken ct, bool timescale)
         {
-            var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+            var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
             var connection = new NpgsqlConnection(scratch.ConnectionString);
             await connection.OpenAsync(ct);
             await PgMigrations.MigrateAsync(connection, ct);

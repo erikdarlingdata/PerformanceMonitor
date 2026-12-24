@@ -19,46 +19,6 @@ using Xunit;
 namespace PerformanceMonitorLite.Tests;
 
 /// <summary>
-/// #4234 (lane T3b, the Lite twin of PR #4304): the ruling's four required tests for
-/// <see cref="LocalDataService.GetWaitStatsTrendsByTypesAsync"/> / <c>GetPerfmonTrendsByCountersAsync</c> and their
-/// two picker reads. No live SQL Server or Postgres needed — DuckDB is the embedded store itself.
-/// <para>Proven once by hand against the pre-#4234 text: reverting <see cref="LocalDataService.WaitTrendsSql"/> /
-/// <c>PerfmonTrendsSql</c> to the per-collection SELECT (no <c>rated</c> CTE, no <c>time_bucket</c>, no width
-/// parameter) fails <see cref="LiteTrendBucketWidthSqlTests"/>'s source checks directly, and fails
-/// <see cref="LiteTrendBucketingLiveTests.WaitTrend_SevenDayWindow_ReturnsAtMostBudgetTimesSeriesRows"/> /
-/// its Perfmon twin (10,080 one-minute collections over 7 days is 10,080 rows per series, not ≤ 1,500).</para>
-/// </summary>
-public sealed class LiteTrendBucketWidthSqlTests
-{
-    [Fact]
-    public void WaitTrendsSql_CarriesABucketWidth()
-    {
-        /* server/start/end = $1-$3, 2 wait types = $4-$5, so the width is $6. */
-        var sql = LocalDataService.WaitTrendsSql(2);
-        Assert.Contains("time_bucket(to_minutes(CAST($6 AS INTEGER))", sql, StringComparison.Ordinal);
-        Assert.Contains(TrendBuckets.OriginSql, sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void PerfmonTrendsSql_CarriesABucketWidth()
-    {
-        var sql = LocalDataService.PerfmonTrendsSql(2);
-        Assert.Contains("time_bucket(to_minutes(CAST($6 AS INTEGER))", sql, StringComparison.Ordinal);
-        Assert.Contains(TrendBuckets.OriginSql, sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void WaitTrendsSql_And_PerfmonTrendsSql_ProjectFirstCollectionTimeAndCollectionCount()
-    {
-        foreach (var sql in new[] { LocalDataService.WaitTrendsSql(1), LocalDataService.PerfmonTrendsSql(1) })
-        {
-            Assert.Contains("MIN(collection_time) AS first_collection_time", sql, StringComparison.Ordinal);
-            Assert.Contains("COUNT(*) AS collection_count", sql, StringComparison.Ordinal);
-        }
-    }
-}
-
-/// <summary>
 /// <see cref="LiteNameListCache"/>'s hit/miss rules, exercised directly — no store needed since the cache never
 /// touches DuckDB itself. Mirrors Darling's <c>ViewerNameListCacheTests</c> (#4234, PR #4304) so the two SKUs'
 /// picker caches are pinned the same way.

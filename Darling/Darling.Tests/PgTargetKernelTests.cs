@@ -37,8 +37,8 @@ namespace Darling.Tests;
 /// <c>pg_extension_availability</c>, never inferred from the empty table. Executed here on arranged rows and, gated,
 /// on a throwaway store against the REAL <c>analyze_server</c>.</para>
 ///
-/// <para>Every bar is unmeasured (there was nothing to measure) and says so: the scorer's constants carry the marker
-/// (<c>PgTargetThresholdLineageTests</c> scans them), the <c>AnomalyThresholds</c> pair carries it (the lane-9 pin over
+/// <para>Every bar is unmeasured (there was nothing to measure) and says so: the scorer's constants carry the marker,
+/// the <c>AnomalyThresholds</c> pair carries it (the lane-9 pin over
 /// every <c>Pg*</c> constant), and the decomposition and the anomaly stamp <c>threshold_lineage = 0</c>. The proxy
 /// stamps 1 — the <c>PG_WAL_VOLUME_SHIFT</c> rule: no bar was chosen to have a lineage.</para>
 /// </summary>

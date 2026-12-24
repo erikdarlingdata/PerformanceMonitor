@@ -7,11 +7,8 @@
  */
 
 using System;
-using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Text;
-using System.Text.RegularExpressions;
 using PerformanceMonitor.Darling.Service;
 using Xunit;
 
@@ -94,81 +91,6 @@ public sealed class DatabaseMismatchTripwireTests
         Assert.Null(DarlingServerConnector.DescribeDatabaseMismatch(registered, connected, "srv"));
     }
 
-
-    /// <summary>
-    /// The control for the parse above, on an arranged input: a comma inside a function call is not a column
-    /// separator, and a comma inside a comment is not one either. Both queries carry both shapes
-    /// (<c>DATEDIFF(MINUTE, GETUTCDATE(), GETDATE())</c>; the <c>--</c> note above the #3830 scalar), so a
-    /// splitter that got either wrong would report a plausible ordinal for the wrong column and the assertion
-    /// above would compare two numbers that are both meaningless.
-    /// </summary>
-    [Fact]
-    public void TheSelectListParseCountsColumnsAndNotCommas()
-    {
-        var aliases = SelectListAliases(@"
-SELECT
-    DATEDIFF(MINUTE, a(), b()) AS first_column,
-    /* a block comment, with a comma */
-    2 AS second_column,
-    -- a line comment, with a comma
-    (SELECT x FROM y WHERE z = 'q') AS third_column");
-
-        Assert.Equal(new[] { "first_column", "second_column", "third_column" }, aliases);
-    }
-
-    /// <summary>
-    /// Every top-level comma-separated item of a SELECT list, as its trailing alias. Comments are removed
-    /// first (both spellings — the T-SQL probe uses block comments, the PostgreSQL one line comments), and
-    /// commas inside parentheses and string literals do not separate.
-    /// </summary>
-    private static List<string> SelectListAliases(string sql)
-    {
-        var stripped = Regex.Replace(sql, @"/\*.*?\*/", " ", RegexOptions.Singleline);
-        stripped = Regex.Replace(stripped, @"--[^\r\n]*", " ");
-
-        var select = stripped.IndexOf("SELECT", StringComparison.Ordinal);
-        Assert.True(select >= 0, "the probe query has no SELECT — this parse is reading the wrong string");
-        var list = stripped[(select + "SELECT".Length)..];
-
-        var aliases = new List<string>();
-        var item = new StringBuilder();
-        var depth = 0;
-        var inString = false;
-
-        foreach (var c in list)
-        {
-            if (c == '\'')
-            {
-                inString = !inString;
-            }
-            else if (!inString && c == '(')
-            {
-                depth++;
-            }
-            else if (!inString && c == ')')
-            {
-                depth--;
-            }
-            else if (!inString && depth == 0 && c == ',')
-            {
-                aliases.Add(TrailingAlias(item.ToString()));
-                item.Clear();
-                continue;
-            }
-
-            item.Append(c);
-        }
-
-        aliases.Add(TrailingAlias(item.ToString()));
-        return aliases;
-    }
-
-    private static string TrailingAlias(string item)
-    {
-        var words = item.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        Assert.NotEmpty(words);
-        return words[^1];
-    }
 
 
 

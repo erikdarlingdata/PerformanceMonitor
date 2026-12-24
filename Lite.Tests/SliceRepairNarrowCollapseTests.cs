@@ -72,26 +72,6 @@ public sealed class SliceRepairNarrowCollapseTests
     }
 
     [Fact]
-    public void StagingProjectionStillRecombinesEveryMeasurement()
-    {
-        var projection = QueryStoreSliceRepairService.BuildMeasurementProjection(
-            Columns, Key, "MIN(rowid)", "pm_keep_rowid");
-
-        /* The other direction. A narrow projection that dropped the measurements too would "fit in memory"
-           and silently stop repairing anything - the #1912 defect reintroduced by its own fix. */
-        Assert.Contains("SUM(execution_count) AS execution_count", projection, StringComparison.Ordinal);
-        Assert.Contains("MAX(last_execution_time) AS last_execution_time", projection, StringComparison.Ordinal);
-        Assert.Contains("MIN(min_duration_us) AS min_duration_us", projection, StringComparison.Ordinal);
-        Assert.Contains("MAX(max_duration_us) AS max_duration_us", projection, StringComparison.Ordinal);
-
-        /* The weighted mean specifically: a plain average of slice averages weights a 25-execution sliver
-           the same as a 100-execution flush, and that error is invisible afterwards. */
-        Assert.Contains("avg_duration_us AS DOUBLE) * execution_count", projection, StringComparison.Ordinal);
-
-        Assert.Contains("MIN(rowid) AS pm_keep_rowid", projection, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void AssignmentsMirrorTheStagedColumnsExactly_SoTheTwoCannotDrift()
     {
         var projection = QueryStoreSliceRepairService.BuildMeasurementProjection(

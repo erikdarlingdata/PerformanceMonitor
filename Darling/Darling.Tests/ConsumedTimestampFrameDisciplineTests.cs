@@ -21,12 +21,10 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #3208: a stored column holding the monitored server's LOCAL wall clock, handed to a consumer that
-/// assumes naive UTC. Four guards already exist and none of them reaches this boundary — the gap is a
+/// assumes naive UTC. Three guards already exist and none of them reaches this boundary — the gap is a
 /// diagonal, not a hole in any one of them:
 ///
 /// <list type="bullet">
-/// <item><c>CreationTimeClockFrameDisciplineTests</c> has the right discriminator shape and is rooted only
-/// at the two Analysis trees, so neither <c>Service/Mcp/</c> nor either viewer is in its globs.</item>
 /// <item><c>StoreSqlClockDisciplineTests</c> has the right roots — <c>Mcp/</c> included — but hunts a naive
 /// column compared against a BARE CLOCK, and disclaims projections outright at its own <c>:42-46</c>:
 /// "a bare clock in a SET, a VALUES row or a projection is a different defect shape … deliberately out of

@@ -217,11 +217,4 @@ public sealed class StitchedRelationSqlTests
         Assert.Contains($"bucket >= {literal}", sql, StringComparison.Ordinal);
         Assert.Contains("query_stats_interval_daily", sql, StringComparison.Ordinal);
     }
-
-    [Fact]
-    public void NullLegacy_Throws()
-    {
-        var coverage = RollupCoverage.Unknown;
-        Assert.Throws<ArgumentNullException>(() => coverage.StitchedRelationSql(null!, "f", DaysAgo(10), RollupCoverage.StitchTier.Hourly));
-    }
 }

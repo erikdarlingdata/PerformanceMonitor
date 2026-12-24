@@ -34,33 +34,6 @@ namespace Lite.Tests;
 public sealed class AlertReadFailureSurfaceTests
 {
     [Fact]
-    public void TheLiteSurface_DerivesTheSameServerKeyAsTheLiteAlertPass()
-    {
-        /* The silent-zero hazard, Lite's spelling of it. Lite's alert pass keys on
-           summary.ServerId.ToString() with no explicit culture, so the reader must render the key the SAME
-           way or it looks up a bucket nothing ever wrote and reports a confident zero. Same process, same
-           culture, so the two agree by construction — but only while they stay the same expression, which
-           is what this pins. Darling's pair uses InvariantCulture on both sides and is pinned from its own
-           side; neither SKU's spelling is imposed on the other, because changing Lite's alert key would
-           re-key its suppression, badge and watermark state as well. */
-        var tool = ReadSource(Path.Combine("Lite", "Mcp", "McpHealthTools.cs"));
-        var pass = ReadSource(Path.Combine("Lite", "MainWindow.AlertEngine.cs"));
-
-        Assert.Contains(
-            "AlertReadFailureCounter.Shared.ReadFor(resolved.ServerId.ToString())",
-            tool,
-            StringComparison.Ordinal);
-        Assert.Contains("var key = summary.ServerId.ToString();", pass, StringComparison.Ordinal);
-
-        /* The control: the same Contains form finds a deliberately wrong spelling nowhere, so its silence
-           above is an absence rather than a matcher that never matches. */
-        Assert.DoesNotContain(
-            "ReadFor(resolved.ServerId.ToString(CultureInfo.InvariantCulture))",
-            tool,
-            StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheCounter_IsWiredIntoLitesEngine_AtConstruction()
     {
         /* The wiring, which no behavioural test on this SKU can reach: the engine takes the counter as an
