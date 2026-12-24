@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { el, ticksCarryUnit, noteStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, markPartialSubtitle, leftOutStrip, applyDataSubtitle, mount, clear, tagPill, truncate, loadingStrip, errorStrip, readErrorStrip, emptyStrip, dataClaimStrip, disclosure, noticeStrip, captionStrip, chartNote, getPath, localTime, parseUtc, windowFromHours, dbScopeChip, sourceSpan, applySourceSubtitle, setQueryWaitFilter, waitIsLinked, fmtPlain, fmtMs } from "../../util.js";
+import { el, ticksCarryUnit, noteStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, chartStartNotes, markPartialSubtitle, leftOutStrip, applyDataSubtitle, mount, clear, tagPill, truncate, loadingStrip, errorStrip, readErrorStrip, emptyStrip, dataClaimStrip, disclosure, noticeStrip, captionStrip, chartNote, getPath, localTime, parseUtc, windowFromHours, dbScopeChip, sourceSpan, applySourceSubtitle, setQueryWaitFilter, waitIsLinked, fmtPlain, fmtMs } from "../../util.js";
 import { renderPanel, panelEmptyStrip, emptyHeadline, emptyHeadlineStrip, saysClaim, setPanelSignal, getPanelSignal, loadingBodyClass, loadingClass, holdBodyClass, filledBodyClass, isEmptyLine, VIZ } from "../../panels.js";
 import { estimatedPlotPx } from "../../trend-points.js";
 import { SNAPSHOT_LIST_CAP, snapshotTruncatedNote } from "../active-snapshots.js";
@@ -165,12 +165,16 @@ export function fanout(read, params, specs, intro = null) {
     let saidBy = "";
     /* #12933: one all-clear window note per read; a second panel beside it does not repeat it. */
     let notedAllClear = false;
+    /* #13022: the first trimmed chart over one read says where its data starts for all of them. */
+    const chartNotes = chartStartNotes();
     const floorOf = (spec, drawn) => {
       const allClear = !!res.data && res.data.status === "empty";
       if (allClear && notedAllClear) return null;
       /* #12948: a panel whose own line is the window sentence has said it. */
       const said = saysClaim(drawn);
-      const note = said ? null : windowFloorStrip(res.data, spec);
+      const build = () => (said ? null : windowFloorStrip(res.data, spec, drawn));
+      const chartStart = spec.viz === "line" && !!res.data && res.data.window_truncated === true && typeof res.data.oldest_shown_utc !== "string";
+      const note = chartStart ? chartNotes(drawn, build) : build();
       notedAllClear = notedAllClear || (allClear && (said || !!note));
       return note;
     };
