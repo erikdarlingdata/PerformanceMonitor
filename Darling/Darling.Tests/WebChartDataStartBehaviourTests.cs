@@ -106,6 +106,39 @@ public sealed class WebChartDataStartBehaviourTests
         Assert.True(r.GetProperty("zoomApplied").GetProperty("exact").GetBoolean());
     }
 
+    /// <summary>#13035: a bucket that starts before the picked window and reaches into it is drawn at the left edge, alone or as the start of the line,
+    /// and its tooltip keeps its own start time. A zoomed chart leaves its neighbour point outside the plot.</summary>
+    [Fact]
+    public void ABucketThatStartsBeforeTheWindow_IsDrawnAtItsLeftEdge_WithItsOwnTime()
+    {
+        var r = Run();
+        var alone = r.GetProperty("reachesIn");
+        Assert.Equal(0.0, Assert.Single(alone.GetProperty("dots").EnumerateArray()).GetDouble(), 6);
+        Assert.Equal(r.GetProperty("reachesInTime").GetString(), alone.GetProperty("time").GetString());
+        Assert.Equal(0.0, r.GetProperty("reachesInLine").GetProperty("line").GetProperty("first").GetDouble(), 6);
+        Assert.True(r.GetProperty("reachesInZoomed").GetProperty("line").GetProperty("first").GetDouble() < 0);
+    }
+
+    /// <summary>#13035: a bucket drawn at the left edge is closer to its neighbour than one bucket. The two share the room there, neither covers
+    /// the other, and every later stacked bar stays as wide.</summary>
+    [Theory]
+    [InlineData("barsReachIn")]
+    [InlineData("barsReachInLate")]
+    public void ABucketThatStartsBeforeTheWindow_CoversNoOtherStackedBar_AndLeavesThemAsWide(string name)
+    {
+        var r = Run();
+        (double X, double Width)[] Bars(string of) => r.GetProperty(of).EnumerateArray()
+            .Select(b => (b.GetProperty("x").GetDouble(), b.GetProperty("width").GetDouble())).ToArray();
+        var inside = Bars("barsInside");
+        var reachIn = Bars(name);
+        var full = inside[0].Width;
+        Assert.Equal(24, inside.Length);
+        Assert.Equal(25, reachIn.Length);
+        Assert.All(inside.Concat(reachIn.Skip(2)), b => Assert.Equal(full, b.Width, 6));
+        Assert.All(reachIn.Take(2), b => Assert.InRange(b.Width, (full / 2) - 1e-6, full + 1e-6));
+        Assert.All(reachIn.Zip(reachIn.Skip(1)), pair => Assert.True(pair.First.X + pair.First.Width <= pair.Second.X + 1e-6, $"{pair.First} covers {pair.Second}"));
+    }
+
     private static string[] Notes(JsonElement r, string name) =>
         r.GetProperty("notes").GetProperty(name).EnumerateArray().Select(n => n.GetString()!).ToArray();
 

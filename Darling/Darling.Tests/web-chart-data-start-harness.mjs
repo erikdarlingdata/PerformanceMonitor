@@ -176,7 +176,34 @@ util.setChartDataStart(END - 3 * HOUR);
 util.setChartDataStart(null);
 out.dropped = draw(specFor(lateRows));
 
-// 9. #13022: the window note of shipped line panels over a reply that starts three hours back in a 24 hour range (each entry: the notes drawn)
+// 9. #13035: a bucket that starts before a 24 minute window and reaches into it is drawn at the left edge, and its tooltip names its own time.
+// With a later point the line starts at that edge. A zoomed chart keeps the neighbour outside the plot.
+const winFrom = END - 24 * MIN;
+const early = { t: iso(END - 29 * MIN), v: 5 };
+const reach = (rows, extra) => {
+  const host = charts.renderLineChart(specFor(rows, { windowStart: winFrom, ...extra }));
+  const dots = find(host, (n) => n.tag === "circle" && n.attrs.class !== "hover-dot").map((n) => (Number(n.attrs.cx) - PLOT_L) / (1000 - PLOT_L - 16));
+  const overlay = find(host, (n) => n.tag === "rect" && n.listeners.mousemove)[0];
+  overlay.listeners.mousemove.forEach((fn) => fn({ clientX: PLOT_L + 5, clientY: 50 }));
+  const time = find(host, (n) => n.className === "t-time")[0];
+  return { dots, line: xs(host, 1000), time: time ? time.textContent : null };
+};
+out.reachesIn = reach([early]);
+out.reachesInLine = reach([early, { t: iso(END - 12 * MIN), v: 7 }], { bucketMs: HOUR });
+out.reachesInZoomed = reach([early, { t: iso(END - 12 * MIN), v: 7 }], { bucketMs: HOUR, windowExact: true });
+out.reachesInTime = new Date(END - 29 * MIN).toLocaleString();
+// Stacked bars of 5 minute buckets in a 121 minute window, with and without the bucket that starts 4 minutes before it.
+const bars = (from) => {
+  const rows = [];
+  for (let m = from; m > 0; m -= 5) rows.push({ t: iso(END - m * MIN), v: 5 });
+  const host = charts.renderLineChart(specFor(rows, { windowStart: END - 121 * MIN, mode: "stacked-bar" }));
+  return find(host, (n) => n.attrs.class === "series-bar").map((n) => ({ x: Number(n.attrs.x), width: Number(n.attrs.width) }));
+};
+out.barsReachIn = bars(125);
+out.barsReachInLate = bars(122);
+out.barsInside = bars(120);
+
+// 10. #13022: the window note of shipped line panels over a reply that starts three hours back in a 24 hour range (each entry: the notes drawn)
 const NOW = Date.now();
 const START = NOW - 3 * HOUR;
 const noteReply = (extra) => {

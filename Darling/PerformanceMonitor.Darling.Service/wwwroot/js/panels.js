@@ -72,6 +72,7 @@ import {
   applyDataSubtitle,
   localizeIsoText,
   localizeAlertDetail,
+  cutWithoutWidthText,
   noValuesText,
   SAMPLED_BLOCKING_SOURCE,
   isStateZero,
@@ -1812,6 +1813,8 @@ function vizLine(data, desc) {
      A descriptor's emptyText wins at exactly zero. The one-point case falls through to renderLineChart, which
      now draws that lone bucket as a marker (a single reading IS data) rather than the old "not enough data
      points" strip — so a series that reached one bucket reads consistently beside siblings that reached two. */
+  const cutText = points.length ? null : cutWithoutWidthText(rawPoints);
+  if (cutText) return emptyStrip(cutText);
   if (!points.length && desc.emptyText) return dataClaimStrip(data, desc) || emptyStrip(desc.emptyText);
   /* #7402: points came back and none holds a number for any series (an idle server just after a restart: its one point has no rate yet).
      Say what happened, in the read's own words when it has a message, instead of a chart with nothing on it. */
