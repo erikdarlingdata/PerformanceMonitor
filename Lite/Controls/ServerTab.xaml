@@ -2059,11 +2059,11 @@
                                     </ui:ChartPanel>
                                 </Border>
                             </Grid></ScrollViewer>
-                            <!-- Both charts read waiting_tasks, which stores a row only when a collection found a task waiting or blocked, so a quiet server draws few points and a gap means nothing was waiting.
+                            <!-- Both charts read waiting_tasks, which stores a row only when a collection found a task waiting or blocked, so a quiet server draws few points and a gap means that nothing was waiting or that no collection ran.
                                  The note sits under the scroll area, outside it, so it is read at every tab height, whatever the charts' layout does. -->
                             <TextBlock Grid.Row="1" x:Name="CurrentWaitsSparseNote" Padding="8,4" TextWrapping="Wrap"
                                        Foreground="{DynamicResource ForegroundMutedBrush}"
-                                       Text="Points appear only when a collection found waiting or blocked tasks. A gap means nothing was waiting at that time."/>
+                                       Text="Points appear only when a collection found waiting or blocked tasks. A gap means that nothing was waiting, or that nothing was collected at that time."/>
                             </Grid>
                         </TabItem>
                         <TabItem Header="Blocked Process Reports">

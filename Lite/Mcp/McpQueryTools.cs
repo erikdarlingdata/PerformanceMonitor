@@ -555,6 +555,14 @@ public sealed class McpQueryTools
         return message is null ? null : McpHelpers.Status("unavailable", message);
     }
 
+    /// <summary>#13018: the message of a plain Query Store read that found nothing, for a server with history outside the range, or null when the
+    /// store holds none. Twin of Darling's <c>RetentionCause.OutsideHistoryAsync</c>.</summary>
+    private static async Task<string?> OutsideQueryStoreHistoryAsync(
+        LocalDataService dataService, int serverId, string serverName, DateTime start, DateTime end, WatchVerdict watched) =>
+        await dataService.GetOldestQueryStoreRowAsync(serverId) is { } historyStart
+            ? CollectorRuntimePrecondition.QueryStoreOutsideHistoryMessage(serverName, start, end, historyStart, "raw Query Store data", watched.Sentence)
+            : null;
+
     [McpServerTool(Name = "get_query_store_top"), Description("Cost-ranked top Query Store queries (heaviest first), not time-ordered. Requires Query Store enabled on target databases. window_truncated marks a window floor, not a page cut (no limit changes it), because stored history can be shorter than asked; effective_start / effective_hours_back give the reach actually served. truncated says top or the 32 KB budget cut rows, budget_truncated the budget alone. <<GUIDE>> Gets expensive queries from Query Store (persistent, survives restarts). Best for: historical analysis, queries no longer in plan cache. Requires Query Store enabled on target databases. Supports database and module filtering. Rows are per Query Store execution outcome (execution_type: Regular, Aborted, Exception): a plan with aborted executions returns one row per outcome, each with its own counts and averages. The execution_type filter keeps one outcome, and module_name keeps one module: the exact, case-sensitive schema-qualified name the collector records (get_top_procedures_by_cpu's full_name; Adhoc for ad-hoc statements, Unknown for an object it could not resolve), applied after interval deduplication and before ranking. When a filter matches nothing but the same read without the filters has rows, the answer is empty (a measured zero), not a Query Store precondition; a module_name miss also carries the window read (effective_start, effective_hours_back, window_truncated) as hints. query_text is a 400-character preview by default (query_text_truncated marks a cut row); full_text=true returns each row's whole statement. The page is also capped at the shared ~32 KB response budget, heaviest rows kept. truncated says rows were left out, by the top cap or by the budget; budget_truncated and budget_note are the budget cut alone, and budget_note says how many fit (window_truncated stays the window floor)." + McpHelpers.WindowTruncatedDescription)]
     public static async Task<string> GetQueryStoreTop(
         LocalDataService dataService,
@@ -660,6 +668,7 @@ public sealed class McpQueryTools
                         }, null, overRuns, nowUtc);
                 }
 
+                var watched = await dataService.JudgeWatchedRangeAsync(resolved.ServerId, "query_store", requestedStart, nowUtc);
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "query_store")
                     /* #2546: the sentence below GUESSES ("may not be enabled"), and it had to, because the
                        read had no way to find out. The store has known all along — query_store_health
@@ -678,8 +687,11 @@ public sealed class McpQueryTools
                     /* #6226 (Darling's twin): the collector ran in the window and stored nothing, so nothing executed: empty, not a gap. */
                     ?? EmptyCollectorRan(
                         await dataService.GetCollectorRunFactsAsync(resolved.ServerId, "query_store", hours_back, asOfUtc: windowEnd),
-                        "query_store", hours_back, "Query Store intervals", database_name, McpHelpers.QueryStoreNoIntervalInWindow,
-                        await dataService.JudgeWatchedRangeAsync(resolved.ServerId, "query_store", windowEnd.AddHours(-hours_back), windowEnd))
+                        "query_store", hours_back, "Query Store intervals", database_name, McpHelpers.QueryStoreNoIntervalInWindow, watched)
+                    /* #13018 (Darling's twin): the sentence below is for a server that has stored nothing at all. */
+                    ?? (await OutsideQueryStoreHistoryAsync(dataService, resolved.ServerId, resolved.DisplayName, requestedStart, nowUtc, watched) is { } outside
+                        ? McpHelpers.Status(watched.IsAllClear ? "empty" : "unavailable", outside)
+                        : null)
                     ?? McpHelpers.Status("unavailable", "No Query Store data available. Query Store may not be enabled on target databases.");
             }
 
@@ -1204,6 +1216,17 @@ public sealed class McpQueryTools
                     notice.AsHints());
             }
 
+            /* #13018: the answers below are for a server that has stored nothing at all. One with history outside the range is told that. Darling's twin. */
+            if (floor is DateTime historyStart)
+            {
+                return historyStart + TruncationSlack >= windowEnd
+                    ? McpHelpers.Status(
+                        "unavailable",
+                        CollectorRuntimePrecondition.QueryStoreRangeBeforeHistoryMessage(baselineStart, windowEnd, historyStart, "raw Query Store data"),
+                        WindowNotice(historyStart, baselineStart, "query_store_stats").AsHints())
+                    : McpHelpers.Status("unavailable", CollectorRuntimePrecondition.QueryStoreNothingInRangeMessage(serverName, baselineStart, windowEnd), notice.AsHints());
+            }
+
             /* #6181: Query Store on, collector healthy, first interval not closed yet: say so instead of "may be OFF". */
             return (await McpRuntimePrecondition.QueryStoreFirstIntervalMessageAsync(
                         dataService, serverId, serverName, databases is { Length: 1 } ? databases[0] : null)
@@ -1718,7 +1741,7 @@ public sealed class McpQueryTools
         }
     }
 
-    [McpServerTool(Name = "get_query_store_duration_trend"), Description("Gets a time-series of Query Store duration and executions per second, summed across every query, each interval counted once, at the hour it ran. not_collected: engine cannot run Query Store. unavailable: never sampled here. empty: quiet on Lite always; on Darling, empty can also be a rollup coverage gap (window predates the corrected rollup, run --backfill-rollups). Only a point that stored no interval end and has no earlier point to rate against has null rates, never 0 (unrated_points, unrated_note says why). window_truncated marks the retention floor, not a page cut. <<GUIDE>> Gets a time-series of Query Store duration per second and executions per second over time, summed across every query. Where get_query_duration_trend reads the plan cache and loses everything an eviction or a restart takes with it, this reads Query Store, which persists per interval - so it is the series that survives a failover and the one to reach for when a regression is older than the cache. Each interval is counted once, at the hour the work ran. Each point is a rate over its own stored interval, its end minus its start. Each point carries interval_end, that end (the latest end when databases sharing the start have different interval lengths, null when it stored none). A point with no stored end (a row collected before the end was recorded) falls back to the gap since the PREVIOUS point, so only such a point, when it is the window's first collection and has no previous one to difference against, carries null rates: unknowable, never reported as 0 (unrated_points counts them, unrated_note says why). The newest point is usually the Query Store interval still OPEN: it is rated over the time it has covered so far (the newest snapshot that stored one of its rows, less the interval's start), not over its whole length, and it carries partial: true and covered_seconds; a closed interval carries neither. An open interval that had run under 60 seconds when last captured has null rates and counts in unrated_points. The reply is held to the 32,768-byte response budget: when the points do not fit, the NEWEST whole points are kept, oldest first, and budget_truncated is true with a budget_note saying how many of how many points fit and the time of the first point returned (set as_of to that time to read the points before it, or narrow hours_back); the bucket is never widened." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
+    [McpServerTool(Name = "get_query_store_duration_trend"), Description("Gets a time-series of Query Store duration and executions per second, summed across every query, each interval counted once, at the hour it ran. not_collected: engine cannot run Query Store. unavailable: never sampled here. empty: quiet on Lite always; on Darling, empty can also be a rollup coverage gap (window predates the corrected rollup, run --backfill-rollups). Only a point that stored no interval end and has no earlier point to rate against has null rates, never 0 (unrated_points, unrated_note says why). window_truncated marks the retention floor, not a page cut. <<GUIDE>> Gets a time-series of Query Store duration per second and executions per second over time, summed across every query. Where get_query_duration_trend reads the plan cache and loses everything an eviction or a restart takes with it, this reads Query Store, which persists per interval - so it is the series that survives a failover and the one to reach for when a regression is older than the cache. Each interval is counted once, at the hour the work ran. An interval that overlaps the start of the window is returned whole, so the first point's time can be before the window and its execution_count includes work from before it. Each point is a rate over its own stored interval, its end minus its start. Each point carries interval_end, that end (the latest end when databases sharing the start have different interval lengths, null when it stored none). A point with no stored end (a row collected before the end was recorded) falls back to the gap since the PREVIOUS point, so only such a point, when it is the window's first collection and has no previous one to difference against, carries null rates: unknowable, never reported as 0 (unrated_points counts them, unrated_note says why). The newest point is usually the Query Store interval still OPEN: it is rated over the time it has covered so far (the newest snapshot that stored one of its rows, less the interval's start), not over its whole length, and it carries partial: true and covered_seconds; a closed interval carries neither. An open interval that had run under 60 seconds when last captured has null rates and counts in unrated_points. The reply is held to the 32,768-byte response budget: when the points do not fit, the NEWEST whole points are kept, oldest first, and budget_truncated is true with a budget_note saying how many of how many points fit and the time of the first point returned (set as_of to that time to read the points before it, or narrow hours_back); the bucket is never widened." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
     public static async Task<string> GetQueryStoreDurationTrend(
         LocalDataService dataService,
         ServerManager serverManager,
@@ -1762,6 +1785,22 @@ public sealed class McpQueryTools
                 }
 
                 var notice = await EmptyWindowNoticeAsync(dataService, QueryWindowRelation.QueryStoreStats, resolved.ServerId, startUtc, windowEnd, "query_store_stats");
+                /* #13018 (Darling's twin): a range nobody watched, or whose rows are gone, says where this server's history is. The history is
+                   asked of the whole server, so the sentence names no database. */
+                var watched = await dataService.JudgeWatchedRangeAsync(resolved.ServerId, "query_store", startUtc, windowEnd);
+                /* Runs that stored nothing leave no row, so the row floor of a range before the first stored row misses them. The judge does not. */
+                if (notice is not null && watched.IsAllClear)
+                {
+                    notice = WindowNotice(startUtc, startUtc, "query_store_stats", emptyAnswer: true).Judged(watched, windowEnd);
+                }
+
+                if (watched.Kind is WatchKind.NotWatched or WatchKind.NotHeld or WatchKind.EveryRunFailed
+                    && await OutsideQueryStoreHistoryAsync(dataService, resolved.ServerId, resolved.DisplayName, startUtc, windowEnd, watched) is { } outside)
+                {
+                    return await WithEmptyWindowNoticeAsync(
+                        EmptyStatus("empty", outside, startUtc, windowEnd, PerInterval, database, watched.State), dataService, notice, resolved.ServerId, startUtc, windowEnd);
+                }
+
                 return await WithEmptyWindowNoticeAsync(await EmptyTrendAsync(
                     dataService.HasAnyQueryStoreStatAsync(resolved.ServerId), resolved.DisplayName, database, hours_back,
                     startUtc, windowEnd, PerInterval,
@@ -2603,7 +2642,8 @@ public sealed class McpQueryTools
     private static void WriteDisclosure(
         Dictionary<string, object?> envelope, DateTime? firstPointUtc, DateTime startUtc, DateTime windowEndUtc, TrendGrain grain)
     {
-        var effectiveStart = firstPointUtc ?? startUtc;
+        /* #13035: a first point stamped before the start covers it, so coverage begins at the start. */
+        var effectiveStart = firstPointUtc is DateTime served && served > startUtc ? served : startUtc;
         envelope["source"] = "raw";
         /* #11487: UTC with the trailing Z on both paths (the first stored point arrives Kind=Unspecified, the requested start
            Kind=Utc), like every other effective_start and like the points' `time` beside it. */

@@ -215,6 +215,20 @@ public sealed class ChartAxisStartSyntheticTests
     }
 
     [Fact]
+    public void AnIntervalThatBeganBeforeThePickedStart_IsInsideTheAxis_AndALaterFirstPointLeavesTheAxisAlone()
+    {
+        var picked = new DateTime(2026, 11, 13, 7, 5, 0, DateTimeKind.Utc);
+        var (start, end) = (picked.ToOADate(), picked.AddMinutes(24).ToOADate());
+        var plot = new ScottPlot.Plot();
+
+        plot.Add.Scatter(new[] { picked.AddMinutes(10).ToOADate() }, new[] { 1.0 });
+        Assert.Equal(start, ChartAxisStart.CoverFirstInterval(plot, start, start, end));
+
+        plot.Add.Scatter(new[] { picked.AddMinutes(-5).ToOADate() }, new[] { 1.0 });
+        Assert.InRange(ChartAxisStart.CoverFirstInterval(plot, start, start, end), picked.AddMinutes(-7).ToOADate(), picked.AddMinutes(-5.1).ToOADate());
+    }
+
+    [Fact]
     public void ABaselineOrAPaddedSeries_NeverDecidesTheStart_ButItsRealPointsStillDo()
     {
         var now = DateTime.UtcNow;

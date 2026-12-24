@@ -41,7 +41,7 @@ public sealed partial class DarlingMcpDataTools
     {
         try
         {
-            if (await DarlingTrendReader.HasAnyQueryStoreStatAsync(postgres, serverId, cancellationToken))
+            if (await DarlingTrendReader.HasAnyQueryStoreHistoryAsync(postgres, serverId, cancellationToken))
             {
                 return null;
             }
@@ -256,12 +256,18 @@ public sealed partial class DarlingMcpDataTools
                     /* #9341: the interval table that answered (a database filter has no minimum window, so it asks the gate and often lands
                        on the table) is a tier of its own: its proven-complete history starts at the plan's read start, so the runs counted
                        are the ones inside what it reached, and the raw tier's retention test does not apply to it. */
-                    ?? (tablePlan is not null || now - requestedStart <= TimescaleSupport.RawRetentionSpan
+                    /* #13018: a longer range on the raw tier is answered here too when the judge, which checks the rows still held, found it watched. */
+                    ?? ((watched = await JudgeServedAsync()) is { Kind: WatchKind.AllClear or WatchKind.PartlyWatched }
+                        || tablePlan is not null || now - requestedStart <= TimescaleSupport.RawRetentionSpan
                         ? EmptyCollectorRan(
                             ranFacts ??= await DarlingCollectorRunFactsReader.ReadAsync(postgres, resolved.ServerId, "query_store", tablePlan is null || effectiveStart <= requestedStart ? requestedStart : effectiveStart, now, cancellationToken),
                             "query_store", hours_back, "Query Store intervals", databases, storedRowsExplanation: McpHelpers.QueryStoreNoIntervalInWindow,
-                            watched: watched = await JudgeServedAsync())
+                            watched: watched)
                         : null)
+                    /* #13018: the sentence below is for a server that has stored nothing at all. */
+                    ?? (await RetentionCause.OutsideHistoryAsync(
+                            postgres, resolved.ServerId, resolved.DisplayName, requestedStart, now, tablePlan?.ReadStart, fromRaw: tablePlan is null, watched, cancellationToken)
+                        is { } outside ? McpHelpers.Status(watched.IsAllClear ? "empty" : "unavailable", outside) : null)
                     ?? McpHelpers.Status(
                         "unavailable",
                         $"No Query Store rows for this server in the {hours_back}-hour window searched. Query Store " +

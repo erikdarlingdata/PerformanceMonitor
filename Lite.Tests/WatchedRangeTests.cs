@@ -60,6 +60,7 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
             ("no run", none, WatchKind.NotWatched),
             ("rows purged", Held() with { HeldFromUtc = null }, WatchKind.NotHeld),
             ("no row was ever stored", Held() with { HeldFromUtc = null, RowsStored = 0 }, WatchKind.AllClear),
+            ("a daily run before the range, and the rows of that time were purged", daily with { HeldFromUtc = null }, WatchKind.NotHeld),
             ("first rows purged", Held() with { HeldFromUtc = Start.AddHours(5) }, WatchKind.PartlyWatched),
             ("server added inside", Held() with { FirstOkUtc = Start.AddHours(5), ServerAddedUtc = Start.AddHours(5) }, WatchKind.PartlyWatched),
             ("stopped", Held() with { LastOkUtc = Start.AddHours(2) }, WatchKind.PartlyWatched),
@@ -77,6 +78,7 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
             ("a late start that was caught up", lateStart, WatchKind.AllClear),
             ("a late start with no run before it", lateStart with { PriorOkUtc = null }, WatchKind.PartlyWatched),
             ("down over the whole range, then caught up", none with { CatchesUp = true, PriorOkUtc = Start.AddHours(-2), NextOkUtc = End.AddMinutes(5), HeldFromUtc = Start }, WatchKind.AllClear),
+            ("down over the whole range, then caught up, and those rows were purged", none with { CatchesUp = true, PriorOkUtc = Start.AddHours(-2), NextOkUtc = End.AddMinutes(5) }, WatchKind.NotHeld),
             ("a hole past the catch-up limit", caughtUp with { MaxCatchup = limit }, WatchKind.PartlyWatched),
             ("a late start past the limit", lateStart with { MaxCatchup = limit }, WatchKind.PartlyWatched),
             ("a late end past the limit", stoppedThenCaughtUp with { MaxCatchup = limit }, WatchKind.PartlyWatched),
@@ -117,6 +119,9 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
         Assert.Equal("The run history starts at 4:59, so only 5:00 to 0:00 is known to have been watched.", historyEdge.Judge(t => t.ToString("H:mm"), overRows: true).Sentence);
         Assert.StartsWith("Only 2026-05-01 05:00:00 UTC to ", (historyEdge with { ServerAddedUtc = Start.AddHours(5) }).Judge().Sentence, StringComparison.Ordinal);
         Assert.StartsWith("Only 2026-05-01 05:00:00 UTC to ", (historyEdge with { LogFromUtc = Start.AddHours(2) }).Judge().Sentence, StringComparison.Ordinal);
+        Assert.True(historyEdge.Judge().OnlyOlderPartUnknown);
+        Assert.False((historyEdge with { LastOkUtc = Start.AddHours(10) }).Judge().OnlyOlderPartUnknown);
+        Assert.False((historyEdge with { HoleCount = 1, HoleFromUtc = Start.AddHours(8), HoleToUtc = Start.AddHours(16) }).Judge().OnlyOlderPartUnknown);
         Assert.Equal(WatchKind.AllClear, WatchVerdict.Either(stopped.Judge(), Held().Judge()).Kind);
         Assert.Equal(WatchKind.PartlyWatched, WatchVerdict.Both(stopped.Judge(), Held().Judge()).Kind);
     }

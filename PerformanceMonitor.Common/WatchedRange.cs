@@ -7,7 +7,9 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 
 namespace PerformanceMonitor.Common;
 
@@ -33,7 +35,18 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
     /// <summary>The verdict of a read that failed: no all-clear.</summary>
     public static WatchVerdict Unknown { get; } = new(WatchKind.Unknown, "Whether this range was watched could not be read.");
 
+    /// <summary>The verdict of a collector that the server's engine does not run, which nobody can fix (#13018).</summary>
+    public static WatchVerdict NotRunByEngine(string collectorName) =>
+        new(WatchKind.NotWatched, $"This server's engine does not run the {collectorName} collector, so nothing was watched.");
+
     public bool IsAllClear => Kind == WatchKind.AllClear;
+
+    /// <summary>The run history starts inside the range and the part it covers was watched to the end, so the older part is unknown and
+    /// not unwatched (#13018).</summary>
+    public bool OnlyOlderPartUnknown { get; init; }
+
+    /// <summary>The longest gap the sentence names, zero when it names none (#13018).</summary>
+    public TimeSpan LongestGap { get; init; }
 
     /// <summary>The <c>window_state</c> word of a reply.</summary>
     public string State => Kind switch
@@ -60,6 +73,31 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
         ArgumentNullException.ThrowIfNull(a);
         ArgumentNullException.ThrowIfNull(b);
         return a.Kind != b.Kind ? (a.Kind > b.Kind ? a : b) : Watched(b) < Watched(a) ? b : a;
+    }
+
+    /// <summary>
+    /// The notice over an answer that covers these servers (#13018), or null when each of them was watched for the whole range. A server whose
+    /// run history cannot tell is never counted as not watched. Several servers give a count and one server's own sentence.
+    /// </summary>
+    public static string? NoticeFor(IReadOnlyCollection<(string Server, WatchVerdict Verdict)> judged)
+    {
+        var missed = judged.Where(j => !j.Verdict.IsAllClear && j.Verdict.Kind != WatchKind.Unknown)
+            .OrderBy(j => j.Server, StringComparer.OrdinalIgnoreCase).ToList();
+        if (missed.Count == 0)
+        {
+            return null;
+        }
+
+        if (judged.Count == 1)
+        {
+            return missed[0].Verdict.Sentence;
+        }
+
+        var unwatched = missed.Where(j => j.Verdict.Kind != WatchKind.NotHeld && !j.Verdict.OnlyOlderPartUnknown).ToList();
+        var (named, claim) = unwatched.Count > 0
+            ? (unwatched, unwatched.Count == 1 ? "was not watched over the whole range" : "were not watched over the whole range")
+            : (missed, "cannot be judged over the whole range");
+        return $"{named.Count} of {judged.Count} servers {claim}. {named[0].Server}: {named[0].Verdict.Sentence}";
     }
 
     private static TimeSpan Watched(WatchVerdict v) => v is { FromUtc: { } from, ToUtc: { } to } ? to - from : TimeSpan.Zero;
@@ -209,9 +247,13 @@ public sealed record WatchedRange(
 
         /* Runs that stored nothing left no row to purge, so only a range with stored rows can have lost them. */
         var storedNothing = RowsStored == 0;
+        /* A run before or after the range can be the one that covers it (#13018). */
+        var notStored = OkRuns == 0
+            ? $"The store no longer holds the {CollectorName} collector's rows from the time of this range."
+            : $"The {CollectorName} collector ran in this range, but its rows are no longer stored.";
         if (HeldFromUtc is null && !storedNothing)
         {
-            return new(WatchKind.NotHeld, $"The {CollectorName} collector ran in this range, but its rows are no longer stored.");
+            return new(WatchKind.NotHeld, notStored);
         }
 
         var from = !startCaughtUp && FirstOkUtc is { } first && first > StartUtc ? first : StartUtc;
@@ -223,7 +265,7 @@ public sealed record WatchedRange(
         var to = ends ? EndUtc : LastOkUtc ?? EndUtc;
         if (from > to)
         {
-            return new(WatchKind.NotHeld, $"The {CollectorName} collector ran in this range, but its rows are no longer stored.");
+            return new(WatchKind.NotHeld, notStored);
         }
 
         var hole = CountedHole();
@@ -246,7 +288,11 @@ public sealed record WatchedRange(
                 : $"Only {span} was watched")
                 + (overRows ? "." : ", and nothing was found in it.")
                 + (hole is { } h ? $" The longest gap in it is {time(h.From)} to {time(h.To)}." : ""),
-            from, to);
+            from, to)
+        {
+            OnlyOlderPartUnknown = historyEdge && ends && hole is null,
+            LongestGap = hole is { } longest ? longest.To - longest.From : TimeSpan.Zero,
+        };
     }
 
     /// <summary>The longest hole that no run caught up on, or null. When runs catch up, only one that ends at a fresh run is left (#13020).</summary>

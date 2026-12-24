@@ -292,7 +292,8 @@ SELECT
     CAST(COALESCE(SUM(m.waiter_count), 0) AS bigint),
     CAST(COALESCE(SUM(m.timeout_error_count_delta), 0) AS bigint),
     CAST(COALESCE(SUM(m.forced_grant_count_delta), 0) AS bigint),
-    CAST(COALESCE(SUM(m.granted_memory_mb), 0) AS double precision)
+    CAST(COALESCE(SUM(m.granted_memory_mb), 0) AS double precision),
+    MAX(m.collection_time)
 FROM v_memory_grant_stats m
 JOIN
 (

@@ -157,7 +157,8 @@ VALUES ($1, $2, 912101, 'subs-srv', $3, 'appdb', $4, $5, 0, $6, $7, $8, $9, $10)
         /* Stalled first, as the Viewer lists them: the streaming subscription with rising errors outranks the healthy disabled one. */
         Assert.True(listed.IndexOf("streamer") < listed.IndexOf("parked"));
 
-        /* A server with no subscriptions answers empty, never not_collected. */
+        /* A server with no subscriptions answers empty, never not_collected, once its collector has looked (#13018). */
+        await WindowFloorLiveHarness.SeedWatchedAsync(connection, "subs-empty", "pg_subscription_stats", now.AddHours(-25), now, ct);
         using var empty = JsonDocument.Parse(await DarlingMcpPgSubscriptionTools.GetPgSubscriptions(dataSource, "subs-empty", cancellationToken: ct));
         Assert.Equal("empty", empty.RootElement.GetProperty("status").GetString());
     }

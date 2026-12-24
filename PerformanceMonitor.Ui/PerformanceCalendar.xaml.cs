@@ -354,7 +354,8 @@ namespace PerformanceMonitor.Ui
             DayDetailHeader.SetResourceReference(TextBlock.ForegroundProperty, DailyHealthBandCalculator.BrushKey(band));
 
             DayDetailWhyLabel.Text = $"Why this day is {bandLabel}:";
-            DayDetailReasons.ItemsSource = DailyHealthBandCalculator.BuildReasons(signals, day?.PeakBlockMs ?? 0);
+            var reasons = DailyHealthBandCalculator.BuildReasons(signals, day?.PeakBlockMs ?? 0);
+            DayDetailReasons.ItemsSource = day?.WatchSentence is { } watched ? reasons.Append(watched).ToList() : reasons;
 
             // Key metrics only make sense for a collected day.
             if (hasData)

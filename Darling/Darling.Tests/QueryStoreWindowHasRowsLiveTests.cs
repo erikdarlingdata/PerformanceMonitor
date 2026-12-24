@@ -397,16 +397,13 @@ FROM generate_series({firstQuery}, {firstQuery + queries - 1}) AS q", connection
             await AssertAnswersAsTopOneAsync(source, 5, start, End, all, true, table, "own, WAITFOR and one ordinary statement, keys not ready", ct);
             await AssertAnswersAsTopOneAsync(source, 6, start, End, all, true, table, "the monitor's own by key alone, keys not ready", ct);
 
-            /* A fault after the gate chose the table: the probe notes the fallback and answers from raw, which holds nothing
-               here, as the top-1 read does. */
+            /* #13010: a fault after the gate chose the table. Raw holds nothing of this old window, so the probe throws it, as the top-1
+               read does. */
             DarlingDataReader.TestOnlyTableReadFault.Value = () => new InvalidOperationException("injected table read fault");
             try
             {
-                var (any, probeSource, fallback) = await ProbeAsync(source, 1, start, End, all, ct);
-                Assert.False(any);
-                Assert.Equal(ReadScope.SourceRaw, probeSource);
-                Assert.Equal(ReadFallback.FallbackRaw, fallback);
-                Assert.Empty(await DarlingDataReader.GetQueryStoreTopAsync(source, 1, start, End, 1, all, ct));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => ProbeAsync(source, 1, start, End, all, ct));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => DarlingDataReader.GetQueryStoreTopAsync(source, 1, start, End, 1, all, ct));
             }
             finally
             {

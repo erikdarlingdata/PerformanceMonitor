@@ -198,6 +198,30 @@ internal static class McpEngineCapability
     }
 
     /// <summary>
+    /// #13018: whether this server's engine does not run the collector, by the connection check's facts. False for a server not registered,
+    /// never checked, or whose check failed.
+    /// </summary>
+    public static bool IsEngineGated(ServerManager serverManager, int storageServerId, string collectorName)
+    {
+        foreach (var server in serverManager.GetEnabledServers())
+        {
+            if (RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server)) == storageServerId)
+            {
+                return IsEngineGated(
+                    serverManager.GetConnectionStatus(server.Id).SqlEngineEdition, AwsRdsKindOf(serverManager, storageServerId),
+                    SqlMajorVersionOf(serverManager, storageServerId), collectorName);
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>#13018: the same answer for a caller that holds the connection check's facts itself.</summary>
+    public static bool IsEngineGated(int engineEdition, AwsRdsKind awsRdsKind, int sqlMajorVersion, string collectorName) =>
+        CollectorEngineCapability.NotCollectedMessage(
+            string.Empty, engineEdition, engineKind: null, collectorName, awsRdsKind, sqlMajorVersion: sqlMajorVersion) is not null;
+
+    /// <summary>
     /// #7699 item 7: the empty sentence of get_pvs_stats, which says whether this server's version has no persistent version store
     /// (SQL Server before 2019) or has not completed a cycle. A server not found or never checked has version 0 and gets the second sentence.
     /// </summary>

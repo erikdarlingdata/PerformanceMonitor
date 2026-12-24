@@ -299,7 +299,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
     /// The grid's tier choice (#5300): the pre-check and gate of <c>DarlingDataReader.TryGetQueryStoreTopFromTableAsync</c> in one
     /// read-only REPEATABLE READ transaction, so decision and read see one snapshot. The window's end is the gate's
     /// literal end, because before <c>applied_through</c> the table's newest snapshot can sit past it. Null when the
-    /// gate says raw or anything before the table read fails.
+    /// gate says raw or the read fails, and the failure is thrown when raw holds none of the window (#13010).
     /// Cancellation propagates.
     /// </summary>
     internal static Task<(List<HistoryRow> Rows, QueryStoreIntervalWide.WideReadPlan Plan)?> TryReadFromTableAsync(
@@ -334,7 +334,12 @@ public sealed class DarlingMcpQueryStoreHistoryTools
                 splitAtLiteralEnd: asOfTableSql is not null, inTransaction: true);
             if (!plan.UseTable)
             {
-                if (plan.DecisionFailed) ReadScope.Note(ReadFallback.GateFailed);
+                if (plan.DecisionError is { } decisionError)
+                {
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, postgres, [serverId], end, McpCommandDeadlines.ReadSeconds, cancellationToken);
+                    ReadScope.Note(ReadFallback.GateFailed);
+                }
+
                 return null;
             }
 
@@ -353,6 +358,7 @@ public sealed class DarlingMcpQueryStoreHistoryTools
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, postgres, [serverId], end, McpCommandDeadlines.ReadSeconds, cancellationToken);
             ReadScope.NoteFallback(gateDecided ? ReadFallback.FallbackRaw : ReadFallback.GateFailed, "#5300 Query Store history table read", ex);
             return null;
         }

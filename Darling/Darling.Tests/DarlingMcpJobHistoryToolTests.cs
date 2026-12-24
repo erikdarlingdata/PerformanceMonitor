@@ -272,6 +272,7 @@ public sealed class DarlingMcpJobHistoryToolLiveTests
         }
 
         var ids = $"{ServerA}, {ServerB}, {ServerC}";
+        await DarlingMcpTestData.ExecAsync(c, ct, $"DELETE FROM collection_log WHERE server_id IN ({ids})");
         await DarlingMcpTestData.ExecAsync(c, ct, $"DELETE FROM job_history WHERE server_id IN ({ids})");
         await DarlingMcpTestData.ExecAsync(c, ct, $"DELETE FROM agent_status WHERE server_id IN ({ids})");
         await DarlingMcpTestData.ExecAsync(c, ct, $"DELETE FROM server_properties WHERE server_id IN ({ids})");
@@ -1091,6 +1092,7 @@ public sealed class DarlingMcpJobHistoryToolLiveTests
             await SetStaleMinutesAsync(c, ct, 30);
             /* Both servers' only snapshots are 2 minutes old, so an as_of in March has nothing at or before it. */
             var now = FixedNow();
+            await WindowFloorLiveHarness.SeedWatchedAsync(c, NameA, "job_history", now.AddHours(-25), now, ct);
             await SeedAgentAtAsync(c, ct, ServerA, NameA, false, "Stopped", now.AddMinutes(-2), now.AddHours(1));
             await SeedAgentAtAsync(c, ct, ServerB, NameB, true, "Running", now.AddMinutes(-2));
 
@@ -1132,6 +1134,8 @@ public sealed class DarlingMcpJobHistoryToolLiveTests
             /* Alpha was stopped 20 minutes ago and has been running since 2 minutes ago. Bravo's only snapshot is 2 minutes old. */
             var now = FixedNow();
             var stoppedAt = now.AddMinutes(-20);
+            /* One watched server keeps the fleet's empty answer an empty one (#13018). */
+            await WindowFloorLiveHarness.SeedWatchedAsync(c, NameA, "job_history", now.AddHours(-25), now, ct);
             await SeedAgentAtAsync(c, ct, ServerA, NameA, false, "Stopped", stoppedAt);
             await SeedAgentAtAsync(c, ct, ServerA, NameA, true, "Running", now.AddMinutes(-2));
             await SeedAgentAtAsync(c, ct, ServerB, NameB, true, "Running", now.AddMinutes(-2));

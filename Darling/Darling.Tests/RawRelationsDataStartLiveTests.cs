@@ -136,8 +136,12 @@ public sealed class RawRelationsDataStartLiveTests : IClassFixture<ScheduleFloor
         var (id, name) = await ServerAsync(c, createdDaysAgo: 100);
         var end = Now.AddDays(-45);
         await RunAsync(c, id, name, "pg_wait_stats", end, rows: 0);
-        await RunAsync(c, id, name, "pg_index_gaps", end, rows: 0);
-        await RunAsync(c, id, name, "pg_predicate_stats", end, rows: 0);
+        /* The whole day was watched, so the candidates read claims it (#13018). */
+        for (var hoursBack = 25; hoursBack >= 0; hoursBack--)
+        {
+            await RunAsync(c, id, name, "pg_index_gaps", end.AddHours(-hoursBack), rows: 0);
+            await RunAsync(c, id, name, "pg_predicate_stats", end.AddHours(-hoursBack), rows: 0);
+        }
 
         Assert.Equal("unavailable", DarlingMcpTestData.StatusOf(
             await DarlingMcpPgWaitTools.GetPgWaitStats(_store.DataSource!, name, hours_back: 24, as_of: AsOf(end), cancellationToken: Ct)));
