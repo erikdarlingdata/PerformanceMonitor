@@ -65,13 +65,14 @@ export function dailySummaryPanels(server) {
       return mount(calendar.body, readErrorStrip(res.message));
     }
     if (res.kind === "empty") {
-      /* The range's "empty" sentence is about the span and ends in MCP parameter advice (widen days_back, move
-         as_of); for today's tile the fact is simpler. "unavailable" (nothing ever collected) says the same thing
+      /* The sentence of a span without days is about the span and ends in MCP parameter advice (widen days_back, move
+         as_of); for today's tile the fact is simpler. A server nothing was ever collected for says the same thing
          to both panels, so it is the server's sentence on both. */
-      mount(tile.body, emptyStrip(res.status === "empty" ? "Nothing has been collected for this server today (UTC)." : res.message));
-      /* "empty" is a span with no day while the server has history elsewhere, so the calendar still opens, every day "no data", and an
-         earlier month can be stepped to (#6294); "unavailable" is a server nothing was ever collected for, which has no month to show. */
-      if (res.status !== "empty") return mount(calendar.body, emptyStrip(res.message));
+      const elsewhere = res.status === "empty" || !!(res.hints && res.hints.collected_elsewhere);
+      mount(tile.body, emptyStrip(elsewhere ? "Nothing has been collected for this server today (UTC)." : res.message));
+      /* With history elsewhere (#13018) the calendar still opens, every day "no data", and an earlier month can be stepped to (#6294).
+         A server nothing was ever collected for has no month to show. */
+      if (!elsewhere) return mount(calendar.body, emptyStrip(res.message));
       return renderInto(calendar.body, () => dailyHealthCalendar({ server, initial: null, read: (tool, params) => readTool(tool, params, signal), renderTable: (month) => dailyRangeGrid(month.rows, month.missing) }));
     }
 
@@ -82,7 +83,7 @@ export function dailySummaryPanels(server) {
     renderInto(tile.body, () => {
       const today = days.find((day) => day.summary_date === data.to_date);
       return today
-        ? VIZ.stat(today, { stats: DAILY_STATS })
+        ? [VIZ.stat(today, { stats: DAILY_STATS }), today.data_note ? noticeStrip(today.data_note) : null].filter(Boolean)
         : emptyStrip("Nothing has been collected for this server yet " + (data.to_date ? "on " + data.to_date : "today") + " (UTC).");
     });
 

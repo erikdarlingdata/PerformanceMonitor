@@ -91,7 +91,8 @@ public sealed record FleetSweepComposition(
 /// <summary>
 /// The Darling-only scheduled whole-fleet evaluation that writes the sweep tables (#3466).
 /// <para>Verdicts reuse <see cref="DailySummarySql.RangeSql"/> and <see cref="DailyHealthBandCalculator"/>, so the
-/// sweep, the Performance Calendar and <c>get_daily_summary</c> agree. Only the No-Data reason is worded here.</para>
+/// sweep, the Performance Calendar and <c>get_daily_summary</c> agree, except that a quiet day that was barely watched is NoData in the
+/// summary and the calendar, which the sweep does not judge (#13018). Only the No-Data reason is worded here.</para>
 /// <para>Sweep N diffs against sweep N-1's persisted rows. With none it says <c>no_previous_sweep</c>.</para>
 /// <para>Instrument liveness is computed first. A check that cannot be judged says why (a restart resets the counter,
 /// master-off freezes it by the #3464 gate), and only a judged failure makes <c>instruments_alive</c> false.</para>
