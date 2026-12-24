@@ -140,7 +140,7 @@ public sealed class ReadAdmission
         view is not null && ServerHeldRoutes.TryGetValue((route, view.Trim().ToLowerInvariant()), out var ttl) ? ttl : null;
 
     /// <summary>The shortest window, in hours, whose whole-fleet read takes the route's own TTL (#6800). A window under it keeps the
-    /// band's TTL and the band's rule for whether it is cached at all. It is where the by-tag rollup's Query Store section starts
+    /// band's TTL and the band's rule for whether it is cached at all. It is where the by-tag rollup's Query Store section starts for a recent window
     /// (<c>QueryStoreIntervalWide.TopMinWindow</c>, the field <c>DarlingQueryTagRollupReader.QueryStoreMinWindow</c> reads), so a retune of
     /// that threshold moves this floor with it.</summary>
     internal static readonly double FleetMinWindowHours = PerformanceMonitor.Darling.Storage.QueryStoreIntervalWide.TopMinWindow.TotalHours;

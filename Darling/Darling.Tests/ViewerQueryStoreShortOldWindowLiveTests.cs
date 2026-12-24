@@ -17,7 +17,7 @@ using static Darling.Tests.QueryStoreShortOldWindowLiveTests;
 namespace Darling.Tests;
 
 /// <summary>
-/// #12998: the Viewer's Query Store grid, its history window, its slicer and its comparison baseline keep their answer for a short window raw has
+/// #12998, #13005: the Viewer's Query Store grid, its regressions, its history window, its slicer and its comparison baseline keep their answer for a short window raw has
 /// dropped. A custom range's literal end is always before <c>applied_through</c> here, as on a server still being collected.
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every test works inside its own ScratchPostgres database. */
@@ -49,6 +49,115 @@ public sealed class ViewerQueryStoreShortOldWindowLiveTests
         var after = await ReadAsync();
         Assert.True(after.FromTable);
         Assert.Equal(before.Rows, after.Rows);
+    }
+
+    /// <summary>#13005: the regressions grid over a fixed old range. The baseline starts 7 days before the range, so the read reaches further back than it.</summary>
+    [Theory]
+    [InlineData(6)]
+    [InlineData(18)]
+    public async Task Regressions_KeepACustomRange_AfterRawDropsIt(int hours)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+        await SetCoverageSinceAsync(rig, S.AddDays(-20), ct);
+        await WriteAsync(rig, 6, S.AddDays(-2), ct, executions: 1000);
+        await WriteAsync(rig, 6, S.AddHours(3), ct, executions: 1000, avgCpuUs: 4000, intervalId: 601);
+        async Task<ViewerQueryStoreRegressionsRead> ReadAsync() =>
+            await viewer.GetQueryStoreRegressionsWithScopeAsync(ServerId, S, S.AddHours(hours), literalEndUtc: S.AddHours(hours), cancellationToken: ct);
+
+        /* Query 2 is a second row: its one failed run has none in the baseline. */
+        var before = await ReadAsync();
+        Assert.Equal([2L, 6L], before.Rows.Select(r => r.QueryId).Order());
+        await DropDaySFromRawAsync(rig, ct);
+
+        var after = await ReadAsync();
+        Assert.Equal(JsonSerializer.Serialize(before.Rows), JsonSerializer.Serialize(after.Rows));
+        Assert.Equal("interval_table", after.Source);
+    }
+
+    /// <summary>#13005: once raw has dropped the snapshot as of the range's end, the later one answers and the read counts it for the banner.</summary>
+    [Fact]
+    public async Task Regressions_CountTheIntervalsCollectedAfterTheRange()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+        await SetCoverageSinceAsync(rig, S.AddDays(-20), ct);
+        await WriteAsync(rig, 6, S.AddDays(-2), ct, executions: 1000);
+        await WriteAsync(rig, 6, S.AddHours(5), ct, executions: 1000, avgCpuUs: 4000, intervalId: 601);
+        await WriteAsync(rig, 6, S.AddHours(5), ct, collectedAfterMinutes: 90, executions: 1100, avgCpuUs: 4000, intervalId: 601);
+        async Task<(long Executions, int AfterEnd, bool HasNote)> ReadAsync()
+        {
+            var read = await viewer.GetQueryStoreRegressionsWithScopeAsync(ServerId, S, End, literalEndUtc: End, cancellationToken: ct);
+            var json = JsonSerializer.SerializeToElement(read);
+            return (read.Rows.Single(r => r.QueryId == 6).RecentExecCount,
+                json.TryGetProperty("AfterEndIntervals", out var count) ? count.GetInt32() : 0,
+                json.TryGetProperty("AfterEndNote", out var note) && note.ValueKind == JsonValueKind.String);
+        }
+
+        Assert.Equal((1000L, 0, false), await ReadAsync());
+        await DropDaySFromRawAsync(rig, ct);
+        Assert.Equal((1100L, 1, true), await ReadAsync());
+    }
+
+    /// <summary>#13005: an answer with no regressed query has no row to carry the count, and the banner still says that a later snapshot answered.</summary>
+    [Fact]
+    public async Task Regressions_CountTheIntervalsCollectedAfterTheRange_WhenNoQueryRegressed()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+        await SetCoverageSinceAsync(rig, S.AddDays(-20), ct);
+        await WriteAsync(rig, 6, S.AddDays(-2), ct, executions: 1000);
+        await WriteAsync(rig, 6, S.AddHours(5), ct, executions: 1000, intervalId: 601);
+        await WriteAsync(rig, 6, S.AddHours(5), ct, collectedAfterMinutes: 90, executions: 1100, intervalId: 601);
+
+        /* The range starts after query 2's failed run, which is a row of its own. */
+        var start = S.AddHours(4);
+        var held = await viewer.GetQueryStoreRegressionsWithScopeAsync(ServerId, start, End, literalEndUtc: End, cancellationToken: ct);
+        Assert.Empty(held.Rows);
+        Assert.Null(held.AfterEndNote);
+
+        await DropDaySFromRawAsync(rig, ct);
+        var later = await viewer.GetQueryStoreRegressionsWithScopeAsync(ServerId, start, End, literalEndUtc: End, cancellationToken: ct);
+        Assert.Empty(later.Rows);
+        Assert.Equal(1, later.AfterEndIntervals);
+        Assert.NotNull(later.AfterEndNote);
+    }
+
+    /// <summary>#13005: resource use by tag prints the MCP section's sentence about the interval still being collected at a past window's end.</summary>
+    [Fact]
+    public async Task TagRollup_SaysHowAPastWindowCountsItsLastInterval()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+
+        Assert.True((await viewer.GetQueryTagRollupDataAsync([ServerId], S, End, ct)).Notes.ContainsKey("query_store"));
+        await SetAppliedThroughAsync(rig, End, ct);
+        Assert.False((await viewer.GetQueryTagRollupDataAsync([ServerId], S, End, ct)).Notes.ContainsKey("query_store"));
+    }
+
+    /// <summary>#13005: the age is the range's own start's, so a recent range stays on raw though its baseline starts over 4 days back.</summary>
+    [Fact]
+    public async Task Regressions_ReadRaw_ForARecentCustomRange()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+        await SetCoverageSinceAsync(rig, S.AddDays(-20), ct);
+        var (start, end) = (S.AddDays(4).AddHours(12), S.AddDays(5).AddHours(6));
+        await WriteAsync(rig, 6, S.AddDays(1).AddHours(2), ct, executions: 1000);
+        await WriteAsync(rig, 6, start.AddHours(1), ct, executions: 1000, avgCpuUs: 4000, intervalId: 601);
+        await WriteAsync(rig, 9, S.AddDays(5).AddHours(20), ct);
+
+        var open = await viewer.GetQueryStoreRegressionsWithScopeAsync(ServerId, start, end, literalEndUtc: null, cancellationToken: ct);
+        Assert.Equal("interval_table", open.Source);
+
+        var custom = await viewer.GetQueryStoreRegressionsWithScopeAsync(ServerId, start, end, literalEndUtc: end, cancellationToken: ct);
+        Assert.NotEqual("interval_table", custom.Source);
+        Assert.Equal(6, Assert.Single(custom.Rows).QueryId);
     }
 
     /// <summary>A custom range raw still holds keeps its literal end, so it reads raw however long it is.</summary>

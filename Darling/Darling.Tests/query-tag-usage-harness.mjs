@@ -196,6 +196,9 @@ const out = {};
   out.backlogOneNotes = mutedOf({ ...base, window_truncated: true, backlog_hours_waiting: 1, hours_left_out: 1 });
   out.noBacklogNotes = mutedOf({ ...base, window_truncated: false });
   out.zeroBacklogNotes = mutedOf({ ...base, window_truncated: true, backlog_hours_waiting: 0, hours_left_out: 0 });
+  /* #13005: a past window's sentence about its last interval, with rows and without. */
+  out.intervalNotes = mutedOf({ ...base, status: "ok", tag_rows: [], untagged: { executions: 1 }, total: { executions: 1 }, interval_note: "the read's own sentence" });
+  out.emptyIntervalNotes = mutedOf({ ...base, status: "empty", message: "No rows in the window.", interval_note: "the read's own sentence" });
 }
 
 /* #7376: a server (or a whole section) the read answers not_collected shows its message only, with no table of zeros under it. */
