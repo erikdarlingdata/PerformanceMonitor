@@ -218,11 +218,11 @@ ORDER BY s.server_id, s.database_name, s.runtime_stats_interval_id, s.collection
         await using var store = await CreateAsync(async (connection, first) =>
         {
             /* A one-day interval of day three. The window starts two hours below the raw tail. */
-            await IntervalAsync(connection, One, "DbA", 1, first.AddDays(2), ct, (140, 3), (200, 5), (270, 8));
+            await IntervalAsync(connection, One, "DbA", 1, first.AddDays(2), ct, (140, 3), (200, 5), (270, 9));
         }, ct);
 
         var (rows, note) = await ReadAsync(store, store.End, 4, ct);
-        Assert.Equal(new Row("exact-one", "DbA", 8, 8, 16), Assert.Single(rows));
+        Assert.Equal(new Row("exact-one", "DbA", 9, 9, 18), Assert.Single(rows));
         Assert.Null(note);
     }
 
