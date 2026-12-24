@@ -32,11 +32,20 @@ public sealed class ViewerReadOnlyAlertMenuGateTests
 
     private static int s_dialogsOpened;
 
+    /// <summary>True only while the mute handler test runs its handlers. Read and written on the shared STA thread, one body at a time.</summary>
+    private static bool s_countsDialogs;
+
     static ViewerReadOnlyAlertMenuGateTests()
     {
-        /* Counts every Create Mute Rule dialog that loads, and closes it so a dialog that does open never blocks the test. */
+        /* Counts every Create Mute Rule dialog the mute handler test opens, and closes it so a dialog that does open never blocks that test.
+           A class handler cannot be unregistered, so outside that test it leaves every other test's dialog alone (#13013). */
         EventManager.RegisterClassHandler(typeof(MuteRuleEditDialog), FrameworkElement.LoadedEvent, new RoutedEventHandler((sender, _) =>
         {
+            if (!s_countsDialogs)
+            {
+                return;
+            }
+
             Interlocked.Increment(ref s_dialogsOpened);
             var window = (Window)sender;
             window.Dispatcher.BeginInvoke(new Action(window.Close));
@@ -97,6 +106,7 @@ public sealed class ViewerReadOnlyAlertMenuGateTests
                 menu.PlacementTarget = grid;
                 window.Dispatcher.UnhandledException += (_, e) => e.Handled = true;
                 Interlocked.Exchange(ref s_dialogsOpened, 0);
+                s_countsDialogs = true;
                 foreach (var handler in new[] { "MuteThisAlert_Click", "MuteSimilarAlerts_Click" })
                 {
                     var item = menu.Items.OfType<MenuItem>().Single(m => (m.Header as string) == (handler == "MuteThisAlert_Click" ? WriteHeaders[0] : WriteHeaders[1]));
@@ -109,11 +119,29 @@ public sealed class ViewerReadOnlyAlertMenuGateTests
             }
             finally
             {
+                s_countsDialogs = false;
                 window.Close();
             }
         }));
 
         Assert.Equal(0, opened);
+    }
+
+    /// <summary>#13013: this class's handler stays registered for the life of the process, so it must leave alone a dialog another test shows.</summary>
+    [Fact]
+    public void AMuteRuleDialogShownOutsideTheMuteHandlerTest_StaysOpen()
+    {
+        var open = StaTestThread.Run(() => WithTheme(() =>
+        {
+            var dialog = new MuteRuleEditDialog(scheduleSupported: false);
+            StaTestThread.ShowOffScreen(dialog);
+            StaTestThread.WaitForIdle(dialog.Dispatcher, TimeSpan.FromSeconds(10));
+            var visible = dialog.IsVisible;
+            dialog.Close();
+            return visible;
+        }));
+
+        Assert.True(open, "the mute rule dialog was closed by something other than this test");
     }
 
     [Theory]
