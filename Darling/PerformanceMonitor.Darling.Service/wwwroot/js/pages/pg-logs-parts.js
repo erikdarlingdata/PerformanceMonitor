@@ -10,7 +10,7 @@
    through `deps`, so it draws without the chart module. Log text reaches the page as text only. */
 
 import { el, mount, errorStrip, emptyStrip, replyStrip, claimBlockedBy, claimStrip, noticeStrip, loadingStrip, windowFloorStrip, fmtInt, fmtMs, fmtBytes, localTime, parseUtc } from "../util.js";
-import { PG_LOG_FILTERS, pgLogsHref, pgLogsReadParams } from "./pg-logs-link.js";
+import { PG_LOG_FILTERS, NO_CLIENT, pgLogsHref, pgLogsReadParams } from "./pg-logs-link.js";
 
 const CHIP_LABELS = { family: "Family", sqlstate: "SQLSTATE", application: "Application", user: "User", database: "Database", client: "Client" };
 const EVENT_LIMIT = 200;
@@ -29,7 +29,7 @@ export function buildChips(route) {
   const chip = (label, changes) =>
     chips.push(el("a", { class: "chip on", href: pgLogsHref({ ...route, ...changes }), "aria-label": "Remove filter " + label, title: "Remove this filter" }, [label + " ×"]));
   if (route.from || route.to) chip("Time " + when(route.from) + " to " + when(route.to), { from: null, to: null });
-  for (const k of PG_LOG_FILTERS) if (route[k]) chip(CHIP_LABELS[k] + ": " + route[k], { [k]: null });
+  for (const k of PG_LOG_FILTERS) if (route[k]) chip(CHIP_LABELS[k] + ": " + (k === "client" && route[k] === NO_CLIENT ? "not in the log line" : route[k]), { [k]: null });
   return chips.length ? el("div", { class: "chip-row", "data-part": "chips" }, chips) : null;
 }
 
@@ -75,6 +75,8 @@ export function buildChart(d, route, deps) {
 /* A row's value links to its filter only when the log line carried it: the read has no filter for a missing value. */
 const linkCell = (route, changes, value, name, present) => (present ? filterLink(route, changes, value, name) : node(value));
 const inLine = (v) => v != null && v !== "not in the log line";
+/* A sign-in row counts one client, or the lines without one. */
+const clientOf = (r) => (inLine(r.client) ? r.client : NO_CLIENT);
 
 function listSpecs(d, route) {
   const named = (key, filter, label) => ({
@@ -110,10 +112,10 @@ function listSpecs(d, route) {
         {
           label: "User",
           cell: (r) =>
-            linkCell(route, { user: inLine(r.user) ? r.user : route.user, database: inLine(r.database) ? r.database : route.database }, r.user, "Filter to user " + r.user, inLine(r.user)),
+            linkCell(route, { user: inLine(r.user) ? r.user : route.user, database: inLine(r.database) ? r.database : route.database, client: clientOf(r) }, r.user, "Filter to user " + r.user + " and this client", inLine(r.user)),
         },
         { label: "Database", cell: (r) => node(txt(r.database)) },
-        { label: "Client", cell: (r) => linkCell(route, { client: r.client }, r.client, "Filter to client " + r.client, inLine(r.client)) },
+        { label: "Client", cell: (r) => filterLink(route, { client: clientOf(r) }, r.client, inLine(r.client) ? "Filter to client " + r.client : "Filter to lines without a client") },
         { label: "Events", error: () => true, cell: (r) => node(fmtInt(r.count)) },
         { label: "Last", cell: (r) => node(when(r.last)) },
       ],
@@ -151,6 +153,9 @@ function table(columns, rows) {
     ]),
   ]);
 }
+
+/** The strip that says when the log was last read, when that is too long before the end of the range. */
+const lastReadStrip = (d) => (d.log_last_read_at ? noticeStrip("Log last read " + when(d.log_last_read_at) + ". Later events are missing.") : null);
 
 /** The top lists. A list with no row is left out, and a cut one says "10 of 34". */
 export function buildLists(d, route) {
@@ -197,6 +202,8 @@ export function buildSummary(res, route, deps) {
   const d = res.data;
   return el("div", { style: "display:grid;grid-template-columns:minmax(0,1fr);gap:0.75rem;margin-bottom:0.75rem" }, [
     windowFloorStrip(d, { viz: "table" }),
+    lastReadStrip(d),
+    d.failed_sign_ins_note ? noticeStrip(d.failed_sign_ins_note) : null,
     d.collector_cap_note ? noticeStrip(d.collector_cap_note) : null,
     buildChart(d, route, deps),
     buildLists(d, route),
@@ -227,6 +234,7 @@ export function buildEvents(res, route) {
     el("h3", { class: "section-title", text: "Events" }),
     total > rows.length ? el("div", { class: "muted", title: "Newest first", text: fmtInt(rows.length) + " of " + fmtInt(total) }) : null,
     windowFloorStrip(d, { viz: "table" }),
+    lastReadStrip(d),
     /* Detail and Context show only when a line has one. */
     table(EVENT_COLUMNS.filter((c) => !c.key || rows.some((r) => r[c.key])), rows),
   ]);

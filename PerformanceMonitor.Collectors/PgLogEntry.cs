@@ -39,6 +39,8 @@ namespace PerformanceMonitor.Collectors;
 /// <c>exec_stmt_raise</c>. Keep it among the LAST members.</param>
 /// <param name="QueryIdText">csvlog <c>query_id</c> (index 25, PostgreSQL 14+), else null: absent, never shifted
 /// (#4709). Null on stderr and jsonlog. Keep it among the LAST members.</param>
+/// <param name="ApplicationName">csvlog and jsonlog <c>application_name</c>, or a stderr prefix's <c>%a</c> where
+/// <see cref="PgLogApplicationName"/> can tell its ends, else null.</param>
 public readonly record struct PgLogEntry(
     string TimestampText,
     string ZoneText,
@@ -58,6 +60,7 @@ public readonly record struct PgLogEntry(
     bool DetailComplete = false,
     string? Location = null,
     string? QueryIdText = null,
+    string? ApplicationName = null,
     string? ClientAddress = null)
 {
     /// <summary>

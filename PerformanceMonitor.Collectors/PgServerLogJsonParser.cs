@@ -151,6 +151,7 @@ public static class PgServerLogJsonParser
             TryGetString(root, "func_name", out var location);
             /* The port is its own key, remote_port, and is not read. */
             TryGetString(root, "remote_host", out var clientAddress);
+            TryGetString(root, "application_name", out var applicationName);
 
             entry = new PgLogEntry(
                 TimestampText: timestampText!,
@@ -170,6 +171,7 @@ public static class PgServerLogJsonParser
                 RawText: line,
                 DetailComplete: true,
                 Location: location,
+                ApplicationName: applicationName,
                 ClientAddress: string.IsNullOrEmpty(clientAddress) ? null : clientAddress);
 
             return true;
