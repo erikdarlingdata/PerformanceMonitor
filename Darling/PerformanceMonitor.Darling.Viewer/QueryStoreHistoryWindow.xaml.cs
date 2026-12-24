@@ -14,6 +14,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -99,7 +100,9 @@ public partial class QueryStoreHistoryWindow : Window
             }
             else
             {
-                SummaryText.Text = "No history data found for this query in the selected time range.";
+                /* #13021: a range the collector did not watch says so. A start older than raw can read the interval table. */
+                SummaryText.Text = await _dataService.EmptyRangeClaimAsync(_serverId, "query_store", _startUtc, _endUtc, readRaw: !QueryStoreIntervalWide.StartIsOlderThanRaw(_startUtc))
+                    ?? "No history data found for this query in the selected time range.";
             }
 
             UpdateChart();

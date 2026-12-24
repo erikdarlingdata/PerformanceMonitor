@@ -716,11 +716,15 @@ public sealed class McpHealthParserTools
         if (captured > 0)
         {
             var notice = await WindowNoticeAsync(dataService, serverId, hoursBack, windowEnd, emptyAnswer: true);
+            /* #13036: captured events are held whether or not a run was logged, so their count stays in the answer. */
+            var factual = $"{CountText.Plural(captured, $"{eventType} event")} {(captured == 1 ? "was" : "were")} captured for {serverName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} and {noneQualifiedBecause}";
             return WitnessStatus(
                 "empty",
-                notice.QuietUnlessCut(
-                    factual: $"{CountText.Plural(captured, $"{eventType} event")} {(captured == 1 ? "was" : "were")} captured for {serverName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} and {noneQualifiedBecause}",
-                    coveredClaim: ". Events ARE being captured, so this is the healthy answer for this read rather than missing data."),
+                notice.WatchSentence is { } unwatched
+                    ? $"{factual}. {unwatched}"
+                    : notice.QuietUnlessCut(
+                        factual: factual,
+                        coveredClaim: ". Events ARE being captured, so this is the healthy answer for this read rather than missing data."),
                 sourceObserved: true, lastCapturedAt, lastCapturedOfTypeAt: lastOfType, eventsInWindow: captured,
                 hints: notice.AsHints(), notificationCounts: notificationCounts);
         }

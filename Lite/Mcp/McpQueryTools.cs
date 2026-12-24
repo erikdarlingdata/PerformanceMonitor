@@ -1268,6 +1268,9 @@ public sealed class McpQueryTools
             }
         }
 
+        /* #13021: "no query regressed" is a claim about the recent window, so that is the range judged. Darling's twin does the same. */
+        notice = notice.Judged(await dataService.JudgeWatchedRangeAsync(serverId, "query_store", windowEnd.AddHours(-hours_back), windowEnd), windowEnd);
+
         return McpHelpers.Status(
             "empty",
             notice.QuietUnlessCut(
@@ -1522,6 +1525,10 @@ public sealed class McpQueryTools
                 notice.AsHints());
         }
 
+        notice = notice.Judged(await dataService.JudgeWatchedRangeAsync(serverId, "query_stats", windowEnd.AddHours(-hours_back), windowEnd), windowEnd);
+
+        /* #13021: a filtered answer keeps its own sentence, and the part of the range nobody watched is said after it. Darling's twin does the same. */
+        var unwatched = notice.WatchSentence is { } sentence ? " " + sentence : "";
         return McpHelpers.Status(
             "empty",
             McpHelpers.QuietUnlessCut(
@@ -1529,8 +1536,9 @@ public sealed class McpQueryTools
                    not the window, and the covered sentence is the one that says so. */
                 notice.WindowTruncated && !filtered, notice.EffectiveStart,
                 factual: $"Query stats WERE collected for {serverName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}, but no capture recorded an execution: every row carried a zero execution delta, so nothing lands on the grid",
-                coveredClaim: ". A server that is up and idle looks exactly like this, and so does a database_name filter matching nothing collected.",
-                tail: " Delta-based collection also needs a SECOND cycle before the first non-zero row exists."),
+                coveredClaim: ". A server that is up and idle looks exactly like this, and so does a database_name filter matching nothing collected." + unwatched,
+                tail: " Delta-based collection also needs a SECOND cycle before the first non-zero row exists.",
+                note: notice.WatchSentence),
             notice.AsHints());
     }
 
@@ -1981,19 +1989,36 @@ public sealed class McpQueryTools
 
         var notice = WindowNotice(floor, requestedStart, table, emptyAnswer: true);
         /* #12948: the collector's good runs decide how much of the range was watched. Either source of a two-source relation can show it. */
+        return WatchersOf(relation) is { Count: > 0 } watchers
+            ? notice.Judged(await JudgeAnyAsync(dataService, serverId, watchers, requestedStart, windowEnd), windowEnd)
+            : notice;
+    }
+
+    /// <summary>The collectors of which any one can show what <paramref name="relation"/> holds. Empty when the log names none.</summary>
+    private static IReadOnlyList<string> WatchersOf(QueryWindowRelation relation)
+    {
         if (LoggedCollectorOf(relation) is not { } watcher)
         {
-            return notice;
+            return [];
         }
 
-        var verdict = await dataService.JudgeWatchedRangeAsync(serverId, watcher, requestedStart, windowEnd);
-        if (LocalDataService.QueryWindowRelationAlsoCoveredBy(relation) is { } second
-            && LocalDataService.QueryWindowRelationCollector(second) is { } secondWatcher)
+        return LocalDataService.QueryWindowRelationAlsoCoveredBy(relation) is { } second
+            && LocalDataService.QueryWindowRelationCollector(second) is { } secondWatcher
+            ? [watcher, secondWatcher]
+            : [watcher];
+    }
+
+    /// <summary>The best verdict of <paramref name="collectors"/> (at least one), of which any one can show what the read looks for.</summary>
+    private static async Task<WatchVerdict> JudgeAnyAsync(
+        LocalDataService dataService, int serverId, IReadOnlyList<string> collectors, DateTime startUtc, DateTime endUtc)
+    {
+        var verdict = await dataService.JudgeWatchedRangeAsync(serverId, collectors[0], startUtc, endUtc);
+        foreach (var other in collectors.Skip(1))
         {
-            verdict = WatchVerdict.Either(verdict, await dataService.JudgeWatchedRangeAsync(serverId, secondWatcher, requestedStart, windowEnd));
+            verdict = WatchVerdict.Either(verdict, await dataService.JudgeWatchedRangeAsync(serverId, other, startUtc, endUtc));
         }
 
-        return notice.Judged(verdict, windowEnd);
+        return verdict;
     }
 
     /// <summary>The collector a window relation's runs are logged under: the probe's map, plus the two Queries relations that store a row every cycle (the probe reads their rows only, but the log still names the collector).</summary>
@@ -2162,7 +2187,8 @@ public sealed class McpQueryTools
     internal static async Task<string> WithWindowNoticeAsync(
         string answer, LocalDataService dataService, QueryWindowRelation relation, int serverId, DateTime requestedStart, DateTime windowEnd, string table)
     {
-        (answer, var status) = await OfflineInsteadOfEmptyAsync(dataService, serverId, windowEnd, answer, ReadStatus(answer), requestedStart);
+        (answer, var status) = await OfflineInsteadOfEmptyAsync(
+            dataService, serverId, windowEnd, answer, ReadStatus(answer), requestedStart, offlineWatchedBy: WatchersOf(relation));
         if (status.IsOffline)
         {
             return answer;
@@ -2186,27 +2212,42 @@ public sealed class McpQueryTools
     /// <see cref="LocalDataService.RegisteredAtUtcLookup"/>, none wired keeps that reading).
     /// The original wording and hints are dropped, and the window wrappers add none (<see cref="AnswerStatus.IsOffline"/>).
     /// <paramref name="watchedBy"/>: the collectors of which any one can show what the read looks for. An empty answer then claims only the
-    /// part of the range they watched (#12948).
+    /// part of the range they watched (#12948). <paramref name="keepOpening"/>: the answer's message is true whatever was watched, so it stays (#13036).
     /// </summary>
     internal static async Task<string> OfflineInsteadOfEmptyAsync(
         LocalDataService dataService, int serverId, DateTime windowEnd, string answer, DateTime? windowStart = null, string? snapshotCollector = null,
-        IReadOnlyList<string>? watchedBy = null) =>
-        (await OfflineInsteadOfEmptyAsync(dataService, serverId, windowEnd, answer, ReadStatus(answer), windowStart, snapshotCollector, watchedBy)).Answer;
+        IReadOnlyList<string>? watchedBy = null, bool keepOpening = false) =>
+        (await OfflineInsteadOfEmptyAsync(
+            dataService, serverId, windowEnd, answer, ReadStatus(answer), windowStart, snapshotCollector, watchedBy, keepOpening: keepOpening)).Answer;
 
     /// <summary>
     /// <see cref="OfflineInsteadOfEmptyAsync(LocalDataService, int, DateTime, string)"/> over a status the caller has already read, so a
     /// window wrapper parses a data page once. Returns the answer and its status (read again only when an <c>empty</c> answer changed).
+    /// <paramref name="offlineWatchedBy"/> and <paramref name="offlineNotice"/> (#13030) are what a wrapper knows of its collectors. They word
+    /// the offline answer only, since the wrapper writes its own notice for a server that is online.
     /// </summary>
     private static async Task<(string Answer, AnswerStatus Status)> OfflineInsteadOfEmptyAsync(
         LocalDataService dataService, int serverId, DateTime windowEnd, string answer, AnswerStatus status, DateTime? windowStart = null,
-        string? snapshotCollector = null, IReadOnlyList<string>? watchedBy = null)
+        string? snapshotCollector = null, IReadOnlyList<string>? watchedBy = null, IReadOnlyList<string>? offlineWatchedBy = null,
+        McpWindowNotice? offlineNotice = null, bool keepOpening = false)
     {
         if (!status.IsEmpty)
         {
             return (answer, status);
         }
 
-        var offline = await OfflineAnswerOrNullAsync(dataService, serverId, windowEnd, windowStart);
+        var offline = await OfflineAnswerOrNullAsync(dataService, serverId, windowEnd, windowStart, async rangeStart =>
+        {
+            var collectors = watchedBy is { Count: > 0 } ? watchedBy
+                : snapshotCollector is not null ? [snapshotCollector]
+                : offlineWatchedBy;
+            var notice = collectors is { Count: > 0 }
+                ? default(McpWindowNotice).Judged(await JudgeAnyAsync(dataService, serverId, collectors, rangeStart, windowEnd), windowEnd)
+                : offlineNotice;
+            return notice is { WindowState: not null } judged
+                ? McpHelpers.WatchOf(judged.WindowState, judged.TruncationNote, judged.EffectiveEnd)
+                : McpHelpers.WatchOfAnswer(answer);
+        });
         if (offline is not null)
         {
             return (offline, ReadStatus(offline));
@@ -2218,22 +2259,17 @@ public sealed class McpQueryTools
         if (snapshotCollector is not null && windowStart is { } start)
         {
             var gaps = await dataService.GetCollectionGapsAsync(serverId, snapshotCollector, start, windowEnd);
-            /* #12948: a run that is missing leaves no failed row to count, so the watched-range rule speaks after the counted gaps. */
-            var noted = WithWatchSentence(
-                CollectionGapNote.Apply(answer, snapshotCollector, gaps),
-                await dataService.JudgeWatchedRangeAsync(serverId, snapshotCollector, start, windowEnd), windowEnd);
-            answer = noted;
+            /* #12948: a run that is missing leaves no failed row to count, so the watched-range rule speaks too.
+               #13036: it can replace the message, so the counted gaps go on after it. */
+            answer = CollectionGapNote.Apply(
+                WithWatchSentence(answer, await dataService.JudgeWatchedRangeAsync(serverId, snapshotCollector, start, windowEnd), windowEnd, keepOpening),
+                snapshotCollector, gaps);
         }
 
         if (watchedBy is { Count: > 0 } && windowStart is { } from)
         {
-            var verdict = await dataService.JudgeWatchedRangeAsync(serverId, watchedBy[0], from, windowEnd);
-            foreach (var other in watchedBy.Skip(1))
-            {
-                verdict = WatchVerdict.Either(verdict, await dataService.JudgeWatchedRangeAsync(serverId, other, from, windowEnd));
-            }
-
-            answer = verdict.IsAllClear ? WithClearState(answer, verdict) : WithWatchSentence(answer, verdict, windowEnd);
+            var verdict = await JudgeAnyAsync(dataService, serverId, watchedBy, from, windowEnd);
+            answer = verdict.IsAllClear ? WithClearState(answer, verdict) : WithWatchSentence(answer, verdict, windowEnd, keepOpening);
         }
 
         /* #12948: a range nobody watched is not a true negative. After the offline answer, which replaces only an empty one. */
@@ -2243,9 +2279,10 @@ public sealed class McpQueryTools
 
     /// <summary>
     /// #12948: <paramref name="answer"/> with the sentence of a <paramref name="verdict"/> that is not an all-clear at the end of its
-    /// <c>message</c>, and that verdict's window keys in <c>hints</c>. An all-clear returns the answer as it was.
+    /// <c>message</c>, and that verdict's window keys in <c>hints</c>. An all-clear returns the answer as it was. A range of which
+    /// nothing was watched or held gets the sentence alone (#13036), unless <paramref name="keepOpening"/> says the message is true without it.
     /// </summary>
-    private static string WithWatchSentence(string answer, WatchVerdict verdict, DateTime windowEnd)
+    private static string WithWatchSentence(string answer, WatchVerdict verdict, DateTime windowEnd, bool keepOpening = false)
     {
         if (verdict.IsAllClear || System.Text.Json.Nodes.JsonNode.Parse(answer) is not System.Text.Json.Nodes.JsonObject node)
         {
@@ -2253,7 +2290,7 @@ public sealed class McpQueryTools
         }
 
         var notice = default(McpWindowNotice).Judged(verdict, windowEnd);
-        node["message"] = $"{node["message"]?.GetValue<string>().TrimEnd()} {verdict.Sentence}".TrimStart();
+        node["message"] = !keepOpening && string.IsNullOrEmpty(notice.EffectiveStart) ? verdict.Sentence : $"{node["message"]?.GetValue<string>().TrimEnd()} {verdict.Sentence}".TrimStart();
         var hints = node["hints"] as System.Text.Json.Nodes.JsonObject ?? new System.Text.Json.Nodes.JsonObject();
         hints["effective_start"] = notice.EffectiveStart;
         hints["effective_end"] = notice.EffectiveEnd;
@@ -2276,8 +2313,14 @@ public sealed class McpQueryTools
         return node.ToJsonString(McpHelpers.JsonOptions);
     }
 
-    /// <summary>The offline answer for the server as of <paramref name="windowEnd"/>, or null when it is not offline (or the read failed).</summary>
-    private static async Task<string?> OfflineAnswerOrNullAsync(LocalDataService dataService, int serverId, DateTime windowEnd, DateTime? windowStart = null)
+    /// <summary>
+    /// The offline answer for the server as of <paramref name="windowEnd"/>, or null when it is not offline (or the read failed).
+    /// <paramref name="watchFrom"/> says what the answer's own collector watched from the window start on (#13030). It is asked only when
+    /// the window holds a collection.
+    /// </summary>
+    private static async Task<string?> OfflineAnswerOrNullAsync(
+        LocalDataService dataService, int serverId, DateTime windowEnd, DateTime? windowStart = null,
+        Func<DateTime, Task<(string? UnwatchedSentence, DateTime? WatchedToUtc)>>? watchFrom = null)
     {
         var (lead, newest) = await OfflineLeadOrNullAsync(dataService, serverId, windowEnd);
         if (lead is null)
@@ -2288,9 +2331,13 @@ public sealed class McpQueryTools
         /* #7724: the window holds a collection (the server went quiet partway through it), so say what was collected through, as Darling does,
            after the offline lead. A caller that does not pass its window start keeps the offline sentence. */
         var offlineOnly = McpHelpers.Status("unavailable", lead + " " + OfflineAnswerEnd);
-        return newest is { } last
-            ? McpHelpers.OfflineEmptyAnswer(lead, last, windowEnd, windowStart, offlineOnly)
-            : offlineOnly;
+        if (newest is not { } last)
+        {
+            return offlineOnly;
+        }
+
+        var (unwatched, watchedTo) = watchFrom is not null && windowStart is { } start && last >= start ? await watchFrom(start) : (null, null);
+        return McpHelpers.OfflineEmptyAnswer(lead, last, windowEnd, windowStart, offlineOnly, unwatched, watchedTo);
     }
 
     /// <summary>
@@ -2376,8 +2423,8 @@ public sealed class McpQueryTools
     private static string OfflineSubject(LocalDataService dataService, int serverId) =>
         dataService.ServerDisplayNameLookup?.Invoke(serverId) is { Length: > 0 } name ? name : "This server";
 
-    /// <summary>An answer's <c>status</c> word and <c>message</c>, read with one parse (null when the answer is not a status envelope).</summary>
-    private readonly record struct AnswerStatus(string? Word, string? Message)
+    /// <summary>An answer's <c>status</c> word, <c>message</c> and whether it has a <c>collected_through_note</c>, read with one parse (default when the answer is not a status envelope).</summary>
+    private readonly record struct AnswerStatus(string? Word, string? Message, bool HasCollectedThroughNote = false)
     {
         public bool IsEmpty => Word == "empty";
 
@@ -2385,8 +2432,8 @@ public sealed class McpQueryTools
 
         /// <summary>The answer <see cref="OfflineInsteadOfEmptyAsync(LocalDataService, int, DateTime, string)"/> builds.</summary>
         public bool IsOffline => Word == "unavailable" && Message is { } text
-            && ((text.Contains(" is offline: ", StringComparison.Ordinal) && text.EndsWith(OfflineAnswerEnd, StringComparison.Ordinal))
-                || (text.Contains(" is offline: ", StringComparison.Ordinal) && text.Contains(McpHelpers.CollectedThroughOpening, StringComparison.Ordinal)));
+            && text.Contains(" is offline: ", StringComparison.Ordinal)
+            && (HasCollectedThroughNote || text.EndsWith(OfflineAnswerEnd, StringComparison.Ordinal));
     }
 
     private static AnswerStatus ReadStatus(string answer)
@@ -2396,7 +2443,8 @@ public sealed class McpQueryTools
             if (System.Text.Json.Nodes.JsonNode.Parse(answer) is System.Text.Json.Nodes.JsonObject node
                 && node["status"] is System.Text.Json.Nodes.JsonValue status && status.TryGetValue<string>(out var word))
             {
-                return new AnswerStatus(word, node["message"] is System.Text.Json.Nodes.JsonValue message && message.TryGetValue<string>(out var text) ? text : null);
+                return new AnswerStatus(word, node["message"] is System.Text.Json.Nodes.JsonValue message && message.TryGetValue<string>(out var text) ? text : null,
+                    node.ContainsKey("collected_through_note"));
             }
 
             return default;
@@ -2439,7 +2487,8 @@ public sealed class McpQueryTools
     internal static async Task<string> WithEmptyWindowNoticeAsync(
         string answer, LocalDataService dataService, QueryWindowRelation relation, int serverId, DateTime requestedStart, DateTime windowEnd, string table)
     {
-        (answer, var status) = await OfflineInsteadOfEmptyAsync(dataService, serverId, windowEnd, answer, ReadStatus(answer), requestedStart);
+        (answer, var status) = await OfflineInsteadOfEmptyAsync(
+            dataService, serverId, windowEnd, answer, ReadStatus(answer), requestedStart, offlineWatchedBy: WatchersOf(relation));
         if (status.IsOffline)
         {
             return answer;
@@ -2456,7 +2505,7 @@ public sealed class McpQueryTools
     internal static async Task<string> WithEmptyWindowNoticeAsync(
         string answer, LocalDataService dataService, McpWindowNotice? notice, int serverId, DateTime requestedStart, DateTime windowEnd)
     {
-        answer = await OfflineInsteadOfEmptyAsync(dataService, serverId, windowEnd, answer, requestedStart);
+        (answer, _) = await OfflineInsteadOfEmptyAsync(dataService, serverId, windowEnd, answer, ReadStatus(answer), requestedStart, offlineNotice: notice);
         return notice is { } read ? WithWindowNotice(answer, read, requestedStart, windowEnd) : answer;
     }
 
@@ -2483,7 +2532,8 @@ public sealed class McpQueryTools
         {
             var verdict = await watched();
             notice = notice.Judged(verdict, windowEnd);
-            answer = WithWatchSentence(answer, verdict, windowEnd);
+            /* #13036: the verdict is the worst of several collectors, so the opening is true whatever the worst one watched. */
+            answer = WithWatchSentence(answer, verdict, windowEnd, keepOpening: true);
         }
 
         return WithWindowNotice(answer, notice, requestedStart, windowEnd);

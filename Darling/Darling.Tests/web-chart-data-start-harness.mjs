@@ -23,7 +23,8 @@ class FakeNode {
     this.classList = { add() {}, remove() {}, toggle() {}, contains: () => false };
   }
   get firstChild() { return this.children[0] || null; }
-  appendChild(child) { this.children.push(child); return child; }
+  appendChild(child) { this.children.push(child); child.parentNode = this; return child; }
+  insertBefore(child, before) { this.children.splice(this.children.indexOf(before), 0, child); child.parentNode = this; return child; }
   removeChild(child) {
     const i = this.children.indexOf(child);
     if (i >= 0) this.children.splice(i, 1);
@@ -68,11 +69,15 @@ globalThis.ResizeObserver = class {
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "chart-data-start-"));
 let charts;
 let util;
+let panels;
+let shared;
 try {
   fs.cpSync(jsDir, scratch, { recursive: true });
   fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
   charts = await import(pathToFileURL(path.join(scratch, "charts.js")).href);
   util = await import(pathToFileURL(path.join(scratch, "util.js")).href);
+  panels = await import(pathToFileURL(path.join(scratch, "panels.js")).href);
+  shared = await import(pathToFileURL(path.join(scratch, "pages", "server-tabs", "shared.js")).href);
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
 }
@@ -187,5 +192,86 @@ out.reachesIn = reach([early]);
 out.reachesInLine = reach([early, { t: iso(END - 12 * MIN), v: 7 }], { bucketMs: HOUR });
 out.reachesInZoomed = reach([early, { t: iso(END - 12 * MIN), v: 7 }], { bucketMs: HOUR, windowExact: true });
 out.reachesInTime = new Date(END - 29 * MIN).toLocaleString();
+
+// 10. #13022: the window note of shipped line panels over a reply that starts three hours back in a 24 hour range (each entry: the notes drawn)
+const NOW = Date.now();
+const START = NOW - 3 * HOUR;
+const noteReply = (extra) => {
+  const rows = [];
+  for (let t = START; t <= NOW; t += 15 * MIN) rows.push({ t: iso(t), v: 5, w: 6 });
+  return { rows, window_truncated: true, effective_start: iso(START), ...extra };
+};
+const web = noteReply({
+  truncation_note: "partial window: this panel's data starts at (UTC)",
+  data_start_utc: iso(START) + "Z", window_start_utc: iso(NOW - 24 * HOUR) + "Z", window_end_utc: iso(NOW) + "Z",
+});
+/* A SQL Server trend's own note, as DarlingMcpWindowNotice.Build writes it. */
+const tool = noteReply({ truncation_note: "The window reaches further back than this server's raw cpu_utilization_stats retains (or this server has been monitored for less time than that), so the older part of it was not read." });
+let reply = web;
+/* The panels notesOf drew last: the notes on screen now, a click on the zoom's reset, and a drag over the first chart. */
+let shown;
+let resetZoom;
+let brush;
+globalThis.fetch = async () => ({ status: 200, ok: true, text: async () => JSON.stringify(reply) });
+const line = (key, extra = {}) => ({ title: "Line " + key, viz: "line", rowsKey: "rows", xKey: "t", series: [{ key, label: key }], emptyText: "None.", ...extra });
+const READ = "get_cpu_utilization";
+const PARAMS = { server: "A", hours: 24 };
+const notesOf = async (body, claim, build) => {
+  reply = body;
+  util.setChartDataStart(claim);
+  const nodes = [build()].flat();
+  for (let i = 0; i < 200 && nodes.some((n) => find(n, (x) => /loading/.test(x.className)).length); i++) await new Promise((r) => setImmediate(r));
+  if (nodes.some((n) => !find(n, (x) => x.tag === "svg").length)) throw new Error("a panel drew no chart");
+  shown = () => nodes.flatMap((n) => find(n, (x) => /^strip notice/.test(x.className) && x.style.display !== "none")).map((n) => n.textContent);
+  resetZoom = () => nodes.flatMap((n) => find(n, (x) => x.attrs["aria-label"] === "Reset zoom"))[0].listeners.click[0]();
+  brush = () => {
+    const overlay = find(nodes[0], (x) => x.listeners.pointerdown)[0];
+    const at = (clientX) => ({ clientX, clientY: 100, button: 0, pointerId: 1, pointerType: "mouse", target: overlay, preventDefault() {}, stopPropagation() {} });
+    overlay.listeners.pointerdown[0](at(400));
+    overlay.listeners.pointermove.forEach((f) => f(at(700)));
+    overlay.listeners.pointerup.forEach((f) => f(at(700)));
+  };
+  return shown();
+};
+const panel = (extra) => () => panels.renderPanel({ ...line("v", extra), read: READ, params: PARAMS });
+const pair = () => shared.fanout(READ, PARAMS, [line("v"), line("w")]);
+out.notes = {
+  start: util.localTime(iso(START)),
+  trimmed: await notesOf(web, START, panel()),
+  tool: await notesOf(tool, START, panel()),
+  whole: await notesOf(web, null, panel()),
+  olderServer: await notesOf(web, NOW - 48 * HOUR, panel()),
+  optedOut: await notesOf(web, START, panel({ windowNote: false })),
+  pair: await notesOf(web, START, pair),
+  pairWhole: await notesOf(web, null, pair),
+};
+const zoomKey = ["Line v", READ, "t", "v"].join("|");
+charts.setChartZoom(zoomKey, charts.chartZoomScope(24), NOW - 2 * HOUR, NOW - HOUR);
+out.notes.zoomed = await notesOf(web, START, panel());
+out.notes.zoomHeld = charts.getChartZoom(zoomKey, charts.chartZoomScope(24)) !== null;
+out.notes.pairFirstZoomed = await notesOf(web, START, pair);
+resetZoom();
+out.notes.pairReset = shown();
+charts.setChartZoom(zoomKey, charts.chartZoomScope(24), NOW - 2 * HOUR, NOW - HOUR);
+await notesOf(web, START, panel());
+resetZoom();
+out.notes.reset = shown();
+brush();
+out.notes.brushHeld = charts.getChartZoom(zoomKey, charts.chartZoomScope(24)) !== null;
+out.notes.brushed = shown();
+resetZoom();
+out.notes.resetAgain = shown();
+/* The wrapper of a chart with a line under it (`noteKind`) redraws the same way. */
+charts.setChartZoom(zoomKey, charts.chartZoomScope(24), NOW - 2 * HOUR, NOW - HOUR);
+out.notes.underZoomed = await notesOf(noteReply({ bucket: "5-minute", bucket_minutes: 5 }), START, panel({ noteKind: "level" }));
+resetZoom();
+out.notes.underReset = shown();
+/* A duration trend's reply (TrendDisclosure.WriteTo) has the start and no note, and one with no usable start has nothing to say. */
+out.notes.noNote = await notesOf(noteReply({}), START, panel());
+out.notes.noNotePair = await notesOf(noteReply({}), START, pair);
+out.notes.noStart = await notesOf(noteReply({ effective_start: null }), START, panel());
+out.notes.startAtWindow = await notesOf(noteReply({ effective_start: iso(NOW - 25 * HOUR) }), START, panel());
+/* The later of two starts: the first plotted point is older than the start the reply names. */
+out.notes.laterStart = await notesOf({ ...tool, effective_start: iso(NOW - HOUR) }, START, panel());
 
 console.log(JSON.stringify(out));

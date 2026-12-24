@@ -39,6 +39,7 @@ import {
   captionStrip,
   keptWindowStrip,
   windowFloorStrip,
+  chartStartNotes,
   leftOutStrip,
   leftOutNoteText,
   LEFT_OUT_NOTE_KEY,
@@ -439,8 +440,6 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
     const moreNotes = (desc.moreNoteKeys || []).map((k) => (k === LEFT_OUT_NOTE_KEY ? leftOutNoteText(res.data) : getPath(res.data, k)));
     /* #7428: a note the page composes from the answer's fields (`noteFrom(data)`), for a sentence the server does not write, such as why a tile is blank. */
     if (typeof desc.noteFrom === "function") moreNotes.push(desc.noteFrom(res.data));
-    /* #4966: a grid says where its table's data starts when that is after the window's start (windowFloorStrip). */
-    const floor = windowFloorStrip(res.data, desc);
     /* #5644 W12: a row-capped panel stops claiming the window it was asked for in its heading. */
     applyDataSubtitle(body.parentNode, res.data, desc);
     markPartialSubtitle(body.parentNode, res.data, desc);
@@ -452,11 +451,14 @@ async function loadPanelBody(desc, body, signal, onRetry = null) {
        beside the window label, so no row above the chart takes height from the plot. Nothing for every other panel. */
     applySourceSubtitle(body.parentNode, res.data, desc);
     const rendered = render(res.data, desc);
+    /* #4966, #13022: a grid says where its table's data starts when that is after the window's start, a chart when its axis was trimmed (windowFloorStrip). */
+    const floorStrip = () => (saysClaim(rendered) ? null : windowFloorStrip(res.data, desc, rendered));
+    const floor = desc.viz === "line" ? chartStartNotes()(rendered, floorStrip) : floorStrip();
 
     mountLoaded(body, [
       kept,
       readPinStrip(desc, res),
-      saysClaim(rendered) ? null : floor,
+      floor,
       typeof note === "string" && note.trim() ? noteStrip(desc, note, res.data) : null,
       ...moreNotes.map((n) => (typeof n === "string" && n.trim() ? noteStrip(desc.noteQuiet === true ? { noteQuiet: true } : null, n) : null)),
       rendered,
@@ -1912,7 +1914,11 @@ function vizLine(data, desc) {
   /* #8927: `noteKind` ("summed" or "level", as chartNote takes it) draws what a point covers under the chart and, when the read's `source` is "hourly", the sentence that the newest hours are not in it yet. Opt-in per chart: the Queries tab's three hourly-rollup trends name it. */
   const widthNote = desc.noteKind ? chartNote(data, desc.noteKind) : null;
   if (widthNote) under.push(widthNote);
-  return under.length ? el("div", {}, [chart, ...under]) : chart;
+  if (!under.length) return chart;
+  const withNotes = el("div", {}, [chart, ...under]);
+  /* #13022: the window note reads the chart itself, which redraws on its own. */
+  withNotes.chartHost = chart;
+  return withNotes;
 }
 
 /**

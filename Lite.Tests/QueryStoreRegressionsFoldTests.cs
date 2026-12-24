@@ -357,6 +357,7 @@ VALUES ($1, $2, $3, $4, 'db_a', 4, $5, 'Regular', 2000, 90000, 90000, 100, 777, 
     {
         var service = await BuildStoreAsync();
 
+        await WatchedRuns.SeedAsync(_duckDb!, _quietId, QuietServer, "query_store", 24);
         var clear = await AskAsync(service, 24, null, null);
         Assert.Equal("empty", clear.Status);
         Assert.Contains("all-clear", clear.Message, StringComparison.Ordinal);
@@ -379,6 +380,7 @@ VALUES ($1, $2, $3, $4, 'db_a', 4, $5, 'Regular', 2000, 90000, 90000, 100, 777, 
     {
         var service = await BuildStoreAsync();
 
+        await WatchedRuns.SeedAsync(_duckDb!, _quietId, QuietServer, "query_store", 24);
         var clear = await AskAsync(service, 24, "db_a", null);
         Assert.Equal("empty", clear.Status);
         Assert.Contains("all-clear", clear.Message, StringComparison.Ordinal);

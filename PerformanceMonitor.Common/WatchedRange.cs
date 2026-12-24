@@ -94,8 +94,8 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
 /// <param name="MaxCatchup">How far back a catching-up run reads at most, or null for no limit.</param>
 /// <param name="PriorOkUtc">The last good run at most a day before the start, asked only when
 /// <see cref="NeedsPriorRun"/>, and null when a lost run follows it.</param>
-/// <param name="FirstOkFresh">The run at <paramref name="FirstOkUtc"/> is fresh: its capture session was created or restarted since the run
-/// before, so it caught up on nothing older than the session (#13020).</param>
+/// <param name="FirstOkFresh">The run at <paramref name="FirstOkUtc"/> is fresh: its capture session (#13020) or the SQL Server whose ring
+/// buffer it reads (#13026) restarted since the run before, so it caught up on nothing older than that.</param>
 /// <param name="NextOkFresh">The run at <paramref name="NextOkUtc"/> is fresh.</param>
 /// <param name="FreshHoleCount">The holes of <paramref name="HoleCount"/> that end at a fresh run.</param>
 /// <param name="FreshHoleFromUtc">The start of the longest one that ends at a fresh run.</param>
@@ -236,11 +236,14 @@ public sealed record WatchedRange(
            has no earlier part (#12948). */
         var historyEdge = LogFromUtc is { } edge && edge > StartUtc && from == FirstOkUtc && from > StartUtc + StartGap && from <= edge + gap
             && !(ServerAddedUtc > edge - gap);
+
+        /* One good run, or two that read the same on this screen, is one time and not a span (#13041). */
+        var span = time(from) == time(to) ? time(from) : $"{time(from)} to {time(to)}";
         return new(
             WatchKind.PartlyWatched,
             (historyEdge
-                ? $"The run history starts at {time(LogFromUtc!.Value)}, so only {time(from)} to {time(to)} is known to have been watched"
-                : $"Only {time(from)} to {time(to)} was watched")
+                ? $"The run history starts at {time(LogFromUtc!.Value)}, so only {span} is known to have been watched"
+                : $"Only {span} was watched")
                 + (overRows ? "." : ", and nothing was found in it.")
                 + (hole is { } h ? $" The longest gap in it is {time(h.From)} to {time(h.To)}." : ""),
             from, to);

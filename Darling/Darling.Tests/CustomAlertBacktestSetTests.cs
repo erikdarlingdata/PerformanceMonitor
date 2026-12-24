@@ -146,10 +146,9 @@ public sealed class CustomAlertBacktestSetTests
 
     // A set whose cost is steps * perStep, as a statement that runs that long: it ends at its own deadline (the composed query deadline,
     // bounded by the time left on the cap) with a timeout, and the cap's own cancellation ends it by the token.
-    private static CustomAlertBacktest.SampleSet SetCosting(TimeSpan perStep, int composedSeconds, Action<int>? onSet = null) =>
+    private static CustomAlertBacktest.SampleSet SetCosting(TimeSpan perStep, int composedSeconds) =>
         async (_, steps, remaining, token) =>
         {
-            onSet?.Invoke(steps.Count);
             var cost = perStep * steps.Count;
             var deadline = TimeSpan.FromSeconds(CustomAlertBacktest.SetDeadlineSeconds(composedSeconds, remaining));
             if (cost > deadline)
@@ -169,24 +168,48 @@ public sealed class CustomAlertBacktestSetTests
         var perStep = TimeSpan.FromMilliseconds(50);
         var cap = TimeSpan.FromSeconds(2);
 
+        // Each read moves the replay's clock by its cost, so a loaded machine changes nothing (#12217).
+        var singlesClock = new SteppedClock();
         var reference = await CustomAlertBacktest.ReplayAsync(
-            Servers("a"), async (_, at, token) => { await Task.Delay(perStep, token); return ValueAt(at); },
-            CustomAlertBacktest.MaxQueries, cap, ct);
+            Servers("a"), (_, at, _) => { singlesClock.Advance(perStep); return Task.FromResult(ValueAt(at)); },
+            CustomAlertBacktest.MaxQueries, cap, ct, clock: singlesClock);
 
         // The first set of 48 steps would cost 2.4 s against the 2 s cap and return nothing. The sets are sized by their measured cost.
         var biggest = 0;
+        var setsClock = new SteppedClock();
         var batched = await CustomAlertBacktest.ReplayAsync(
-            Servers("a"), async (_, at, token) => { await Task.Delay(perStep, token); return ValueAt(at); },
-            CustomAlertBacktest.MaxQueries, cap, ct, SetCosting(perStep, composedSeconds: 60, steps => biggest = Math.Max(biggest, steps)));
+            Servers("a"), (_, at, _) => { setsClock.Advance(perStep); return Task.FromResult(ValueAt(at)); },
+            CustomAlertBacktest.MaxQueries, cap, ct,
+            (_, steps, remaining, _) =>
+            {
+                biggest = Math.Max(biggest, steps.Count);
+                var cost = perStep * steps.Count;
+                var deadline = TimeSpan.FromSeconds(CustomAlertBacktest.SetDeadlineSeconds(60, remaining));
+                setsClock.Advance(cost > deadline ? deadline : cost);
+                return cost > deadline
+                    ? Task.FromException<IReadOnlyDictionary<int, double?>>(new TimeoutException("the set ran past its command deadline"))
+                    : Task.FromResult<IReadOnlyDictionary<int, double?>>(Enumerable.Range(0, steps.Count).ToDictionary(i => i, i => ValueAt(steps[i])));
+            },
+            setsClock);
 
         Assert.Equal(CustomAlertBacktest.StopCap.Time, reference.StoppedBy);
         Assert.Equal(CustomAlertBacktest.StopCap.Time, batched.StoppedBy);
-        // #12217: no absolute floor on the single reads. How many 50 ms delays fit in the 2 s cap depends on the runner (7 on a loaded
-        // one), and the replay's cap is a real clock. What the test holds is the sets against the singles on the same runner.
-        Assert.True(reference.QueriesRun > 0, reference.QueriesRun.ToString(CultureInfo.InvariantCulture));
+        Assert.Equal(40, reference.QueriesRun); // 2 s of 50 ms reads
         Assert.True(batched.QueriesRun >= reference.QueriesRun * 7 / 10, $"sets {batched.QueriesRun} against singles {reference.QueriesRun}");
         Assert.InRange(biggest, 8, 40); // the first set is 8 and none bets the remaining time
-        Assert.True(batched.ElapsedMilliseconds < 10_000, batched.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture));
+        Assert.InRange(batched.ElapsedMilliseconds, 2_000, 2_500);
+    }
+
+    /// <summary>A clock that moves only when a read says what it cost. The replay's cancellation still runs on real time.</summary>
+    private sealed class SteppedClock : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => _ticks;
+
+        public void Advance(TimeSpan by) => _ticks += by.Ticks;
     }
 
     [Fact]

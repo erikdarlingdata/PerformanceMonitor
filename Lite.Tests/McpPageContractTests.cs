@@ -1468,6 +1468,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
     public async Task AnEmptyAnswerUnderAFilter_SaysTheMonitorsStatementsWereLeftOut_WhenTheSwitchIsOff()
     {
         await SeedSnapshotAsync(DateTime.UtcNow.AddMinutes(-5), 50, "Db", "SELECT head", blockingSessionId: 0, cpuMs: 10, programName: "PerformanceMonitorLite");
+        await SeedRunAsync(DateTime.UtcNow.AddMinutes(-5), "query_snapshots");
 
         var filtered = Parse(await McpSessionTools.GetActiveQueries(_dataService, _serverManager, ServerName, 1, "NoSuchDb"));
         Assert.Contains("monitor's own statements are left out", filtered.GetProperty("message").GetString(), StringComparison.Ordinal);
@@ -1476,12 +1477,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
         Assert.DoesNotContain("monitor's own statements are left out", asked.GetProperty("message").GetString(), StringComparison.Ordinal);
     }
 
-    private Task SeedRunAsync(DateTime at) => ExecAsync(@"
+    private Task SeedRunAsync(DateTime at, string collector = "wait_stats") => ExecAsync(@"
 INSERT INTO collection_log
     (log_id, server_id, server_name, collector_name, collection_time,
      duration_ms, status, error_message, rows_collected, sql_duration_ms, duckdb_duration_ms)
-VALUES ($1, $2, $3, 'wait_stats', $4, 100, 'SUCCESS', NULL, 10, 80, 20)",
-        _nextId--, _serverId, ServerName, Naive(at));
+VALUES ($1, $2, $3, $5, $4, 100, 'SUCCESS', NULL, 10, 80, 20)",
+        _nextId--, _serverId, ServerName, Naive(at), collector);
 
     private static string[] Hashes(JsonElement root) =>
         root.GetProperty("queries").EnumerateArray().Select(q => q.GetProperty("query_hash").GetString()!).ToArray();

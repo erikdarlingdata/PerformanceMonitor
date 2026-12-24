@@ -414,11 +414,12 @@ public sealed partial class DarlingSpeedBudgetStateTests(DarlingSpeedBudgetState
         Assert.True(withRows >= withJob.Count / 2, $"Only {withRows} aggregates hold rows against {withJob.Count} refresh jobs: the refresh did not run.");
     }
 
-    /// <summary>No compressed chunk is newer than its policy's compress_after, no uncompressed one is older, and some are compressed.</summary>
+    /// <summary>No compressed chunk is newer than its policy's compress_after, no uncompressed one is older, and some are compressed.
+    /// The policy job runs on the store's own clock, so a chunk that comes of age after the seed's end can be compressed already.</summary>
     private static async Task AssertChunksAreCompressedExactlyByPolicyAsync(NpgsqlConnection connection, Fixture fixture, CancellationToken ct)
     {
         await using var read = new NpgsqlCommand(
-            $@"SELECT count(*) FILTER (WHERE c.is_compressed AND c.range_end > cut.at),
+            $@"SELECT count(*) FILTER (WHERE c.is_compressed AND c.range_end > cut.latest),
                       count(*) FILTER (WHERE NOT c.is_compressed AND c.range_end <= cut.at),
                       count(*) FILTER (WHERE c.is_compressed),
                       COALESCE(string_agg(DISTINCT c.hypertable_name, ',') FILTER (WHERE NOT c.is_compressed AND c.range_end <= cut.at), '')
@@ -427,7 +428,8 @@ public sealed partial class DarlingSpeedBudgetStateTests(DarlingSpeedBudgetState
                JOIN timescaledb_information.chunks c
                  ON c.hypertable_schema = COALESCE(ca.materialization_hypertable_schema, j.hypertable_schema)
                 AND c.hypertable_name = COALESCE(ca.materialization_hypertable_name, j.hypertable_name)
-               CROSS JOIN LATERAL (SELECT ({Literal(fixture.End)} - (j.config->>'compress_after')::interval)::timestamptz AS at) AS cut
+               CROSS JOIN LATERAL (SELECT ({Literal(fixture.End)} - (j.config->>'compress_after')::interval)::timestamptz AS at,
+                                          (GREATEST({Literal(fixture.End)}::timestamptz, now()) - (j.config->>'compress_after')::interval)::timestamptz AS latest) AS cut
                WHERE j.proc_name = 'policy_compression'", connection);
         await using var reader = await read.ExecuteReaderAsync(ct);
         Assert.True(await reader.ReadAsync(ct));

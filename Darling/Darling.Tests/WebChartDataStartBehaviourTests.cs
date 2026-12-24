@@ -6,8 +6,10 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Linq;
 using System.Text.Json;
 using Xunit;
 using static Darling.Tests.RepoFile;
@@ -115,6 +117,45 @@ public sealed class WebChartDataStartBehaviourTests
         Assert.Equal(r.GetProperty("reachesInTime").GetString(), alone.GetProperty("time").GetString());
         Assert.Equal(0.0, r.GetProperty("reachesInLine").GetProperty("line").GetProperty("first").GetDouble(), 6);
         Assert.True(r.GetProperty("reachesInZoomed").GetProperty("line").GetProperty("first").GetDouble() < 0);
+    }
+
+    private static string[] Notes(JsonElement r, string name) =>
+        r.GetProperty("notes").GetProperty(name).EnumerateArray().Select(n => n.GetString()!).ToArray();
+
+    /// <summary>#13022: a line panel whose axis was trimmed inside the picked range says where its data starts, once for the charts of one
+    /// read. An axis over the whole range shows the empty span, and a zoomed one is the span the reader asked for, so neither says it.</summary>
+    [Fact]
+    public void ALinePanel_SaysWhereItsDataStarts_OnlyWhenItsAxisWasTrimmed()
+    {
+        var r = Run();
+        var start = r.GetProperty("notes").GetProperty("start").GetString()!;
+        foreach (var name in new[] { "trimmed", "tool", "pair", "pairFirstZoomed", "noNote", "noNotePair", "laterStart" })
+        {
+            Assert.Contains(start, Assert.Single(Notes(r, name)), StringComparison.Ordinal);
+        }
+
+        Assert.True(r.GetProperty("notes").GetProperty("zoomHeld").GetBoolean());
+        foreach (var name in new[] { "whole", "olderServer", "optedOut", "pairWhole", "zoomed", "noStart", "startAtWindow" })
+        {
+            Assert.Empty(Notes(r, name));
+        }
+    }
+
+    /// <summary>#13022: the note follows the chart between two loads: a brushed zoom hides it, a reset brings it back, and the charts of one
+    /// read still show one.</summary>
+    [Fact]
+    public void TheDataStartNote_FollowsAZoomAndItsReset()
+    {
+        var r = Run();
+        var start = r.GetProperty("notes").GetProperty("start").GetString()!;
+        foreach (var name in new[] { "reset", "resetAgain", "pairReset", "underReset" })
+        {
+            Assert.Contains(start, Assert.Single(Notes(r, name)), StringComparison.Ordinal);
+        }
+
+        Assert.True(r.GetProperty("notes").GetProperty("brushHeld").GetBoolean());
+        Assert.Empty(Notes(r, "brushed"));
+        Assert.Empty(Notes(r, "underZoomed"));
     }
 
     /// <summary>The twin of ChartAxisStart.XStart: the later of the picked start and the data start less a run-in, never before the

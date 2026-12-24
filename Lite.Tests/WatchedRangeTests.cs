@@ -107,6 +107,12 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
         var stopped = Held() with { LastOkUtc = Start.AddHours(2) };
         Assert.Equal("Only 2026-05-01 00:00:00 UTC to 2026-05-01 02:00:00 UTC was watched, and nothing was found in it.", stopped.Judge().Sentence);
         Assert.Equal("Only 0:00 to 2:00 was watched.", stopped.Judge(t => t.Hour + ":00", overRows: true).Sentence);
+
+        /* #13041: one good run is one time. */
+        var once = Held() with { FirstOkUtc = Start.AddHours(4), LastOkUtc = Start.AddHours(4), OkRuns = 1 };
+        Assert.Equal("Only 2026-05-01 04:00:00 UTC was watched, and nothing was found in it.", once.Judge().Sentence);
+        Assert.Equal("The run history starts at 2026-05-01 04:00:00 UTC, so only 2026-05-01 04:00:00 UTC is known to have been watched, and nothing was found in it.",
+            (once with { LogFromUtc = Start.AddHours(4) }).Judge().Sentence);
         Assert.Equal("The run history starts at 4:59, so only 5:00 to 0:00 is known to have been watched, and nothing was found in it.", historyEdge.Judge(t => t.ToString("H:mm")).Sentence);
         Assert.Equal("The run history starts at 4:59, so only 5:00 to 0:00 is known to have been watched.", historyEdge.Judge(t => t.ToString("H:mm"), overRows: true).Sentence);
         Assert.StartsWith("Only 2026-05-01 05:00:00 UTC to ", (historyEdge with { ServerAddedUtc = Start.AddHours(5) }).Judge().Sentence, StringComparison.Ordinal);

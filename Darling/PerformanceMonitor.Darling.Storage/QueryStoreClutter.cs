@@ -370,6 +370,13 @@ public static class QueryStoreClutter
     public static bool IsExcludedWaitType(string waitType) => IgnoredWaitDefaults.All.Contains(waitType);
 
     /// <summary>
+    /// #13036: whether the window measured a cost for this wait type. The web table leaves a row whose deltas are all zero out, so a window
+    /// with no such wait makes the claim that Query Store cost nothing.
+    /// </summary>
+    public static bool HasCost(DarlingQueryStoreClutterReader.QdsWaitRow wait) =>
+        !IsExcludedWaitType(wait.WaitType) && (wait.WaitMsTotal > 0 || wait.WaitingTasksTotal > 0);
+
+    /// <summary>
     /// Whether a server's latest health rows describe a readable secondary: at least one database carries the replica bit and none has
     /// a store of its own recording. A server with no health rows in the window is unknown, not a replica.
     /// </summary>

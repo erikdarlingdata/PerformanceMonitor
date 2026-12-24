@@ -61,7 +61,8 @@ public partial class ViewerServerTab
 
         QueryStoreOverheadGrid.ItemsSource = result.Overhead.Waits;
         QueryStoreOverheadNote.Text =
-            result.Overhead.MemoryClerk
+            (result.Overhead.WaitsNote is { } waitsNote ? waitsNote + " " : "")
+            + result.Overhead.MemoryClerk
             + " Sleep waits excluded at collection: "
             + result.Overhead.ExcludedWaitTypes
             + ". The proxy is the non-sleep QDS_* waits plus the clerk, and it is a proxy, not the whole of Query Store's cost.";

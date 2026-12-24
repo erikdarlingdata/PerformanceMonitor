@@ -961,6 +961,7 @@
                             <local:TimeRangeSlicerControl x:Name="QueryStatsSlicer" Grid.Row="0" EmptyMessage="{Binding ElementName=QueryStatsEmptyMessage}"/>
                             <!-- #8197: the one empty sentence, in the grid area, while the slicer above it is collapsed. -->
                             <TextBlock x:Name="QueryStatsEmptyMessage" Grid.Row="2" Margin="0,36,0,0" Panel.ZIndex="5" Style="{DynamicResource EmptyHint}"/>
+                            <TextBlock x:Name="QueryStatsComparisonEmptyText" Grid.Row="2" Margin="0,36,0,0" Panel.ZIndex="5" Visibility="Collapsed" Style="{DynamicResource EmptyHint}"/>
                             <StackPanel Grid.Row="1">
                                 <!-- #4231: "Showing since <floor>" when query_stats' raw retention is shorter
                                      than the requested window (RawWindowFloor via LoadTopQueriesAsync). -->
@@ -972,6 +973,12 @@
                                            Padding="8,4" FontWeight="Bold"
                                            Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"
                                            Background="#2244AAFF"/>
+                                <!-- #13021: the strip's sentence while the comparison grid has rows, so it is not drawn over them. -->
+                                <Border x:Name="QueryStatsComparisonStripNote" Visibility="Collapsed">
+                                    <TextBlock Text="{Binding Text, ElementName=QueryStatsEmptyMessage}" Visibility="{Binding Visibility, ElementName=QueryStatsEmptyMessage}"
+                                               Padding="8,4" FontWeight="Bold"
+                                               Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"/>
+                                </Border>
                                 <Expander Header="Show CPU by database" IsExpanded="False" Margin="4,0,4,7">
                                     <ScrollViewer MaxHeight="220" VerticalScrollBarVisibility="Auto">
                                         <ui:MetricBarCards x:Name="QueryStatsByDbCards" Margin="4,4,4,8"/>
@@ -1286,6 +1293,7 @@
                             <local:TimeRangeSlicerControl x:Name="ProcStatsSlicer" Grid.Row="0" EmptyMessage="{Binding ElementName=ProcStatsEmptyMessage}"/>
                             <!-- #8197: the one empty sentence, in the grid area, while the slicer above it is collapsed. -->
                             <TextBlock x:Name="ProcStatsEmptyMessage" Grid.Row="2" Margin="0,36,0,0" Panel.ZIndex="5" Style="{DynamicResource EmptyHint}"/>
+                            <TextBlock x:Name="ProcStatsComparisonEmptyText" Grid.Row="2" Margin="0,36,0,0" Panel.ZIndex="5" Visibility="Collapsed" Style="{DynamicResource EmptyHint}"/>
                             <StackPanel Grid.Row="1">
                                 <!-- #4231: "Showing since <floor>" when procedure_stats' raw retention is
                                      shorter than the requested window (RawWindowFloor via LoadTopProceduresAsync). -->
@@ -1303,6 +1311,12 @@
                                            Padding="8,4" FontWeight="Bold"
                                            Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"
                                            Background="#2244AAFF"/>
+                                <!-- #13021: the strip's sentence while the comparison grid has rows, so it is not drawn over them. -->
+                                <Border x:Name="ProcStatsComparisonStripNote" Visibility="Collapsed">
+                                    <TextBlock Text="{Binding Text, ElementName=ProcStatsEmptyMessage}" Visibility="{Binding Visibility, ElementName=ProcStatsEmptyMessage}"
+                                               Padding="8,4" FontWeight="Bold"
+                                               Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"/>
+                                </Border>
                             </StackPanel>
                             <DataGrid Grid.Row="2" x:Name="ProcedureStatsGrid" Style="{StaticResource DarkGrid}"
                                       RowStyle="{StaticResource QueryPlanGridRowStyle}"
@@ -1516,6 +1530,7 @@
                             <local:TimeRangeSlicerControl x:Name="QueryStoreSlicer" Grid.Row="0" EmptyMessage="{Binding ElementName=QueryStoreEmptyMessage}"/>
                             <!-- #8197: the one empty sentence, in the grid area, while the slicer above it is collapsed. -->
                             <TextBlock x:Name="QueryStoreEmptyMessage" Grid.Row="2" Margin="0,36,0,0" Panel.ZIndex="5" Style="{DynamicResource EmptyHint}"/>
+                            <TextBlock x:Name="QueryStoreComparisonEmptyText" Grid.Row="2" Margin="0,36,0,0" Panel.ZIndex="5" Visibility="Collapsed" Style="{DynamicResource EmptyHint}"/>
                             <StackPanel Grid.Row="1">
                                 <!-- #4231: "Showing since <floor>" when query_store_stats' raw retention is
                                      shorter than the requested window (RawWindowFloor via LoadQueryStoreAsync;
@@ -1528,6 +1543,12 @@
                                            Padding="8,4" FontWeight="Bold"
                                            Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"
                                            Background="#2244AAFF"/>
+                                <!-- #13021: the strip's sentence while the comparison grid has rows, so it is not drawn over them. -->
+                                <Border x:Name="QueryStoreComparisonStripNote" Visibility="Collapsed">
+                                    <TextBlock Text="{Binding Text, ElementName=QueryStoreEmptyMessage}" Visibility="{Binding Visibility, ElementName=QueryStoreEmptyMessage}"
+                                               Padding="8,4" FontWeight="Bold"
+                                               Foreground="{DynamicResource ForegroundBrush}" TextWrapping="Wrap"/>
+                                </Border>
                             </StackPanel>
                             <DataGrid Grid.Row="2" x:Name="QueryStoreGrid" Style="{StaticResource DarkGrid}"
                                       RowStyle="{StaticResource QueryStorePlanGridRowStyle}"
@@ -4200,21 +4221,24 @@
                     <scottplot:WpfPlot x:Name="LatchStatsChart"/>
                 </ui:ChartPanel>
                 <Expander Grid.Row="2" Header="Latch classes (latest snapshot)" IsExpanded="False" Margin="0,4,0,0">
-                    <DataGrid x:Name="LatchStatsGrid" Style="{StaticResource DarkGrid}" MaxHeight="{x:Static ui:PageScroll.GridMaxHeight}" Margin="0,4,0,0" PreviewMouseWheel="SnapshotGrid_PreviewMouseWheel">
-                        <DataGrid.Columns>
-                            <DataGridTextColumn Header="Latch Class" Binding="{Binding LatchClass}" Width="*" MinWidth="300" ElementStyle="{StaticResource TrimmedCell}"/>
-                            <!-- #3653 A7: the two deltas are null on a restart / first-sample row (stored interval 0 — the
-                                 calculator's "no delta knowable" marker, #3540) and render "—", never 0; the Interval (sec)
-                                 column beside them says why, or gives the seconds the deltas accrued over. -->
-                            <DataGridTextColumn Header="Δ Wait (ms)" Binding="{Binding DeltaWaitTimeMs, StringFormat=N0, TargetNullValue=—}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
-                            <DataGridTextColumn Header="Δ Waiting Reqs" Binding="{Binding DeltaWaitingRequestsCount, StringFormat=N0, TargetNullValue=—}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
-                            <DataGridTextColumn Header="Interval (sec)" Binding="{Binding IntervalDisplay}" SortMemberPath="SampleIntervalSeconds" Width="150"/>
-                            <DataGridTextColumn Header="Wait Time (ms)" Binding="{Binding WaitTimeMs, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
-                            <DataGridTextColumn Header="Max Wait (ms)" Binding="{Binding MaxWaitTimeMs, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
-                            <DataGridTextColumn Header="Waiting Reqs (total)" Binding="{Binding WaitingRequestsCount, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="140"/>
-                            <DataGridTextColumn Header="Collected" Binding="{Binding CollectionTimeLocal}" Width="140" SortMemberPath="CollectionTime"/>
-                        </DataGrid.Columns>
-                    </DataGrid>
+                    <!-- The empty text needs a Grid cell to sit in, tall enough to clear the column headers (#13021). -->
+                    <Grid MinHeight="100">
+                        <DataGrid x:Name="LatchStatsGrid" Style="{StaticResource DarkGrid}" MaxHeight="{x:Static ui:PageScroll.GridMaxHeight}" Margin="0,4,0,0" PreviewMouseWheel="SnapshotGrid_PreviewMouseWheel">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Latch Class" Binding="{Binding LatchClass}" Width="*" MinWidth="300" ElementStyle="{StaticResource TrimmedCell}"/>
+                                <!-- #3653 A7: the two deltas are null on a restart / first-sample row (stored interval 0 — the
+                                     calculator's "no delta knowable" marker, #3540) and render "—", never 0; the Interval (sec)
+                                     column beside them says why, or gives the seconds the deltas accrued over. -->
+                                <DataGridTextColumn Header="Δ Wait (ms)" Binding="{Binding DeltaWaitTimeMs, StringFormat=N0, TargetNullValue=—}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                <DataGridTextColumn Header="Δ Waiting Reqs" Binding="{Binding DeltaWaitingRequestsCount, StringFormat=N0, TargetNullValue=—}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                                <DataGridTextColumn Header="Interval (sec)" Binding="{Binding IntervalDisplay}" SortMemberPath="SampleIntervalSeconds" Width="150"/>
+                                <DataGridTextColumn Header="Wait Time (ms)" Binding="{Binding WaitTimeMs, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                                <DataGridTextColumn Header="Max Wait (ms)" Binding="{Binding MaxWaitTimeMs, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                <DataGridTextColumn Header="Waiting Reqs (total)" Binding="{Binding WaitingRequestsCount, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="140"/>
+                                <DataGridTextColumn Header="Collected" Binding="{Binding CollectionTimeLocal}" Width="140" SortMemberPath="CollectionTime"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Grid>
                 </Expander>
 
                 <!-- Spinlock collisions trend (top 5 spinlocks by delta collisions) + per-spinlock snapshot grid. -->
@@ -4227,21 +4251,24 @@
                     <scottplot:WpfPlot x:Name="SpinlockStatsChart"/>
                 </ui:ChartPanel>
                 <Expander Grid.Row="5" Header="Spinlocks (latest snapshot)" IsExpanded="False" Margin="0,4,0,0">
-                    <DataGrid x:Name="SpinlockStatsGrid" Style="{StaticResource DarkGrid}" MaxHeight="{x:Static ui:PageScroll.GridMaxHeight}" Margin="0,4,0,0" PreviewMouseWheel="SnapshotGrid_PreviewMouseWheel">
-                        <DataGrid.Columns>
-                            <DataGridTextColumn Header="Spinlock" Binding="{Binding SpinlockName}" Width="*" MinWidth="220" ElementStyle="{StaticResource TrimmedCell}"/>
-                            <!-- #3653 A7: null deltas on the restart marker row render "—"; see the latch grid above. -->
-                            <DataGridTextColumn Header="Δ Collisions" Binding="{Binding DeltaCollisions, StringFormat=N0, TargetNullValue=—}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
-                            <DataGridTextColumn Header="Δ Spins" Binding="{Binding DeltaSpins, StringFormat=N0, TargetNullValue=—}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
-                            <DataGridTextColumn Header="Interval (sec)" Binding="{Binding IntervalDisplay}" SortMemberPath="SampleIntervalSeconds" Width="150"/>
-                            <DataGridTextColumn Header="Spins/Collision" Binding="{Binding SpinsPerCollision, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
-                            <DataGridTextColumn Header="Collisions (total)" Binding="{Binding Collisions, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
-                            <DataGridTextColumn Header="Spins (total)" Binding="{Binding Spins, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
-                            <DataGridTextColumn Header="Sleep Time" Binding="{Binding SleepTime, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
-                            <DataGridTextColumn Header="Backoffs" Binding="{Binding Backoffs, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
-                            <DataGridTextColumn Header="Collected" Binding="{Binding CollectionTimeLocal}" Width="140" SortMemberPath="CollectionTime"/>
-                        </DataGrid.Columns>
-                    </DataGrid>
+                    <!-- The empty text needs a Grid cell to sit in, tall enough to clear the column headers (#13021). -->
+                    <Grid MinHeight="100">
+                        <DataGrid x:Name="SpinlockStatsGrid" Style="{StaticResource DarkGrid}" MaxHeight="{x:Static ui:PageScroll.GridMaxHeight}" Margin="0,4,0,0" PreviewMouseWheel="SnapshotGrid_PreviewMouseWheel">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Spinlock" Binding="{Binding SpinlockName}" Width="*" MinWidth="220" ElementStyle="{StaticResource TrimmedCell}"/>
+                                <!-- #3653 A7: null deltas on the restart marker row render "—"; see the latch grid above. -->
+                                <DataGridTextColumn Header="Δ Collisions" Binding="{Binding DeltaCollisions, StringFormat=N0, TargetNullValue=—}" ElementStyle="{StaticResource NumericCell}" Width="110"/>
+                                <DataGridTextColumn Header="Δ Spins" Binding="{Binding DeltaSpins, StringFormat=N0, TargetNullValue=—}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                                <DataGridTextColumn Header="Interval (sec)" Binding="{Binding IntervalDisplay}" SortMemberPath="SampleIntervalSeconds" Width="150"/>
+                                <DataGridTextColumn Header="Spins/Collision" Binding="{Binding SpinsPerCollision, StringFormat=N2}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                                <DataGridTextColumn Header="Collisions (total)" Binding="{Binding Collisions, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="130"/>
+                                <DataGridTextColumn Header="Spins (total)" Binding="{Binding Spins, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="120"/>
+                                <DataGridTextColumn Header="Sleep Time" Binding="{Binding SleepTime, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                <DataGridTextColumn Header="Backoffs" Binding="{Binding Backoffs, StringFormat=N0}" ElementStyle="{StaticResource NumericCell}" Width="100"/>
+                                <DataGridTextColumn Header="Collected" Binding="{Binding CollectionTimeLocal}" Width="140" SortMemberPath="CollectionTime"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Grid>
                 </Expander>
             </Grid></ScrollViewer>
         </TabItem>

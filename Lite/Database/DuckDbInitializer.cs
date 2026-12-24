@@ -279,14 +279,14 @@ public partial class DuckDbInitializer : IDisposable
         {
             var clock = WritePollClockForTests;
             var waitStarted = clock.NowTicks();
-            var held = TryEnterWriteLockPollingFirst(timeout.Value, waitStarted, holderMember, holderFile);
+            using var wait = StoreLockHolders.BeginWriteWait();
+            var held = TryEnterWriteLockPollingFirst(timeout.Value, waitStarted, holderMember, holderFile, wait);
             if (held is null)
             {
-                /* #5650: say who holds the lock and for how long, from the registry every acquisition writes
-                   to. The old text named "archival or maintenance" whatever the holder was. */
+                /* #5650, #13023: name every hold that overlapped the wait, the ended ones too, from the registry every acquisition writes to. */
                 throw new StoreLockTimeoutException(
                     Stopwatch.GetElapsedTime(waitStarted, clock.NowTicks()),
-                    StoreLockHolders.Snapshot(),
+                    wait.Holders(),
                     StoreLockHolders.Name(holderMember, holderFile));
             }
 
@@ -316,7 +316,8 @@ public partial class DuckDbInitializer : IDisposable
     /// stalls every tab read. The parked tail bounds starvation by readers that never leave a gap.</para>
     /// <para>Returns the releaser, or null when the budget ran out.</para>
     /// </summary>
-    private LockReleaser? TryEnterWriteLockPollingFirst(TimeSpan timeout, long waitStarted, string? holderMember, string? holderFile)
+    private LockReleaser? TryEnterWriteLockPollingFirst(
+        TimeSpan timeout, long waitStarted, string? holderMember, string? holderFile, StoreLockHolders.WriteWait? wait = null)
     {
         var clock = WritePollClockForTests;
         var deadline = waitStarted + ToTimestampTicks(timeout);
@@ -358,6 +359,7 @@ public partial class DuckDbInitializer : IDisposable
 
         Interlocked.Increment(ref _parkedWriters);
         var parkedAt = Stopwatch.GetTimestamp();
+        wait?.Parked(parkedAt);
         try
         {
             var remaining = Stopwatch.GetElapsedTime(clock.NowTicks(), deadline);
@@ -416,7 +418,7 @@ public partial class DuckDbInitializer : IDisposable
     /// <summary>How long a read hold is remembered. A test sets it on its own initializer.</summary>
     internal TimeSpan ReadHoldMemory { get; set; } = TimeSpan.FromMinutes(5);
 
-    /// <summary>How many recent read holds are kept. Reads past this many displace the oldest, and they are the current load.</summary>
+    /// <summary>How many recent read holds long enough to lengthen the tail are kept. One past this many displaces the oldest.</summary>
     private const int ReadHoldRingSize = 64;
 
     private readonly object _readHoldLock = new();
