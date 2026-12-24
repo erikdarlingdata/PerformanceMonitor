@@ -234,12 +234,12 @@ public partial class ViewerServerTab
             series.HeadUnserved ? series.EffectiveStartUtc : series.RawStartUtc,
             series.HeadUnserved
                 ? "the corrected Query Store rollup has not materialized the rest of this window (--backfill-rollups reaches it)"
-                : "the store holds nothing earlier in this window at this tier")
+                : "the store holds nothing earlier in this window that this chart can show exactly")
             + (series.CountsStraddlingIntervalsTwice ? (series.HeadUnserved ? " " : ". ") + StraddlingIntervalNote : string.Empty);
 
     /// <summary>#13062: what a drawn rollup hour can get wrong, on the Query Store chart's title and in its tooltip.</summary>
     internal const string StraddlingIntervalNote =
-        "A Query Store interval that was collected across an hour boundary counts in both hours, so the hourly points can be too high.";
+        "A Query Store interval that was collected in more than one hour counts in each of them, so the hourly points can be too high.";
 
     /// <summary>
     /// The one composition every trend title goes through (#3653): <c>Source: {what served}</c>, and only when the head was not
