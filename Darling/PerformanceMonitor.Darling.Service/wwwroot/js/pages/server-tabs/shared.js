@@ -165,12 +165,17 @@ export function fanout(read, params, specs, intro = null) {
     let saidBy = "";
     /* #12933: one all-clear window note per read; a second panel beside it does not repeat it. */
     let notedAllClear = false;
+    /* #13022: the charts over one read start at the same place, so the first trimmed one says it for all of them. */
+    let notedChartStart = false;
     const floorOf = (spec, drawn) => {
       const allClear = !!res.data && res.data.status === "empty";
       if (allClear && notedAllClear) return null;
+      const chartStart = spec.viz === "line" && !!res.data && res.data.window_truncated === true && typeof res.data.oldest_shown_utc !== "string";
+      if (chartStart && notedChartStart) return null;
       /* #12948: a panel whose own line is the window sentence has said it. */
       const said = saysClaim(drawn);
-      const note = said ? null : windowFloorStrip(res.data, spec);
+      const note = said ? null : windowFloorStrip(res.data, spec, drawn);
+      notedChartStart = notedChartStart || (chartStart && !!note);
       notedAllClear = notedAllClear || (allClear && (said || !!note));
       return note;
     };

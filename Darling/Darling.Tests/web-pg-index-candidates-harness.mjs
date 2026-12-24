@@ -121,6 +121,7 @@ if (scenario === "rows") {
   await show("notCollected", answerOf("not_collected", 48, ["not_collected", engine], ["not_collected", "Reason B."]));
   await show("noSources", { status: "unavailable", message: "The read gave no detail." });
   out.withCandidates = await load("Index Candidates", { status: "ok", message, sources: [{ name: "qualstats", state: "not_collected", reason: engine }, { name: "fk", state: "used", reason: null }], warnings: [], candidates: [bare] });
+  out.withCandidatesOtherGap = await load("Index Candidates", { status: "ok", message, sources: [{ name: "qualstats", state: "not_collected", reason: otherGap }, { name: "fk", state: "used", reason: null }], warnings: ["The collector needs a newer version."], candidates: [bare] });
   out.other = await load("Checkpoints and WAL", { status: "empty", message: "Nothing was written.", sources: [{ name: "qualstats", state: "unavailable", reason: "Not for this panel." }] });
 } else {
   throw new Error("unknown scenario " + scenario);

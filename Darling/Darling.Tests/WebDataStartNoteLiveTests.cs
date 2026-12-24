@@ -300,6 +300,35 @@ public sealed class WebDataStartNoteLiveTests
         Assert.NotNull(answer["data_start_utc"]);
     }
 
+    /// <summary>#13022: the wait trends are served from the engine's counters on Aurora and from the sampler elsewhere, and the note
+    /// names the start of the table that answered. Only that table holds rows here, so a probe of the other one finds no start.</summary>
+    [Theory]
+    [InlineData(MonitoredEngineKind.AuroraPostgres, "pg_wait_stats")]
+    [InlineData(MonitoredEngineKind.Postgres, "pg_wait_sampling")]
+    public async Task AWaitTrend_NamesTheStartOfTheTableThatServedIt_AgainstDevPostgres(string engineKind, string table)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const int id = -496760;
+        const string name = "web-data-start-wait-arm";
+        var added = store.End.AddDays(-2);
+        var firstRow = store.End.AddDays(-1);
+        await store.SeedTableAsync(table, id, name, added, firstRow, ct);
+        await using (var kind = store.DataSource.CreateCommand("UPDATE collect.servers SET engine_kind = $1 WHERE server_id = $2"))
+        {
+            kind.Parameters.AddWithValue(engineKind);
+            kind.Parameters.AddWithValue(id);
+            await kind.ExecuteNonQueryAsync(ct);
+        }
+
+        foreach (var read in new[] { "get_pg_wait_trend", "get_pg_wait_load_trend" })
+        {
+            var answer = JsonNode.Parse(await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, null, RowsOf(read), null, ct))!.AsObject();
+            Assert.True(answer["window_truncated"]?.GetValue<bool>(), read + " gives a note on " + engineKind);
+            Assert.InRange(ParseUtc(answer["effective_start"]), added.AddSeconds(-1), firstRow.AddSeconds(1));
+        }
+    }
+
     private static readonly string[] PostgresReads =
         [.. WebDataStartNote.TableByRead.Keys.Where(k => k.StartsWith("get_pg_", StringComparison.Ordinal) && !WebDataStartNote.EventTimeByRead.ContainsKey(k)).OrderBy(k => k, StringComparer.Ordinal)];
 

@@ -441,23 +441,15 @@ internal static class DarlingMcpWindowNotice
     /// <summary>The keys a payload ends on when it has them.</summary>
     private static readonly string[] TrailingKeys = [BaselineDiscontinuities.PayloadKey, "collection_caveats"];
 
-    /// <summary>The reads the web does not list, and the collector table each one windows on (both on <c>collection_time</c>).</summary>
-    internal static readonly System.Collections.Generic.IReadOnlyDictionary<string, string> UnlistedTableByRead =
-        new System.Collections.Generic.Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["get_pg_cpu_utilization"] = "pg_cpu_utilization",
-        };
-
-    /// <summary>The table <paramref name="read"/> is named after in a notice: the web's table when it lists the read, else its own.</summary>
-    internal static string TableFor(string read) =>
-        WebDataStartNote.TableByRead.TryGetValue(read, out var table) ? table : UnlistedTableByRead[read];
+    /// <summary>The table <paramref name="read"/> is named after in a notice: the one the web lists for it.</summary>
+    internal static string TableFor(string read) => WebDataStartNote.TableByRead[read];
 
     /// <summary>
     /// The coverage probe source of <paramref name="read"/>: the one the WEB probes (<see cref="WebDataStartNote.TryGetReadSource"/>),
-    /// so a tool and its web page never name different starts (#4966), else the read's collector table.
+    /// so a tool and its web page never name different starts (#4966).
     /// </summary>
     internal static DataWindowFloor.Source SourceFor(string read) =>
-        WebDataStartNote.TryGetReadSource(read, out var source) ? source : DataWindowFloor.Source.ForCollectorTable(UnlistedTableByRead[read]);
+        WebDataStartNote.TryGetReadSource(read, out var source) ? source : DataWindowFloor.Source.ForCollectorTable(TableFor(read));
 
     /// <summary>
     /// <see cref="ReadAsync"/> for one tool over [<paramref name="requestedStart"/>, <paramref name="windowEnd"/>], on

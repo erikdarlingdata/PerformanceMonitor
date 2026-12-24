@@ -14,7 +14,7 @@
  * Only util.js and plain-text.js are imported, so the helpers run under Node with a small fake DOM. The table drawer is handed in (see indexCandidatesRender).
  */
 import { el, captionStrip } from "../util.js";
-import { plainText, NOT_COLLECTED_LINE, ENGINE_GATE_MARK } from "../plain-text.js";
+import { plainText, ENGINE_GATE_MARK } from "../plain-text.js";
 
 /** The sentence under the grid. It names the Viewer panel and the button, and offers nothing to click here. It is a caption (what this page leaves to the Viewer), not a caveat about the data. */
 export const PG_INDEX_CANDIDATES_VIEWER_NOTE =
@@ -129,17 +129,21 @@ export function sourceNotesText(data) {
   for (const s of (data && Array.isArray(data.sources) ? data.sources : [])) {
     if (!s || s.state === "used") continue;
     const words = SOURCE_STATE_TEXT[s.state] || "answered " + String(s.state);
-    /* #12934: each reason is put into words by itself, so an engine sentence in one cannot replace the whole note. The general line adds nothing to the words above. */
-    const reason = text(s.reason) ? plainText(s.reason) : null;
-    lines.push(sourceLabel(s.name) + " " + words + "." + (reason && reason !== NOT_COLLECTED_LINE ? " " + closed(reason) : ""));
+    /* #12934: each reason is put into words by itself, so an engine sentence in one cannot replace the whole note. */
+    const reason = missReason(s);
+    lines.push(sourceLabel(s.name) + " " + words + "." + (reason ? " " + closed(reason) : ""));
   }
-  for (const w of (data && Array.isArray(data.warnings) ? data.warnings : [])) {
-    if (text(w)) lines.push(w);
-  }
+  lines.push(...newWarnings(data, lines));
   return lines.length ? lines.join(" ") : null;
 }
 
-/** The reason of a source that a page with no candidate shows. The lead has said it is not an all-clear, so a reason does not say it again. */
+/** The answer's warnings that the lines above do not say already. */
+function newWarnings(data, lines) {
+  const said = lines.join(" ");
+  return (data && Array.isArray(data.warnings) ? data.warnings : []).filter((w) => text(w) && !said.includes(plainText(w)) && !said.includes(w));
+}
+
+/** The reason of a source, on a page with candidates and on one without. The words before it say it is not an all-clear, so a reason does not say it again. */
 function missReason(s) {
   const said = text(s.reason);
   /* `empty` needs none: the read filters rows the collector stored, so "stored nothing" in its reason can be untrue. */
@@ -167,9 +171,7 @@ export function noCandidateText(data) {
     if (s.name === "fk" && s.state === "unavailable" && data.hours_back <= 24 && !String(s.reason).startsWith("The stored read failed"))
       lines.push("The foreign key capture runs once a day unless its schedule was changed, so a short range can hold none.");
   }
-  for (const w of (Array.isArray(data.warnings) ? data.warnings : [])) {
-    if (text(w)) lines.push(w);
-  }
+  lines.push(...newWarnings(data, lines));
   return lines.join(" ");
 }
 

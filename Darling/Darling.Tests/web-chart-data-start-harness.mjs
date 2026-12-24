@@ -68,11 +68,15 @@ globalThis.ResizeObserver = class {
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "chart-data-start-"));
 let charts;
 let util;
+let panels;
+let shared;
 try {
   fs.cpSync(jsDir, scratch, { recursive: true });
   fs.writeFileSync(path.join(scratch, "package.json"), '{ "type": "module" }');
   charts = await import(pathToFileURL(path.join(scratch, "charts.js")).href);
   util = await import(pathToFileURL(path.join(scratch, "util.js")).href);
+  panels = await import(pathToFileURL(path.join(scratch, "panels.js")).href);
+  shared = await import(pathToFileURL(path.join(scratch, "pages", "server-tabs", "shared.js")).href);
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });
 }
@@ -170,5 +174,50 @@ out.zoomedNoClaim = draw(applied.spec);
 util.setChartDataStart(END - 3 * HOUR);
 util.setChartDataStart(null);
 out.dropped = draw(specFor(lateRows));
+
+// 9. #13022: the window note of shipped line panels over a reply that starts three hours back in a 24 hour range (each entry: the notes drawn)
+const NOW = Date.now();
+const START = NOW - 3 * HOUR;
+const noteReply = (extra) => {
+  const rows = [];
+  for (let t = START; t <= NOW; t += 15 * MIN) rows.push({ t: iso(t), v: 5, w: 6 });
+  return { rows, window_truncated: true, effective_start: iso(START), ...extra };
+};
+const web = noteReply({
+  truncation_note: "partial window: this panel's data starts at (UTC)",
+  data_start_utc: iso(START) + "Z", window_start_utc: iso(NOW - 24 * HOUR) + "Z", window_end_utc: iso(NOW) + "Z",
+});
+/* A SQL Server trend's own note, as DarlingMcpWindowNotice.Build writes it. */
+const tool = noteReply({ truncation_note: "The window reaches further back than this server's raw cpu_utilization_stats retains (or this server has been monitored for less time than that), so the older part of it was not read." });
+let reply = web;
+globalThis.fetch = async () => ({ status: 200, ok: true, text: async () => JSON.stringify(reply) });
+const line = (key, extra = {}) => ({ title: "Line " + key, viz: "line", rowsKey: "rows", xKey: "t", series: [{ key, label: key }], emptyText: "None.", ...extra });
+const READ = "get_cpu_utilization";
+const PARAMS = { server: "A", hours: 24 };
+const notesOf = async (body, claim, build) => {
+  reply = body;
+  util.setChartDataStart(claim);
+  const nodes = [build()].flat();
+  for (let i = 0; i < 200 && nodes.some((n) => find(n, (x) => /loading/.test(x.className)).length); i++) await new Promise((r) => setImmediate(r));
+  if (nodes.some((n) => !find(n, (x) => x.tag === "svg").length)) throw new Error("a panel drew no chart");
+  return nodes.flatMap((n) => find(n, (x) => /^strip notice/.test(x.className))).map((n) => n.textContent);
+};
+const panel = (extra) => () => panels.renderPanel({ ...line("v", extra), read: READ, params: PARAMS });
+const pair = () => shared.fanout(READ, PARAMS, [line("v"), line("w")]);
+out.notes = {
+  start: util.localTime(iso(START)),
+  trimmed: await notesOf(web, START, panel()),
+  tool: await notesOf(tool, START, panel()),
+  whole: await notesOf(web, null, panel()),
+  olderServer: await notesOf(web, NOW - 48 * HOUR, panel()),
+  optedOut: await notesOf(web, START, panel({ windowNote: false })),
+  pair: await notesOf(web, START, pair),
+  pairWhole: await notesOf(web, null, pair),
+};
+const zoomKey = ["Line v", READ, "t", "v"].join("|");
+charts.setChartZoom(zoomKey, charts.chartZoomScope(24), NOW - 2 * HOUR, NOW - HOUR);
+out.notes.zoomed = await notesOf(web, START, panel());
+out.notes.zoomHeld = charts.getChartZoom(zoomKey, charts.chartZoomScope(24)) !== null;
+out.notes.pairFirstZoomed = await notesOf(web, START, pair);
 
 console.log(JSON.stringify(out));

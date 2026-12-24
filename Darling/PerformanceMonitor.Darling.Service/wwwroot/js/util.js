@@ -763,7 +763,8 @@ function floorSpanLead(source, desc) {
  * `window_truncated: true` and a `truncation_note` naming where the data starts (in the browser's zone by the time a
  * read reaches here: readTool composes it with windowNoteText). Null for any other response,
  * which is every window the table covered, a quiet start included. `desc` is the panel's descriptor: a grid or a stat
- * tile draws the note, a chart does not (its time axis already spans the asked range and shows the empty span) unless it sets `dataStartNote` (#12836), and a grid that names
+ * tile draws the note, a chart only when its axis was trimmed inside the picked range (#13022: `drawn` is the node the chart drew, and its `trimmedWindow` is the chart's own answer)
+ * or when it sets `dataStartNote` (#12836), because an untrimmed axis shows the empty span, and a grid that names
  * `truncation_note` as its own note (the Queries tab's grids, #4231) draws it there, not twice. A stat is safe to draw: a tile over a
  * snapshot read that takes no `hours` never gets the fields from the server. A panel over the NEWEST snapshot of a read that also
  * serves a window (the `grants` half of the memory reads, Automatic Tuning) sets `windowNote: false`, because its rows are a moment,
@@ -773,7 +774,7 @@ function floorSpanLead(source, desc) {
  * "<subject> covers <that arm's span>, not the whole time range." from the arm's own `key` in the floor block, and a panel whose arm is not
  * cut (the key is null) draws no strip, whatever the other arm's note says. The note is text, never markup (R4).
  */
-export function windowFloorStrip(data, desc) {
+export function windowFloorStrip(data, desc, drawn = null) {
   /* #12933: a tile that draws no note over its values still draws it over an all-clear, which is a claim about the window. */
   if (!desc || (desc.windowNote === false && !(data && data.status === "empty"))) return null;
   const chart = desc.viz === "line";
@@ -796,14 +797,30 @@ export function windowFloorStrip(data, desc) {
       const lead = floorSpanLead(source, desc);
       return noticeStrip(lead ? lead + " " + note : note);
     }
-    /* A chart draws only the row-capped note (#5644 W12): its time axis already shows the empty span of a data start that
-       falls after the window's start, but a chart built from the newest N rows plots nothing before its oldest row while
+    /* #13022: the axis was trimmed, so the picture does not show that the range starts earlier. */
+    if (typeof source.oldest_shown_utc !== "string") return drawn && drawn.trimmedWindow ? noticeStrip(chartStartText(source, drawn.trimmedWindow)) : null;
+    /* The row-capped note (#5644 W12): a chart built from the newest N rows plots nothing before its oldest row while
        the axis and the title claim the whole window. That note names the oldest row shown (oldest_shown_utc). */
-    if (typeof source.oldest_shown_utc !== "string") return null;
     return noticeStrip(note.replace("this grid shows", "this chart shows").replace("The grid covers", "The chart covers"));
   }
   const capped = cappedReadNote(data, desc);
   return capped ? noticeStrip(capped.text) : null;
+}
+
+/*
+ * #13022: the data-start sentence over a trimmed chart. A SQL Server trend's own note is written for an MCP client and names no instant, so
+ * it is composed from `effective_start` and the chart's picked window. An answer that carries `data_start_utc` has its sentence already.
+ */
+function chartStartText(source, picked) {
+  const start = typeof source.data_start_utc === "string" ? null : parseUtc(source.effective_start);
+  if (!start || start.getTime() <= picked.windowStart) return source.truncation_note;
+  return windowNoteText({
+    window_truncated: true,
+    truncation_note: source.truncation_note,
+    data_start_utc: source.effective_start,
+    window_start_utc: new Date(picked.windowStart).toISOString(),
+    window_end_utc: new Date(picked.windowEnd).toISOString(),
+  });
 }
 
 /*
