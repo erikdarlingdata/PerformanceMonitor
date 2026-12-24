@@ -120,9 +120,20 @@ LEFT JOIN prior_lost ON prior_lost.k = asked.k";
         {
             var verdicts = (await GetWatchedDaysAsync(serverId, days, referenceUtc))
                 .ToDictionary(r => (r.StartUtc, r.CollectorName), r => r.Judge(formatTime, overRows: true));
+            var gated = s_dayWatchCollectors.Where(c => EngineGatedLookup?.Invoke(serverId, c) == true).ToHashSet(StringComparer.Ordinal);
+            WatchVerdict Verdict(DateTime day, string collector)
+            {
+                var verdict = verdicts[(day, collector)];
+                return gated.Contains(collector) && !verdict.IsAllClear ? WatchVerdict.NotRunByEngine(collector) : verdict;
+            }
+
+            /* Either keeps its first argument on a tie, so a collector somebody can fix goes before one the engine does not run (#13018). */
+            var (first, second) = gated.Contains(s_dayWatchCollectors[0])
+                ? (s_dayWatchCollectors[1], s_dayWatchCollectors[0])
+                : (s_dayWatchCollectors[0], s_dayWatchCollectors[1]);
             return verdicts.Keys.Select(key => key.StartUtc).Distinct().ToDictionary(day => day, day => new DailySummaryWatch(
-                WatchVerdict.Either(verdicts[(day, s_dayWatchCollectors[0])], verdicts[(day, s_dayWatchCollectors[1])]),
-                verdicts[(day, s_dayWatchCollectors[2])]));
+                WatchVerdict.Either(Verdict(day, first), Verdict(day, second)),
+                Verdict(day, s_dayWatchCollectors[2])));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

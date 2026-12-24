@@ -126,6 +126,30 @@ FROM range(0, {count}) AS m");
             Assert.Equal(band == "Healthy", tooltip.StartsWith("No issues detected.", StringComparison.Ordinal));
             Assert.Equal(said is not null, tooltip.Contains("was watched.", StringComparison.Ordinal));
         }
+
+        /* Ten minutes at each end of a day are not 24 hours. The restarted session keeps the deadlocks run from catching up on the gap. */
+        var ends = _today.AddDays(-15);
+        foreach (var collector in new[] { "dmv_blocking_snapshot", "deadlocks" })
+        {
+            await SeedAsync(collector, ends, ends.AddMinutes(10));
+            await SeedAsync(collector, ends.AddMinutes(1430), ends.AddMinutes(1430), note: XeShredGate.SessionRestartedMeasurement + "=1");
+            await SeedAsync(collector, ends.AddMinutes(1435), ends.AddMinutes(1435));
+        }
+
+        var bothEnds = Root(await McpHealthTools.GetDailySummary(service, _serverManager, ServerName, ends.ToString("yyyy-MM-dd")));
+        Assert.Equal("NoData", bothEnds.GetProperty("health_band").GetString());
+        Assert.Contains("The longest gap in it is", bothEnds.GetProperty("data_note").GetString(), StringComparison.Ordinal);
+
+        /* A collector the engine does not run is nothing to fix, and says so. */
+        var gatedDay = _today.AddDays(-12);
+        await SeedAsync("dmv_blocking_snapshot", gatedDay, gatedDay.AddMinutes(1435));
+        service.EngineGatedLookup = (id, collector) => id == _serverId && collector is ("deadlocks" or "blocked_process_report");
+        var gated = Root(await McpHealthTools.GetDailySummary(service, _serverManager, ServerName, gatedDay.ToString("yyyy-MM-dd")));
+        Assert.Equal("partly_watched", gated.GetProperty("data_state").GetString());
+        Assert.Equal("Healthy", gated.GetProperty("health_band").GetString());
+        Assert.EndsWith("Deadlocks: This server's engine does not run the deadlocks collector, so nothing was watched.",
+            gated.GetProperty("data_note").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Blocking: ", gated.GetProperty("data_note").GetString(), StringComparison.Ordinal);
     }
 
     /// <summary>The read for many days gives each day and collector the facts that <see cref="LocalDataService.GetWatchedRangeAsync"/> gives,

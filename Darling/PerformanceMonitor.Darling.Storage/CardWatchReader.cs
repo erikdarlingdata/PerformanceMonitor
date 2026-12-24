@@ -142,13 +142,24 @@ public static class CardWatchReader
                 now, startWhenAdded: false, commandTimeoutSeconds, cancellationToken);
             var verdicts = ranges.ToDictionary(
                 r => (r.Key.StartUtc, r.Key.Collector), r => (r.Value with { HeldFromUtc = r.Value.StartUtc }).Judge(formatTime, overRows: true));
+            var gated = (await FleetEngineGatedCollectors.ReadAsync(postgres, commandTimeoutSeconds, cancellationToken)).GetValueOrDefault(serverId);
+            WatchVerdict? Verdict(DateTime day, string collector)
+            {
+                var verdict = verdicts.GetValueOrDefault((day, collector));
+                return gated?.Contains(collector) == true && verdict is not { IsAllClear: true } ? WatchVerdict.NotRunByEngine(collector) : verdict;
+            }
+
+            /* Either keeps its first argument on a tie, so a collector somebody can fix goes before one the engine does not run (#13018). */
+            var (first, second) = gated?.Contains("blocked_process_report") == true
+                ? ("dmv_blocking_snapshot", "blocked_process_report")
+                : ("blocked_process_report", "dmv_blocking_snapshot");
             foreach (var day in asked)
             {
-                var reports = verdicts.GetValueOrDefault((day, "blocked_process_report"));
-                var snapshots = verdicts.GetValueOrDefault((day, "dmv_blocking_snapshot"));
+                var a = Verdict(day, first);
+                var b = Verdict(day, second);
                 watches[day] = new DailySummaryWatch(
-                    reports is not null && snapshots is not null ? WatchVerdict.Either(reports, snapshots) : reports ?? snapshots,
-                    verdicts.GetValueOrDefault((day, "deadlocks")));
+                    a is not null && b is not null ? WatchVerdict.Either(a, b) : a ?? b,
+                    Verdict(day, "deadlocks"));
             }
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))

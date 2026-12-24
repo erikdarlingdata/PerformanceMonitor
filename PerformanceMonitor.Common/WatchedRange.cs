@@ -33,11 +33,18 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
     /// <summary>The verdict of a read that failed: no all-clear.</summary>
     public static WatchVerdict Unknown { get; } = new(WatchKind.Unknown, "Whether this range was watched could not be read.");
 
+    /// <summary>The verdict of a collector that the server's engine does not run, which nobody can fix (#13018).</summary>
+    public static WatchVerdict NotRunByEngine(string collectorName) =>
+        new(WatchKind.NotWatched, $"This server's engine does not run the {collectorName} collector, so nothing was watched.");
+
     public bool IsAllClear => Kind == WatchKind.AllClear;
 
     /// <summary>The run history starts inside the range and the part it covers was watched to the end, so the older part is unknown and
     /// not unwatched (#13018).</summary>
     public bool OnlyOlderPartUnknown { get; init; }
+
+    /// <summary>The longest gap the sentence names, zero when it names none (#13018).</summary>
+    public TimeSpan LongestGap { get; init; }
 
     /// <summary>The <c>window_state</c> word of a reply.</summary>
     public string State => Kind switch
@@ -257,6 +264,7 @@ public sealed record WatchedRange(
             from, to)
         {
             OnlyOlderPartUnknown = historyEdge && ends && hole is null,
+            LongestGap = hole is { } longest ? longest.To - longest.From : TimeSpan.Zero,
         };
     }
 

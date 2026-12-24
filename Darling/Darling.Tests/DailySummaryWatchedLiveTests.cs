@@ -102,5 +102,22 @@ public sealed class DailySummaryWatchedLiveTests
         Assert.Equal([whole, eightHours], open.Keys.Order());
         Assert.Equal(noon, open[eightHours].Deadlocks!.ToUtc);
         Assert.True(open[whole].IsWhole);
+
+        /* Amazon RDS Web and Express run neither the deadlocks nor the blocked process report collector, which nobody can fix. */
+        const string Rds = "DaysWatchedRdsSrv";
+        await using (var connection = await store.OpenConnectionAsync(ct))
+        {
+            await WindowFloorLiveHarness.SeedServerAsync(connection, Rds, today.AddDays(-40), "wait_stats", null, 1, today, [], ct);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, Rds, "dmv_blocking_snapshot", whole, whole.AddDays(1).AddMinutes(-1), ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "UPDATE servers SET sql_engine_edition = 2, is_aws_rds = true, is_aws_rds_web_or_express = true WHERE server_name = $1", Rds);
+        }
+
+        var gated = WindowFloorLiveHarness.Parse(await DarlingMcpHealthTools.GetDailySummary(store, Rds, Iso(whole), cancellationToken: ct));
+        Assert.Equal("partly_watched", gated.GetProperty("data_state").GetString());
+        Assert.Equal("Healthy", gated.GetProperty("health_band").GetString());
+        Assert.EndsWith("Deadlocks: This server's engine does not run the deadlocks collector, so nothing was watched.",
+            gated.GetProperty("data_note").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Blocking: ", gated.GetProperty("data_note").GetString(), StringComparison.Ordinal);
     }
 }

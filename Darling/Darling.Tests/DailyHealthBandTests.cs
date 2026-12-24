@@ -78,6 +78,16 @@ public class DailyHealthBandTests
         Assert.Equal(saysSo, watch.Sentence is not null);
         Assert.Equal(saysSo ? DailySummaryDataState.PartlyWatched : DailySummaryDataState.Collected,
             DailySummaryRetention.WithWatch(DailySummaryDataState.Collected, watch));
+
+        /* The longest gap is no watched time. */
+        DailySummaryWatch WithGap(TimeSpan gap)
+        {
+            var verdict = new WatchVerdict(WatchKind.PartlyWatched, "Only a part was watched.", start, start.AddDays(1)) { LongestGap = gap };
+            return new DailySummaryWatch(verdict, verdict);
+        }
+
+        Assert.True(WithGap(new TimeSpan(23, 40, 0)).TooShortForVerdict);
+        Assert.False(WithGap(TimeSpan.FromHours(20)).TooShortForVerdict);
     }
 
     /// <summary>
