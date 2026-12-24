@@ -15,6 +15,8 @@ export const POINTS = [5, 10, 15];
 /* Growth allowed per refresh. A held panel is hundreds of elements. */
 const MARGIN = { elements: 40, listeners: 8 };
 const AT_ONCE = 3;
+/* A refresh redraws only the panels within a screen height of the window (lazy-panels.js). In a window this tall that is all of them. */
+const VIEWPORT = { width: 1280, height: 6000 };
 /* The Refresh button re-reads only the shell on these routes (app.js isNoPollRoute), so they have nothing to measure. */
 const NOT_REBUILT = ["#/triage", "#/query-tag-usage", "#/store-health"];
 
@@ -55,7 +57,7 @@ async function refresh(times) {
 }
 
 async function measure({ spec, baseUrl, settle, browser, sessionCookie, isPostgres }) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const context = await browser.newContext({ viewport: VIEWPORT });
   try {
     if (sessionCookie) await context.addCookies([{ name: "darling_web_session", value: sessionCookie, url: baseUrl }]);
     /* The page's own 60 s refresh would add to the count of refreshes. */
