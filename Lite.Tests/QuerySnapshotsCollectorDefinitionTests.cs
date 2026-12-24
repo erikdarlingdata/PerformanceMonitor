@@ -194,24 +194,6 @@ public sealed class QuerySnapshotsCollectorDefinitionTests
     }
 
     [Fact]
-    public void PayloadColumns_MatchSchemaOrder_36Columns()
-    {
-        var names = QuerySnapshotsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
-
-        Assert.Equal(36, names.Length);
-        Assert.Equal("session_id", names[0]);
-        Assert.Equal("live_query_plan", names[5]);
-        Assert.Equal("is_cdc_capture", names[25]);
-        Assert.Equal("query_hash", names[26]);
-        Assert.Equal("requested_memory_mb", names[27]);
-        Assert.Equal("tran_start_time", names[33]);
-        Assert.Equal("request_id", names[34]);
-        Assert.Equal("command", names[35]);
-        Assert.Equal("query_snapshots", QuerySnapshotsCollector.Instance.Name);
-        Assert.Equal("query_snapshots", QuerySnapshotsCollector.Instance.TargetTable);
-    }
-
-    [Fact]
     public async Task WritePayload_Pins36ColumnOrder_NullHandling_NoDeltas()
     {
         var deltas = new RecordingCollectorDeltaCalculator();

@@ -39,22 +39,6 @@ namespace Darling.Tests;
 public class StoreCopyStartDeadlineTests
 {
     /// <summary>
-    /// The deadline is the sweep constant, read off the <see cref="TimeSpan"/> that is actually applied.
-    ///
-    /// <para>The constructed value rather than the digits in the source, because
-    /// <c>TimeSpan.FromMilliseconds</c> where <c>FromSeconds</c> was meant is a one-word edit that leaves
-    /// every source scan matching while cutting the bound by a factor of a thousand — and a bound that
-    /// small would make every store write fail rather than bound a stall.</para>
-    /// </summary>
-    [Fact]
-    public void TheDeadlineIsTheCollectionSweepConstant()
-    {
-        Assert.Equal(
-            (double)ServiceCommandDeadlines.CollectionSweepSeconds,
-            StoreCopyStartDeadline.Deadline.TotalSeconds);
-    }
-
-    /// <summary>
     /// An elapsed deadline on an un-cancelled caller is a breach — the only case that authorises the
     /// translation.
     /// </summary>

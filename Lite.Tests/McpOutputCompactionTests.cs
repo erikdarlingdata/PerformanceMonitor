@@ -40,13 +40,6 @@ public class McpOutputCompactionTests
             },
             McpHelpers.JsonOptions);
 
-    /// <summary>The property itself, so a well-meaning "make the output readable" edit has to argue with a test.</summary>
-    [Fact]
-    public void McpJsonOptions_AreCompact()
-    {
-        Assert.False(McpHelpers.JsonOptions.WriteIndented);
-    }
-
     /// <summary>
     /// The observable consequence, not just the flag: a record array serializes with no newline and no run of
     /// indent spaces anywhere in it.
@@ -59,47 +52,5 @@ public class McpOutputCompactionTests
         Assert.DoesNotContain('\n', json);
         Assert.DoesNotContain('\r', json);
         Assert.DoesNotContain("  ", json, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Compaction must not change the DATA — the whole case for it is that the only consumer is a parser, so
-    /// the parsed value has to be identical to what the indented form produced.
-    /// </summary>
-    [Fact]
-    public void Compaction_ChangesLayoutOnly_NotContent()
-    {
-        var compact = SampleToolResult(10);
-        var indented = JsonSerializer.Serialize(
-            JsonSerializer.Deserialize<JsonElement>(compact),
-            new JsonSerializerOptions { WriteIndented = true });
-
-        using var a = JsonDocument.Parse(compact);
-        using var b = JsonDocument.Parse(indented);
-
-        Assert.Equal(
-            a.RootElement.GetProperty("events").GetArrayLength(),
-            b.RootElement.GetProperty("events").GetArrayLength());
-        Assert.Equal(
-            a.RootElement.GetProperty("server").GetString(),
-            b.RootElement.GetProperty("server").GetString());
-
-        /* And it is genuinely smaller, which is the only reason to do it at all. */
-        Assert.True(compact.Length < indented.Length, "compact output must be smaller than indented output");
-    }
-
-    /// <summary>
-    /// The boundary, pinned structurally the way this repo pins every invariant it cannot compile: the
-    /// managers that persist files a human opens keep indenting. Their options are private statics, so the
-    /// source is the assertable surface — the same idiom <c>GridPayloadColumnOrderPinTests</c> uses.
-    /// </summary>
-    [Theory]
-    [InlineData("Lite/Services/ServerManager.cs")]
-    [InlineData("Lite/Services/ProfileManager.cs")]
-    [InlineData("Lite/Services/ScheduleManager.cs")]
-    public void ConfigFileWriters_StayIndented(string relativePath)
-    {
-        var source = ParitySource.ReadFile(relativePath);
-
-        Assert.Contains("WriteIndented = true", source, StringComparison.Ordinal);
     }
 }

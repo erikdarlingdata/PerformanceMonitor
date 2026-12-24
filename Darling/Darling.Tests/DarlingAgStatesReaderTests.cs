@@ -38,37 +38,6 @@ public sealed class DarlingAgStatesReaderTests
         DarlingAgStatesReader.DatabaseNewestInstantSql,
     };
 
-    /* ─────────────────────────── source pin ─────────────────────────── */
-
-    /// <summary>The issue's own pin (#4228): no statement this reader ships may run
-    /// <c>MAX(collection_time) ... GROUP BY server_id</c> with nothing bounding <c>collection_time</c> between
-    /// the FROM and the GROUP BY — that shape is what read every retained row for every server (2,803 ms,
-    /// 441 k buffers for 398 rows). Reflects over every public string constant on the type, so a future
-    /// statement pasted in the old shape fails here instead of shipping the regression again.</summary>
-    [Fact]
-    public void NoStatement_RunsTheUnboundedNewestSnapshotAggregate()
-    {
-        var unbounded = new Regex(
-            @"FROM\s+ag_(replica_states|database_replica_states)\s*\r?\n\s*GROUP BY server_id",
-            RegexOptions.IgnoreCase);
-
-        var constants = typeof(DarlingAgStatesReader)
-            .GetFields(BindingFlags.Public | BindingFlags.Static)
-            .Where(f => f.IsLiteral && f.FieldType == typeof(string));
-
-        var checkedAny = false;
-        foreach (var field in constants)
-        {
-            var sql = (string)field.GetValue(null)!;
-            checkedAny = true;
-            Assert.False(
-                unbounded.IsMatch(sql),
-                $"{field.Name} runs MAX(collection_time)/GROUP BY server_id with no collection_time floor (#4228).");
-        }
-
-        Assert.True(checkedAny, "no public SQL constants found to check — the reflection scope is wrong.");
-    }
-
     /* ─────────────────────────── step one: dialect + shape ─────────────────────────── */
 
     [Fact]

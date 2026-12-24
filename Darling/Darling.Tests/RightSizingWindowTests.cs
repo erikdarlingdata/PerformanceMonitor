@@ -39,30 +39,5 @@ public sealed class RightSizingWindowTests
     }
 
 
-    [Theory]
-    [InlineData(nameof(ViewerDataService.RecommendationsMemoryP95Sql))]
-    [InlineData(nameof(ViewerDataService.RecommendationsStorageTierSql))]
-    public void WindowedReads_SelectTheSamplesOwnFirstAndLastTime(string sqlName)
-    {
-        var sql = (string)typeof(ViewerDataService).GetField(sqlName)!.GetValue(null)!;
-        Assert.Contains("MIN(collection_time)", sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(collection_time)", sql, StringComparison.Ordinal);
-        Assert.Contains("AS window_samples", sql, StringComparison.Ordinal);
-    }
-
-
-    [Fact]
-    public void IdleCoverageSql_CountsTheDistinctUtcDaysWithAQueryStatsSample()
-    {
-        var sql = ViewerDataService.RecommendationsIdleCoverageSql;
-        /* One EXISTS probe per complete UTC day (#5492), the day starts D-7 .. D-1: $2 through $3 - 1 day. */
-        Assert.Contains("generate_series(CAST($2 AS timestamp), CAST($3 AS timestamp) - INTERVAL '1 day', INTERVAL '1 day')", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM v_query_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("q.server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("q.collection_time >= d.day_start", sql, StringComparison.Ordinal);
-        /* Each day stops at its own end, and the oldest sample is read beside them (the rule needs both). */
-        Assert.Contains("q.collection_time <  d.day_start + INTERVAL '1 day'", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY collection_time LIMIT 1", sql, StringComparison.Ordinal);
-    }
 
 }

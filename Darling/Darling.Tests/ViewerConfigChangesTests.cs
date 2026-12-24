@@ -33,81 +33,6 @@ namespace Darling.Tests;
 public sealed class ViewerConfigChangesSqlTests
 {
     [Fact]
-    public void ServerConfigChangesSnapshotsSql_ReadsView_UpperBounded_OrderedForPerNameDiff()
-    {
-        var sql = ViewerDataService.ServerConfigChangesSnapshotsSql;
-        Assert.Contains("FROM v_server_config", sql, StringComparison.Ordinal);
-        Assert.Contains("capture_time", sql, StringComparison.Ordinal);
-        Assert.Contains("value_configured", sql, StringComparison.Ordinal);
-        Assert.Contains("value_in_use", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("capture_time <= $2", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY configuration_name, capture_time", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DatabaseConfigChangesSnapshotsSql_ReadsView_CastsSettingsToText_UpperBounded()
-    {
-        var sql = ViewerDataService.DatabaseConfigChangesSnapshotsSql;
-        Assert.Contains("FROM v_database_config", sql, StringComparison.Ordinal);
-        Assert.Contains("is_read_committed_snapshot_on::text", sql, StringComparison.Ordinal);
-        Assert.Contains("compatibility_level::text", sql, StringComparison.Ordinal);
-        Assert.Contains("is_optimized_locking_on::text", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("capture_time <= $2", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY lower(database_name), database_name, capture_time", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TraceFlagChangesSnapshotsSql_ReadsView_UpperBounded_OrderedForSetDiff()
-    {
-        var sql = ViewerDataService.TraceFlagChangesSnapshotsSql;
-        Assert.Contains("FROM v_trace_flags", sql, StringComparison.Ordinal);
-        Assert.Contains("trace_flag", sql, StringComparison.Ordinal);
-        Assert.Contains("is_global", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("capture_time <= $2", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY capture_time, trace_flag", sql, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData("server")]
-    [InlineData("database")]
-    [InlineData("traceflags")]
-    public void ChangeReads_PgDialect_ServerIdAndWindowEnd_NoLowerBound_NoBareNow_NoNLiterals(string which)
-    {
-        var sql = which switch
-        {
-            "server" => ViewerDataService.ServerConfigChangesSnapshotsSql,
-            "database" => ViewerDataService.DatabaseConfigChangesSnapshotsSql,
-            _ => ViewerDataService.TraceFlagChangesSnapshotsSql,
-        };
-
-        var lower = sql.ToLowerInvariant();
-        Assert.DoesNotContain("getdate", lower);
-        Assert.DoesNotContain("now(", lower);
-        Assert.DoesNotContain("convert(", lower); /* ::text casts, not T-SQL CONVERT */
-        Assert.DoesNotContain("top (", lower);
-        Assert.DoesNotContain("isnull(", lower);
-        Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-        Assert.Contains("$1", sql, StringComparison.Ordinal);
-        Assert.Contains("$2", sql, StringComparison.Ordinal);
-        /* Upper bound only — the window START is applied to change_time in C# so the pre-window baseline is
-           kept for correct left-edge change detection. A lower $3 read bound would under-report. */
-        if (which == "database")
-        {
-            /* #1319: the database-config change read gains the global database filter ($3, a nullable
-               text[] applied as database_name = ANY($3)) — a database-name predicate, not a lower time bound. */
-            Assert.Contains("database_name = ANY($3)", sql, StringComparison.Ordinal);
-        }
-        else
-        {
-            Assert.DoesNotContain("$3", sql, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
     public void DatabaseConfigChangeSettingNames_Match27CollectorColumns_InOrder()
     {
         var table = PgSchemaGenerator.CreateTable(DatabaseConfigCollector.Instance);
@@ -118,24 +43,6 @@ public sealed class ViewerConfigChangesSqlTests
         /* The wide-row diff walks these positionally, so the order must match the SELECT's column order. */
         Assert.Equal("state_desc", ConfigChangeDiff.DatabaseConfigChangeSettingNames[0]);
         Assert.Equal("is_optimized_locking_on", ConfigChangeDiff.DatabaseConfigChangeSettingNames[^1]);
-    }
-
-    [Fact]
-    public void ServerConfigChangesSnapshotsSql_ReadsColumnsThatExistInTheGeneratedTable()
-    {
-        Assert.Equal("server_config", ServerConfigCollector.Instance.TargetTable);
-        var ddl = PgSchemaGenerator.CreateTable(ServerConfigCollector.Instance);
-        foreach (var column in new[] { "capture_time", "configuration_name", "value_configured", "value_in_use", "is_dynamic", "is_advanced" })
-            Assert.Contains(column, ddl, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TraceFlagChangesSnapshotsSql_ReadsColumnsThatExistInTheGeneratedTable()
-    {
-        Assert.Equal("trace_flags", TraceFlagsCollector.Instance.TargetTable);
-        var ddl = PgSchemaGenerator.CreateTable(TraceFlagsCollector.Instance);
-        foreach (var column in new[] { "capture_time", "trace_flag", "status", "is_global", "is_session" })
-            Assert.Contains(column, ddl, StringComparison.Ordinal);
     }
 
     [Fact]

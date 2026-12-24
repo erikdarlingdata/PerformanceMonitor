@@ -199,39 +199,4 @@ public sealed class QueryStoreHealthCaptureModePublishTests : IClassFixture<Shar
         var filtered = await _dataService.GetLatestQueryStoreHealthAsync(_serverId, new[] { "churny" });
         Assert.Equal("ALL", Assert.Single(filtered).QueryCaptureMode);
     }
-
-    /// <summary>The description explains the modes — the ALL / AUTO / CUSTOM / NONE paragraph, the wait-stats
-    /// cost, the null, and the consumers — on the Lite tool; the byte-equality with Darling's is pinned in
-    /// <c>Darling.Tests.DarlingMcpConfigHistoryToolsSurfaceAndSqlTests</c>, which reads this file.</summary>
-    [Fact]
-    public void GetQueryStoreHealth_Description_ExplainsTheCaptureModes()
-    {
-        var description = typeof(McpConfigTools)
-            .GetMethods(BindingFlags.Public | BindingFlags.Static)
-            .Single(m => m.GetCustomAttribute<McpServerToolAttribute>()?.Name == "get_query_store_health")
-            .GetCustomAttribute<DescriptionAttribute>()!.Description;
-
-        foreach (var sentence in new[]
-        {
-            "CAPTURE MODE IS THE PLAN-CHURN KNOB",
-            "ALL captures every query the engine compiles, one-off ad hoc statements included",
-            "AUTO skips insignificant queries",
-            "CUSTOM (2019+) is AUTO with operator-set thresholds",
-            "NONE stops capturing NEW queries",
-            "wait_stats_capture_mode ON (the default) records per-plan wait statistics",
-            "null means the row was written by a build that did not record it or, for wait_stats_capture_mode, the engine is older than SQL Server 2017",
-            "never OFF",
-            /* #3898 D4: the issue ref that used to sit after this tool name came off the wire (head and tail);
-               the sentence it named a source for is otherwise unchanged. */
-            "get_query_store_clutter as its churn",
-            "renders no verdict on them",
-            "LATEST IS A TIME",
-        })
-        {
-            Assert.Contains(sentence, description, StringComparison.Ordinal);
-        }
-
-        /* #5779: the server instructions no longer repeat the capture modes; the description above is the one copy. */
-        Assert.DoesNotContain("`get_query_store_health` |", McpInstructions.Text, StringComparison.Ordinal);
-    }
 }

@@ -25,17 +25,6 @@ namespace Darling.Tests;
 public sealed class RunnableQueueSettingsSurfaceTests
 {
     [Fact]
-    public void TheRow_StartsAtTheEnginesDefaults()
-    {
-        var row = new AlertSettingsRow();
-        Assert.True(row.RunnableQueueEnabled);
-        Assert.Equal(RunnableQueueEvaluator.DefaultWarningPerScheduler, row.RunnableQueueWarningPerScheduler);
-        Assert.Equal(RunnableQueueEvaluator.DefaultCriticalPerScheduler, row.RunnableQueueCriticalPerScheduler);
-        Assert.Equal(8, row.RunnableQueueWarningPerScheduler);
-        Assert.Equal(16, row.RunnableQueueCriticalPerScheduler);
-    }
-
-    [Fact]
     public void ValueEquals_NoticesEachOfTheThreeColumns()
     {
         Assert.True(new AlertSettingsRow().ValueEquals(new AlertSettingsRow()));

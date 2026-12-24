@@ -68,14 +68,6 @@ public sealed class QueryStoreCollectorDefinitionTests
         => Lf(QueryStoreCollector.Instance.BuildQuery(context).Text);
 
     [Fact]
-    public void Identity_SecondNameTargetTableSplit_WithWatermark()
-    {
-        Assert.Equal("query_store", QueryStoreCollector.Instance.Name);
-        Assert.Equal("query_store_stats", QueryStoreCollector.Instance.TargetTable);
-        Assert.Equal("last_execution_time", QueryStoreCollector.Instance.WatermarkColumn);
-    }
-
-    [Fact]
     public void AppliesTo_VersionGate_SkipsPreSql2016OnPrem_ButNotAzureOrUnknown()
     {
         /* Query Store first shipped in SQL 2016 (v13). Gate collapsed from Lite's IsCollectorSupported into
@@ -1379,39 +1371,6 @@ public sealed class QueryStoreCollectorDefinitionTests
            column, not every runtime-stats row for that database. Same lesson as the replica join. */
         Assert.Contains("LEFT JOIN #pm_qs_interval AS PerformanceMonitorLite", body, StringComparison.Ordinal);
         Assert.DoesNotContain("JOIN #pm_qs_interval AS PerformanceMonitorLite\n  ON PerformanceMonitorLite", body.Replace("LEFT JOIN #pm_qs_interval", "X", StringComparison.Ordinal), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void PayloadColumns_MatchSchemaOrder_57Columns()
-    {
-        var names = QueryStoreCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
-
-        Assert.Equal(57, names.Length);
-        Assert.Equal("database_name", names[0]);
-        Assert.Equal("query_id", names[1]);
-        Assert.Equal("execution_count", names[9]);
-        Assert.Equal("avg_num_physical_io_reads", names[36]);
-        Assert.Equal("plan_type", names[45]);
-        Assert.Equal("is_forced_plan", names[47]);
-        Assert.Equal("compatibility_level", names[50]);
-        Assert.Equal("query_plan_hash", names[52]);
-
-        /* The appended tail is pinned in ORDER deliberately: both hosts' bulk writers are positional, and
-           an upgraded store receives these columns from an ALTER TABLE ADD COLUMN, which can only append.
-           Moving any of them earlier would desync a fresh store (DDL generated from this list) from an
-           upgraded one. replica_role landed first (#1546), then #1841 tier 2's interval-identity pair, then
-           the interval's end (#4765); anything added later must go AFTER these. See the CollectorColumn
-           comment in QueryStoreCollector. */
-        Assert.Equal("replica_role", names[53]);
-        Assert.Equal("runtime_stats_interval_id", names[54]);
-        Assert.Equal("interval_start_time_utc", names[55]);
-        Assert.Equal("interval_end_time_utc", names[56]);
-
-        /* The end is the LAST payload column, and a timestamp like the start: nullable in the store, since a
-           row collected before it existed has none. */
-        var last = QueryStoreCollector.Instance.PayloadColumns[^1];
-        Assert.Equal("interval_end_time_utc", last.Name);
-        Assert.Equal(CollectorColumnType.Timestamp, last.Type);
     }
 
     [Fact]

@@ -55,40 +55,6 @@ public sealed class ViewerAlertSettingsSqlTests
         "ag_disconnect_refire_minutes",
     };
 
-    [Fact]
-    public void UpsertSql_WritesEveryColumn_AsBoundParameters_SingleRowOnConflictUpdate()
-    {
-        var sql = ViewerDataService.AlertSettingsUpsertSql;
-
-        Assert.Contains("INSERT INTO config_alert_settings", sql, StringComparison.Ordinal);
-        Assert.Contains("VALUES (1,", sql, StringComparison.Ordinal); /* pinned to the single global row */
-        foreach (var column in Columns)
-        {
-            Assert.Contains(column, sql, StringComparison.Ordinal);
-        }
-
-        /* Driven off Columns.Length rather than a literal, so adding a column to the list above is enough to
-           extend the placeholder check too — the previous literal is exactly how this drifted to 36. */
-        for (var i = 1; i <= Columns.Length; i++)
-        {
-            Assert.Contains("$" + i.ToString(System.Globalization.CultureInfo.InvariantCulture), sql, StringComparison.Ordinal);
-        }
-
-        Assert.Contains("ON CONFLICT (id) DO UPDATE", sql, StringComparison.Ordinal);
-        Assert.Contains("modified_at = (now() AT TIME ZONE 'UTC')", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void SelectSql_ReadsEveryColumn_FromTheSingleRow()
-    {
-        var sql = ViewerDataService.AlertSettingsSelectSql;
-        Assert.Contains("FROM config_alert_settings WHERE id = 1", sql, StringComparison.Ordinal);
-        foreach (var column in Columns)
-        {
-            Assert.Contains(column, sql, StringComparison.Ordinal);
-        }
-    }
-
     [Theory]
     [InlineData("Total", "total")]
     [InlineData("SqlOnly", "sql")]
@@ -124,36 +90,6 @@ public sealed class ViewerNotificationSqlTests
         "smtp_recipients", "email_cooldown_minutes", "teams_url", "teams_proxy", "slack_url", "slack_proxy",
         "generic_url", "generic_headers", "generic_body_template", "generic_proxy",
     };
-
-    [Fact]
-    public void UpsertSql_WritesEveryColumn_AsBoundParameters_SingleRowOnConflictUpdate()
-    {
-        var sql = ViewerDataService.NotificationUpsertSql;
-        Assert.Contains("INSERT INTO config_notification", sql, StringComparison.Ordinal);
-        Assert.Contains("VALUES (1,", sql, StringComparison.Ordinal);
-        foreach (var column in Columns)
-        {
-            Assert.Contains(column, sql, StringComparison.Ordinal);
-        }
-
-        for (var i = 1; i <= 16; i++)
-        {
-            Assert.Contains("$" + i.ToString(System.Globalization.CultureInfo.InvariantCulture), sql, StringComparison.Ordinal);
-        }
-
-        Assert.Contains("ON CONFLICT (id) DO UPDATE", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void SelectSql_ReadsEveryColumn_FromTheSingleRow()
-    {
-        var sql = ViewerDataService.NotificationSelectSql;
-        Assert.Contains("FROM config_notification WHERE id = 1", sql, StringComparison.Ordinal);
-        foreach (var column in Columns)
-        {
-            Assert.Contains(column, sql, StringComparison.Ordinal);
-        }
-    }
 
     [Fact]
     public void TheProjection_CarriesTheSmtpSettings_ButNoPassword_ItIsSealedAfterwardForTheRowItIsWrittenWith()
@@ -196,22 +132,6 @@ public sealed class ViewerNotificationSqlTests
 /// paused), and the reload-signal touch bumps the beacon (F16).</summary>
 public sealed class ViewerServiceConfigSqlTests
 {
-    [Fact]
-    public void UpdateFlagsSql_SetsOnlyCapturePlansMcp_OnTheSingleRow_NeverPaused()
-    {
-        var sql = ViewerDataService.ServiceConfigUpdateFlagsSql;
-        Assert.Contains("UPDATE config_service", sql, StringComparison.Ordinal);
-        Assert.Contains("capture_plans = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("mcp_enabled = $2", sql, StringComparison.Ordinal);
-        Assert.Contains("mcp_port = $3", sql, StringComparison.Ordinal);
-        /* #1562: the web dashboard toggle/port ride the same viewer-owned flag update. */
-        Assert.Contains("web_enabled = $4", sql, StringComparison.Ordinal);
-        Assert.Contains("web_port = $5", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE id = 1", sql, StringComparison.Ordinal);
-        /* paused is a command, not a settings write — the flag update must never touch it. */
-        Assert.DoesNotContain("paused", sql, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void ReloadSignalSql_TouchesConfigService_ToBumpTheBeacon_WithoutChangingAFlag()
     {

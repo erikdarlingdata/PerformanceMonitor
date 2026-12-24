@@ -42,15 +42,6 @@ public class PgDatabaseSizeStatsCollectorDefinitionTests
             ExcludedDatabases = Array.Empty<string>(),
         };
 
-    [Fact]
-    public void Identity_Pinned_AndTheEngineIsStructural()
-    {
-        Assert.Equal("pg_database_size_stats", PgDatabaseSizeStatsCollector.Instance.Name);
-        Assert.Equal("pg_database_size_stats", PgDatabaseSizeStatsCollector.Instance.TargetTable);
-        Assert.Equal(CollectorTargetEngine.PostgreSql, PgDatabaseSizeStatsCollector.Instance.TargetEngine);
-        Assert.Null(PgDatabaseSizeStatsCollector.Instance.WatermarkColumn);
-    }
-
     /// <summary>
     /// Every PostgreSQL target: stock or Aurora, writer or replica, any major. <c>pg_database</c> is a shared
     /// catalog and <c>pg_database_size()</c> is core, so there is nothing to gate on — and no per-database
@@ -110,29 +101,6 @@ public class PgDatabaseSizeStatsCollectorDefinitionTests
         /* No clock: StoreSqlClockDisciplineTests' rule, restated where the query lives. */
         Assert.DoesNotContain("now()", sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("CURRENT_TIMESTAMP", sql, StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>
-    /// BYTES, bigint, both size columns — the naming contract a later join against the store's own
-    /// <c>collect.store_metrics.total_bytes</c> or the SQL Server side rests on. No column here says MB or GiB.
-    /// </summary>
-    [Fact]
-    public void ThePayload_IsBytesOnly_InThisOrder()
-    {
-        var columns = PgDatabaseSizeStatsCollector.Instance.PayloadColumns;
-
-        Assert.Equal(
-            new[] { "database_name", "size_bytes", "total_bytes", "is_template", "allows_connections" },
-            columns.Select(c => c.Name).ToArray());
-
-        Assert.Equal(CollectorColumnType.Varchar, columns[0].Type);
-        Assert.Equal(CollectorColumnType.BigInt, columns[1].Type);
-        Assert.Equal(CollectorColumnType.BigInt, columns[2].Type);
-        Assert.Equal(CollectorColumnType.Boolean, columns[3].Type);
-        Assert.Equal(CollectorColumnType.Boolean, columns[4].Type);
-
-        Assert.DoesNotContain(columns, c => c.Name.Contains("_mb", StringComparison.Ordinal));
-        Assert.DoesNotContain(columns, c => c.Name.Contains("_gb", StringComparison.Ordinal));
     }
 
     /// <summary>

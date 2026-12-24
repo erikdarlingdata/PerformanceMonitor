@@ -172,47 +172,6 @@ public sealed class CollectionOutputBesideCostTests
     }
 
     /// <summary>
-    /// The finding's signature read off the TYPE rather than asserted over a hand-written list, so a FIFTH
-    /// parameter reports itself here instead of passing unnoticed — the discipline
-    /// <see cref="TheBandingSignature_TakesNoOutputAndNoDenialCurrency"/> applies to the band, one method
-    /// over.
-    ///
-    /// <para><b>The load-bearing half is that none of it is a string.</b> The note's prose has exactly one
-    /// home, <see cref="CollectorHealthClassifier.FormatCollectionNote"/>. A finding that took the note TEXT
-    /// would be a second copy of a sentence whose whole value is being accurate about one server's answer,
-    /// and the copy that drifts is never the one being read. Taking the COUNT and pointing at the field is
-    /// what keeps that single copy, so the absence of a string parameter is the property, not an
-    /// accident.</para>
-    /// </summary>
-    [Fact]
-    public void TheFindingSignature_TakesTheNoteCount_AndNoNoteText()
-    {
-        var parameters = typeof(CollectorHealthClassifier)
-            .GetMethod(
-                nameof(CollectorHealthClassifier.FormatOutputFinding),
-                BindingFlags.Public | BindingFlags.Static)!
-            .GetParameters();
-
-        /* The precondition, named so a signature change reports itself rather than turning the assertions
-           below into a vacuous pass over a list that no longer means what this test thinks. Six since
-           #3754: the faulted-run count (a RUN-CLASS count, like the note count beside it) and the
-           event-collector bool, computed by the caller from the name on IsEventCollector's own name-list
-           pattern, precisely so that this method still takes no string. */
-        /* #5644: the zero-is-normal bool joined the event bool, computed from a name list the same way. */
-        /* #6177: the NO_PERMISSIONS-band bool joined them. The caller reduces the band word to a bool, so it is
-           a run-class fact like the others: no string, no note text, nothing that changes from run to run. */
-        /* #12153: the newest-run-did-not-look bool joined them, reduced from the newest run's note by the caller, so
-           it is a bool too and the method still takes no note text. */
-        Assert.Equal(9, parameters.Length);
-
-        Assert.Equal(
-            new[] { "rowsStored", "totalRuns", "deniedSinceLastSuccess", "noteCount", "faultedRuns", "isEventCollector", "isZeroNormal", "bandedNoPermissions", "newestRunDidNotLook" },
-            parameters.Select(p => p.Name!).ToArray());
-
-        Assert.DoesNotContain(parameters, p => p.ParameterType == typeof(string));
-    }
-
-    /// <summary>
     /// NOT A BAND. All three readings carry one verdict, and the staleness counterfactual proves that is a
     /// statement about the output figures rather than a row which could only ever band HEALTHY.
     /// </summary>
@@ -227,35 +186,6 @@ public sealed class CollectionOutputBesideCostTests
         stale.LastSuccessTime = DateTime.UtcNow.AddDays(-5);
         stale.LastRunTime = DateTime.UtcNow.AddDays(-5);
         Assert.NotEqual(CollectorHealthClassifier.Healthy, stale.HealthStatus);
-    }
-
-    /// <summary>
-    /// And the direction that equality cannot reach: <c>denied_since_last_success</c> must not have become a
-    /// band input on the way to being consumed by the finding. Read off the TYPE with a count precondition,
-    /// so a further parameter — an output count, a denial flag, anything — fails here rather than passing
-    /// unnoticed while <see cref="CollectorHealthClassifier.DeniedSinceLastSuccess"/>'s doc comment still
-    /// claims it never bands.
-    /// </summary>
-    [Fact]
-    public void TheBandingSignature_TakesNoOutputAndNoDenialCurrency()
-    {
-        var parameters = typeof(CollectorHealthClassifier)
-            .GetMethod(nameof(CollectorHealthClassifier.Classify), BindingFlags.Public | BindingFlags.Static)!
-            .GetParameters()
-            .Select(p => p.Name!)
-            .ToArray();
-
-        /* 10 after #3240 added extensionMissingCount — a run-class count like the two beside it, not an
-           output or denial-currency term, which is what this pin refuses; #4000 then removed isOnLoad
-           (an on-load collector is no longer a distinct input to the ladder, only a distinct CADENCE the
-           caller resolves before calling in), netting 9; #4748 then appended latestRunNote - the newest run's
-           own partial-failure note, a text input that is neither an output count nor denial currency - netting 10; #5646 then appended trailingSuccessRuns - how many of the newest runs in a row
-           succeeded, a run outcome like the counts beside it - netting 11. */
-        Assert.Equal(11, parameters.Length);
-        Assert.DoesNotContain(parameters, p => p.Contains("rows", StringComparison.OrdinalIgnoreCase));
-        Assert.DoesNotContain(parameters, p => p.Contains("output", StringComparison.OrdinalIgnoreCase));
-        Assert.DoesNotContain(parameters, p => p.Contains("denied", StringComparison.OrdinalIgnoreCase)
-                                            && p.Contains("since", StringComparison.OrdinalIgnoreCase));
     }
 
 

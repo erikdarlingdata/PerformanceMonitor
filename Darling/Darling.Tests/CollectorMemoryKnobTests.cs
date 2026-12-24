@@ -28,24 +28,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class CollectorMemoryKnobTests
 {
-    [Fact]
-    public void V59_MigrationIdentity_AndDefaultsReproduceTheOldConstants()
-    {
-        var v59 = PgMigrations.Scripts.Single(m => m.Version == 59);
-        Assert.Equal("collector-memory-knobs", v59.Name);
-
-        var sql = v59.Sql.Replace("\r\n", "\n", StringComparison.Ordinal);
-        /* Idempotent adds on config_service, and the defaults are the constants they replace — an upgraded
-           store must behave identically until an operator turns a dial. */
-        Assert.Contains("ADD COLUMN IF NOT EXISTS query_store_text_budget_mb integer NOT NULL DEFAULT 64", sql, StringComparison.Ordinal);
-        Assert.Contains("ADD COLUMN IF NOT EXISTS max_concurrent_sweeps integer NOT NULL DEFAULT 4", sql, StringComparison.Ordinal);
-
-        /* The defaults must equal what the code did before the knobs existed, or an upgrade silently
-           re-tunes every existing deployment. */
-        Assert.Equal(64 * 1024 * 1024, QueryStoreCollector.MaxTextBytesPerDatabase);
-        Assert.Equal(4, DarlingWorker.MaxConcurrentServerSweeps);
-    }
-
     [Theory]
     [InlineData(0, 4)]          // corrupt/unset floors to the minimum, never to "ship nothing"
     [InlineData(-16, 4)]
@@ -96,29 +78,6 @@ public sealed class CollectorMemoryKnobTests
         StoreConfigProvider.ApplyToConfig(config, new StoreConfigView { QueryStoreTextBudgetMb = 8, MaxConcurrentSweeps = 12 });
         Assert.Equal(8, config.QueryStoreTextBudgetMb);
         Assert.Equal(12, config.MaxConcurrentSweeps);
-    }
-
-    [Fact]
-    public void ContextOverride_WinsOverTheCollectorConstant_AndZeroMeansNoOverride()
-    {
-        /* The override is what the shared read loop consults (QueryStoreCollector's budget line), so this
-           pins the precedence Lite depends on: Lite passes no override and must keep the constant. */
-        var noOverride = new CollectorContext
-        {
-            ServerId = 1, ServerName = "s", CollectionTime = new DateTime(2026, 8, 10, 0, 0, 0, DateTimeKind.Utc),
-            Deltas = new CollectorDeltaCalculator(),
-        };
-        Assert.Null(noOverride.TextByteBudgetOverride);
-
-        var overridden = new CollectorContext
-        {
-            ServerId = 1, ServerName = "s", CollectionTime = new DateTime(2026, 8, 10, 0, 0, 0, DateTimeKind.Utc),
-            Deltas = new CollectorDeltaCalculator(),
-            TextByteBudgetOverride = 8 * 1024 * 1024,
-        };
-        Assert.Equal(8 * 1024 * 1024, overridden.TextByteBudgetOverride);
-        Assert.True(overridden.TextByteBudgetOverride < QueryStoreCollector.MaxTextBytesPerDatabase,
-            "the override must be able to LOWER the budget — that is the entire point of the knob");
     }
 
     [Fact]

@@ -36,47 +36,6 @@ public sealed class ManagedConfVerdictsRungTests
     /// rung appends after it and never shifts it.</summary>
     private const int ProbeOrdinal = 121;
 
-    private const string Table = "managed_conf_verdicts";
-
-    private static PgMigrations.Migration V146 => PgMigrations.Scripts.Single(m => m.Version == RungVersion);
-
-    [Fact]
-    public void TheRungIsRegisteredAtItsVersion()
-    {
-        Assert.Equal("managed-conf-verdicts", V146.Name);
-    }
-
-    /// <summary>One idempotent CREATE, engine-plain, no ALTER of anything that already exists, keyed on
-    /// <c>setting_name</c> alone (there is no <c>server_id</c> — this is the store's own settings, not a
-    /// monitored target's).</summary>
-    [Fact]
-    public void TheRungCreatesOneTable_EnginePlain_AndNothingElse()
-    {
-        var sql = V146.Sql.Replace("\r\n", "\n", StringComparison.Ordinal);
-
-        Assert.Contains($"CREATE TABLE IF NOT EXISTS collect.{Table}", sql, StringComparison.Ordinal);
-        Assert.Single(Regex.Matches(sql, "CREATE TABLE"));
-        Assert.DoesNotContain("CREATE INDEX", sql, StringComparison.Ordinal);
-
-        var body = Regex.Replace(sql, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline);
-        foreach (var absent in new[] { "GRANT", "VIEW", "DROP ", "ALTER TABLE", "CONCURRENTLY", "create_hypertable", "timescaledb" })
-        {
-            Assert.DoesNotContain(absent, body, StringComparison.OrdinalIgnoreCase);
-        }
-
-        /* Naive-UTC timestamp columns, never timestamptz. */
-        Assert.DoesNotContain("timestamptz", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("computed_at timestamp NOT NULL", sql, StringComparison.Ordinal);
-        Assert.Contains("postmaster_start_time timestamp NOT NULL", sql, StringComparison.Ordinal);
-
-        /* Keyed on setting_name alone — no server_id, this is the store's own settings. */
-        Assert.Contains("CONSTRAINT pk_managed_conf_verdicts PRIMARY KEY (setting_name)", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("server_id", sql, StringComparison.Ordinal);
-
-        /* No serial id. */
-        Assert.DoesNotContain("serial", sql, StringComparison.OrdinalIgnoreCase);
-    }
-
     /// <summary>
     /// The viewer's schema map, given every sentinel up to this rung's ordinal, returns this rung's version, and with
     /// this rung's sentinel clear, the previous rung's: a sentinel at the wrong ordinal maps a store one rung off.

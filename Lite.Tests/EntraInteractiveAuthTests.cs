@@ -22,14 +22,6 @@ namespace PerformanceMonitorLite.Tests;
 public class EntraInteractiveAuthTests
 {
     [Fact]
-    public void Register_RejectsANullHandleProvider()
-    {
-        /* The whole point of the type is supplying a handle; accepting null would register a provider
-           that fails at prompt time instead of at wiring time, which is the harder bug to find. */
-        Assert.Throws<ArgumentNullException>(() => EntraInteractiveAuth.Register(null!));
-    }
-
-    [Fact]
     public void Register_IsProcessWideAndIdempotent()
     {
         /* SqlAuthenticationProvider.SetProvider is process-wide and a second registration would

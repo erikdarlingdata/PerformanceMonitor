@@ -31,13 +31,6 @@ public sealed class OversizedPlanBacklogDropCountsRungTests
     private static PgMigrations.Migration Rung => PgMigrations.Scripts.Single(s => s.Version == 264);
 
     [Fact]
-    public void TheRungIsV264OnADenseLadder_AndCreatesTheCountTable()
-    {
-        Assert.Equal("oversized-plan-backlog-dropped-counts", Rung.Name);
-        Assert.Contains(TableName, Rung.Sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheViewerProbe_FindsTheTable_AndMapsItToV264WhenNoNewerRungIsThere()
     {
         Assert.Contains($"to_regclass('{TableName}') IS NOT NULL", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);

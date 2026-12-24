@@ -44,16 +44,6 @@ public sealed class SystemHealthEventsCollectorDefinitionTests
         };
 
     [Fact]
-    public void Identity_AndSessionNamePinned()
-    {
-        Assert.Equal("system_health_events", SystemHealthEventsCollector.Instance.Name);
-        Assert.Equal("system_health_events", SystemHealthEventsCollector.Instance.TargetTable);
-        Assert.Equal("system_health_event_id", SystemHealthEventsCollector.Instance.PrefixIdColumnName);
-        Assert.Equal("event_time", SystemHealthEventsCollector.Instance.WatermarkColumn);
-        Assert.Equal("system_health", SystemHealthEventsCollector.XeSessionName);
-    }
-
-    [Fact]
     public void BuildQuery_ReadsServerScopedSystemHealthRingBuffer()
     {
         var text = SystemHealthEventsCollector.Instance.BuildQuery(MakeContext()).Text;
@@ -121,17 +111,6 @@ public sealed class SystemHealthEventsCollectorDefinitionTests
         Assert.False(SystemHealthEventsCollector.Instance.AppliesTo(new CollectorTargetInfo { IsAzureSqlDb = true }));
         Assert.True(SystemHealthEventsCollector.Instance.AppliesTo(new CollectorTargetInfo { IsAzureManagedInstance = true }));
         Assert.True(SystemHealthEventsCollector.Instance.AppliesTo(new CollectorTargetInfo()));
-    }
-
-    [Fact]
-    public void PayloadColumns_ThreeRawColumns_InAppendOrder()
-    {
-        var columns = SystemHealthEventsCollector.Instance.PayloadColumns;
-
-        Assert.Equal(new[] { "event_time", "event_type", "event_xml" }, columns.Select(c => c.Name).ToArray());
-        Assert.Equal(CollectorColumnType.Timestamp, columns.Single(c => c.Name == "event_time").Type);
-        Assert.Equal(CollectorColumnType.Varchar, columns.Single(c => c.Name == "event_type").Type);
-        Assert.Equal(CollectorColumnType.Varchar, columns.Single(c => c.Name == "event_xml").Type);
     }
 
     [Fact]

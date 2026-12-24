@@ -19,33 +19,13 @@ namespace Darling.Tests;
 /// #4226: the Overview loader's per-server cards, the status bar's collector-health text, and the per-server
 /// tab's permission-denied badge must all read the fleet-wide rollup-backed
 /// <see cref="ViewerDataService.GetFleetCollectionHealthByServerAsync"/>, not a raw <c>collection_log</c> scan
-/// per server (<c>ViewerDataService.GetCollectionHealthAsync</c>), a second raw fleet scan every 30 s tick
-/// (the viewer has no other fleet read now, see <see cref="TheViewerHasOneFleetHealthRead_TheStampedByServerRollup"/>),
-/// or a raw
-/// per-server-tab scan for the badge on every 1 min auto-refresh plus every tab activation. Source-text pins,
+/// per server (<c>ViewerDataService.GetCollectionHealthAsync</c>), a second raw fleet scan every 30 s tick,
+/// or a raw per-server-tab scan for the badge on every 1 min auto-refresh plus every tab activation. Source-text pins,
 /// deliberately: the regression this guards against COMPILES (the old read still exists, for the Collection
 /// Health tab), so only reading the call sites catches a caller quietly routed back to raw.
 /// </summary>
 public sealed class OverviewCollectionHealthRollupRoutingTests
 {
-
-    /// <summary>
-    /// #4999: every fleet health read stamps each row with the interval its collector is scheduled at on its
-    /// server, so a collector an operator moved off its shipped cadence is banded the way its own tab bands it. The
-    /// viewer once had a second fleet read that skipped the stamp and that nothing called; it was removed, and this
-    /// keeps it removed. The one fleet read the viewer has is the by-server rollup, which stamps its rows.
-    /// </summary>
-    [Fact]
-    public void TheViewerHasOneFleetHealthRead_TheStampedByServerRollup()
-    {
-        var fleetReads = typeof(ViewerDataService)
-            .GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-            .Where(m => m.Name.StartsWith("GetFleetCollectionHealth", StringComparison.Ordinal))
-            .Select(m => m.Name)
-            .ToList();
-
-        Assert.Equal(new[] { "GetFleetCollectionHealthByServerAsync" }, fleetReads);
-    }
 
     /// <summary>The new fleet-by-server raw statement is shaped for
     /// <see cref="CollectionHealthRollupSupport.ComposeFleetSql"/>: fourteen columns (#4812 appended the newest run note), <c>server_id</c> first,

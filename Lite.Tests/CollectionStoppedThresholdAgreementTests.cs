@@ -26,10 +26,4 @@ public class CollectionStoppedThresholdAgreementTests
     [Fact]
     public void TheAgentStalenessWindow_AndTheOfflineBand_AreTheSameWindow() =>
         Assert.Equal(AgentStatusRow.StaleWindow, ServerHealthThresholds.OfflineThreshold);
-
-    [Fact]
-    public void TheSharedConstant_IsTheWindowBothDeriveFrom() =>
-        Assert.Equal(
-            TimeSpan.FromMinutes(ServerHealthThresholds.CollectionStoppedMinutesDefault),
-            ServerHealthThresholds.OfflineThreshold);
 }

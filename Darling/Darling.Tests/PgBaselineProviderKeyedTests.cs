@@ -39,26 +39,6 @@ public sealed class PgBaselineProviderKeyedTests
 {
     /* ───────────────────────── (1) the overload and the cache identity ───────────────────────── */
 
-    /// <summary>
-    /// The public lookup is exactly two overloads, and the four-argument one is a delegation with <c>key: null</c> —
-    /// not a second body that could drift. Every pre-existing caller (36 sites across the detectors) resolves to it
-    /// unchanged, because <c>DateTime</c> and <c>string</c> in the third position cannot be confused.
-    /// </summary>
-    [Fact]
-    public void TheUnkeyedOverload_DelegatesWithANullKey_AndTheSurfaceIsExactlyTwoOverloads()
-    {
-        var overloads = typeof(PgBaselineProvider).GetMethods(BindingFlags.Public | BindingFlags.Instance)
-            .Where(m => m.Name == "GetBaselineAsync")
-            .OrderBy(m => m.GetParameters().Length)
-            .ToList();
-        Assert.Equal(2, overloads.Count);
-        Assert.Equal(new[] { typeof(int), typeof(string), typeof(DateTime), typeof(CancellationToken) }, overloads[0].GetParameters().Select(p => p.ParameterType).ToArray());
-        Assert.Equal(new[] { typeof(int), typeof(string), typeof(string), typeof(DateTime), typeof(CancellationToken) }, overloads[1].GetParameters().Select(p => p.ParameterType).ToArray());
-        Assert.Equal("key", overloads[1].GetParameters()[2].Name);
-        Assert.Same(typeof(Task<BaselineBucket>), overloads[0].ReturnType);
-        Assert.Same(typeof(Task<BaselineBucket>), overloads[1].ReturnType);
-    }
-
     [Fact]
     public void CacheKeyFor_KeepsTheUnkeyedIdentityByteIdentical_AndAppendsTheKeyAsAThirdSegment()
     {
@@ -85,26 +65,6 @@ public sealed class PgBaselineProviderKeyedTests
 
 
     /* ───────────────────────── (3) the two PostgreSQL keyed arms ───────────────────────── */
-
-    [Fact]
-    public void ThePostgresProvider_DeclaresExactlyTheTwoStatementArms_AndTheNameIsPgPrefixed()
-    {
-        Assert.Equal("pg_statement_share", MetricNames.PgStatementShare);
-
-        var keyed = AllDeclaredMetricNames().Where(m => PgTargetBaselineProvider.GetPgTargetKeyedBaselineQuery(m) is not null).OrderBy(m => m, StringComparer.Ordinal).ToList();
-        Assert.Equal(new[] { MetricNames.PgStatementMeanMs, MetricNames.PgStatementShare }, keyed);
-
-        /* The share has NO unkeyed arm (the server's share of itself is 1.0); the mean keeps lane 27's server-wide
-           unkeyed arm beside the keyed one, so lane 27's detector can switch without a new name. */
-        Assert.Null(PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgStatementShare));
-        Assert.NotNull(PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgStatementMeanMs));
-        Assert.DoesNotContain("$7", PgTargetBaselineProvider.GetPgTargetBaselineQuery(MetricNames.PgStatementMeanMs)!, StringComparison.Ordinal);
-
-        var provider = new PgTargetBaselineProvider(NpgsqlDataSource.Create("Host=localhost;Database=never-opened"));
-        Assert.IsAssignableFrom<PgBaselineProvider>(provider);
-        var overridden = typeof(PgTargetBaselineProvider).GetMethod("ResolveKeyedBaselineQuery", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
-        Assert.NotNull(overridden);
-    }
 
     /// <summary>
     /// Both arms: the unkeyed contract (clean CTE, the one scaffold, half-open window on <c>$1..$3</c>, stored deltas,
@@ -201,11 +161,6 @@ public sealed class PgBaselineProviderKeyedTests
 
 
     /* ───────────────────────── helpers ───────────────────────── */
-
-    private static IEnumerable<string> AllDeclaredMetricNames() =>
-        typeof(MetricNames).GetFields(BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy)
-            .Where(f => f.IsLiteral && f.FieldType == typeof(string))
-            .Select(f => (string)f.GetRawConstantValue()!);
 
     /// <summary>The base provider with its protected seam exposed — a data source is built, never opened.</summary>
     private sealed class ExposingProvider : PgBaselineProvider

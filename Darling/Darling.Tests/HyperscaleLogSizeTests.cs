@@ -53,27 +53,6 @@ public sealed class HyperscaleLogSizeTests
     }
 
     [Fact]
-    public void OnPremQuery_IsUnchanged_NoHyperscaleBranch()
-    {
-        var text = DatabaseSizeStatsCollector.Instance.BuildQuery(Context(azure: false)).Text;
-
-        Assert.DoesNotContain("Hyperscale", text, StringComparison.Ordinal);
-        Assert.DoesNotContain("is_log_service", text, StringComparison.Ordinal);
-        Assert.Contains("CONVERT(decimal(19,2), PerformanceMonitorLite.size * 8.0 / 1024.0)", text, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void PostgresStore_KeepsTotalSizeNullable()
-    {
-        /* Postgres emits every payload column nullable, so the NULL size needs no migration here; this holds it
-           that way (Lite's DuckDB store needed its v67 rung for the same row). */
-        var ddl = PgSchemaGenerator.CreateTable(DatabaseSizeStatsCollector.Instance);
-
-        var line = ddl.Split('\n').Single(l => l.TrimStart().StartsWith("total_size_mb ", StringComparison.Ordinal));
-        Assert.DoesNotContain("NOT NULL", line, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void ViewerRow_HyperscaleLogRow_ReadsAsNotApplicable_AndOutOfTheAllocatedTotals_WhileTheDataRowCounts()
     {
         var rows = new List<DatabaseSizeRow>

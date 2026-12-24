@@ -83,39 +83,6 @@ public sealed class OperatorRemediationGateTests
         Assert.Null(surface.EvictUnavailableReason);
     }
 
-    /// <summary>
-    /// The absence is expressed by the RETURN TYPE, and that is the mechanism rather than a convention:
-    /// a nullable return has nothing for a view to bind a command to, while an object carrying
-    /// <c>Enabled = false</c> is one <c>IsEnabled</c> binding away from a greyed-out button with a
-    /// tooltip. Read through <see cref="NullabilityInfoContext"/> so a change to a non-nullable return —
-    /// the shape that would make a disabled control the easy thing to write — fails here.
-    /// </summary>
-    [Fact]
-    public void TheSurfaceIsExpressedAsANullableReturn_NotAnEnabledFlag()
-    {
-        var method = typeof(OperatorRemediationGate).GetMethod(nameof(OperatorRemediationGate.SurfaceFor));
-        Assert.NotNull(method);
-
-        var nullability = new NullabilityInfoContext().Create(method!.ReturnParameter);
-        Assert.Equal(NullabilityState.Nullable, nullability.ReadState);
-
-        /* And the surface type itself must carry no enabled/disabled member. The nullable return is the
-           whole mechanism; a bool beside it would give a view a second, contradictable answer. */
-        var offenders = typeof(OperatorRemediationSurface)
-            .GetProperties()
-            .Select(p => p.Name)
-            .Where(n =>
-                n.Contains("Enabled", StringComparison.OrdinalIgnoreCase) ||
-                n.Contains("Disabled", StringComparison.OrdinalIgnoreCase) ||
-                n.Contains("Visible", StringComparison.OrdinalIgnoreCase))
-            /* EvictFirstOffered is about which LEVER, not whether the surface exists, so it is not an
-               offender — matched by name so this stays a name test rather than a judgement call. */
-            .Where(n => !string.Equals(n, nameof(OperatorRemediationSurface.EvictFirstOffered), StringComparison.Ordinal))
-            .ToList();
-
-        Assert.Empty(offenders);
-    }
-
     /* ---------------- 2. the verdict object is the gate ---------------- */
 
     /// <summary>

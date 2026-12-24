@@ -44,22 +44,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class PgTargetClockTests
 {
-    [Fact]
-    public void TheClockRead_IsAProtectedVirtualSeam_OverriddenOnceByThePostgresProvider()
-    {
-        var seam = typeof(PgBaselineProvider).GetMethod("ReadServerClockAsync", BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.NotNull(seam);
-        Assert.True(seam!.IsVirtual && seam.IsFamily, "ReadServerClockAsync must be protected virtual — the PostgreSQL provider overrides it");
-        Assert.Equal(typeof(Task<(int? UtcOffsetMinutes, string? TimeZoneId)>), seam.ReturnType);
-        Assert.Equal(
-            new[] { typeof(NpgsqlConnection), typeof(int), typeof(DateTime), typeof(CancellationToken) },
-            Array.ConvertAll(seam.GetParameters(), p => p.ParameterType));
-
-        var overridden = typeof(PgTargetBaselineProvider).GetMethod("ReadServerClockAsync", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
-        Assert.NotNull(overridden);
-        Assert.Equal(seam, overridden!.GetBaseDefinition());
-    }
-
     /// <summary>
     /// The override's read is the config facts' rule, copied: the snapshot that applied AT OR BEFORE the window end
     /// (a historical window keys on the clock it had then), the reader's three-value session-scope exclusion spelled

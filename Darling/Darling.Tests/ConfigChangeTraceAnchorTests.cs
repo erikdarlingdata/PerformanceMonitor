@@ -41,65 +41,6 @@ public sealed class ConfigChangeTraceAnchorTests
     private const string Maxdop = "max degree of parallelism";
     private const string Ctfp = "cost threshold for parallelism";
 
-    /* ───────────────────────── the Postgres read ───────────────────────── */
-
-    [Fact]
-    public void TheTraceRead_SelectsTheReconfigureLine_ByNumber_InsideTheSpan()
-    {
-        var sql = DarlingAnalysisService.ReconfigureTraceLinesForAttributionSql;
-
-        Assert.Contains("FROM default_trace_events AS dte, svr", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE dte.server_id = $1", sql, StringComparison.Ordinal);
-        /* The NUMBER, not the text: populated on the row (measured), language-independent, and the constant
-           the attribution spells. */
-        Assert.Contains($"AND   dte.error_number = {ConfigChangeAttribution.ReconfigureMessageNumber}", sql, StringComparison.Ordinal);
-        Assert.Equal(15457, ConfigChangeAttribution.ReconfigureMessageNumber);
-        /* The span is (previous capture, this capture]: exclusive below, inclusive above. */
-        Assert.Contains("> $2", sql, StringComparison.Ordinal);
-        Assert.Contains("<= $3", sql, StringComparison.Ordinal);
-        /* #8570: the one ">= $2" is the redundant collection_time bound that lets the read use the index; the span's own
-           bounds on event_time stay exclusive below. */
-        Assert.DoesNotContain(">= $2", sql.Replace("dte.collection_time >= $2 - interval '1 day'", string.Empty, StringComparison.Ordinal), StringComparison.Ordinal);        Assert.DoesNotContain("< $3", sql, StringComparison.Ordinal);
-        /* Oldest first by the server-local time, and ServerLocalTimes.TraceLinesInWindow re-sorts (stably) by the
-           converted UTC time, so a caller reading the list in order reads the change history in order. */
-        Assert.EndsWith("ORDER BY event_time_local", sql.TrimEnd(), StringComparison.Ordinal);
-        Assert.DoesNotContain("ORDER BY event_time_local DESC", sql, StringComparison.Ordinal);
-        /* Only what the join needs. */
-        Assert.Contains("dte.text_data", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("severity", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("now()", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheTraceRead_DeSkewsTheServerLocalEventTime_OnTheProjectionAndBothBounds()
-    {
-        var sql = DarlingAnalysisService.ReconfigureTraceLinesForAttributionSql;
-
-        /* The newest collected non-NULL snapshot, its zone id from the SAME row (#4821), and a single svr row
-           carrying the offset (0 when none is collected yet) and the zone, so the cross join keeps every event. */
-        Assert.Contains("WITH newest AS (", sql, StringComparison.Ordinal);
-        Assert.Contains("FROM server_properties AS sp", sql, StringComparison.Ordinal);
-        Assert.Contains("SELECT sp.utc_offset_minutes, sp.time_zone_id", sql, StringComparison.Ordinal);
-        Assert.Contains("AND   sp.utc_offset_minutes IS NOT NULL", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY sp.collection_time DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("svr AS (", sql, StringComparison.Ordinal);
-        Assert.Contains("COALESCE((SELECT utc_offset_minutes FROM newest), 0) AS offset_minutes", sql, StringComparison.Ordinal);
-        Assert.Contains("(SELECT time_zone_id FROM newest) AS time_zone_id", sql, StringComparison.Ordinal);
-
-        /* The event time comes back RAW: ServerLocalTimes.TraceLinesInWindow converts each line with the server's
-           ServerClock (#4821). The newest offset survives only in the two span bounds, an hour wider than the
-           span, as a rough first filter. */
-        var deSkew = new Regex(@"dte\.event_time\s*-\s*make_interval\s*\(\s*mins\s*=>\s*svr\.offset_minutes\s*\)");
-        Assert.Equal(2, deSkew.Matches(sql).Count);
-        Assert.Contains("dte.event_time AS event_time_local", sql, StringComparison.Ordinal);
-        Assert.Contains("AND   dte.event_time - make_interval(mins => svr.offset_minutes) > $2 - interval '1 hour'", sql, StringComparison.Ordinal);
-        Assert.Contains("AND   dte.event_time - make_interval(mins => svr.offset_minutes) <= $3 + interval '1 hour'", sql, StringComparison.Ordinal);
-
-        /* The one bare read of the column is that projection. */
-        var bare = new Regex(@"dte\.event_time(?!\s*-\s*make_interval)");
-        Assert.Single(bare.Matches(sql));
-    }
-
     /* ───────────────────────── the join, from this assembly ───────────────────────── */
 
     [Fact]

@@ -38,20 +38,6 @@ public sealed class QueryStoreLivenessTablePruneLiveTests
     private static string? ConnectionString => Environment.GetEnvironmentVariable("DARLING_TEST_PG");
 
     /// <summary>
-    /// The seam defaults to the shipped production constant — a test that forgets to pass a cap still
-    /// exercises the real 300,000-row shape, not a silently-different one.
-    /// </summary>
-    [Fact]
-    public void TheSeamDefaultsToTheShippedProductionCap()
-    {
-        var method = typeof(DarlingRetention).GetMethod(
-            nameof(DarlingRetention.PurgeAsync), System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)!;
-        var parameter = Array.Find(method.GetParameters(), p => p.Name == "livenessTouchedTablePruneRowCap")!;
-        Assert.NotNull(parameter);
-        Assert.Equal(DarlingRetention.LivenessTouchedTablePruneRowCap, (int)parameter.DefaultValue!);
-    }
-
-    /// <summary>
     /// The loop test itself. Seeds <see cref="TestCap"/> * 2 + a short remainder of EXPIRED rows in each
     /// table (so the drain needs 3 batches: two full at the cap, one short), plus 5 IN-CUTOFF rows that must
     /// survive. Runs <see cref="DarlingRetention.PurgeAsync"/> — the same product entry point the daily

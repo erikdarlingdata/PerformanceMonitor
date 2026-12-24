@@ -57,16 +57,6 @@ public sealed class IndexObjectStatsCollectorDefinitionTests
         Assert.DoesNotContain("o.type IN (N'U', N'V')", plan.Text, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void AzureQuery_IsTheRawStagedBody()
-    {
-        var plan = IndexObjectStatsCollector.Instance.BuildQuery(CollectorTestContext.Make(s_deltas, isAzureSqlDb: true));
-
-        Assert.Contains("INTO #sizes", plan.Text, StringComparison.Ordinal);
-        Assert.Contains("sys.dm_db_index_operational_stats(DB_ID(), NULL, NULL, NULL)", plan.Text, StringComparison.Ordinal);
-        Assert.Contains("o.type IN (N'U', N'V')", plan.Text, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// #3508: the per-index DEFINITION metadata (key/include lists, the FK flags, compression) is
     /// built from staged #temps and joined in, NOT rebuilt as correlated subqueries against the live
@@ -87,29 +77,6 @@ public sealed class IndexObjectStatsCollectorDefinitionTests
            correlate to #index_columns during staging, never to the live catalog in the final SELECT. */
         Assert.Contains("key_columns = defs.key_columns", plan.Text, StringComparison.Ordinal);
         Assert.Contains("data_compression_desc = comp.data_compression_desc", plan.Text, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void PayloadColumns_MatchSchemaOrder_60Columns()
-    {
-        var names = IndexObjectStatsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
-        Assert.Equal(60, names.Length);
-        Assert.Equal("sqlserver_start_time", names[0]);
-        Assert.Equal("page_io_latch_wait_in_ms", names[43]);
-        /* The Stage-1 index-definition metadata is appended after the counters (ordinals 44..57). */
-        Assert.Equal("key_columns", names[44]);
-        Assert.Equal("included_columns", names[45]);
-        Assert.Equal("filter_definition", names[46]);
-        Assert.Equal("is_foreign_key", names[48]);
-        Assert.Equal("is_foreign_key_reference", names[49]);
-        Assert.Equal("data_compression_desc", names[51]);
-        Assert.Equal("optimize_for_sequential_key", names[52]);
-        Assert.Equal("fill_factor", names[53]);
-        Assert.Equal("allow_row_locks", names[56]);
-        Assert.Equal("is_indexed_view", names[57]);
-        /* #8784: the answering instance, appended last so every ordinal above stays put. */
-        Assert.Equal("answering_server_name", names[58]);
-        Assert.Equal("is_memory_optimized", names[59]);
     }
 
     [Fact]

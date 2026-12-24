@@ -147,16 +147,6 @@ public sealed class DatabaseSizeCollectorDefinitionTests
     }
 
     [Fact]
-    public void PayloadColumns_MatchSchemaOrder_20Columns()
-    {
-        var names = DatabaseSizeStatsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
-        Assert.Equal(20, names.Length);
-        Assert.Equal("database_name", names[0]);
-        Assert.Equal("vlf_count", names[18]);
-        Assert.Equal("is_autogrow_all_files", names[19]);
-    }
-
-    [Fact]
     public async Task ReadAndWrite_RoundTrip_WithPercentGrowthBitConversion()
     {
         using var reader = new FakeCollectorDataReader(

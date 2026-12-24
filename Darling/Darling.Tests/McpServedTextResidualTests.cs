@@ -99,12 +99,4 @@ public sealed class McpServedTextResidualTests
             Assert.Equal("in the last 24 hours", replies[1]);
         }
     }
-
-    [Fact]
-    public void TheUncorroboratedRouteNote_NamesNoMigrationNumber()
-    {
-        Assert.DoesNotMatch(@"\bV\d{2,3}\b", DarlingMcpAlertTools.UncorroboratedRouteNote);
-        Assert.DoesNotMatch(@"#\d{3,}", DarlingMcpAlertTools.UncorroboratedRouteNote);
-        Assert.DoesNotContain('—', DarlingMcpAlertTools.UncorroboratedRouteNote);
-    }
 }

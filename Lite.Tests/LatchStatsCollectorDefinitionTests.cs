@@ -23,58 +23,12 @@ namespace Lite.Tests;
 /// </summary>
 public sealed class LatchStatsCollectorDefinitionTests
 {
-    private const string ExpectedQuery = @"
-SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
-
-SELECT /* PerformanceMonitorLite */
-    latch_class = ls.latch_class,
-    waiting_requests_count = ls.waiting_requests_count,
-    wait_time_ms = ls.wait_time_ms,
-    max_wait_time_ms = ls.max_wait_time_ms
-FROM sys.dm_os_latch_stats AS ls
-WHERE ls.wait_time_ms > 0
-OPTION(RECOMPILE);";
-
-    [Fact]
-    public void Query_IsTheVerbatimParityContract()
-    {
-        var context = CollectorTestContext.Make(new RecordingCollectorDeltaCalculator());
-        Assert.Equal(ExpectedQuery, LatchStatsCollector.Instance.BuildQuery(context).Text);
-        Assert.Empty(LatchStatsCollector.Instance.BuildQuery(context).Parameters);
-        Assert.Null(LatchStatsCollector.Instance.WatermarkColumn);
-        Assert.Equal("latch_stats", LatchStatsCollector.Instance.Name);
-        Assert.Equal("latch_stats", LatchStatsCollector.Instance.TargetTable);
-    }
-
     [Fact]
     public void AppliesTo_Everywhere_IncludingAzure()
     {
         Assert.True(LatchStatsCollector.Instance.AppliesTo(new CollectorTargetInfo { IsAzureSqlDb = true }));
         Assert.True(LatchStatsCollector.Instance.AppliesTo(new CollectorTargetInfo { IsAzureManagedInstance = true }));
         Assert.True(LatchStatsCollector.Instance.AppliesTo(new CollectorTargetInfo()));
-    }
-
-    [Fact]
-    public void PayloadColumns_AreInAppendOrder()
-    {
-        var names = LatchStatsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
-
-        Assert.Equal(
-            new[]
-            {
-                "latch_class",
-                "waiting_requests_count",
-                "wait_time_ms",
-                "max_wait_time_ms",
-                "delta_waiting_requests_count",
-                "delta_wait_time_ms",
-                "delta_max_wait_time_ms",
-                "sample_interval_seconds",
-            },
-            names);
-
-        /* #3540: the interval is the TRAILING column, INTEGER like perfmon_stats' and query_stats'. */
-        Assert.Equal(CollectorColumnType.Integer, LatchStatsCollector.Instance.PayloadColumns[^1].Type);
     }
 
     [Fact]

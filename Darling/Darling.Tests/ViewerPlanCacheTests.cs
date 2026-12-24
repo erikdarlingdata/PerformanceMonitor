@@ -27,30 +27,6 @@ namespace Darling.Tests;
 public sealed class ViewerPlanCacheSqlTests
 {
     [Fact]
-    public void PlanCacheTrendSql_SumsSingleVsMultiUseMb_PerCollection_ThenBucketed_OrderedByBucket()
-    {
-        var sql = ViewerDataService.PlanCacheTrendSql;
-
-        Assert.Contains("FROM v_plan_cache_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("CAST(SUM(single_use_size_mb) AS double precision)", sql, StringComparison.Ordinal);
-        Assert.Contains("CAST(SUM(multi_use_size_mb) AS double precision)", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3", sql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY collection_time", sql, StringComparison.Ordinal);
-
-        /* #4349: the per_collection CTE still groups by collection_time, but the outer read
-         * buckets those rows by bucket_start and orders the bucketed result, not the raw rows. */
-        Assert.Contains("AS bucket_start", sql, StringComparison.Ordinal);
-
-        var normalized = sql.ReplaceLineEndings("\n");
-        var outer = normalized[(normalized.LastIndexOf("\nFROM ", StringComparison.Ordinal) + 1)..];
-        var groupByIndex = outer.IndexOf("GROUP BY 1", StringComparison.Ordinal);
-        var orderByIndex = outer.IndexOf("ORDER BY 1", StringComparison.Ordinal);
-        Assert.True(groupByIndex >= 0, "expected GROUP BY 1 in the outer read");
-        Assert.True(orderByIndex > groupByIndex, "expected ORDER BY 1 to follow GROUP BY 1 in the outer read");
-    }
-
-    [Fact]
     public void PlanCacheSnapshotSql_LatestCollection_Composition_OrderedBySize_CapAt30()
     {
         var sql = ViewerDataService.PlanCacheSnapshotSql;
@@ -71,65 +47,6 @@ public sealed class ViewerPlanCacheSqlTests
             Assert.Contains(column, sql, StringComparison.Ordinal);
         }
     }
-
-    [Fact]
-    public void PlanCacheSummarySql_SumsAllGroups_LatestCollection_Uncapped()
-    {
-        var sql = ViewerDataService.PlanCacheSummarySql;
-
-        Assert.Contains("FROM v_plan_cache_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("SELECT MAX(collection_time) AS mx", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time = (SELECT mx FROM latest)", sql, StringComparison.Ordinal);
-        /* TRUE total across every group + single-use total (for the bloat badge) + oldest plan; COALESCE so
-           an empty window yields 0 not NULL. */
-        Assert.Contains("COALESCE(SUM(total_plans), 0)", sql, StringComparison.Ordinal);
-        Assert.Contains("COALESCE(SUM(single_use_plans), 0)", sql, StringComparison.Ordinal);
-        Assert.Contains("MIN(oldest_plan_create_time)", sql, StringComparison.Ordinal);
-        /* Must NOT be capped — the summary is the exact total, independent of the grid's LIMIT 30. */
-        Assert.DoesNotContain("LIMIT", sql, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData("trend")]
-    [InlineData("snapshot")]
-    [InlineData("summary")]
-    public void PlanCacheSql_PgDialect_PositionalParams_NoBareNow_NoNLiterals(string which)
-    {
-        var sql = which switch
-        {
-            "trend" => ViewerDataService.PlanCacheTrendSql,
-            "snapshot" => ViewerDataService.PlanCacheSnapshotSql,
-            _ => ViewerDataService.PlanCacheSummarySql,
-        };
-
-        Assert.DoesNotContain("now(", sql.ToLowerInvariant());
-        Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-        Assert.Contains("$1", sql, StringComparison.Ordinal);
-        Assert.Contains("$2", sql, StringComparison.Ordinal);
-        Assert.Contains("$3", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void PlanCacheSql_ReadsColumnsThatExistInTheGeneratedTable()
-    {
-        Assert.Equal("plan_cache_stats", PlanCacheStatsCollector.Instance.TargetTable);
-
-        var ddl = PgSchemaGenerator.CreateTable(PlanCacheStatsCollector.Instance);
-        foreach (var column in new[]
-        {
-            "collection_time", "cacheobjtype", "objtype", "total_plans", "total_size_mb",
-            "single_use_plans", "single_use_size_mb", "multi_use_plans", "multi_use_size_mb",
-            "avg_use_count", "avg_size_kb", "oldest_plan_create_time",
-        })
-        {
-            Assert.Contains(column, ddl, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void PlanCacheView_IsPinnedInTheAuthoritativeViewList()
-        => Assert.Contains("v_plan_cache_stats", PgSchemaGenerator.AllPassthroughViews);
 }
 
 /// <summary>

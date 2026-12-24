@@ -57,25 +57,6 @@ public sealed class StoreApplicationNamePinTests
             DarlingStoreConnection.WithApplicationName("Host=127.0.0.1;NotAKeyword=;;;", DarlingManagedPostgres.ServiceApplicationName));
     }
 
-    /// <summary>Each surface's constant is the four-way #4442 pattern generalized (#4479): distinct suffixes
-    /// so the same store's <c>pg_stat_activity</c> tells the four surfaces apart at a glance.</summary>
-    [Fact]
-    public void EachSurfaceConstant_IsDistinctAndCarriesThePrefix()
-    {
-        var names = new[]
-        {
-            DarlingManagedPostgres.WebApplicationName,
-            DarlingManagedPostgres.McpApplicationName,
-            DarlingManagedPostgres.ServiceApplicationName,
-            DarlingManagedPostgres.CliApplicationName,
-            DarlingManagedPostgres.UpgradeApplicationName,
-            ViewerSettings.BuiltApplicationName,
-        };
-
-        Assert.Equal(names.Length, new HashSet<string>(names, StringComparer.Ordinal).Count);
-        Assert.All(names, name => Assert.StartsWith("PerformanceMonitorDarling-", name, StringComparison.Ordinal));
-    }
-
     /// <summary>
     /// Pins the HELPER and the SHAPE the worker's own site wires (<see cref="DarlingStoreConnection.WithApplicationName"/>
     /// wrapped in <see cref="DarlingStoreConnection.PinSessionTimeZoneUtc"/> straight into

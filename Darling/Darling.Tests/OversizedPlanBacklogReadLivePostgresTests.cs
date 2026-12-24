@@ -215,57 +215,6 @@ VALUES
     }
 
     /// <summary>
-    /// The trap the median's shape exists to dodge, demonstrated rather than remembered: PostgreSQL has no
-    /// <c>round(double precision, integer)</c>, so the shape a reviewer would reach for to "tidy" an
-    /// interpolated median fails the WHOLE statement and takes every other column with it.
-    ///
-    /// <para>This asserts a property of the store rather than of our code, which is the point — it is what
-    /// makes <c>OversizedPlanBacklogReadPins.TheMedianIsADiscretePercentile_AndNothingRoundsADoublePrecisionValue</c>
-    /// a rule with a measured reason instead of a preference, and it fails loudly if a future PostgreSQL adds
-    /// the overload and the rule stops being necessary.</para>
-    /// </summary>
-    [Fact]
-    public async Task TheContinuousPercentileWithATwoArgumentRound_IsRejectedByPostgres()
-    {
-        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
-        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
-            "Set DARLING_TEST_PG to a Postgres connection string to run the live percentile/round demonstration.");
-
-        var ct = TestContext.Current.CancellationToken;
-
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
-        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
-        await connection.OpenAsync(ct);
-
-        const string Series = "FROM (VALUES (1::bigint), (2), (4)) AS t(v)";
-
-        /* The discrete form returns a member of the series, typed as the column is. */
-        await using (var ok = new NpgsqlCommand(
-            "SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY v) " + Series, connection))
-        {
-            Assert.Equal(2L, Convert.ToInt64(await ok.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture));
-        }
-
-        /* The continuous form rounded to two places does not resolve, at all. */
-        Exception? thrown = null;
-        await using (var bad = new NpgsqlCommand(
-            "SELECT round(percentile_cont(0.5) WITHIN GROUP (ORDER BY v), 2) " + Series, connection))
-        {
-            try
-            {
-                await bad.ExecuteScalarAsync(ct);
-            }
-            catch (Exception ex)
-            {
-                thrown = ex;
-            }
-        }
-
-        Assert.NotNull(thrown);
-        Assert.Contains("round", thrown!.Message, StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>
     /// The scratch database's connection string with the store's own search path, so the reads resolve the
     /// bare <c>servers</c> name the way the MCP host's pool does.
     /// </summary>

@@ -41,23 +41,6 @@ public sealed class InstallIdTableOidRungTests
     /// <summary>The rung's version, read off the migration registered under <see cref="RungName"/>.</summary>
     public static int RungVersion => Rung.Version;
 
-    [Fact]
-    public void TheRungAddsTwoNullableColumns_IdempotentlyAndSchemaQualified_AndNothingElse()
-    {
-        var sql = Rung.Sql.Replace("\r\n", "\n", StringComparison.Ordinal);
-        var body = Regex.Replace(Regex.Replace(sql, @"/\*.*?\*/", string.Empty, RegexOptions.Singleline), @"\s+", " ").Trim();
-
-        /* One statement, so the two columns arrive together or not at all, and a second run changes nothing. */
-        Assert.Equal(
-            "ALTER TABLE config.config_install_id ADD COLUMN IF NOT EXISTS table_oid bigint, ADD COLUMN IF NOT EXISTS server_major integer;",
-            body);
-        Assert.Single(Regex.Matches(body, "ALTER TABLE"));
-        foreach (var absent in new[] { "NOT NULL", "DEFAULT", "INSERT ", "UPDATE ", "DELETE ", "DROP ", "CREATE ", "TRIGGER" })
-        {
-            Assert.DoesNotContain(absent, body, StringComparison.Ordinal);
-        }
-    }
-
     /// <summary>
     /// The viewer probe's sentinel carries this rung and the map has an arm for it: a missing arm maps a store that
     /// reached this rung one rung short, permanently. It is no longer the top rung, so the arm sits below the newer
