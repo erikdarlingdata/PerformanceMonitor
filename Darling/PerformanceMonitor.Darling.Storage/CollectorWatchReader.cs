@@ -24,7 +24,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// </summary>
 public static class CollectorWatchReader
 {
-    /// <summary>$1 server_id, $2 collector, $3 start, $4 end, $5 gap in minutes. A hole is cut to the part inside the range.</summary>
+    /// <summary>$1 server_id, $2 collector, $3 start, $4 end, $5 gap in minutes. A hole is cut to the part inside the range.
+    /// <c>CardWatchReader</c> repeats the reach of one gap on each side as outer bounds, so change both together.</summary>
     public const string WatchSql = $$"""
         WITH ok AS (
             SELECT collection_time AS t, status AS s, rows_collected AS n, {{CollectorWatchRules.GoodRunPredicateSql}} AS ok,
@@ -67,7 +68,8 @@ public static class CollectorWatchReader
         """;
 
     /// <summary>The last good run at most a day before the start, and whether a lost run follows it: $1 server_id, $2 collector,
-    /// $3 start, $4 the run that can have caught up. Asked only for <see cref="WatchedRange.NeedsPriorRun"/> (#12948).</summary>
+    /// $3 start, $4 the run that can have caught up. Asked only for <see cref="WatchedRange.NeedsPriorRun"/> (#12948).
+    /// <c>CardWatchReader</c> repeats the reach of one day as an outer bound, so change both together.</summary>
     public const string PriorRunSql = $$"""
         SELECT prior.t,
                EXISTS (

@@ -31,7 +31,7 @@ public static class SystemHealthHostCpu
     public const string SchedulerLinuxNote =
         "Other-Process CPU and Idle are blank for this server. SQL Server on Linux reports the host's idle CPU as 0 on some builds, "
         + "so Other-Process CPU would read 100% minus SQL CPU on every minute whatever the host is doing. "
-        + "Only minutes with high SQL CPU or memory pressure are listed.";
+        + "Only minutes with high SQL CPU or memory pressure, and scheduler problems, are listed.";
 
     /// <summary>True when the stored host platform names something other than Windows (SQL Server on Linux).</summary>
     public static bool IsHostCpuUnreported(string? hostOsVersion)

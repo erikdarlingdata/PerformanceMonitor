@@ -91,9 +91,10 @@ public static partial class SystemHealthSignificance
     /// <summary>
     /// A scheduler-monitor sample is significant per sp_HealthParser's <c>@warnings_only</c> predicate: SQL CPU at
     /// or above 90, other processes at or above 50, or memory utilization at or below 50. A null comparison is
-    /// false, so an all-null sample is not significant.
+    /// false, so an all-null sample is not significant. A scheduler problem event always is (#12885).
     /// </summary>
     public static bool IsSignificant(SchedulerIssueRecord record) =>
+        record.Problem is not null ||
         record.SqlCpuUtilization >= 90 ||
         record.OtherProcessCpu >= 50 ||
         record.MemoryUtilization <= 50;
