@@ -9,6 +9,7 @@
 using System;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Service;
+using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
 
 namespace Darling.Tests;
@@ -48,6 +49,12 @@ public sealed class McpAnswerCountTextTests
         Assert.StartsWith(expected, message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void SessionStateSentences_SayNothingForACountOfZero()
+    {
+        Assert.Equal(string.Empty, DarlingMcpPgSessionStatesTools.RedactedSentence(0));
+        Assert.Equal(string.Empty, DarlingMcpPgSessionStatesTools.IdleWithoutHorizonSentence(0));
+    }
 
     [Theory]
     [InlineData(1, 2, 3, 4, "1 alerting-side store read for this server failed and was logged but reached no health surface", "over 2 alert passes since 2026-08-23 10:00Z", "Across this whole service 8 alerting-side reads failed: 1 here, 3 on store self-alerts that belong to no server, and 4 on other servers.")]

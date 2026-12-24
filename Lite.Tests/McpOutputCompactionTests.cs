@@ -17,7 +17,7 @@ namespace Lite.Tests;
 /// <summary>
 /// #2350: MCP tool results serialize COMPACT, and the config files people hand-edit do not.
 ///
-/// <para>Both halves are pinned here because the change is one property on one shared object, and the risk is
+/// <para>These tests cover the tool results. The change is one property on one shared object, and the risk is
 /// entirely in scope rather than in mechanism — flipping <c>WriteIndented</c> on something that turns out to
 /// write a config file would make <c>servers.json</c> a single unreadable line, which is the kind of damage
 /// nobody notices until they open the file by hand at an awkward moment.</para>
