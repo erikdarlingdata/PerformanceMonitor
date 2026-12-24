@@ -996,7 +996,7 @@ public sealed class DarlingMcpTrendTools
                     (that rank IS the #2736 timeout), or in history only a backfill can materialize. Saying
                     "widen hours_back" here would send the caller in the wrong direction.
                 */
-                if (route.UseRollup && route.RollupFloorUtc is DateTime floor && now < floor)
+                if (route.UseRollup && route.RollupFloorUtc is DateTime floor && now <= floor)
                 {
                     /* #10320: while the service refills the rollup from raw, the remedy is the refill's note, the same one the routing block carries. */
                     var remedy = rebuilding

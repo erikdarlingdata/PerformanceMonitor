@@ -659,7 +659,7 @@ public static class CollectorRuntimePrecondition
             CultureInfo.InvariantCulture,
             "This window ({0:MMM d} to {1:MMM d}) is older than this server's {3}, which starts {2:MMM d}, so there is nothing to compare. "
             + "Nothing shows that Query Store was collected for this server before this window began, so this is NOT a report of zero regressions. "
-            + "Ask for a window that ends after {2:MMM d}.",
+            + "Ask for a window that starts after {2:MMM d}.",
             rangeStart, rangeEnd, historyStart, dataKind);
 
     /// <summary>#13018: a server with stored Query Store samples and none in the range or its baseline.</summary>
