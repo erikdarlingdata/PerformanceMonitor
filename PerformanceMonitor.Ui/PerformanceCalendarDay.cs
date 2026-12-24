@@ -46,6 +46,10 @@ namespace PerformanceMonitor.Ui
 
         /// <summary>The day's peak/max block wait in ms (0 when unknown), shown on the panel's blocking reason.</summary>
         public long PeakBlockMs { get; init; }
+
+        /// <summary>Which part of the day was watched (#13018, <see cref="DailySummaryWatch.Sentence"/>), shown under the panel's
+        /// reasons. Null for a day watched whole.</summary>
+        public string? WatchSentence { get; init; }
     }
 
     /// <summary>Event args carrying a day-detail drill request: the clicked day plus which grid to jump to.
