@@ -51,7 +51,10 @@ public sealed class PgAwsCostFiguresTests
     {
         Assert.Empty(Serverless(Cpu(capacityP10: 16)));
         var row = Assert.Single(PgAwsCostFigures.Serverless(Cpu(capacityP10: 17), 4, 32).Rows);
-        Assert.Equal("Raise the minimum toward 8.5 ACU, so scaling starts closer to the need.", row.Detail);
+        Assert.Contains(" 8.5 ACU", row.Detail);
+
+        var stepped = Assert.Single(PgAwsCostFigures.Serverless(Cpu(capacityP10: 4.3), 0.5, 32).Rows);
+        Assert.Contains(" 2.5 ACU", stepped.Detail);
     }
 
     [Fact]
@@ -74,36 +77,32 @@ public sealed class PgAwsCostFiguresTests
     [Fact]
     public void IdleReaders_KeepOneForFailover_AndAnOnlyReaderIsLow()
     {
-        Assert.Empty(PgAwsCostFigures.Readers([Reader("r1", connections: 2.1), Reader("r2", cpu: 30)]).Rows);
-        var one = PgAwsCostFigures.Readers([Reader("r1", connections: 2), Reader("r2", connections: 9)]);
+        Assert.Empty(PgAwsCostFigures.Readers([Reader("r1", connections: 2.1), Reader("r2", cpu: 30)], aurora: true).Rows);
+        var one = PgAwsCostFigures.Readers([Reader("r1", connections: 2), Reader("r2", connections: 9)], aurora: true);
         Assert.Equal("Medium", Assert.Single(one.Rows).Severity);
-        var all = PgAwsCostFigures.Readers([Reader("r1", connections: 0), Reader("r2", connections: 2)]);
+        var all = PgAwsCostFigures.Readers([Reader("r1", connections: 0), Reader("r2", connections: 2)], aurora: true);
         Assert.Contains("Reader r1 ", Assert.Single(all.Rows).Finding);
-        Assert.Equal("Low", Assert.Single(PgAwsCostFigures.Readers([Reader("r1")]).Rows).Severity);
-        Assert.Equal(PgAwsCostFigures.Unavailable, PgAwsCostFigures.Readers([Reader("r1", days: 6.9)]).Check.Status);
+        Assert.Equal("Low", Assert.Single(PgAwsCostFigures.Readers([Reader("r1")], aurora: true).Rows).Severity);
+        Assert.Equal(PgAwsCostFigures.Unavailable, PgAwsCostFigures.Readers([Reader("r1", days: 6.9)], aurora: true).Check.Status);
     }
 
     private static PgAwsIoFacts Io(double operationsPerPeriod = 1000, double days = 10, long periods = 2880) =>
         new(days, periods, operationsPerPeriod * periods);
 
     [Fact]
-    public void BilledIo_NeedsACostForARow_AndOptimizedIsAMessageOnly()
+    public void BilledIo_IsInformationOnly_AndNamesTheBreakEvenPrice()
     {
-        var (_, row) = PgAwsCostFigures.Io(Io(), "aurora", 1000);
+        var priced = PgAwsCostFigures.Io(Io(), "aurora", 1000);
         /* 1,000 operations per period is 8.64 million per 30 days, and a quarter of $1,000 over that is $28.94. */
-        Assert.Equal("Low", row!.Severity);
-        Assert.Equal("Billed I/O is about 8.6 million requests per 30 days (from 10 days). I/O-Optimized usually costs less if you pay over $28.94 per million.", row.Finding);
-        Assert.Null(row.EstMonthlySavings);
+        Assert.Equal(PgAwsCostFigures.Info, priced.Status);
+        Assert.Contains("8.6 million", priced.Message);
+        Assert.Contains("$28.94", priced.Message);
 
-        var noCost = PgAwsCostFigures.Io(Io(), "aurora", 0);
-        Assert.Null(noCost.Row);
-        Assert.Equal(PgAwsCostFigures.Info, noCost.Check.Status);
-
-        Assert.Null(PgAwsCostFigures.Io(Io(), "aurora-iopt1", 1000).Row);
-        Assert.Equal(PgAwsCostFigures.Info, PgAwsCostFigures.Io(Io(), "aurora-iopt1", 1000).Check.Status);
-        Assert.Equal(PgAwsCostFigures.Unavailable, PgAwsCostFigures.Io(new PgAwsIoFacts(0, 0, 0), "aurora-iopt1", 1000).Check.Status);
-        Assert.Equal(PgAwsCostFigures.Unavailable, PgAwsCostFigures.Io(Io(), null, 1000).Check.Status);
-        Assert.Equal(PgAwsCostFigures.Unavailable, PgAwsCostFigures.Io(Io(periods: 2303), "aurora", 1000).Check.Status);
+        Assert.Equal(PgAwsCostFigures.Info, PgAwsCostFigures.Io(Io(), "aurora", 0).Status);
+        Assert.Equal(PgAwsCostFigures.Info, PgAwsCostFigures.Io(Io(), "aurora-iopt1", 1000).Status);
+        Assert.Equal(PgAwsCostFigures.Unavailable, PgAwsCostFigures.Io(new PgAwsIoFacts(0, 0, 0), "aurora-iopt1", 1000).Status);
+        Assert.Equal(PgAwsCostFigures.Unavailable, PgAwsCostFigures.Io(Io(), null, 1000).Status);
+        Assert.Equal(PgAwsCostFigures.Unavailable, PgAwsCostFigures.Io(Io(periods: 2303), "aurora", 1000).Status);
     }
 
     [Fact]
@@ -114,9 +113,9 @@ public sealed class PgAwsCostFiguresTests
             PgAwsCostFigures.InstanceSize(Cpu(reclaimable: 0.05), Name63, "db.r6g.large", false).Row!,
             PgAwsCostFigures.InstanceSize(Cpu(cpuP95: 10), Name63, "db.r6g.large", false).Row!,
             PgAwsCostFigures.InstanceSize(Cpu(cpuP95: 10, reclaimable: 0.2), Name63, "db.r6g.large", false).Row!,
-            PgAwsCostFigures.Readers([Reader(Name63)]).Rows[0],
-            PgAwsCostFigures.Readers([Reader(Name63, connections: 0), Reader("r2", connections: 2)]).Rows[0],
-            PgAwsCostFigures.Io(Io(), "aurora", 1000).Row!,
+            PgAwsCostFigures.Readers([Reader(Name63)], aurora: true).Rows[0],
+            PgAwsCostFigures.Readers([Reader(Name63, connections: 0), Reader("r2", connections: 2)], aurora: true).Rows[0],
+            PgAwsCostFigures.Readers([Reader(Name63)], aurora: false).Rows[0],
         }.Concat(PgAwsCostFigures.Serverless(Cpu(maxLow: 10080, minHigh: 10080, capacityP10: 200), 16, 256).Rows).ToArray();
 
         Assert.All(rows, r =>
