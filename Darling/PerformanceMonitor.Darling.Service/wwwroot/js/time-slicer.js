@@ -266,7 +266,7 @@ const pct = (f) => (f * 100).toFixed(3) + "%";
  * @param {object} o
  * @param {{startMs:number,endMs:number}} o.win the page range the strip spans
  * @param {{startMs:number,endMs:number}|null} [o.selection] the narrowed window held now
- * @param {string} [o.title] what the strip charts ("Query duration")
+ * @param {string} [o.title] what the strip charts ("Query Duration")
  * @param {(sel:{startMs:number,endMs:number}|null)=>void} o.onCommit called on release (or after the keys stop) with the new window, null for the whole range
  * @param {number} [o.minSpanMs] the narrowest selection
  * @param {number} [o.keyDelayMs] how long after the last arrow key the selection commits

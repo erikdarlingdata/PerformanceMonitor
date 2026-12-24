@@ -224,6 +224,11 @@ internal static class DarlingMcpHeadroomLimits
                 limit = new { resource = s.Finding.Limit.Resource, value = s.Finding.LimitUnknown ? (double?)null : s.Finding.Limit.Value, unit = s.Finding.Limit.Unit, basis = s.Finding.Limit.Basis },
                 crossed = s.Finding.Crossed,
                 untested = s.Untested,
+                /* Why a row reads "not checked", or why cores needed have no use (#12805). The Viewer words the same cases. */
+                use_note = s.Finding.Unverified ? "not_checked"
+                    : s.Finding.UseUnknown && s.Finding.Kind == SqlLimitKind.EditionCores
+                        ? (s.Finding.Limit.Unit == "logical CPUs" ? "socket_size_unknown" : "not_in_limit_unit")
+                        : null,
                 state = Snake(s.Summary.Headroom.State.ToString()),
                 reached_at_multiplier = s.Summary.Headroom.ReachedAtMultiplier,
                 sentence = s.Finding.Sentence,

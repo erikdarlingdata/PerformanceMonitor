@@ -25,7 +25,7 @@ namespace Darling.Tests;
 
 /// <summary>
 /// #8631: the web dashboard's sidebar at desktop window sizes, drawn by a real headless Chrome or Edge. The shipped index.html shell
-/// (its scripts removed) and the shipped stylesheets are loaded in an iframe of the exact window size, filled with sixteen page links,
+/// (its scripts removed) and the shipped stylesheets are loaded in an iframe of the exact window size, filled with its page links,
 /// forty servers and a few views (<c>web-sidebar-height-probe.js</c>), and every entry is checked for being fully inside the viewport
 /// and inside every scroll region that clips it, with no scrolling. One browser run draws all the sizes. Skipped when no Chrome or
 /// Edge is installed.
@@ -237,7 +237,7 @@ public sealed class WebSidebarHeightBehaviourTests
         var r = all[$"{width}x{height}"];
         Assert.Equal(width, r.GetProperty("innerWidth").GetInt32());
         Assert.Equal(height, r.GetProperty("innerHeight").GetInt32());
-        Assert.Equal(17, r.GetProperty("pageLinks").GetInt32());
+        Assert.Equal(18, r.GetProperty("pageLinks").GetInt32());
         return r;
     }
 
@@ -246,12 +246,12 @@ public sealed class WebSidebarHeightBehaviourTests
     public void ATallWindow_ShowsEveryPageLink_AndFiveServerRows_WithoutScrolling()
     {
         var r = At(1920, 1080);
-        Assert.True(r.GetProperty("pageLinksVisible").GetInt32() == 17, "page links inside the viewport at 1920x1080: " + r);
+        Assert.True(r.GetProperty("pageLinksVisible").GetInt32() == 18, "page links inside the viewport at 1920x1080: " + r);
         Assert.True(r.GetProperty("serversVisible").GetInt32() >= 5, "server rows inside the viewport at 1920x1080: " + r);
         Assert.True(r.GetProperty("viewsHeadingVisible").GetBoolean(), "the Views heading at 1920x1080: " + r);
     }
 
-    /// <summary>A 720-high window cannot hold every link: the search box, five server rows and Alert History (the fifth link) still show.</summary>
+    /// <summary>A 720-high window cannot hold every link: the search box, five server rows and Alert History (the sixth link) still show.</summary>
     [Fact]
     public void AShortWindow_KeepsTheSearchBox_FiveServerRows_AndAlertHistoryInView()
     {

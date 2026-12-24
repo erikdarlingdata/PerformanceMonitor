@@ -186,6 +186,9 @@ public sealed partial class DarlingMcpAlertTools
                     external_source = AlertMuteContext.ExternalSourceOf(r.MetricName),
                     current_value = r.CurrentValue,
                     threshold_value = r.ThresholdValue,
+                    /* #12805: the two figures with their unit, as both desktop grids print them. */
+                    current_value_text = AlertMetricClassifier.FormatHistoryValue(r.MetricName, r.CurrentValue),
+                    threshold_value_text = AlertMetricClassifier.FormatHistoryValue(r.MetricName, r.ThresholdValue),
                     /* #7646: true for a metric whose current and threshold are a state, not a measurement (AlertMetricClassifier.IsStateOnly),
                        so the web Value and Threshold columns show a dash for its stored 0 as the Viewer's grid does. */
                     state_only = AlertMetricClassifier.IsStateOnly(r.MetricName),

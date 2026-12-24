@@ -35,7 +35,7 @@
  * and the Refresh button on this page is the way to run it again.
  */
 
-import { el, mount, loadingStrip, errorStrip, emptyStrip, noticeStrip, readTool, onPageLeave, fmtInt, fmtBytes, fmtPct, rollupTextId, localTime } from "../util.js";
+import { el, mount, loadingStrip, errorStrip, noticeStrip, readTool, onPageLeave, fmtInt, fmtBytes, fmtPct, rollupTextId, localTime, plainEmptyStrip } from "../util.js";
 import { gridTable } from "../panels.js";
 import { detailColumn, firstSentence } from "../pg-grid-text.js";
 import { countWord, plainText } from "../plain-text.js";
@@ -52,12 +52,12 @@ const KIND_LABELS = {
 
 /** The sentence under the tables grid. */
 /** Under the grid when the statistics were never reset: why the per-day columns are empty (#8823). */
-export const RATES_NOTE = "The per-day columns are empty because the statistics were never reset. The counters are older than the last start, so their age is not known. A statistics reset gives rates.";
+export const RATES_NOTE = "Per-day columns are empty because statistics were never reset. A statistics reset gives rates.";
 
-export const ESTIMATE_NOTE = "Empty space is an estimate worked out from table statistics. Measure reads one table and gives a measured figure.";
+export const ESTIMATE_NOTE = "Empty space is estimated from table statistics. Measure reads one table for an exact figure.";
 
 /** The one line that replaces the coverage section when every partition has every index. */
-export const COVERAGE_CLEAN_LINE = "Every partition of every partitioned table has each index of its parent, and none is invalid.";
+export const COVERAGE_CLEAN_LINE = "All partitions have every index of their parent, and none is invalid.";
 
 const upperFirst = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 const named = (r) => r.schema_name + "." + r.table_name;
@@ -146,10 +146,10 @@ export const TABLE_COLUMNS = [
     hint: "Behind: a part of the table is past the point where autovacuum starts (its dead rows, or for a plain table its new rows) and no vacuum, automatic or manual, has finished on it in 24 hours. The time is since its last vacuum, or since the statistics began when it has had none. It crossed the point some time after that. A table with autovacuum off is never behind." },
   { key: "rewrite_text", label: "Rewrite", sevKey: "rewrite_sev", sortValue: (r) => r.rewrite_rank,
     hint: "Rewrite candidate: about half of the table or more is estimated empty, and that is a large amount of space. VACUUM gives space back only by cutting empty pages off the end of the file. A live row near the end, or a table set not to truncate, means only a rewrite can." },
-  { key: "total_bytes", label: "Total", format: "bytes" },
-  { key: "heap_bytes", label: "Heap", format: "bytes", hint: "The table's own pages, without indexes and TOAST." },
+  { key: "total_bytes", label: "Total size", format: "bytes" },
+  { key: "heap_bytes", label: "Table data", format: "bytes", hint: "The table's own pages, without indexes and large values." },
   { key: "index_bytes", label: "Indexes", format: "bytes" },
-  { key: "toast_bytes", label: "TOAST", format: "bytes" },
+  { key: "toast_bytes", label: "Large values", format: "bytes" },
   { key: "estimated_empty_share", label: "Empty % (est.)", wrap: true, display: emptyShareText,
     sortValue: (r) => (r.estimated_empty_share == null ? null : Number(r.estimated_empty_share)),
     hint: "The estimated share of the table that is empty space. When no estimate can be made, the cell says why." },
@@ -429,7 +429,7 @@ export function readAtLine(part, asOf, ageSeconds) {
 export function heldLine(heldForSeconds) {
   const held = Number(heldForSeconds);
   return Number.isFinite(held) && held > 0
-    ? "The store's tables and indexes are read at most once every " + spanText(held) + ". A refresh inside that time shows the same read; after it, a refresh shows the last read at once and a new read runs behind it."
+    ? "Table and index figures are read at most once every " + spanText(held) + ". Refreshing sooner shows the same figures."
     : "";
 }
 
@@ -441,7 +441,7 @@ function usable(res) {
 /** The strip for a read that did not return data, or null when the answer is data. */
 function failure(res) {
   if (res.kind === "error") return errorStrip(res.message);
-  if (res.kind === "empty") return emptyStrip(res.message);
+  if (res.kind === "empty") return plainEmptyStrip(res);
   return res.kind === "data" ? null : errorStrip("The store did not answer.");
 }
 

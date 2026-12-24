@@ -423,6 +423,19 @@ public sealed class WebOverviewStripsBehaviourTests
     /// from 292 to 500 ms/sec was drawn on a 292-500 axis and a small swing looked like a spike. The harness waits run 100 to 220.
     /// </summary>
     [Fact]
+    public void TwoLineStrips_NameEachLineInItsColour_AndCpuDrawsSqlOverTotal()
+    {
+        var r = Run("order");
+
+        Assert.Equal(["#9aa5b1", "#2eaef1"], r.GetProperty("cpuStrokes").EnumerateArray().Select(e => e.GetString()!).ToArray());
+        static string[] Keys(JsonElement list) => list.EnumerateArray()
+            .Select(e => e.GetProperty("text").GetString() + "|" + e.GetProperty("style").GetString()).ToArray();
+        Assert.Equal(["SQL|fill:#2eaef1", "Total|fill:#9aa5b1"], Keys(r.GetProperty("cpuKeys")));
+        Assert.Equal(["Blocked-process reports|fill:#2a78d6", "Deadlocks|fill:#ef5350"], Keys(r.GetProperty("blockingKeys")));
+        Assert.Empty(Keys(r.GetProperty("waitKeys")));
+    }
+
+    [Fact]
     public void TheWaitsAxis_StartsAtZero_NotAtTheLowestSample()
     {
         var r = Run("waitsaxis");
@@ -495,7 +508,7 @@ public sealed class WebOverviewStripsBehaviourTests
         Assert.Contains("The deadlock trend read timed out.", deadlocksFailed.GetProperty("header").GetString());
         var both = r.GetProperty("bothAnswered");
         Assert.Equal(3, both.GetProperty("bars").GetInt32());
-        Assert.Equal("Blocking (per min)", both.GetProperty("header").GetString());
+        Assert.Equal("Blocking (per min)Blocked-process reportsDeadlocks", both.GetProperty("header").GetString());
         // The right-anchored baseline note shares the header's baseline: beside a named failure it is not drawn, so the two cannot overlap at narrow widths.
         var failedNoted = r.GetProperty("failedWithBaselineNote");
         Assert.Equal("No baseline yet: not enough history.", failedNoted.GetProperty("note").GetString());

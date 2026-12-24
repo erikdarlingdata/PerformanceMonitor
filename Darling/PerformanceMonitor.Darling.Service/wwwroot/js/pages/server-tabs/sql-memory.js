@@ -6,8 +6,9 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { el, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, mount, loadingStrip, readErrorStrip, emptyStrip, claimBlockedBy, claimStrip, noticeStrip, captionStrip, chartNote, parseUtc, fmtPlain, windowFromHours } from "../../util.js";
+import { el, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, mount, loadingStrip, readErrorStrip, emptyStrip, claimBlockedBy, claimStrip, noticeStrip, captionStrip, chartNote, parseUtc, fmtPlain, windowFromHours, plainEmptyStrip } from "../../util.js";
 import { getPanelSignal, VIZ } from "../../panels.js";
+import { emptyCaveat } from "../../plain-text.js";
 import { zoomableLineChart, chartZoomScope, SERIES_COLORS, CATEGORICAL_COLORS } from "../../charts.js";
 import { multiPicker, mergeSeriesRows } from "../../multi-picker.js";
 import { poolName } from "../memory-grant-charts.js";
@@ -26,7 +27,7 @@ export const MEMORY_STATS = [
   { key: "target_server_memory_mb", label: "Target server", format: "mb" },
   { key: "buffer_pool_mb", label: "Buffer pool", format: "mb" },
   { key: "plan_cache_mb", label: "Plan cache (all cache stores)", format: "mb" },
-  { key: "system_memory_state", label: "System state", format: "text", small: true, nullKey: "system_memory_state_note" },
+  { key: "system_memory_state", label: "System state", format: "text", small: true, wrap: true, nullKey: "system_memory_state_note" },
   { key: "sql_memory_model", label: "Memory model", format: "text", small: true },
 ];
 
@@ -215,12 +216,12 @@ const DEFAULT_CLERKS_CHECKED = 5;
  */
 export function memoryClerksTrendPanel(server, ctx) {
   ctx = withPanelSignal(ctx);
-  const { panel, body } = panelShell("Memory Clerks Trend", ctx.label + ", with a trend for the clerks you check", 2, "get_memory_clerks");
+  const { panel, body } = panelShell("Memory Clerks Trend", "check clerks to see their trend", 2, "get_memory_clerks");
   (async () => {
     const res = await readToolWithinKeptHistory("get_memory_clerks", { server }, ctx && ctx.signal);
     if (res.kind === "aborted") return;
     if (res.kind === "error") return mount(body, readErrorStrip(res.message));
-    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), emptyStrip(res.message)]);
+    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), plainEmptyStrip(res)]);
     const options = (res.data.clerks || []).map((c) => c.clerk_type);
     if (!options.length) return mount(body, emptyStrip("No memory clerks in the latest snapshot — the clerk collector may not have run yet."));
 
@@ -276,7 +277,7 @@ export async function drawClerkTrends(slot, server, ctx, checked) {
     return mount(slot, [
       keptWindowStrip(trend),
       missingStrip(hints),
-      emptyStrip(trend.message || "No clerk samples in this window."),
+      (trend.message ? plainEmptyStrip(trend) : emptyStrip("No clerk samples in this window.")),
       heaviest.length ? el("div", { class: "mp-metric-note", text: "Heaviest clerks in this window: " + heaviest.join(", ") + "." }) : null,
     ]);
   }
@@ -313,8 +314,8 @@ export async function drawClerkTrends(slot, server, ctx, checked) {
  * recorded, which on a server monitored for less than the range includes the hours before collection started.
  */
 export function memoryPressurePanels(server, ctx) {
-  const chart = panelShell("Memory Pressure Events per Hour", ctx.label, 2, "get_memory_pressure_events", null, null, null, "line");
-  const grid = panelShell("Memory Pressure Events", ctx.label, 2,"get_memory_pressure_events");
+  const chart = panelShell("Memory Pressure Events per Hour", null, 2, "get_memory_pressure_events", null, null, null, "line");
+  const grid = panelShell("Memory Pressure Events", null, 2,"get_memory_pressure_events");
   const signal = getPanelSignal();
   (async () => {
     const res = await readToolWithinKeptHistory("get_memory_pressure_events", { server, hours: ctx.hours }, signal);
@@ -323,18 +324,21 @@ export function memoryPressurePanels(server, ctx) {
       mount(chart.body, readErrorStrip(res.message));
       return mount(grid.body, readErrorStrip(res.message));
     }
-    const empty = "No memory pressure events in this window, which is the healthy state. " + PRESSURE_COVERAGE_CAVEAT;
+    const empty = "No memory pressure events in this window.";
+    const emptyDetail = () => plainEmptyStrip({ message: empty + " This is the healthy state. " + PRESSURE_COVERAGE_CAVEAT }, empty);
     /* #13021: what the reply says was not watched stands in place of the chart's own claim. */
     const blocked = claimBlockedBy(res);
     if (res.kind === "empty") {
-      mount(chart.body, [keptWindowStrip(res), blocked ? claimStrip(blocked) : emptyStrip(empty)]);
-      return mount(grid.body, [keptWindowStrip(res), windowFloorStrip(res.data, { viz: "table" }), emptyStrip(res.message)]);
+      /* #12805: only an answer that read the window may say there were no events; any other keeps its own sentence. */
+      const held = res.status === "empty" && !res.notHeld;
+      mount(chart.body, [keptWindowStrip(res), held && blocked ? claimStrip(blocked) : held && !emptyCaveat(res) ? emptyDetail() : plainEmptyStrip(res)]);
+      return mount(grid.body, [keptWindowStrip(res), windowFloorStrip(res.data, { viz: "table" }), plainEmptyStrip(res)]);
     }
     renderInto(chart.body, () => {
       const hours = res.keptHours || ctx.hours;
       const { points, drawn } = pressureEventBuckets(res.data.events, windowFromHours(hours));
       if (!drawn && blocked) return [keptWindowStrip(res), claimStrip(blocked)];
-      if (!drawn) return [keptWindowStrip(res), emptyStrip("No sample in this window reached medium pressure (an indicator of 2 or more); the table beside this lists every sample the collector stored. " + PRESSURE_COVERAGE_CAVEAT)];
+      if (!drawn) return [keptWindowStrip(res), plainEmptyStrip({ message: "No sample in this window reached medium pressure (an indicator of 2 or more). The table beside this lists every sample the collector stored. " + PRESSURE_COVERAGE_CAVEAT }, "No sample in this window reached medium pressure.")];
       const lines = PRESSURE_LINES.filter((l) => points.some((p) => p[l.key] > 0));
       return [
         keptWindowStrip(res),

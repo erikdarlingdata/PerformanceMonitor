@@ -9,9 +9,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using PerformanceMonitor.Common;
 
-namespace PerformanceMonitor.Ui;
+namespace PerformanceMonitor.Common;
 
 /// <summary>
 /// Classifies wait types for drill-down behavior and walks blocking chains

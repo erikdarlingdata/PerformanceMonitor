@@ -66,7 +66,7 @@ public sealed class InvestigationsPageTests
         Assert.Equal("100", call.GetProperty("limit").GetString());
         Assert.False(call.TryGetProperty("state", out _));
         Assert.Empty(first.GetProperty("reportCalls").EnumerateArray());
-        Assert.Equal("Opened,State,Server,Metric,Family,Alerts,Agent,Lease until,Reported,Route", string.Join(",", Strings(first.GetProperty("headers"))));
+        Assert.Equal("Opened,State,Server,Metric,Family,Alerts,Agent,Lease until,Reported,Route,Verdict,Claims,Expires,Practice", string.Join(",", Strings(first.GetProperty("headers"))));
         var rows = first.GetProperty("rows").EnumerateArray().Select(Strings).ToArray();
         Assert.Equal(new[] { "srv-new", "srv-old" }, rows.Select(r => r[2]));
         Assert.Equal(new[] { "reported", "open" }, rows.Select(r => r[1]));
@@ -83,7 +83,7 @@ public sealed class InvestigationsPageTests
         var text = picked.GetProperty("text").GetString()!;
         Assert.Contains("Verdict: needs_person", text);
         Assert.Contains("agent-a", text);
-        Assert.Contains("unreviewed and self-attributed", text);
+        Assert.Contains("nobody has reviewed it", text);
         Assert.Contains("Stored brief (data detail: maskLiterals)", text);
         // Markup in the stored data is drawn as its characters, never built into elements.
         Assert.Contains("SUMMARY <img src=x onerror=alert(1)>", text);
@@ -336,7 +336,7 @@ public sealed class InvestigationsPageTests
         var text = one.GetProperty("text").GetString()!;
         Assert.Contains("Request on srv-new", text);
         Assert.Contains("Verdict: needs_person", text);
-        Assert.Contains("Agent changes (1)", text);
+        Assert.Contains("Agent Changes (1)", text);
         Assert.Contains("set_config", text);
         Assert.DoesNotContain("other_tool", text);
         Assert.Contains("#/admin/agent-changes", Strings(one.GetProperty("links")));
