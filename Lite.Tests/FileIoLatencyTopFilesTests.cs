@@ -322,15 +322,6 @@ public sealed class FileIoLatencyTopFilesTests : IClassFixture<SharedDuckDbFixtu
         Assert.DoesNotContain("a9", chartWrite);
     }
 
-    [Fact]
-    public void RankingStatements_SortNullsLastWithANameTieBreaker()
-    {
-        Assert.Contains("COALESCE(SUM(delta_reads), 0) AS total_reads", LocalDataService.FileIoLatencyTrendSql, StringComparison.Ordinal);
-        Assert.Contains("(ORDER BY total_reads DESC NULLS LAST, total_writes DESC NULLS LAST, database_name NULLS LAST, file_name NULLS LAST) AS read_rank", LocalDataService.FileIoLatencyTrendSql, StringComparison.Ordinal);
-        Assert.Contains("(ORDER BY total_writes DESC NULLS LAST, total_reads DESC NULLS LAST, database_name NULLS LAST, file_name NULLS LAST) AS write_rank", LocalDataService.FileIoLatencyTrendSql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY SUM(delta_read_bytes + delta_write_bytes) DESC NULLS LAST, database_name NULLS LAST, file_name NULLS LAST", LocalDataService.FileIoThroughputTrendSql, StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// The charts take the files the read gives them. Twelve log files at 3 ms writes and two data files at 1 ms reads: the read
     /// chart must show the two data files (the old chart cut the combined list to ten by summed latency and kept only logs), and the

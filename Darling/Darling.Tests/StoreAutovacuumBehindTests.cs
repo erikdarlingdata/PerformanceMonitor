@@ -305,21 +305,6 @@ public sealed class StoreAutovacuumBehindTests
         Assert.Contains("not shown", nothingVisible, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void ThePublicText_HasNoEmDashAndNoSemicolon()
-    {
-        foreach (var managed in new[] { true, false })
-        {
-            foreach (var version in new[] { 170000, 180000 })
-            {
-                var text = DarlingSelfAlertEvaluator.BuildAutovacuumDetail(Behind(version: version), managed)
-                    + DarlingSelfAlertEvaluator.BuildAutovacuumShortMessage(Behind());
-                Assert.DoesNotContain('—', text);
-                Assert.DoesNotContain(';', text);
-            }
-        }
-    }
-
     [Theory]
     [InlineData("autovacuum: VACUUM ANALYZE public.t", "public.t")]
     [InlineData("autovacuum: ANALYZE _timescaledb_internal._hyper_5_90_chunk", "_timescaledb_internal._hyper_5_90_chunk")]

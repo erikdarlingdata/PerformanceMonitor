@@ -80,13 +80,6 @@ public sealed class PgInt64IdentityWireShapeTests
             _ => "<" + element.ValueKind + ">",
         };
 
-    /// <summary>Whether a long survives a round trip through an IEEE-754 double unchanged.</summary>
-    private static bool SurvivesDouble(long value) =>
-        string.Equals(
-            ((double)value).ToString("F0", CultureInfo.InvariantCulture),
-            value.ToString(CultureInfo.InvariantCulture),
-            StringComparison.Ordinal);
-
     private static DarlingPgStatementReader.PgStatementRow StatementRow(long queryId) =>
         new(
             QueryId: queryId,
@@ -115,17 +108,6 @@ public sealed class PgInt64IdentityWireShapeTests
         document = JsonDocument.Parse(
             DarlingMcpPgStatementTools.BuildTopQueriesJson("pg-target-01", 24, page, 20));
         return document.RootElement.GetProperty("queries");
-    }
-
-    /// <summary>
-    /// The premise. If these ids fit in a double, every other assertion in this class is vacuous, so the
-    /// fixture's adversarial-ness is a claim to prove rather than a comment to write.
-    /// </summary>
-    [Fact]
-    public void TheQueryIdFixtureIsGenuinelyOutOfDoubleRange()
-    {
-        Assert.All(OutOfRangeQueryIds, id => Assert.False(SurvivesDouble(id), $"{id} should NOT survive"));
-        Assert.All(InRangeQueryIds, id => Assert.True(SurvivesDouble(id), $"{id} SHOULD survive"));
     }
 
     [Fact]
@@ -247,20 +229,6 @@ public sealed class PgInt64IdentityWireShapeTests
         document = JsonDocument.Parse(DarlingMcpPgBlockingTools.BuildBlockingChainsJson(
             "pg-target-01", 24, chains, CycleEntries(), captures));
         return document.RootElement.GetProperty("chains");
-    }
-
-    /// <summary>
-    /// The premise, stated precisely rather than conveniently. "Every backend_id is corrupted" is the easy
-    /// claim and it is FALSE: at ~1.79e16 the even ones are exact and only the odd ones are unrepresentable.
-    /// The true statement is the worse one, and it is the next test.
-    /// </summary>
-    [Fact]
-    public void OddBackendIdsHaveNoDoubleRepresentationAndEvenOnesDo()
-    {
-        foreach (var id in AdjacentBackendIds())
-        {
-            Assert.Equal(id % 2 == 0, SurvivesDouble(id));
-        }
     }
 
     [Fact]

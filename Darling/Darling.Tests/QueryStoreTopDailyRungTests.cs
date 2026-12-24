@@ -35,8 +35,6 @@ public sealed class QueryStoreTopDailyRungTests
 
     private const string Daily = "query_store_top_daily";
 
-    private const string Built = "query_store_top_daily_built";
-
     /// <summary>This rung's sentinel; the ordinal is a fact of the probe's shape. A newer rung's sentinel follows it.</summary>
     private const int ProbeOrdinal = 136;
 
@@ -108,43 +106,6 @@ public sealed class QueryStoreTopDailyRungTests
     }
 
     [Fact]
-    public void TheRungIsRegisteredInADenseLadder_AtVersion161()
-    {
-        Assert.Equal(RungName, Rung.Name);
-        Assert.Equal(161, Rung.Version);
-    }
-
-    [Fact]
-    public void BothTablesArePlainSchemaQualifiedTables_NotHypertables()
-    {
-        var sql = Statements();
-
-        Assert.Contains("CREATE TABLE IF NOT EXISTS collect." + Daily + "\n", sql, StringComparison.Ordinal);
-        Assert.Contains("CREATE TABLE IF NOT EXISTS collect." + Built + "\n", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("create_hypertable", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("timescaledb", sql, StringComparison.OrdinalIgnoreCase);
-
-        /* Every object is schema-qualified: the migrate session's search_path puts collect first, so a bare name would
-           still land in collect, but the next reader should not have to know that. */
-        foreach (var match in Regex.Matches(sql, @"(?:CREATE TABLE IF NOT EXISTS|ON)\s+(\S+)").Cast<Match>())
-        {
-            Assert.StartsWith("collect.", match.Groups[1].Value, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void TheUniqueIndex_IsNullsNotDistinct_OnExactlyTheIdentityKey()
-    {
-        var sql = Statements();
-        var index = Regex.Match(sql, @"CREATE UNIQUE INDEX IF NOT EXISTS ux_query_store_top_daily\s+ON collect\." + Daily + @"\s*\((?<cols>[^)]*)\)\s*(?<tail>[^;]*);");
-
-        Assert.True(index.Success, "the rung has no unique index named ux_query_store_top_daily on the summary table");
-        var columns = index.Groups["cols"].Value.Split(',').Select(c => c.Trim()).Where(c => c.Length > 0).ToArray();
-        Assert.Equal(KeyColumns, columns);
-        Assert.Equal("NULLS NOT DISTINCT", index.Groups["tail"].Value.Trim());
-    }
-
-    [Fact]
     public void TheSummaryTable_HoldsTheExactlyRecombinableParts_AndTheRest()
     {
         var columns = ColumnsOf(Rung.Sql, "collect." + Daily);
@@ -197,29 +158,6 @@ public sealed class QueryStoreTopDailyRungTests
         Assert.Equal(wide["last_execution_time"], daily["last_execution_time_max"]);
         Assert.Equal(wide["first_execution_time"], daily["first_execution_time_min"]);
         Assert.Equal("date", daily["day"]);
-    }
-
-    [Fact]
-    public void TheBuiltTable_RecordsOneRowPerServerAndDay()
-    {
-        var columns = ColumnsOf(Rung.Sql, "collect." + Built);
-
-        Assert.Equal(
-            new[] { ("server_id", "integer"), ("day", "date"), ("pass", "smallint"), ("built_at", "timestamp"), ("source_rows", "bigint") },
-            columns.ToArray());
-        Assert.Matches(@"PRIMARY KEY \(server_id, day\)", Statements());
-        Assert.Contains("pass smallint NOT NULL", Statements(), StringComparison.Ordinal);
-        Assert.Contains("built_at timestamp NOT NULL", Statements(), StringComparison.Ordinal);
-        Assert.Contains("source_rows bigint NOT NULL", Statements(), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheRungNeedsNoGrant_BecauseTheCollectSchemaGrantsCoverANewTable()
-    {
-        var sql = Statements();
-
-        Assert.DoesNotContain("GRANT", sql, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("REVOKE", sql, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

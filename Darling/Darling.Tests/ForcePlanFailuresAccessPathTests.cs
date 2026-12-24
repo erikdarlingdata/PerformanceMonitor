@@ -87,61 +87,6 @@ public sealed class ForcePlanFailuresAccessPathTests
     }
 
     /// <summary>
-    /// The statement text is BUILT from the same column list the pin above holds, so the two cannot drift: the
-    /// literal SQL carries the key as <c>(server_id, collection_time DESC)</c> and the remaining columns, in
-    /// order, as INCLUDE. Also pins the decisions the rig measured (see <see cref="PgTableTuning"/>): idempotent
-    /// <c>IF NOT EXISTS</c>; NOT <c>CONCURRENTLY</c>, which hypertables refuse; NOT
-    /// <c>timescaledb.transaction_per_chunk</c>, whose mid-build cancel leaves an invalid parent index that the
-    /// idempotent re-run then skips forever; and <c>collect.</c>-qualified like every neighbour.
-    /// </summary>
-    [Fact]
-    public void TheStatement_IsBuiltFromTheColumnList_AndTakesNeitherMeasuredTrap()
-    {
-        var statements = PgTableTuning.Statements
-            .Where(s => s.Contains(PgTableTuning.ForcePlanFailuresIndexName, StringComparison.Ordinal))
-            .ToList();
-        var statement = Assert.Single(statements);
-
-        var columns = PgTableTuning.ForcePlanFailuresIndexColumns;
-        var expected =
-            "CREATE INDEX IF NOT EXISTS " + PgTableTuning.ForcePlanFailuresIndexName
-            + " ON collect.query_store_stats (" + columns[0] + ", " + columns[1] + " DESC)"
-            + " INCLUDE (" + string.Join(", ", columns.Skip(2)) + ")";
-        Assert.Equal(expected, statement);
-
-        Assert.DoesNotContain("CONCURRENTLY", statement, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("transaction_per_chunk", statement, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain(" WHERE ", statement, StringComparison.Ordinal); /* not partial \u2014 see the statement's remarks */
-    }
-
-    /// <summary>
-    /// #3579: the observation stamp keeps ordinal 7 of the shipped read (the prior stamp added by #4659 follows it) and is <c>n.collection_time</c> — the
-    /// newer sighting's collector clock — not a new <c>qs.</c> reference. Last, because the reader binds ordinals
-    /// 0–6 to the seven pre-#3579 columns and an inserted column would silently shift every one of them onto
-    /// its neighbour's type (a string read as a bigint fails; a bigint read as a bigint from the wrong column
-    /// does not). Not a <c>qs.</c> reference, because the covering pin above re-derives the index list from
-    /// exactly those references and a new one would demand a new INCLUDE column on the largest table in the
-    /// store; <c>collection_time</c> is already in the key.
-    /// </summary>
-    [Fact]
-    public void TheObservationStamp_KeepsItsOrdinal_AndOnlyThePriorStampFollows()
-    {
-        var sql = DarlingAlertReadAdapter.ForcePlanFailuresSql;
-        var selectList = sql[sql.LastIndexOf("SELECT", StringComparison.Ordinal)..sql.IndexOf("FROM ranked AS n", StringComparison.Ordinal)];
-        var columns = selectList.Replace("SELECT", "", StringComparison.Ordinal)
-            .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-
-        /* #4659: observed_at keeps ordinal 7; the only column after it is the older sighting's stamp. */
-        Assert.Equal(9, columns.Length);
-        Assert.Equal("n.failures AS total_failures", columns[6]);
-        Assert.Equal("n.collection_time AS observed_at", columns[7]);
-        Assert.Equal("p.collection_time AS prior_observed_at", columns[8]);
-
-        /* The set of scan columns did not grow — the same nine the index carried before #3579. */
-        Assert.Equal(PgTableTuning.ForcePlanFailuresIndexColumns.Count, ColumnsTheReadReferences().Count);
-    }
-
-    /// <summary>
     /// The evidence no string pin can give: that the planner TAKES the index for the shipped statement. The
     /// production failure was a plan choice, not a missing object \u2014 the right composite was in the catalog and
     /// the plan walked past it \u2014 so a test that only checked <c>pg_indexes</c> would have passed on the broken

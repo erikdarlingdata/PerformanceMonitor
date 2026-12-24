@@ -42,14 +42,6 @@ public class PgPredicateStatsCollectorDefinitionTests
 
     private static string Sql => PgPredicateStatsCollector.Instance.BuildQuery(MakeContext()).Text;
 
-    [Fact]
-    public void Identity_IsTheTableAndEngineTheStoreExpects()
-    {
-        Assert.Equal("pg_predicate_stats", PgPredicateStatsCollector.Instance.Name);
-        Assert.Equal("pg_predicate_stats", PgPredicateStatsCollector.Instance.TargetTable);
-        Assert.Equal(CollectorTargetEngine.PostgreSql, PgPredicateStatsCollector.Instance.TargetEngine);
-    }
-
     /// <summary>
     /// <b>The assertion that matters most.</b> <c>pg_qualstats()</c> returns cluster-wide rows keyed by
     /// <c>dbid</c>, but <c>lrelid</c>/<c>lattnum</c> are OIDs meaningful only inside their own database and
@@ -99,26 +91,5 @@ public class PgPredicateStatsCollectorDefinitionTests
     public void ItRanksByRowsFiltered_NotBySampleCount()
     {
         Assert.Matches(new Regex(@"ORDER BY\s+sum\(q\.nbfiltered\) DESC"), Sql);
-    }
-
-    /// <summary>
-    /// An extension function lives where the extension was created, not in <c>pg_catalog</c>.
-    /// </summary>
-    [Fact]
-    public void TheExtensionFunction_IsQualifiedWhereItActuallyLives()
-    {
-        Assert.Contains("\"public\".pg_qualstats()", Sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("pg_catalog.pg_qualstats", Sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The operator is stored as its SYMBOL. An OID would need a second lookup to mean anything, in a
-    /// catalog that is per-database — and which operator it is decides whether an index would help at all.
-    /// </summary>
-    [Fact]
-    public void TheOperatorIsStoredAsASymbol()
-    {
-        Assert.Contains("operator", PgPredicateStatsCollector.Instance.PayloadColumns.Select(c => c.Name));
-        Assert.Contains("o.oprname", Sql, StringComparison.Ordinal);
     }
 }

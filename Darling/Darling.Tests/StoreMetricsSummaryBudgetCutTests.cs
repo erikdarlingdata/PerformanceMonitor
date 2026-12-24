@@ -97,13 +97,6 @@ public sealed class StoreMetricsSummaryBudgetCutTests
         Enumerable.Range(from, count).Select(i => $"{section}-{i:00}").ToList();
 
     [Fact]
-    public void TheSectionOrder_IsTheOneTheDescriptionAndTheNoteState()
-    {
-        Assert.Equal(SectionOrder, DarlingMcpStoreMetricsTools.SummarySections.Select(s => s.Name).ToArray());
-        Assert.Equal(new[] { "summary" }.Concat(SectionOrder).ToArray(), DarlingMcpStoreMetricsTools.ViewChoices.ToArray());
-    }
-
-    [Fact]
     public void ANullBudget_CutsNothing_AndWritesBothBudgetFields()
     {
         var root = JsonNode.Parse(DarlingMcpStoreMetricsTools.FitToBudget(

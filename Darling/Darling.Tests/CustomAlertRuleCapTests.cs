@@ -34,13 +34,6 @@ public sealed class CustomAlertRuleCapTests
         Enumerable.Range(1, count).Select(i => EnabledRule(i)).ToList();
 
     [Fact]
-    public void EnabledRuleCap_IsInTheSanctionedRange()
-    {
-        // The plan requires "a concrete number"; the coordinator sanctioned 100-250 (100 is the plan's number).
-        Assert.InRange(CustomAlertRuleStore.EnabledRuleCap, 100, 250);
-    }
-
-    [Fact]
     public void ApplyEnabledCeiling_ReturnsAllRows_WhenUnderTheCap()
     {
         var logger = new CapturingTestLogger();

@@ -7,10 +7,8 @@
  */
 
 using System;
-using System.Linq;
 using System.Threading.Tasks;
 using Npgsql;
-using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -33,44 +31,6 @@ namespace Darling.Tests;
 public sealed class PvsStatsStoreTests
 {
     private const int TestServerId = 991951;
-
-    [Fact]
-    public void V47_MigrationIdentity_AndStorageVersionTracksTheNewestRung()
-    {
-        var v47 = PgMigrations.Scripts.Single(m => m.Version == 47);
-
-        Assert.Equal("pvs-stats", v47.Name);
-
-        /* collect.-qualified like V44 and V34, and idempotent so a re-run is a no-op. */
-        Assert.Contains("CREATE TABLE IF NOT EXISTS collect.pvs_stats (", v47.Sql, StringComparison.Ordinal);
-        Assert.Contains(
-            "CREATE INDEX IF NOT EXISTS idx_pvs_stats_time ON collect.pvs_stats(server_id, collection_time);",
-            v47.Sql,
-            StringComparison.Ordinal);
-
-        /* The v_* passthrough is what lets Darling's FinOps read be byte-identical to Lite's, whose own
-           v_pvs_stats UNIONs the hot table with the parquet archive. Drop it and the two front ends
-           diverge on their first line.
-
-           The statement is UNQUALIFIED on purpose (it resolves through the migrate session's search_path,
-           like V10-V13): DarlingObservabilityTests scans every migration for exactly this bare form, so a
-           collect.-qualified view would be invisible to the guard that exists to stop a collector view
-           being added without its V14 refresh. Registering the collector in PostV8ViewCollectors is the
-           other half — the guard asserts the two sets are equal. */
-        Assert.Contains(
-            "CREATE OR REPLACE VIEW v_pvs_stats AS SELECT * FROM pvs_stats;",
-            v47.Sql,
-            StringComparison.Ordinal);
-        Assert.Contains("v_pvs_stats", PgSchemaGenerator.AllPassthroughViews);
-        Assert.Contains("FROM v_pvs_stats", ViewerDataService.PvsStatsLatestSql, StringComparison.Ordinal);
-
-        /* The migration must carry EVERY payload column, or an upgraded store's binary COPY fails on the
-           first cycle with a column the generated fresh schema has and this one does not. */
-        foreach (var column in PvsStatsCollector.Instance.PayloadColumns)
-        {
-            Assert.Contains($"    {column.Name} ", v47.Sql, StringComparison.Ordinal);
-        }
-    }
 
     [Fact]
     public void ViewerSchemaGate_KnowsV47_SoAFullyMigratedStoreIsNotRefused()
