@@ -17,6 +17,7 @@
 import { el, mount, apiGet, apiWrite, listOnlyNote, noticeStrip, noticeStripWithDetail } from "../util.js";
 import { getSession } from "../views-api.js";
 import { VIZ, getPanelSignal } from "../panels.js";
+import { canReachPage } from "../refresh-in-place.js";
 
 const POLL_MS = 1000;
 /* The desktop viewer waits 60 s for the service (which caps the SQL read at about 30 s); a little more here for the first poll. */
@@ -101,37 +102,35 @@ export function liveReadOnlyNote(session) {
    read's last words and its lock must outlive the bar that started it: collector-run.js keeps the same state for the same reason. */
 /* Servers with a read in flight, so a rebuilt bar comes up with its button off instead of queueing a second read (the store refuses it with DL409). */
 const running = new Set();
-/* The Run-live-now buttons on the page for each server; a button that has left the page is forgotten when the next one is drawn or
-   something changes, because it holds its old bar in memory (#13107). */
-const buttons = new Map();
-/* The status line, result slot and grid columns of the bar that is on the page now, for each server. */
-const bars = new Map();
+/* The bars of every server. Each is held weakly by its slot, and its parts through the slot, so a bar the page drops is freed (#13107). */
+const barSlots = new Set();
+const barOf = new WeakMap();
 /* The status text and the finished rows for each server. */
 const shown = new Map();
 
-function notify(server) {
-  const set = buttons.get(server);
-  if (!set) return;
-  for (const button of [...set]) {
-    if (!button.isConnected) set.delete(button);
-    else button.disabled = running.has(server);
+/* The server's bars a read still reports to: the one on the page, and one a refresh has waiting to go on it (#13128). */
+function reachableBars(server) {
+  const reachable = [];
+  for (const ref of [...barSlots]) {
+    const slot = ref.deref();
+    const bar = slot && barOf.get(slot);
+    if (!bar || !canReachPage(slot, bar.built)) barSlots.delete(ref);
+    else if (bar.server === server) reachable.push(bar);
   }
+  return reachable;
 }
 
-function track(server, button) {
-  const set = new Set([...(buttons.get(server) || [])].filter((b) => b.isConnected));
-  set.add(button);
-  buttons.set(server, set);
-  button.disabled = running.has(server);
+function notify(server) {
+  for (const bar of reachableBars(server)) bar.button.disabled = running.has(server);
 }
 
-/* Draw what is known for the server into the bar that is on the page now. */
+/* Draw what is known for the server into its bars. */
 function paint(server) {
-  const bar = bars.get(server);
-  if (!bar) return;
   const state = shown.get(server) || { text: "", rows: [] };
-  bar.status.textContent = state.text;
-  mount(bar.output, state.rows.length ? [VIZ.table({ rows: state.rows }, { rowsKey: "rows", columns: bar.columns })] : []);
+  for (const bar of reachableBars(server)) {
+    bar.status.textContent = state.text;
+    mount(bar.output, state.rows.length ? [VIZ.table({ rows: state.rows }, { rowsKey: "rows", columns: bar.columns })] : []);
+  }
 }
 
 function say(server, text, rows) {
@@ -206,8 +205,9 @@ export function activeQueriesLiveBar(server, columns, includeMonitor = false) {
     ]);
     mount(slot, [el("div", { class: "run-row" }, [button, note]), status, output]);
     slot.dataset.status = "ready";
-    track(server, button);
-    bars.set(server, { status, output, columns });
+    barOf.set(slot, { server, built: signal, button, status, output, columns });
+    barSlots.add(new WeakRef(slot));
+    notify(server);
     paint(server);
   })();
   return slot;
