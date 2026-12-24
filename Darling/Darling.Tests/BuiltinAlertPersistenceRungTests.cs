@@ -7,12 +7,9 @@
  */
 
 using System;
-using System.Linq;
-using System.Reflection;
 using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
-using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace Darling.Tests;

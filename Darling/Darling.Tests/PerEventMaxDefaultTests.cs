@@ -7,7 +7,6 @@
  */
 
 using PerformanceMonitor.Common;
-using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 

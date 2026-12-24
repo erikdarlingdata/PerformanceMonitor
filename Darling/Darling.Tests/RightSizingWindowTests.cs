@@ -8,7 +8,6 @@
 
 using System;
 using PerformanceMonitor.Common;
-using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace Darling.Tests;

@@ -10,7 +10,6 @@ using System;
 using System.Linq;
 using System.Reflection;
 using Npgsql;
-using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;

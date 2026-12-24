@@ -12,7 +12,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Common;
-using PerformanceMonitor.Darling.Service.Mcp;
 using Xunit;
 
 namespace Darling.Tests;

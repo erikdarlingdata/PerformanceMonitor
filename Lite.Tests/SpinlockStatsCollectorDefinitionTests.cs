@@ -6,7 +6,6 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Lite.Tests.Helpers;

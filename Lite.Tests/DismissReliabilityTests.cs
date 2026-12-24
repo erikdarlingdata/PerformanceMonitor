@@ -1,10 +1,7 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
-using DuckDB.NET.Data;
 using PerformanceMonitorLite.Database;
-using PerformanceMonitorLite.Tests.Helpers;
 using Xunit;
 
 namespace PerformanceMonitorLite.Tests;

@@ -8,12 +8,9 @@
 
 using System;
 using System.IO;
-using System.Linq;
-using System.Reflection;
 using System.Text.Json;
 using System.Threading.Tasks;
 using DuckDB.NET.Data;
-using ModelContextProtocol.Server;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;

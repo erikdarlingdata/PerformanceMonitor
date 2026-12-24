@@ -7,8 +7,6 @@
  */
 
 using System;
-using System.Linq;
-using System.Reflection;
 using PerformanceMonitor.Common;
 using PerformanceMonitorLite.Services;
 using Xunit;
