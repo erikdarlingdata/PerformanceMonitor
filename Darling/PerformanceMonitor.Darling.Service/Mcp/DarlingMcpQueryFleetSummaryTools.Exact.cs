@@ -33,12 +33,15 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
     internal const string SplitEstimateNote =
         "Where the statement runs in several databases of one server, the hours read from the exact tables are split between them by the rollup's shares, so each database's figure is an estimate.";
 
+    internal const string ExactHoursNote =
+        "In the hours read from the exact tables an interval counts in the hour of its last collection, so one still being collected when this window ended is not in those hours.";
+
     private const string QueryStoreExactSavepoint = "query_store_exact";
 
     private const int ExactArrayFirst = QueryStoreMidRestTailArrayFirst + 7;
 
     /// <summary>What the exact tables answer: the (hour, server) and (day, server) pairs they replace in the rollup's hourly and daily arms, each server's
-    /// total over those pairs, and the servers whose last hour below the raw tail is one of them.</summary>
+    /// total over those pairs, and the servers whose last rollup hour or day is one of them.</summary>
     internal sealed record ExactTotals(
         List<(DateTime Hour, int ServerId)> Hours, List<(DateTime Day, int ServerId)> Days,
         List<(int ServerId, long Executions, long CpuUs, long ElapsedUs)> Totals, int[] StraddleServers)
@@ -77,33 +80,33 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
 
         if (windowEnd <= rawFrom && rows.Any(r => r.FromRollup is not null))
         {
-            notes.Add(DarlingQueryTagRollupReader.QueryStoreIntervalNote);
+            notes.Add(ExactHoursNote);
         }
 
         return notes.Count == 0 ? null : string.Join(" ", notes);
     }
 
     /// <summary>
-    /// The servers the rollup has the statement on and the first instant of each, over the hours the rest statement reads from it. Only those servers
+    /// The servers the rollup has the statement on and the first and last bucket of each, over the hours the rest statement reads from it. Only those servers
     /// and hours are worth an exact read. $1 query_hash, $2 start, $3 end, $4 server allowlist, $5 and $6 the days the daily rollup serves.
     /// </summary>
     internal static string BuildQueryStorePresenceSql(bool mid)
     {
         static string Hourly(string from, string to) => $"""
-            SELECT f.server_id, MIN(f.bucket) AS first_at
+            SELECT f.server_id, MIN(f.bucket) AS first_at, MAX(f.bucket) AS last_at
             FROM {TimescaleSupport.QueryStoreStatsCorrectedHourlyView} AS f
             WHERE f.query_hash = $1 AND f.bucket >= {from} AND f.bucket < {to}
             GROUP BY f.server_id
             """;
         var daily = $"""
-            SELECT d.server_id, MIN(d.bucket) AS first_at
+            SELECT d.server_id, MIN(d.bucket) AS first_at, MAX(d.bucket) AS last_at
             FROM {TimescaleSupport.QueryStoreStatsCorrectedDailyView} AS d
             WHERE d.query_hash = $1 AND d.bucket >= $5 AND d.bucket < $6
             GROUP BY d.server_id
             """;
         var arms = mid ? string.Join("\nUNION ALL\n", Hourly("$2", "$5"), daily, Hourly("$6", "$3")) : Hourly("$2", "$3");
         return $"""
-            SELECT u.server_id, MIN(u.first_at)
+            SELECT u.server_id, MIN(u.first_at), MAX(u.last_at)
             FROM
             (
             {arms}
@@ -205,16 +208,16 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
         }
 
         var hoursIndexed = await QueryStoreBackgroundIndexes.IsBuiltAsync(
-            connection, transaction, QueryStoreBackgroundIndexes.HashHourlyHourHash, ExactReadSeconds, cancellationToken);
+            connection, transaction, QueryStoreBackgroundIndexes.HashHourlyHourHash, McpCommandDeadlines.ReadSeconds, cancellationToken);
         var daysIndexed = await QueryStoreBackgroundIndexes.IsBuiltAsync(
-            connection, transaction, QueryStoreBackgroundIndexes.HashDailyDayHash, ExactReadSeconds, cancellationToken);
+            connection, transaction, QueryStoreBackgroundIndexes.HashDailyDayHash, McpCommandDeadlines.ReadSeconds, cancellationToken);
         if (!hoursIndexed && !daysIndexed)
         {
             return null;
         }
 
         var firsts = new Dictionary<int, DateTime>();
-
+        var lasts = new Dictionary<int, DateTime>();
         await using (var presence = SnapshotCommand(BuildQueryStorePresenceSql(mid is not null), connection, transaction))
         {
             DarlingMcpReadParameters.AddText(presence, hash);
@@ -231,6 +234,7 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
             while (await reader.ReadAsync(cancellationToken))
             {
                 firsts[reader.GetInt32(0)] = reader.GetDateTime(1);
+                lasts[reader.GetInt32(0)] = reader.GetDateTime(2);
             }
         }
 
@@ -259,7 +263,7 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
             return null;
         }
 
-        var plan = await QueryTagRollupHashRoute.ExactPairsAsync(connection, allowed, end, ExactReadSeconds, cancellationToken, TimeLeftAsync);
+        var plan = await QueryTagRollupHashRoute.ExactPairsAsync(connection, allowed, end, McpCommandDeadlines.ReadSeconds, cancellationToken, TimeLeftAsync, readDays: daysIndexed);
         if (plan is null)
         {
             return null;
@@ -270,7 +274,6 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
         plan = plan with
         {
             TablePairs = hoursIndexed ? plan.TablePairs.Where(p => !InMid(p.Hour)).ToList() : [],
-            DayPairs = daysIndexed ? plan.DayPairs : [],
         };
         if (!plan.ReadsHashTables || !await TimeLeftAsync())
         {
@@ -284,10 +287,9 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
             .Concat(plan.DayPairs.Where(d => !InMid(d.Day)).SelectMany(d => Enumerable.Range(0, QueryStoreHashDaily.HoursPerDay).Select(h => (Hour: d.Day.AddHours(h), d.ServerId))))
             .ToList();
         var days = plan.DayPairs.Where(d => InMid(d.Day)).ToList();
-        var lastHour = rawFrom.AddHours(-1);
+        /* After its last rollup bucket nothing below the tail can count the server's intervals, so an exact one leaves the open ones to the tail. */
         var straddle = windowEnd > rawFrom
-            ? hours.Where(h => h.Hour == lastHour).Select(h => h.ServerId)
-                .Concat(days.Where(d => d.Day == lastHour.Date).Select(d => d.ServerId)).Distinct().ToArray()
+            ? hours.Concat(days).Where(p => lasts[p.ServerId] == p.Item1).Select(p => p.ServerId).Distinct().ToArray()
             : [];
         return new ExactTotals(hours, days, totals, straddle);
     }

@@ -234,7 +234,7 @@ AND   f.hour < $2";
     /// <paramref name="timeLeft"/> is asked before each later statement, and false also gives null.</summary>
     private static async Task<Validity?> ReadValidityAsync(
         NpgsqlConnection connection, int[] servers, DateTime first, DateTime wholeEnd, int readSeconds, CancellationToken cancellationToken,
-        Func<Task<bool>>? timeLeft = null)
+        Func<Task<bool>>? timeLeft = null, bool readDays = true)
     {
         await using (var probe = new NpgsqlCommand(ProbeSql, connection) { CommandTimeout = readSeconds })
         {
@@ -291,7 +291,7 @@ AND   f.hour < $2";
 
         /* A server's valid days are asked for once, over the earliest snapped start. Split keeps, per server, the days inside its own range. */
         HashSet<(DateTime Day, int ServerId)>? validDays = null;
-        if (CeilDay(first).AddDays(1) <= wholeEnd)
+        if (readDays && CeilDay(first).AddDays(1) <= wholeEnd)
         {
             if (timeLeft is not null && !await timeLeft())
             {
@@ -308,11 +308,11 @@ AND   f.hour < $2";
     /// <summary>
     /// #13108: which (day, server) and (hour, server) pairs of <c>[start, end)</c> the hash tables hold exactly, by the checks of
     /// <see cref="TryPlanAsync"/>. No backlog cut: the caller has another source for every other hour. Null when there is none, or when
-    /// <paramref name="timeLeft"/>, asked between the statements, is false.
+    /// <paramref name="timeLeft"/>, asked between the statements, is false. Without <paramref name="readDays"/> a whole day is its hours.
     /// </summary>
     public static async Task<Plan?> ExactPairsAsync(
         NpgsqlConnection connection, IReadOnlyDictionary<int, DateTime> allowed, DateTime end, int readSeconds, CancellationToken cancellationToken,
-        Func<Task<bool>>? timeLeft = null)
+        Func<Task<bool>>? timeLeft = null, bool readDays = true)
     {
         ArgumentNullException.ThrowIfNull(allowed);
         if (allowed.Count < 1)
@@ -320,7 +320,7 @@ AND   f.hour < $2";
             return null;
         }
 
-        var validity = await ReadValidityAsync(connection, allowed.Keys.ToArray(), CeilHour(allowed.Values.Min()), FloorHour(end), readSeconds, cancellationToken, timeLeft);
+        var validity = await ReadValidityAsync(connection, allowed.Keys.ToArray(), CeilHour(allowed.Values.Min()), FloorHour(end), readSeconds, cancellationToken, timeLeft, readDays);
         var plan = validity is null ? null : Split(allowed, end, validity.Built, validity.Stale, validity.ValidDays);
         return plan is { ReadsHashTables: true } ? plan : null;
     }

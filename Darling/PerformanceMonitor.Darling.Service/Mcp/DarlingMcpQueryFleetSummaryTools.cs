@@ -430,14 +430,14 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
     /// <para>#9223: the raw tier has no index led by <c>query_hash</c> alone, so a one-filter arm read the whole newest raw chunk. With
     /// <paramref name="byServerIndex"/> the arm runs once per server through <see cref="PgTableTuning.QueryStoreServerHashIndexName"/>, giving one index
     /// range per server without relying on PostgreSQL 18's skip scan. The rows are the same. Without the index the arm keeps its one-filter shape.</para>
-    /// <para>#13108: with <paramref name="straddlers"/>, $6 names the servers whose last hour below $4 is read from the exact tables. Those keep an interval
-    /// in the hour of its last collection only, so one that began below $4, or before the window, and was collected again from $4 on is this arm's.</para></summary>
+    /// <para>#13108: with <paramref name="straddlers"/>, $6 names the servers whose last rollup bucket below $4 is read from the exact tables. Those keep an interval
+    /// in the hour of its last collection only, so for them the last collection alone decides what is this arm's.</para></summary>
     private static string QueryStoreTailCtes(bool byServerIndex, bool straddlers = false)
     {
         var open = byServerIndex ? "servers AS sv CROSS JOIN LATERAL (" : "(";
         var serverBound = byServerIndex ? "server_id = sv.server_id AND " : "";
         var startsInTail = straddlers
-            ? "((interval_start_time_utc >= $2 AND interval_start_time_utc >= $4) OR (server_id = ANY($6::integer[]) AND collection_time >= $4))"
+            ? "((server_id <> ALL($6::integer[]) AND interval_start_time_utc >= $2 AND interval_start_time_utc >= $4) OR (server_id = ANY($6::integer[]) AND collection_time >= $4))"
             : "interval_start_time_utc >= $2\n                AND   interval_start_time_utc >= $4";
         /* An interval that began before the window is placed at the window's start. */
         var pointTime = straddlers ? "GREATEST(identified.interval_start_time_utc, $2)" : "identified.interval_start_time_utc";

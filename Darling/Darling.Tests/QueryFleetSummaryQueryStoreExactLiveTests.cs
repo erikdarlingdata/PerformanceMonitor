@@ -184,7 +184,7 @@ ORDER BY s.server_id, s.database_name, s.runtime_stats_interval_id, s.collection
         /* A window that ends where the tail starts: the interval still open then belongs to the next window. */
         (rows, note) = await ReadAsync(store, store.RawFrom, 52, ct);
         Assert.Equal(new Row("exact-one", "DbA", 16, 16, 32), Assert.Single(rows));
-        Assert.Equal(DarlingQueryTagRollupReader.QueryStoreIntervalNote, note);
+        Assert.Equal(DarlingMcpQueryFleetSummaryTools.ExactHoursNote, note);
     }
 
     [Fact]
@@ -227,6 +227,28 @@ ORDER BY s.server_id, s.database_name, s.runtime_stats_interval_id, s.collection
     }
 
     [Fact]
+    public async Task AtTheStartOfTheRawTail_AMissedHourLosesNoInterval_AndAServerClockThatRunsAheadCountsNoneTwice()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await CreateAsync(async (connection, first) =>
+        {
+            var rawFrom = first.AddDays(2).AddHours(4);
+            /* Server one was not collected in the last hour below the tail. */
+            await IntervalAsync(connection, One, "DbA", 1, rawFrom.AddHours(-2), ct, (30, 3), (125, 5));
+            /* Server two's interval starts with the tail by its own clock and was collected five minutes before that. */
+            await IntervalAsync(connection, Two, "DbA", 2, rawFrom, ct, (-5, 4));
+        }, ct);
+
+        var (rows, note) = await ReadAsync(store, store.End, 20, ct);
+        Assert.Equal((5L, 4L), (rows.Single(r => r.Server == "exact-one").Executions, rows.Single(r => r.Server == "exact-two").Executions));
+        Assert.Null(note);
+
+        await ExecAsync(store.Connection, $"DELETE FROM collect.query_store_compose_stamp_hours WHERE hour = TIMESTAMP '{At(store.RawFrom.AddHours(-1))}'", ct);
+        (rows, _) = await ReadAsync(store, store.End, 20, ct);
+        Assert.Equal(5, rows.Single(r => r.Server == "exact-one").Executions);
+    }
+
+    [Fact]
     public async Task ATableWithoutItsValidIndex_IsNotRead_AndItsHoursKeepTheRollupAndItsNote()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -234,24 +256,28 @@ ORDER BY s.server_id, s.database_name, s.runtime_stats_interval_id, s.collection
         {
             var rawFrom = first.AddDays(2).AddHours(4);
             await IntervalAsync(connection, One, "DbA", 1, first.AddHours(10), ct, (20, 7), (65, 10));
+            await IntervalAsync(connection, One, "DbA", 5, first.AddDays(1).AddHours(2), ct, (20, 1), (65, 2));
             await IntervalAsync(connection, One, "DbA", 2, rawFrom.AddHours(-3), ct, (40, 2), (70, 4));
         }, ct);
 
         var (rows, note) = await ReadAsync(store, store.End, 54, ct);
-        Assert.Equal(14, Assert.Single(rows).Executions);
+        Assert.Equal(16, Assert.Single(rows).Executions);
         Assert.Null(note);
 
-        /* What a stopped build leaves. The days are the rollup's 17, the hours stay exact. */
+        /* What a stopped build leaves. The days are the rollup's 20, the hours stay exact, also those of a day the daily rollup does not serve. */
         await ExecAsync(store.Connection, $"UPDATE pg_index SET indisvalid = false WHERE indexrelid = '{QueryStoreBackgroundIndexes.HashDailyDayHashIndexName}'::regclass", ct);
         (rows, note) = await ReadAsync(store, store.End, 54, ct);
-        Assert.Equal(21, Assert.Single(rows).Executions);
+        Assert.Equal(24, Assert.Single(rows).Executions);
         Assert.Equal(DarlingMcpQueryFleetSummaryTools.RollupCountingNote, note);
+        (rows, note) = await ReadAsync(store, store.End, 32, ct);
+        Assert.Equal(6, Assert.Single(rows).Executions);
+        Assert.Null(note);
 
         /* The other way round: the days are exact, the hours are the rollup's 6. */
         await ExecAsync(store.Connection, $"UPDATE pg_index SET indisvalid = true WHERE indexrelid = '{QueryStoreBackgroundIndexes.HashDailyDayHashIndexName}'::regclass", ct);
         await ExecAsync(store.Connection, "DROP INDEX " + QueryStoreBackgroundIndexes.HashHourlyHourHashIndexName, ct);
         (rows, note) = await ReadAsync(store, store.End, 54, ct);
-        Assert.Equal(16, Assert.Single(rows).Executions);
+        Assert.Equal(18, Assert.Single(rows).Executions);
         Assert.Equal(DarlingMcpQueryFleetSummaryTools.RollupCountingNote, note);
     }
 
@@ -285,6 +311,10 @@ ORDER BY s.server_id, s.database_name, s.runtime_stats_interval_id, s.collection
         var (rows, note) = await ReadAsync(store, store.End, 54, ct);
         Assert.Equal(29, Assert.Single(rows).Executions);
         Assert.Equal(DarlingMcpQueryFleetSummaryTools.RollupCountingNote, note);
+
+        /* A window that ends below the tail says both, each of its own hours. */
+        (_, note) = await ReadAsync(store, store.RawFrom, 52, ct);
+        Assert.Equal(DarlingMcpQueryFleetSummaryTools.RollupCountingNote + " " + DarlingMcpQueryFleetSummaryTools.ExactHoursNote, note);
 
         /* An hour of day one is missing, so the whole day is the rollup's: 17 and not 10. */
         await ExecAsync(store.Connection, $"DELETE FROM collect.query_store_compose_stamp_hours WHERE hour = TIMESTAMP '{At(store.First.AddHours(3))}'", ct);
