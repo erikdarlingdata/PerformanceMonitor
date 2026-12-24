@@ -155,4 +155,24 @@ public static class RingBufferLossAnswer
         hints[Key] = JsonSerializer.SerializeToNode(window.ToPayload(databaseFiltered), McpHelpers.JsonOptions);
         return node.ToJsonString(McpHelpers.JsonOptions);
     }
+
+    /// <summary>
+    /// <see cref="AttachToHints"/> for an event read, whose message says the loss too (#13034): in place of the period of
+    /// <paramref name="quiet"/>, the read's plain sentence, or after a message that already says why the window is no all-clear.
+    /// </summary>
+    public static string AttachToEvents(string answer, string quiet, RingBufferLossNote.LossWindow? loss, bool databaseFiltered = false)
+    {
+        var attached = AttachToHints(answer, loss, databaseFiltered);
+        if (loss is not { } window || ReferenceEquals(attached, answer))
+        {
+            return attached;
+        }
+
+        var node = JsonNode.Parse(attached)!.AsObject();
+        var message = node["message"]?.GetValue<string>() ?? "";
+        node["message"] = message == quiet
+            ? quiet.TrimEnd('.') + ", but " + Claim(window) + "."
+            : message + " Also, " + Claim(window) + ".";
+        return node.ToJsonString(McpHelpers.JsonOptions);
+    }
 }
