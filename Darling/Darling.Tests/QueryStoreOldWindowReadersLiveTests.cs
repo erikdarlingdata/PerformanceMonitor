@@ -96,12 +96,15 @@ public sealed class QueryStoreOldWindowReadersLiveTests
         Assert.Equal(3, Executions(before));
         Assert.Equal(6, before.GetProperty("shown").GetProperty("minutes_since_query_last_execution").GetDouble());
         Assert.False(Forced(before));
+        Assert.DoesNotContain("plan_already_forced", Unknown(before));
         await DropDaySFromRawAsync(rig, ct);
 
         var after = await PrecheckAsync(rig, 4, 6, asOf, ct);
         Assert.Equal(9, Executions(after));
         Assert.Equal(JsonValueKind.Null, after.GetProperty("shown").GetProperty("minutes_since_query_last_execution").ValueKind);
         Assert.True(Forced(after));
+        Assert.Equal("not_blocked", after.GetProperty("verdict").GetString());
+        Assert.Contains("plan_already_forced", Unknown(after));
 
         /* The note says more than the figures' sentence: the plan's forced state is the later one too. */
         var note = after.GetProperty("truncation_note").GetString()!;
@@ -185,6 +188,48 @@ public sealed class QueryStoreOldWindowReadersLiveTests
         Assert.Contains("state_unavailable", Codes(answer, "warnings"));
     }
 
+    /// <summary>#13009: plan_correction outlives raw, so the state is not empty. The half that raw held is still reported as not known.</summary>
+    [Fact]
+    public async Task PlanForcePrecheck_SaysTheForcingStateIsNotKnown_WhenOnlyPlanCorrectionIsKept()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, 5, S.AddHours(5), ct);
+        await AddPlanCorrectionAsync(rig, 5, S.AddHours(5), "Off", null, ct);
+        Assert.DoesNotContain("forcing_state", Unknown(await PrecheckAsync(rig, 5, 6, S.AddHours(6), ct)));
+        await DropDaySFromRawAsync(rig, ct);
+
+        var answer = await PrecheckAsync(rig, 5, 6, S.AddHours(6), ct);
+        Assert.DoesNotContain("state_unavailable", Codes(answer, "warnings"));
+        Assert.Contains("forcing_state", Unknown(answer));
+    }
+
+    /// <summary>#13009: with an earlier interval's row still kept, that row decides, whatever the later snapshot says. A force first seen in the
+    /// later snapshot can still be older than as_of, so that is not known.</summary>
+    [Fact]
+    public async Task PlanForcePrecheck_TakesTheForcedStateFromTheNewestRowKeptAsOfTheEnd()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        foreach (var (query, forcedThen) in new[] { (5L, false), (6L, true) })
+        {
+            await WriteAsync(rig, query, S.AddHours(3), ct, forced: forcedThen);
+            await WriteAsync(rig, query, S.AddHours(5), ct, intervalId: query * 100 + 1, forced: forcedThen);
+            await WriteAsync(rig, query, S.AddHours(5), ct, collectedAfterMinutes: 90, intervalId: query * 100 + 1, forced: !forcedThen);
+        }
+
+        await DropDaySFromRawAsync(rig, ct);
+        var asOf = S.AddHours(5).AddMinutes(15);
+
+        var forcedLater = await PrecheckAsync(rig, 5, 6, asOf, ct);
+        Assert.Equal("not_blocked", forcedLater.GetProperty("verdict").GetString());
+        Assert.Contains("plan_already_forced", Unknown(forcedLater));
+
+        var forcedThenOnly = await PrecheckAsync(rig, 6, 6, asOf, ct);
+        Assert.Equal("plan_already_forced", Assert.Single(Codes(forcedThenOnly, "blockers")));
+        Assert.DoesNotContain("plan_already_forced", Unknown(forcedThenOnly));
+    }
+
     /// <summary>#13009: a call without as_of has no end, so a row stamped by a clock ahead of the caller's still answers.</summary>
     [Fact]
     public async Task PlanForcePrecheck_WithoutAsOf_ReadsTheNewestRow_WhicheverClockStampedIt()
@@ -199,6 +244,9 @@ public sealed class QueryStoreOldWindowReadersLiveTests
             rig.Postgres, "qsA", 5, 50, Server, cancellationToken: ct)).RootElement;
         Assert.Equal("plan_already_forced", Assert.Single(Codes(answer, "blockers")));
     }
+
+    private static string[] Unknown(JsonElement answer) =>
+        answer.GetProperty("unknown").EnumerateArray().Select(static u => u.GetProperty("check").GetString()!).ToArray();
 
     private static string[] Codes(JsonElement answer, string list) =>
         answer.GetProperty(list).EnumerateArray().Select(static f => f.GetProperty("code").GetString()!).ToArray();
