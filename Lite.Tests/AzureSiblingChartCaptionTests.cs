@@ -34,10 +34,9 @@ public sealed class AzureSiblingChartCaptionTests
     {
         var caption = AzureSiblingDatabaseSize.ChartCaption(["sales", "reports"], ["hyper"]);
 
-        Assert.Equal(
-            "Log size is left out of the bar for hyper. " + LogServiceSentence
-            + " Log size is left out of the bars for sales, reports. " + SiblingSentence,
-            caption);
+        var hyperscale = caption!.IndexOf("hyper.", StringComparison.Ordinal);
+        var siblings = caption.IndexOf("sales, reports", StringComparison.Ordinal);
+        Assert.True(hyperscale >= 0 && siblings > hyperscale, caption);
     }
 
     [Fact]

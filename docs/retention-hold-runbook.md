@@ -216,7 +216,7 @@ That output is the authority, and it is generated from the parser that actually 
 Both tiers live on the store's alert settings, so a change takes effect on the service's next sweep with no
 restart. Three ways in, all writing the same two values:
 
-- **Darling Viewer → Settings → Alerts**, the "Retention held past _ x its horizon; critical at _ x" row.
+- **Darling Viewer → Settings → Monitor health**, the "Old data kept past _ x its retention period, critical at _ x" row.
 - **`update_alert_settings`**, under `self_alerts`:
 
   ```json

@@ -60,12 +60,6 @@ public interface ICollectorDefinition<TRow> : ICollectorSchemaInfo
     string? SingleDatabaseSetting { get; }
 
     /// <summary>
-    /// Time column whose latest stored value the host reads before building the query, exposed as
-    /// <see cref="CollectorContext.Watermark"/>. Null when the collector needs no watermark.
-    /// </summary>
-    string? WatermarkColumn { get; }
-
-    /// <summary>
     /// UTC column beside <see cref="WatermarkColumn"/>, preferred as the watermark where non-null (#3778) and signalled through
     /// <see cref="CollectorContext.WatermarkFromUtcColumn"/>. The local column repeats an hour at autumn fall-back, and the UTC column
     /// alone would be NULL on a store with only older rows and re-collect them, hence both. Server-scoped watermark

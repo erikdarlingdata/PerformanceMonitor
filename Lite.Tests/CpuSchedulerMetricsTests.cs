@@ -18,7 +18,7 @@ namespace Lite.Tests;
 /// <c>BuildCpuSchedulerMetrics</c> / <c>ClassifyCpuPressure</c> in Lite (<c>ServerTab.CpuScheduler.cs</c>) and
 /// the Darling viewer (<c>ViewerServerTab.CpuScheduler.cs</c>). Drives the shared entry points directly over a
 /// stub <see cref="ICpuSchedulerSnapshot"/> — proving the collapsed logic still lands warning flags on the
-/// right rows, computes worker-utilization, degrades nullable columns to "N/A", and bands pressure. Pure — no
+/// right rows, computes worker-utilization, degrades nullable columns to "--", and bands pressure. Pure — no
 /// DuckDB, no WPF.
 /// </summary>
 public class CpuSchedulerMetricsTests
@@ -94,8 +94,8 @@ public class CpuSchedulerMetricsTests
             RunnablePercent = null,
         });
 
-        Assert.Equal("N/A", rows.Single(r => r.Metric == "Runnable Requests").Value);
-        Assert.Equal("N/A", rows.Single(r => r.Metric == "Total Requests").Value);
+        Assert.Equal("--", rows.Single(r => r.Metric == "Runnable Requests").Value);
+        Assert.Equal("--", rows.Single(r => r.Metric == "Total Requests").Value);
         Assert.Equal("0.00", rows.Single(r => r.Metric == "Runnable %").Value);
         Assert.Equal(CpuSchedulerMetrics.RunnablePercentHint, rows.Single(r => r.Metric == "Runnable %").Hint);
     }

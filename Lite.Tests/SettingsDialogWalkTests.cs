@@ -42,7 +42,7 @@ public sealed class SettingsDialogWalkTests
             var warning = (FrameworkElement)window.FindName("AlertClientTimeoutsWarningMultipleBox");
             var critical = (FrameworkElement)window.FindName("AlertClientTimeoutsCriticalMultipleBox");
             var between = DialogWalkTestHost.TextBlocks(tab).Single(t => t.Text == "x /");
-            var baseline = DialogWalkTestHost.TextBlocks(tab).Single(t => t.Text == "x the server's own baseline");
+            var baseline = DialogWalkTestHost.TextBlocks(tab).Single(t => t.Text == "x the server's baseline");
             /* A TextBox is taller than a TextBlock, so what one line shares is the vertical centre, not the top. */
             return new[] { warning, between, critical, baseline }
                 .Select(e => (e is TextBlock t ? t.Text : ((FrameworkElement)e).Name, Math.Round(DialogWalkTestHost.TopIn(e, window) + e.ActualHeight / 2)))
@@ -57,7 +57,7 @@ public sealed class SettingsDialogWalkTests
     public void TheAnalysisNote_PointsAtTheDeliveryTab()
     {
         var note = WithSettings(window =>
-            DialogWalkTestHost.TextBlocks(SelectTab(window, "AnalysisTab")).Single(t => t.Text.StartsWith("Requires SMTP", StringComparison.Ordinal)).Text);
+            DialogWalkTestHost.TextBlocks(SelectTab(window, "AnalysisTab")).Single(t => t.Text.StartsWith("Notifications need SMTP", StringComparison.Ordinal)).Text);
 
         Assert.Contains("Delivery tab", note, StringComparison.Ordinal);
         Assert.DoesNotContain("below", note, StringComparison.Ordinal);

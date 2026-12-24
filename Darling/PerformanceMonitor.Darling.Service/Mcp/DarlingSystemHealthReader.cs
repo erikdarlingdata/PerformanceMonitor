@@ -237,50 +237,11 @@ internal static class DarlingSystemHealthReader
         return RingBufferTruncationNote.TruncatedStretch.FromRuns(runs);
     }
 
-    /// <summary>
-    /// #8146: the candidate ring-buffer-loss runs of the collector that read a window [$3, $4], oldest first, by the window rule of
-    /// <see cref="TruncatedRunsInWindowSql"/> (the loss a run measures is the span BEFORE it ran). The regex is only a pre-filter on the
-    /// <see cref="RingBufferLossNote"/> labels, so <see cref="RingBufferLossNote.LossWindow.FromRuns"/> decides every returned row.
-    /// <para>$1 server_id, $2 collector_name, $3 window start, $4 window end.</para>
-    /// </summary>
-    public const string LossRunsInWindowSql = $$"""
-        SELECT collection_time,
-               error_message
-        FROM v_collection_log
-        WHERE server_id = $1
-        AND   collector_name = $2
-        AND   collection_time >= $3
-        AND   collection_time <= COALESCE(
-              (
-                  SELECT MIN(a.collection_time)
-                  FROM v_collection_log AS a
-                  WHERE a.server_id = $1
-                  AND   a.collector_name = $2
-                  AND   a.collection_time > $4
-                  AND   a.status = 'SUCCESS'
-              ), $4)
-        AND   status = 'SUCCESS'
-        AND   error_message ~ '({{RingBufferLossNote.EvictedLabel}}|{{RingBufferLossNote.DroppedLabel}}|{{RingBufferLossNote.UnknownLabel}})=0*[1-9]'
-        ORDER BY collection_time
-        """;
-
-    /// <summary>Runs <see cref="LossRunsInWindowSql"/>: null when no run that read the window logged lost events.</summary>
-    public static async Task<RingBufferLossNote.LossWindow?> GetLossRunsInWindowAsync(
+    /// <summary><see cref="CollectorLossReader.ReadAsync"/> with the MCP read deadline: null when no run that read the window logged lost events.</summary>
+    public static Task<RingBufferLossNote.LossWindow?> GetLossRunsInWindowAsync(
         NpgsqlDataSource postgres, int serverId, string collectorName, DateTime startUtc, DateTime endUtc,
-        CancellationToken cancellationToken = default)
-    {
-        await using var command = postgres.CreateCommand(LossRunsInWindowSql);
-        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
-        DarlingMcpReadParameters.AddInt(command, serverId);
-        DarlingMcpReadParameters.AddText(command, collectorName);
-        DarlingMcpReadParameters.AddTimestamp(command, startUtc);
-        DarlingMcpReadParameters.AddTimestamp(command, endUtc);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        var runs = new List<(DateTime CollectionTime, string? Note)>();
-        while (await reader.ReadAsync(cancellationToken))
-            runs.Add((reader.GetDateTime(0), reader.IsDBNull(1) ? null : reader.GetString(1)));
-        return RingBufferLossNote.LossWindow.FromRuns(runs);
-    }
+        CancellationToken cancellationToken = default) =>
+        CollectorLossReader.ReadAsync(postgres, serverId, collectorName, startUtc, endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
     /// <summary>Runs <see cref="LatestRunNoteSql"/>: null when the collector never ran or its newest run left no note.</summary>
     public static async Task<string?> GetLatestRunNoteAsync(

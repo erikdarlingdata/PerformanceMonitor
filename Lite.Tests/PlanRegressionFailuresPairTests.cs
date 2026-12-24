@@ -288,7 +288,8 @@ public sealed class PlanRegressionFailuresPairTests : IClassFixture<SharedDuckDb
     /// </summary>
     private static void FireThePassTokenOutsideTheHold(System.Threading.CancellationTokenSource pass)
     {
-        _ = Task.Run(() => pass.Cancel());
+        /* A thread of its own: a busy thread pool can start a queued task later than HangGuard, and the read then completes. */
+        new System.Threading.Thread(pass.Cancel) { IsBackground = true }.Start();
         SpinWait.SpinUntil(() => pass.IsCancellationRequested, HangGuard);
         pass.Token.ThrowIfCancellationRequested();
     }

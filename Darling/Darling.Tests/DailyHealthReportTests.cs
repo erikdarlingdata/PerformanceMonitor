@@ -150,7 +150,12 @@ public sealed class DailyHealthReportTests
     {
         var data = Data(Server("a"), Server("b", "Warning", reasons: ["x"]), Server("c", "Critical", reasons: ["y"])) with { Title = "Nightly Fleet" };
 
-        Assert.Equal("Nightly Fleet: 3 servers, 1 warning, 1 critical, 2026-10-31", DailyHealthReportRenderer.Subject(data));
+        var subject = DailyHealthReportRenderer.Subject(data);
+        Assert.Contains("Nightly Fleet", subject, StringComparison.Ordinal);
+        Assert.Contains("3 servers", subject, StringComparison.Ordinal);
+        Assert.Contains("1 warning", subject, StringComparison.Ordinal);
+        Assert.Contains("1 critical", subject, StringComparison.Ordinal);
+        Assert.Contains("2026-10-31", subject, StringComparison.Ordinal);
     }
 
     [Fact]

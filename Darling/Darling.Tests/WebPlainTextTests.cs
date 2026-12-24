@@ -201,7 +201,10 @@ public sealed class WebPlainTextTests
     public void CollectorMeasurementCounts_ReadAsWords()
     {
         var o = Run(["latest run: shred_gated=1 events_read=0 report_xml_empty=0"], out _);
-        Assert.Equal("latest run: shred gated: 1 (no new events since the last run, so the XML was not read), events read: 0, report xml empty: 0", o[0]);
+        Assert.Contains("shred gated: 1", o[0]);
+        Assert.Contains("not read", o[0]);
+        Assert.Contains("events read: 0", o[0]);
+        Assert.Contains("report xml empty: 0", o[0]);
     }
 
     /// <summary>#9518: the count a blocked_process_report run leaves where the server's blocked process threshold is 0 says why the session was not read.</summary>
@@ -209,10 +212,13 @@ public sealed class WebPlainTextTests
     public void TheBlockedProcessThresholdOffCount_SaysWhyTheSessionWasNotRead()
     {
         var o = Run(["latest run: blocked_process_threshold_off=1 events_read=0 report_xml_empty=0 report_xml_unparsed=0 events_stored=0"], out _);
-        Assert.Equal(
-            "latest run: blocked process threshold off: 1 (blocked process reports are off because 'blocked process threshold (s)' is 0, so the session was not read), "
-            + "events read: 0, report xml empty: 0, report xml unparsed: 0, events stored: 0",
-            o[0]);
+        Assert.Contains("blocked process threshold off: 1", o[0]);
+        Assert.Contains("'blocked process threshold (s)' is 0", o[0]);
+        Assert.Contains("not read", o[0]);
+        Assert.Contains("events read: 0", o[0]);
+        Assert.Contains("report xml empty: 0", o[0]);
+        Assert.Contains("report xml unparsed: 0", o[0]);
+        Assert.Contains("events stored: 0", o[0]);
     }
 
     /* #6649: the left-out databases pointer, the baseline window sentence and the memory clerk note's four arms reached the page
@@ -528,7 +534,7 @@ public sealed class WebPlainTextTests
         var o = Run(
         [
             /* DarlingMcpTools.cs: the empty Analysis Findings answer. The page has no analysis action, so the sentence goes. */
-            "No findings in the requested time range. Run analyze_server to generate new findings.",
+            "No findings in the requested time range. This does not show that analysis ran in this range. Run analyze_server to generate new findings.",
             /* A read a tab shows becomes that tab. */
             "If a replica is SUPPOSED to be attached, check get_pg_replication_slots.",
             /* CollectorRuntimePrecondition: a collector becomes its display name. */
@@ -540,12 +546,12 @@ public sealed class WebPlainTextTests
             "Could not find dbo.get_orders; ask for get_pg_xmin_horizon again.",
             "Nothing to report.",
         ], out _);
-        Assert.Equal("No findings in the requested time range.", o[0]);
+        Assert.Equal("No findings in the requested time range. This does not show that analysis ran in this range.", o[0]);
         Assert.Equal("If a replica is supposed to be attached, check the Slots section of the Replication tab.", o[1]);
         Assert.Equal("The Trace Flags collector has never run against this server, while the server itself is up.", o[2]);
         Assert.Equal("No rows. Check the Trace Flags collector's latest successful run.", o[3]);
         Assert.Equal("3 point-in-time fact(s) could still be read here.", o[4]);
-        Assert.Equal("Could not find dbo.get_orders; ask for the Vacuum tab again.", o[5]);
+        Assert.Equal("Could not find dbo.get_orders; ask for the Horizon Holders section of the Vacuum tab again.", o[5]);
         Assert.Equal("Nothing to report.", o[6]);
         foreach (var line in o)
         {

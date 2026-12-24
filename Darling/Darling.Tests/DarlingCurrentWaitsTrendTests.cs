@@ -70,6 +70,11 @@ public sealed class DarlingCurrentWaitsTrendTests
 
             /* ── sampled, but everything outside the window: a genuine all-clear ── */
             await SeedWaitAsync(connection, ct, HoursAgo(48), "LCK_M_X", 500, blockingSessionId: 99, database: "AppDb");
+            for (var minutes = 5; minutes <= 65; minutes += 10)
+            {
+                await SeedCollectionLogAsync(connection, ct, MinutesAgo(minutes), "SUCCESS", null);
+            }
+
             await RecordRunAsync(connection, ct, "waiting_tasks");
 
             var clear = await DarlingMcpDataTools.GetCurrentWaitsTrend(dataSource, ServerName, 1, null);
@@ -159,9 +164,12 @@ public sealed class DarlingCurrentWaitsTrendTests
         try
         {
             await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-3)));
 
-            await SeedCollectionLogAsync(connection, ct, MinutesAgo(30), "SUCCESS", null);
-            await SeedCollectionLogAsync(connection, ct, MinutesAgo(5), "SUCCESS", null);
+            for (var minutes = 10; minutes <= 250; minutes += 20)
+            {
+                await SeedCollectionLogAsync(connection, ct, MinutesAgo(minutes), "SUCCESS", null);
+            }
 
             var healthy = JsonDocument.Parse(await DarlingMcpDataTools.GetCurrentWaitsTrend(dataSource, ServerName, 4, null));
             Assert.Equal("empty", healthy.RootElement.GetProperty("status").GetString());
@@ -398,7 +406,7 @@ public sealed class DarlingCurrentWaitsTrendTests
     /// <summary>
     /// #7877 review: this read has no hours_back ceiling, and the shared ladder gives up at its widest rung (one day). A 30-day window holding
     /// 8 wait types and a database is 31 day-buckets x 9 series = 279 points: over the 200 target, inside the 1,500 cap, so the widest rung is
-    /// served and the note says the target was missed. With 50 wait types it is 1,581 points, over the cap at every width, so both the automatic
+    /// served. The reply holds 9 of them, so the note does not say the target was missed (#12988). With 50 wait types it is 1,581 points, over the cap at every width, so both the automatic
     /// path and an explicit width are refused, and the refusal names the window, never a width that is itself refused.
     /// </summary>
     [Fact]
@@ -433,8 +441,9 @@ public sealed class DarlingCurrentWaitsTrendTests
             Assert.Equal(9, points);
             var note = missed.GetProperty("aggregate_note").GetString()!;
             Assert.Contains("widest bucket", note, StringComparison.Ordinal);
-            Assert.Contains("could not bring this answer near 200 points", note, StringComparison.Ordinal);
-            Assert.Contains("it serves 279", note, StringComparison.Ordinal);
+            /* #12988: 279 is the bound for the window; the reply holds 9 points, under the target. */
+            Assert.DoesNotContain("could not bring", note, StringComparison.Ordinal);
+            Assert.DoesNotContain("279", note, StringComparison.Ordinal);
             Assert.DoesNotContain("chosen to keep this answer near", note, StringComparison.Ordinal);
 
             /* The same window at the width the caller names is served, and says the width is theirs. */

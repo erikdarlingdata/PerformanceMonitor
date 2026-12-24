@@ -112,6 +112,24 @@ public sealed class DarlingMcpQueryTagToolsLiveTests
     }
 
     [Fact]
+    public async Task AListPastTheAssignmentLimit_SaysItIsCutInItsOwnField_AndCarriesNoMessage()
+    {
+        await WithStoreAsync(async (source, owner, ct) =>
+        {
+            var tag = await CreateAsync(source, "Reports", null, ct);
+            await ExecAsync(owner, $"INSERT INTO config.query_tag_assignments (tag_id, kind, query_hash, created_by) SELECT {tag}, 'hash', '0x' || lpad(upper(to_hex(i)), 16, '0'), 'test' FROM generate_series(1, {DarlingMcpQueryTagTools.MaxListedAssignments + 1}) AS i", ct);
+
+            var list = Parse(await DarlingMcpQueryTagTools.ListQueryTags(source, ct));
+
+            Assert.Equal("ok", (string?)list["status"]);
+            Assert.True((bool)list["truncated"]!);
+            Assert.False(list.ContainsKey("message"));
+            Assert.False(string.IsNullOrEmpty((string?)list["truncation_note"]));
+            Assert.Single(list["tags"]!.AsArray());
+        });
+    }
+
+    [Fact]
     public async Task TheSameNameUnderTwoDifferentParents_IsLegal()
     {
         await WithStoreAsync(async (source, owner, ct) =>

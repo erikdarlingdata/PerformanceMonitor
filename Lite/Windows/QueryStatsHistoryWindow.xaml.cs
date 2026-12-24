@@ -96,6 +96,7 @@ public partial class QueryStatsHistoryWindow : Window
             }
 
             _filterManager!.UpdateData(_historyData);
+            ApplyDefaultDescendingByCollectionTime();
 
             if (_historyData.Count > 0)
             {
@@ -104,12 +105,15 @@ public partial class QueryStatsHistoryWindow : Window
                 var zone = _displayZone();
                 var first = ServerTimeHelper.FormatInstant(_historyData.First().CollectionTime, zone, "MM/dd HH:mm");
                 var last = ServerTimeHelper.FormatInstant(_historyData.Last().CollectionTime, zone, "MM/dd HH:mm");
-                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)} | " +
-                                   $"Total Executions: {totalExec:N0} | Total CPU: {totalCpu:N1} ms";
+                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)}, " +
+                                   $"Total Executions: {totalExec:N0}, Total CPU: {totalCpu:N1} ms";
             }
             else
             {
-                SummaryText.Text = "No history data found for this query in the selected time range.";
+                /* #13021: a range the collector did not watch says so. */
+                var emptyZone = _displayZone();
+                PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await System.Threading.Tasks.Task.Run(() => _dataService.EmptyRangeClaimAsync(_serverId, "query_stats", _hoursBack, null, null, emptyZone))
+                    ?? "No history data found for this query in this window.");
             }
 
             UpdateChart();
@@ -118,6 +122,19 @@ public partial class QueryStatsHistoryWindow : Window
         {
             SummaryText.Text = $"Error loading history: {DuckDbMemoryLimitSetting.Describe(ex)}";
         }
+    }
+
+    /// <summary>
+    /// #12805: the grid opens newest first, as the Viewer's does. Only the grid's view is reordered: the read stays ascending for
+    /// the chart and the summary. Skipped when a sort exists.
+    /// </summary>
+    private void ApplyDefaultDescendingByCollectionTime()
+    {
+        if (HistoryDataGrid.Items.SortDescriptions.Count != 0)
+            return;
+
+        HistoryDataGrid.Items.SortDescriptions.Add(new System.ComponentModel.SortDescription(
+            nameof(QueryStatsHistoryRow.CollectionTime), System.ComponentModel.ListSortDirection.Descending));
     }
 
     private void UpdateChart()
@@ -204,7 +221,7 @@ public partial class QueryStatsHistoryWindow : Window
 
             if (string.IsNullOrEmpty(plan))
             {
-                MessageBox.Show("No query plan found in collected data or the live plan cache for this query hash.", "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show("No plan stored for this query, and none in the live plan cache.", "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
 
@@ -301,6 +318,16 @@ public partial class QueryStatsHistoryWindow : Window
 
     private async void ViewPlan_Click(object sender, RoutedEventArgs e)
         => await _planActions.ViewPlanAsync(FetchPlanAsync, $"Est Plan - {_queryHash}", _queryText);
+
+    /* #12805: the plan the server's cache holds now, not the stored one. */
+    private async System.Threading.Tasks.Task<string?> FetchCachedPlanAsync()
+    {
+        if (string.IsNullOrEmpty(_queryHash) || string.IsNullOrEmpty(_connectionString)) return null;
+        return await LivePlanDisplay.FilterAsync(await LocalDataService.FetchQueryPlanOnDemandAsync(_connectionString, _queryHash));
+    }
+
+    private async void ViewCachedPlan_Click(object sender, RoutedEventArgs e)
+        => await _planActions.ViewPlanAsync(FetchCachedPlanAsync, $"Cached Plan - {_queryHash}", _queryText);
 
     private async void GetActualPlan_Click(object sender, RoutedEventArgs e)
         /* #5639: the stored plan feeds the data-modification check, read before the prompt (read-only). An empty or

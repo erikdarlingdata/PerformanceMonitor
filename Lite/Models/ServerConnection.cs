@@ -159,6 +159,43 @@ public class ServerConnection : INotifyPropertyChanged
     /// </summary>
     public System.Collections.Generic.List<string> ViewFilterDatabases { get; set; } = new();
 
+    /// <summary>A copy with the same id and saved settings, for an edit that can still be refused or fail (#12972).</summary>
+    internal ServerConnection CopyForEdit()
+    {
+        var copy = new ServerConnection { Id = Id };
+        copy.CopySettingsFrom(this);
+        return copy;
+    }
+
+    /// <summary>Takes every setting servers.json holds except the id. The live status stays.</summary>
+    internal void CopySettingsFrom(ServerConnection other)
+    {
+        ServerName = other.ServerName;
+        DisplayName = other.DisplayName;
+        AuthenticationType = other.AuthenticationType;
+        AzureClientId = other.AzureClientId;
+        AzureTenantId = other.AzureTenantId;
+        ManagedIdentityClientId = other.ManagedIdentityClientId;
+        CredentialProfileId = other.CredentialProfileId;
+        Description = other.Description;
+        CreatedDate = other.CreatedDate;
+        LastConnected = other.LastConnected;
+        IsFavorite = other.IsFavorite;
+        IsEnabled = other.IsEnabled;
+        EncryptMode = other.EncryptMode;
+        TrustServerCertificate = other.TrustServerCertificate;
+        MonthlyCostUsd = other.MonthlyCostUsd;
+        AlertDeliveryModeOverride = other.AlertDeliveryModeOverride;
+        DatabaseName = other.DatabaseName;
+        UtilityDatabase = other.UtilityDatabase;
+        ReadOnlyIntent = other.ReadOnlyIntent;
+        MultiSubnetFailover = other.MultiSubnetFailover;
+        QueryStoreReplica = other.QueryStoreReplica;
+        ExcludedDatabases = other.ExcludedDatabases;
+        XeSessionDatabases = other.XeSessionDatabases;
+        ViewFilterDatabases = other.ViewFilterDatabases;
+    }
+
     /// <summary>
     /// Server name with "(Read-Only)" suffix when ReadOnlyIntent is enabled.
     /// Used for sidebar subtitle and status text.

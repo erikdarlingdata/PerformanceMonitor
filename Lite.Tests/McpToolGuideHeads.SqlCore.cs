@@ -194,20 +194,20 @@ public sealed class McpToolGuideHeadsSqlCoreDailySummaryTests
         Assert.Contains("status unavailable: nothing collected that day.", McpToolGuideTests.Served("get_daily_summary").Served, StringComparison.Ordinal);
         Assert.Contains("data_state purged, zeros are absences, no verdict;", McpToolGuideTests.Served("get_daily_summary").Served, StringComparison.Ordinal);
         Assert.Contains("past_horizon if a signal table still holds the day (band NoData, non-zero counts real).", McpToolGuideTests.Served("get_daily_summary").Served, StringComparison.Ordinal);
-        Assert.Contains("the band stands on real zeros, no_run_record too; only its collection-error share has no denominator.", McpToolGuideTests.Served("get_daily_summary").Served, StringComparison.Ordinal);
+        Assert.Contains("a quiet partly_watched or no_run_record day watched under an hour is NoData (see data_note).", McpToolGuideTests.Served("get_daily_summary").Served, StringComparison.Ordinal);
 
-        Assert.Contains("status empty: no collected day in range but the server has history elsewhere; status unavailable: nothing was ever collected.", McpToolGuideTests.Served("get_daily_summary_range").Served, StringComparison.Ordinal);
+        Assert.Contains("status unavailable: no collected day in range.", McpToolGuideTests.Served("get_daily_summary_range").Served, StringComparison.Ordinal);
         Assert.Contains("both health_band NoData, never Healthy.", McpToolGuideTests.Served("get_daily_summary_range").Served, StringComparison.Ordinal);
     }
 
-    /// <summary>D9: <c>get_daily_summary_range</c>'s top-level "unavailable" means no collection has EVER been
-    /// recorded for the server; a purged day still returns as an ordinary row, with data_state purged, inside
+    /// <summary>D9: <c>get_daily_summary_range</c>'s top-level "unavailable" means the range holds no collected
+    /// day; a purged day still returns as an ordinary row, with data_state purged, inside
     /// the days array rather than as the top-level status.</summary>
     [Fact]
-    public void RangeHead_TiesUnavailableToNeverCollected_NotToAPurgedRow()
+    public void RangeHead_TiesUnavailableToNoCollectedDay_NotToAPurgedRow()
     {
         var head = McpToolGuideTests.Served("get_daily_summary_range").Served;
-        Assert.Contains("status unavailable: nothing was ever collected.", head, StringComparison.Ordinal);
+        Assert.Contains("status unavailable: no collected day in range.", head, StringComparison.Ordinal);
         Assert.Contains("data_state purged rows' zeros are absences; past_horizon rows are real but a zero may be either", head, StringComparison.Ordinal);
     }
 

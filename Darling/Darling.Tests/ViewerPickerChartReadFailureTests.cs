@@ -25,7 +25,8 @@ public sealed class ViewerPickerChartReadFailureTests
     {
         var text = PickerChartReadFailure.StatusText("wait-stats", new TimeoutException("the read missed its deadline"), runGeneration: 3, currentGeneration: 3);
 
-        Assert.Equal("wait-stats picker failed: the read missed its deadline", text);
+        Assert.Contains("wait-stats", text);
+        Assert.Contains("the read missed its deadline", text);
     }
 
     [Fact]

@@ -1409,7 +1409,7 @@ public sealed class PayloadDimensionLiveTests
            the whole COPY batch (#1614). The strip has to happen BEFORE the hash, or the digest keys bytes
            that were never stored and the dim lookup silently misses on every re-collection. */
         var raw = $"SELECT '\0nul-{serverName}\0' AS marker;";
-        var stripped = PgCollectorRowWriter.StripEmbeddedNuls(raw);
+        var stripped = PgCollectorRowWriter.StorableText(raw);
         Assert.DoesNotContain('\0', stripped);
         var strippedDigest = PayloadDimensions.Digest(stripped);
         Assert.NotEqual(strippedDigest, PayloadDimensions.Digest(raw));
@@ -1442,6 +1442,50 @@ public sealed class PayloadDimensionLiveTests
             {
                 await DeleteServerRowsAsync(cleanup, serverId, cleanupCt);
                 await DeleteDimRowAsync(cleanup, PayloadDimensions.QueryTextDimTable, strippedDigest, cleanupCt);
+            });
+        }
+    }
+
+    /// <summary>One statement holding half a surrogate pair must not lose the batch it is collected with (#12893).</summary>
+    [Fact]
+    public async Task LoneSurrogatePayload_StoresTheWholeBatch_AndItsDigestKeysTheStoredBytes()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(connectionString), SkipReason);
+
+        var ct = TestContext.Current.CancellationToken;
+        var (serverId, serverName) = NewServer();
+
+        var raw = $"SELECT '\uD83D' AS marker /* {serverName} */;";
+        var stored = $"SELECT '\uFFFD' AS marker /* {serverName} */;";
+        var clean = $"SELECT 'clean' AS marker /* {serverName} */;";
+        var storedDigest = PayloadDimensions.Digest(stored);
+        var cleanDigest = PayloadDimensions.Digest(clean);
+
+        await using var connection = await OpenMigratedStoreAsync(connectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await WriteQueryStatsBatchAsync(
+                connection, serverId, serverName, DateTime.UtcNow,
+                new[] { NewRow("0xLONE", raw, null), NewRow("0xCLEAN", clean, null) }, ct);
+
+            Assert.Equal(2L, await ScalarAsync(
+                connection, "SELECT COUNT(*) FROM query_stats WHERE server_id = $1", ct, serverId));
+            Assert.Equal(stored, await ScalarAsync(
+                connection, "SELECT query_text FROM query_text_dim WHERE digest = $1", ct, storedDigest));
+            Assert.Equal(clean, await ScalarAsync(
+                connection, "SELECT query_text FROM query_text_dim WHERE digest = $1", ct, cleanDigest));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
+            {
+                await DeleteServerRowsAsync(cleanup, serverId, cleanupCt);
+                await DeleteDimRowAsync(cleanup, PayloadDimensions.QueryTextDimTable, storedDigest, cleanupCt);
+                await DeleteDimRowAsync(cleanup, PayloadDimensions.QueryTextDimTable, cleanDigest, cleanupCt);
             });
         }
     }

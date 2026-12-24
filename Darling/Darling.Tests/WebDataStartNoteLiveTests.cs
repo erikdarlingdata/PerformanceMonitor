@@ -242,9 +242,92 @@ public sealed class WebDataStartNoteLiveTests
         Assert.NotNull(answer["data_start_utc"]);
     }
 
-    /// <summary>What a PostgreSQL grid's answer looks like to the note: rows, with no status, error or floor of its
-    /// own. The note reads the store, not the rows, so a stand-in keeps these two tests on the table each read lists.</summary>
+    /// <summary>What a PostgreSQL grid's answer looks like to the note: rows, with no error or floor of its
+    /// own. The note reads the store, not the rows, so a stand-in keeps these tests on the table each read lists.</summary>
     private const string StandInRows = "{\"server\":\"pg01\",\"rows\":[{\"n\":1}]}";
+
+    /* #12897: the stand-in carries the status word the read's rows really answer with. The indexer throws for a listed
+       read that declares none, so a new read says what its rows carry. */
+    private static string RowsOf(string read) =>
+        WebDataStartNote.RowStatusByRead[read] is string word
+            ? "{\"server\":\"pg01\",\"status\":\"" + word + "\",\"rows\":[{\"n\":1}]}"
+            : StandInRows;
+
+    /// <summary>#12897: the real tools' row answers, over their own tables, get the note: each of these says <c>ok</c>.</summary>
+    [Theory]
+    [InlineData("get_pg_connections", "pg_connection_stats")]
+    [InlineData("get_pg_connection_trend", "pg_connection_stats")]
+    [InlineData("get_pg_server_trend", "pg_database_stats")]
+    [InlineData("get_pg_checkpoint_trend", "pg_write_stats")]
+    [InlineData("get_pg_wait_load_trend", "pg_wait_sampling")]
+    [InlineData("get_pg_query_detail", "pg_statement_stats")]
+    public async Task TheRealRowAnswer_OfAReadThatSaysOk_GetsANote_AgainstDevPostgres(string read, string table)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        var name = "web-data-start-real-" + read.Replace('_', '-');
+        await store.SeedTableAsync(table, -496750, name, store.End.AddDays(-2), store.End.AddDays(-1), ct);
+        var data = store.DataSource;
+        if (table == "pg_connection_stats")
+        {
+            /* The totals row every capture writes. With no group rows, the breakdown is the zero-groups answer. */
+            await using var totals = data.CreateCommand("UPDATE collect.pg_connection_stats SET is_total = true, total_connections = 3, groups_total = 0 WHERE server_id = -496750");
+            await totals.ExecuteNonQueryAsync(ct);
+        }
+
+        if (table == "pg_statement_stats")
+        {
+            /* The statistics read keeps a statement only when it has execution time in the window. */
+            await using var spent = data.CreateCommand("UPDATE collect.pg_statement_stats SET queryid = 1, delta_calls = 1, delta_total_exec_time_ms = 5 WHERE server_id = -496750");
+            await spent.ExecuteNonQueryAsync(ct);
+        }
+
+        var payload = read switch
+        {
+            "get_pg_connections" => await DarlingMcpPgConnectionTools.GetPgConnections(data, name, 168, cancellationToken: ct),
+            "get_pg_connection_trend" => await DarlingMcpPgConnectionTools.GetPgConnectionTrend(data, name, 168, cancellationToken: ct),
+            "get_pg_server_trend" => await DarlingMcpPgTrendTools.GetPgServerTrend(data, name, 168, cancellationToken: ct),
+            "get_pg_checkpoint_trend" => await DarlingMcpPgTrendTools.GetPgCheckpointTrend(data, name, 168, cancellationToken: ct),
+            "get_pg_wait_load_trend" => await DarlingMcpPgTrendTools.GetPgWaitLoadTrend(data, name, 168, cancellationToken: ct),
+            _ => await DarlingMcpPgStatementTools.GetPgQueryDetail(data, name, "1", hours_back: 168, cancellationToken: ct),
+        };
+        Assert.Contains("\"status\":\"ok\"", payload.Replace(" ", "", StringComparison.Ordinal), StringComparison.Ordinal);
+
+        var answered = await WebDataStartNote.AddAsync(data, read, name, 168, null, payload, null, ct);
+
+        var answer = Assert.IsType<JsonObject>(JsonNode.Parse(answered));
+        Assert.True(answer["window_truncated"]?.GetValue<bool>(), read + " gives a note");
+        Assert.NotNull(answer["data_start_utc"]);
+    }
+
+    /// <summary>#13022: the wait trends are served from the engine's counters on Aurora and from the sampler elsewhere, and the note
+    /// names the start of the table that answered. Only that table holds rows here, so a probe of the other one finds no start.</summary>
+    [Theory]
+    [InlineData(MonitoredEngineKind.AuroraPostgres, "pg_wait_stats")]
+    [InlineData(MonitoredEngineKind.Postgres, "pg_wait_sampling")]
+    public async Task AWaitTrend_NamesTheStartOfTheTableThatServedIt_AgainstDevPostgres(string engineKind, string table)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await Store.CreateAsync(ct);
+        const int id = -496760;
+        const string name = "web-data-start-wait-arm";
+        var added = store.End.AddDays(-2);
+        var firstRow = store.End.AddDays(-1);
+        await store.SeedTableAsync(table, id, name, added, firstRow, ct);
+        await using (var kind = store.DataSource.CreateCommand("UPDATE collect.servers SET engine_kind = $1 WHERE server_id = $2"))
+        {
+            kind.Parameters.AddWithValue(engineKind);
+            kind.Parameters.AddWithValue(id);
+            await kind.ExecuteNonQueryAsync(ct);
+        }
+
+        foreach (var read in new[] { "get_pg_wait_trend", "get_pg_wait_load_trend" })
+        {
+            var answer = JsonNode.Parse(await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, null, RowsOf(read), null, ct))!.AsObject();
+            Assert.True(answer["window_truncated"]?.GetValue<bool>(), read + " gives a note on " + engineKind);
+            Assert.InRange(ParseUtc(answer["effective_start"]), added.AddSeconds(-1), firstRow.AddSeconds(1));
+        }
+    }
 
     private static readonly string[] PostgresReads =
         [.. WebDataStartNote.TableByRead.Keys.Where(k => k.StartsWith("get_pg_", StringComparison.Ordinal) && !WebDataStartNote.EventTimeByRead.ContainsKey(k)).OrderBy(k => k, StringComparer.Ordinal)];
@@ -272,7 +355,7 @@ public sealed class WebDataStartNoteLiveTests
                 WebDataStartNote.TableByRead[read], -496610 - i, name, added, firstRow, ct,
                 runsCollector: WebDataStartNote.CollectorRunsByRead.GetValueOrDefault(read));
 
-            var answered = await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, null, StandInRows, null, ct);
+            var answered = await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, null, RowsOf(read), null, ct);
 
             var answer = Assert.IsType<JsonObject>(JsonNode.Parse(answered));
             Assert.True(answer["window_truncated"]?.GetValue<bool>(), read + " gives a note");
@@ -295,13 +378,14 @@ public sealed class WebDataStartNoteLiveTests
         for (var i = 0; i < PostgresReads.Length; i++)
         {
             var read = PostgresReads[i];
+            var rows = RowsOf(read);
             var name = "web-data-start-covered-" + read.Replace('_', '-');
             await store.SeedTableAsync(
                 WebDataStartNote.TableByRead[read], -496620 - i, name, store.End.AddDays(-30), firstRow: store.End.AddDays(-8), ct,
                 runsCollector: WebDataStartNote.CollectorRunsByRead.GetValueOrDefault(read));
 
-            Assert.Same(StandInRows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, null, StandInRows, null, ct));
-            Assert.Same(StandInRows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 72, null, StandInRows, null, ct));
+            Assert.Same(rows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 168, null, rows, null, ct));
+            Assert.Same(rows, await WebDataStartNote.AddAsync(store.DataSource, read, name, 72, null, rows, null, ct));
         }
     }
 
@@ -369,6 +453,8 @@ public sealed class WebDataStartNoteLiveTests
     [InlineData("get_pg_connection_trend", "pg_connection_stats", null, true)]
     [InlineData("get_pg_connections", "pg_connection_stats", null, true)]
     [InlineData("get_pg_progress", "pg_progress", "pg_progress", false)]
+    [InlineData("get_pg_autovacuum_workers", "pg_autovacuum_workers", null, false)]
+    [InlineData("get_pg_disk_usage", "pg_disk_usage", "pg_disk_usage", false)]
     public async Task AWindowThatEndsBeforeTheData_SaysWhereTheDataStarts_AgainstDevPostgres(
         string read, string table, string? collector, bool notedWhenPartlyCovered)
     {
@@ -400,6 +486,8 @@ public sealed class WebDataStartNoteLiveTests
     [InlineData("get_pg_connection_trend", "pg_connection_stats", "pg_connection_stats", "unavailable")]
     [InlineData("get_pg_connections", "pg_connection_stats", "pg_connection_stats", "unavailable")]
     [InlineData("get_pg_progress", "pg_progress", "pg_progress", "unavailable")]
+    [InlineData("get_pg_autovacuum_workers", "pg_autovacuum_workers", "pg_autovacuum_workers", "unavailable")]
+    [InlineData("get_pg_disk_usage", "pg_disk_usage", "pg_disk_usage", "unavailable")]
     [InlineData("get_pg_replication_stats", "pg_replication_stats", "pg_replication_stats", "empty")]
     [InlineData("get_pg_autovacuum_health", "pg_autovacuum_stats", "pg_autovacuum_stats", "empty")]
     [InlineData("get_pg_replication_slots", "pg_replication_slot_stats", "pg_replication_slots", "empty")]
@@ -672,6 +760,8 @@ public sealed class WebDataStartNoteLiveTests
         "blocked_process_reports" => "blocked_process_report_xml = '<blocked-process-report/>'",
         "deadlocks" => "deadlock_graph_xml = '<deadlock/>'",
         "pg_deadlocks" => "deadlock_hash = 'x'",
+        /* Medium pressure: rows below it read as "no pressure", and that reply names its own watched range (#13021). */
+        "memory_pressure_events" => "memory_indicators_process = 2",
         "pg_log_events" => "raw_line_hash = 'x', severity = 'ERROR', family = 'error'",
         _ => null,
     };

@@ -97,6 +97,13 @@ public partial class EditCredentialProfileDialog : Window
         ManagedIdentityPanel.Visibility = ManagedIdentityAuthRadio.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    /// <summary>
+    /// Whether a blank secret is refused: on an add, when the sign-in type changes (the stored secret belongs to the other type)
+    /// and when no secret is stored. Otherwise a blank secret keeps the stored one (#12972).
+    /// </summary>
+    private bool NeedsSecret(string authType) =>
+        _existing is null || _existing.AuthType != authType || !_profileStore.HasStoredSecret(_existing);
+
     private void SaveButton_Click(object sender, RoutedEventArgs e)
     {
         var name = NameBox.Text.Trim();
@@ -126,9 +133,7 @@ public partial class EditCredentialProfileDialog : Window
                 StatusText.Text = "Client (Application) ID is required for service principal profiles.";
                 return;
             }
-            /* On add (or when no stored secret yet), require the secret. On edit, a blank secret means
-               "leave the stored secret unchanged". */
-            if (_existing is null && string.IsNullOrEmpty(secret))
+            if (string.IsNullOrEmpty(secret) && NeedsSecret(authType))
             {
                 StatusText.Text = "Client secret is required for service principal profiles.";
                 return;
@@ -150,7 +155,7 @@ public partial class EditCredentialProfileDialog : Window
                 StatusText.Text = "Username is required for SQL Server profiles.";
                 return;
             }
-            if (_existing is null && string.IsNullOrEmpty(secret))
+            if (string.IsNullOrEmpty(secret) && NeedsSecret(authType))
             {
                 StatusText.Text = "Password is required for SQL Server profiles.";
                 return;
@@ -175,25 +180,30 @@ public partial class EditCredentialProfileDialog : Window
             }
             else
             {
-                _existing.Name = name;
-                _existing.AuthType = authType;
-                _existing.Username = username;
-                _existing.AzureClientId = azureClientId;
-                _existing.AzureTenantId = azureTenantId;
-                _existing.ManagedIdentityClientId = miClientId;
+                /* A copy: a refused or failed save leaves the listed profile as it is (#12972). */
+                var edited = new ViewerCredentialProfile
+                {
+                    Id = _existing.Id,
+                    Name = name,
+                    AuthType = authType,
+                    Username = username,
+                    AzureClientId = azureClientId,
+                    AzureTenantId = azureTenantId,
+                    ManagedIdentityClientId = miClientId
+                };
 
                 /* A blank secret on edit leaves the stored secret unchanged (pass null username so
                    UpdateProfile skips the re-store); a non-blank one updates it. */
                 if (string.IsNullOrEmpty(secret))
                 {
-                    _profileStore.UpdateProfile(_existing);
+                    _profileStore.UpdateProfile(edited);
                 }
                 else
                 {
-                    _profileStore.UpdateProfile(_existing, username, secret);
+                    _profileStore.UpdateProfile(edited, username, secret);
                 }
 
-                SavedProfile = _existing;
+                SavedProfile = edited;
             }
 
             DialogResult = true;

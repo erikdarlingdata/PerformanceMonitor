@@ -152,6 +152,9 @@ public sealed class AzureEngineWordingLiveTests
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET sql_engine_edition = 5 WHERE server_id = $1 OR server_id = $2", azure, azure2);
         await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET sql_engine_edition = 3 WHERE server_id = $1", box);
 
+        /* The fleet's empty answer needs a server whose collector ran (#13018). */
+        var now = WindowFloorLiveHarness.AnchorNow();
+        await WindowFloorLiveHarness.SeedWatchedAsync(connection, "jh-box", "job_history", now.AddHours(-25), now, ct);
         var mixed = JsonDocument.Parse(await DarlingMcpJobTools.GetJobHistory(dataSource, cancellationToken: ct)).RootElement;
         Assert.Equal("empty", mixed.GetProperty("status").GetString());
 

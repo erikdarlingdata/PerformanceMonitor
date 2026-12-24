@@ -91,7 +91,7 @@ globalThis.fetch = async (url, init = {}) => {
   if (u.pathname === "/api/session") return reply(200, { can_edit: true });
   if (u.pathname === "/api/catalog") {
     return reply(200, {
-      reads: [{ name: "r1", category: "Waits", params: [] }, { name: "r2", category: "Waits", params: [] }],
+      reads: [{ name: "r1", category: "Waits", params: [] }, { name: "r2", category: "Waits", params: [] }, { name: "get_pg_index_candidates", category: "Waits", params: [] }],
       viz: ["table", "stat", "line"],
       compose: {
         measures: [{ source: "wait_stats", key: "wait_ms", measure: "wait_ms", displayName: "Wait time", label: "Wait time", kind: "measure", validAggs: ["sum"], defaultAgg: "sum", unitFamily: "duration", category: "Waits" }],
@@ -302,6 +302,21 @@ const out = {};
   await flush();
   out.switchVizAtEnd = byLabel(main, "Visualization").value;
   out.switchFieldsAtEnd = fieldsPicked(main);
+}
+
+/* 6. #12989: the preview of a panel on the index candidates read, answered with no candidate. */
+{
+  const main = await readPanelEditor();
+  await pick(main, "Read", "get_pg_index_candidates");
+  const none = { status: "empty", message: "Not read clean: qualstats (see sources).", sources: [{ name: "qualstats", state: "not_collected", reason: "Reason A." }], warnings: [], candidates: [] };
+  /* The sample has a candidate, so the table gets its fields. The preview's own read has none. */
+  answer(open()[0], { candidates: [{ rank: 1 }] });
+  await flush();
+  await pick(main, "Visualization", "table");
+  await firePendingTimers();
+  for (const r of open()) answer(r, none);
+  await flush();
+  out.noCandidatePreview = main.textContent;
 }
 
 console.log(JSON.stringify(out));

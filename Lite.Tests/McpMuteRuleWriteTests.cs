@@ -324,6 +324,22 @@ public sealed class McpMuteRuleWriteTests : IDisposable
         Assert.Equal(before.Summary, after.Summary);
     }
 
+    /// <summary>#12952: a rule saved before the check existed keeps a pattern its metric never carries. Darling's tool accepts the same edits.</summary>
+    [Fact]
+    public async Task Update_OfAnOlderRule_LeavesItsUnusablePatternAlone_AndStillRefusesANewOne()
+    {
+        await _service.AddRuleAsync(new MuteRule { MetricName = "High CPU", WaitTypePattern = "LCK", DatabasePattern = "Sales" });
+        var rule = await OnlyStoredRuleAsync();
+
+        Assert.Equal("updated", Status(await McpAlertTools.UpdateMuteRuleAsync(_service, Archive, rule.Id, "{\"database_pattern\":null}")));
+        var after = await OnlyStoredRuleAsync();
+        Assert.Null(after.DatabasePattern);
+        Assert.Equal("LCK", after.WaitTypePattern);
+
+        Assert.Equal("invalid", Status(await McpAlertTools.UpdateMuteRuleAsync(_service, Archive, rule.Id, "{\"wait_type_pattern\":\"PAGEIOLATCH\"}")));
+        Assert.Equal("LCK", (await OnlyStoredRuleAsync()).WaitTypePattern);
+    }
+
     [Fact]
     public async Task Update_MovingTheMetric_RefusesAPatternItWouldStrand()
     {

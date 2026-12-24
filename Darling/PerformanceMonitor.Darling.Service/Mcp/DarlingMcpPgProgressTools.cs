@@ -76,7 +76,8 @@ public sealed class DarlingMcpPgProgressTools
                 () => DarlingMcpWindowNotice.Probe(postgres, CollectorTable, resolved.ServerName, start, windowEnd, cancellationToken),
                 start, windowEnd, CollectorTable,
                 "operations cover only effective_start onward.",
-                emptyAnswer: rows.Count == 0, cancellationToken: cancellationToken);
+                emptyAnswer: rows.Count == 0, cancellationToken: cancellationToken,
+                watched: DarlingMcpWindowNotice.WatchedByTable(postgres, CollectorTable, resolved.ServerName, start, windowEnd, null, cancellationToken));
 
             if (rows.Count == 0)
             {
@@ -85,11 +86,14 @@ public sealed class DarlingMcpPgProgressTools
                 if (unmet is not null) return unmet;
 
                 var (word, message) = runs.Runs > 0
-                    ? ("empty", $"No index build, ANALYZE, CLUSTER, base backup or COPY was running on {resolved.DisplayName} in {CountText.Plural(runs.Runs, "sample")} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. One shorter than a minute can fall between two samples.")
-                    : ("unavailable", $"No successful pg_progress run in the {hours_back}-hour window ending {Format(windowEnd)}. The collector runs every minute, so a server it has not reached yet has none.");
+                    ? ("empty", notice.QuietUnlessCut(
+                        factual: $"No index build, ANALYZE, CLUSTER, base backup or COPY is stored for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
+                        coveredClaim: $": none was running in {CountText.Plural(runs.Runs, "sample")}.", tail: " One shorter than a minute can fall between two samples."))
+                    : ("unavailable", $"No successful pg_progress run in the {hours_back}-hour window ending {Format(windowEnd)}. "
+                        + notice.WatchSentenceOr("The collector runs every minute, so a server it has not reached yet has none."));
 
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd,
-                    DarlingMcpWindowNotice.FinishEmpty(McpHelpers.Status(word, message, notice.AsHints()), notice),
+                    DarlingMcpWindowNotice.FinishEmpty(McpHelpers.Status(word, message, (runs.Runs > 0 ? notice : notice.WithoutAllClear()).AsHints()), notice),
                     cancellationToken, start);
             }
 

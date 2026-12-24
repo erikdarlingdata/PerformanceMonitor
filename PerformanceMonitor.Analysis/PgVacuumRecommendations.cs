@@ -302,7 +302,7 @@ public static class PgVacuumRecommendations
                 ? " Its age is well below the database age, so datfrozenxid can also lag: it stays where it was after the oldest relation is dropped, until the next vacuum in that database."
                 : "";
             sentences.Add(string.Create(CultureInfo.InvariantCulture,
-                $"The age of database {d.Database} ({d.XidAge:N0}, sampled {d.MeasuredAtUtc:yyyy-MM-dd HH:mm} UTC) is past autovacuum_freeze_max_age ({d.FreezeMaxAge:N0}) but no relation in the stored per-relation list is. {name} is the relation that holds the database's age, and the {oldest.XidAge:N0} listed for it is its age at {captured}, not at the age sample. Call get_pg_wraparound_tables after the next capture for its current age.{lag}"));
+                $"The age of database {d.Database} ({d.XidAge:N0}, sampled {d.MeasuredAtUtc:yyyy-MM-dd HH:mm} UTC) is past autovacuum_freeze_max_age ({d.FreezeMaxAge:N0}) but no relation in the stored per-relation list is. {name} is the relation that holds the database's age, and the {oldest.XidAge:N0} listed for it is its age at {captured}, not at the age sample. See get_pg_wraparound_tables after the next capture for its current age.{lag}"));
         }
 
         return sentences.Count == 0 ? null : string.Join(" ", sentences);

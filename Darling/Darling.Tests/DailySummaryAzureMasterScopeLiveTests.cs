@@ -81,6 +81,7 @@ ON CONFLICT (server_id) DO UPDATE SET is_enabled = TRUE, sql_engine_edition = $3
             await Server(MasterId, Base + "-master", 5);
             await Server(LoneId, Base + "-lone", 5);
             await Server(PlainId, Base + "-plain", 3);
+            await WindowFloorLiveHarness.SeedDaysWatchedAsync(connection, Base + "-master", Day1, Day2.AddDays(1).AddMinutes(-1), ct);
 
             async Task Bpr(int id, string name, DateTime day, int waitMs, string db, int minute = 0) =>
                 await Exec(connection, "INSERT INTO blocked_process_reports (blocked_report_id, collection_time, server_id, server_name, event_time, wait_time_ms, blocking_spid, blocked_spid, blocking_status, database_name) VALUES ($1,$2,$3,$4,$2,$5,60,70,'suspended',$6)",

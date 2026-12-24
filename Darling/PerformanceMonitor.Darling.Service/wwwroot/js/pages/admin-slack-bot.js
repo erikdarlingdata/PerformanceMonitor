@@ -12,7 +12,7 @@
      PUT /api/slack-bot-tokens   {slack_bot_token?, slack_app_token?}; "-" removes; answers {status, secrets: {field: {before, after}}}
    Shown to the same seat that edits routes. Self-contained: admin.js mounts the nodes this file builds. */
 
-import { el, errorStrip, noticeStrip, captionStrip, apiWrite } from "../util.js";
+import { el, mount, showRefusal, errorStrip, noticeStrip, captionStrip, apiWrite } from "../util.js";
 
 /** The two tokens: the body field, the entry key, the Remove key, the label and the prefix Slack gives each. */
 export const SLACK_BOT_FIELDS = [
@@ -34,6 +34,18 @@ export function slackBotPayload(entries) {
     else if (entries && entries[f.clearKey] === true) out[f.field] = "-";
   }
   return out;
+}
+
+/** #12974: why the boxes cannot be sent, or null: a token typed beside a ticked Remove, or a token without its prefix. The sentence names
+    the box and never repeats what was typed. */
+export function slackBotRefusal(entries) {
+  for (const f of SLACK_BOT_FIELDS) {
+    const typed = String((entries && entries[f.key]) || "").trim();
+    if (typed === "") continue;
+    if (entries[f.clearKey] === true) return f.label + ": Type a token or tick Remove, not both.";
+    if (typed !== "-" && !typed.startsWith(f.prefix)) return "The " + f.label + " must start with " + f.prefix + ".";
+  }
+  return null;
 }
 
 /** What a write answer says, in the page's own words: { message, isError }. A token is said as set or not set, never as a value, whatever
@@ -59,14 +71,15 @@ export function slackBotOutcome(res) {
 let entries = null;
 let status = null;
 let busy = false;
+/* The box the status is drawn in, the newest draw's: the 60 s poll can redraw the tab while a save is out. */
+let statusBox = null;
+
+const statusNodes = () => (status ? [status.isError ? errorStrip(status.message) : noticeStrip(status.message)] : []);
 
 /** The nodes the Routes tab shows for an editing seat: the last write's outcome, the note and the form. */
 export function slackBotTokenNodes(options) {
-  const nodes = [];
-  if (status) nodes.push(status.isError ? errorStrip(status.message) : noticeStrip(status.message));
-  nodes.push(captionStrip(SLACK_BOT_NOTE));
-  nodes.push(form(options));
-  return nodes;
+  statusBox = el("div", { "data-role": "slack-bot-status" }, statusNodes());
+  return [statusBox, captionStrip(SLACK_BOT_NOTE), form(options)];
 }
 
 function form(options) {
@@ -99,8 +112,11 @@ function form(options) {
       busy = true;
       let out;
       try {
+        const refusal = slackBotRefusal(read());
         const payload = slackBotPayload(read());
-        out = Object.keys(payload).length === 0
+        out = refusal
+          ? { message: refusal, isError: true }
+          : Object.keys(payload).length === 0
           ? { message: "Type a token, or mark one Remove.", isError: true }
           : slackBotOutcome(await apiWrite("PUT", "/api/slack-bot-tokens", payload));
       } catch (err) {
@@ -108,8 +124,14 @@ function form(options) {
       }
       busy = false;
       if (out.message) status = { message: out.message, isError: out.isError };
-      if (out.isError === false) entries = null;
-      await options.repaint();
+      if (out.isError === false) {
+        entries = null;
+        await options.repaint();
+      } else {
+        /* A refusal changes nothing the tab reads, so only the message is drawn (#13014). */
+        mount(statusBox, statusNodes());
+      }
+      showRefusal(statusBox);
     },
   });
   return el("div", { class: "tag-form", "data-slack-bot-form": "1" }, [...fields, save]);

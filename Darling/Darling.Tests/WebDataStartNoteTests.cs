@@ -176,13 +176,13 @@ public sealed class WebDataStartNoteTests
     }
 
     [Fact]
-    public async Task AChartRead_HasTheToolsWindowFloorKeysStripped_AndGetsNoNote_WithoutAskingTheStore()
+    public async Task ANewestCaptureRead_HasTheToolsWindowFloorKeysStripped_AndGetsNoNote_WithoutAskingTheStore()
     {
         await using var store = NeverConnects();
         const string withKeys = """{"server":"pg1","hours_back":24,"effective_start":"2026-01-01T00:00:00Z","window_truncated":true,"truncation_note":"UTC sentence","rows":[{"v":1}]}""";
 
         Assert.Equal(
-            ["get_pg_cpu_utilization", "get_pg_extensions", "get_pg_index_candidates", "get_pg_index_gaps", "get_pg_wraparound_tables"],
+            ["get_pg_extensions", "get_pg_index_candidates", "get_pg_index_gaps", "get_pg_wraparound_tables"],
             WebDataStartNote.StripOnlyReads.Order(StringComparer.Ordinal));
         foreach (var read in WebDataStartNote.StripOnlyReads)
         {
@@ -192,19 +192,6 @@ public sealed class WebDataStartNoteTests
             Assert.False(answered.ContainsKey("window_truncated"));
             Assert.False(answered.ContainsKey("truncation_note"));
             Assert.True(answered.ContainsKey("rows"));
-        }
-    }
-
-    [Fact]
-    public void TheUnlistedMcpReads_AreExactlyOne_AndShareNoKeyWithTheWebsMaps()
-    {
-        Assert.Equal(
-            ["get_pg_cpu_utilization"],
-            DarlingMcpWindowNotice.UnlistedTableByRead.Keys.OrderBy(x => x));
-        foreach (var key in DarlingMcpWindowNotice.UnlistedTableByRead.Keys)
-        {
-            Assert.DoesNotContain(key, WebDataStartNote.TableByRead.Keys);
-            Assert.DoesNotContain(key, WebDataStartNote.CollectorRunsByRead.Keys);
         }
     }
 
@@ -568,8 +555,8 @@ public sealed class WebDataStartNoteTests
     /// answers the three note fields, and the panels that draw them are exactly the ones named. Every panel of these
     /// fanouts shows the window's figures (the stat tiles are window totals, the grids window aggregates or trend
     /// points), so none opts out and the stat tile draws beside its grid. The sibling reads on the same tab answer
-    /// nothing and draw none. The four trend reads (#7394) are charts, and a chart draws no data-start note (windowFloorStrip): its time axis
-    /// already shows where the data begins, so they expect none.</summary>
+    /// nothing and draw none. The four trend reads (#7394) are charts: this harness's stand-in chart trims no axis, and a
+    /// chart with an untrimmed axis draws no data-start note (#13022), so they expect none.</summary>
     [Theory]
     [InlineData("activity", "get_pg_blocking", "Blocking Sampling|Blocking Chains|Lock Cycles")]
     [InlineData("activity", "get_pg_top_queries", "Statement Evictions|Top Query Shapes")]
@@ -583,7 +570,7 @@ public sealed class WebDataStartNoteTests
     [InlineData("io", "get_pg_io_trend", "")]
     [InlineData("activity", "get_pg_plans", "Captured Plans")]
     [InlineData("overview", "get_pg_autovacuum_health", "Autovacuum Backlog")]
-    [InlineData("vacuum", "get_pg_autovacuum_health", "Autovacuum Backlog|Tables Behind")]
+    [InlineData("vacuum", "get_pg_autovacuum_health", "Autovacuum Backlog|Tables Behind|Recommendations")]
     [InlineData("overview", "get_pg_replication_slots", "Replication Slots")]
     [InlineData("replication", "get_pg_replication_slots", "Slot Summary|Slots")]
     [InlineData("io", "get_pg_write_stats", "Checkpoints and WAL")]
@@ -597,7 +584,8 @@ public sealed class WebDataStartNoteTests
         if (!WebRangeKeptHistoryBehaviourTests.TryRun("floorPg:" + tab + "|" + read, out var r)) return;
 
         var expected = panels.Length == 0 ? [] : panels.Split('|');
-        var notices = Strings(r, "notices");
+        /* #12948: a stat panel with no value says the note as its own line, so the strip above it is not drawn twice. */
+        var notices = Strings(r, "notices").Concat(Strings(r, "windowLines")).ToArray();
         Assert.Equal(expected.Length, notices.Length);
         foreach (var heading in expected)
         {
@@ -671,7 +659,7 @@ public sealed class WebDataStartNoteTests
 
         /* #4966: the empty envelope carries the note too, drawn above its message, and a read's answer is composed in the
            browser's zone for the envelope as it is for rows. #8577: a pinned read's window strip leads them. */
-        Assert.Contains("mountLoaded(body, [kept, readPinStrip(desc, res), windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), panelEmptyStrip(desc, res)], desc, true);", panels, StringComparison.Ordinal);
+        Assert.Contains("mountLoaded(body, [kept, readPinStrip(desc, res), saysClaim(strip) ? null : windowFloorStrip(res.data, desc), leftOutStrip(res.data, desc), strip], desc, true);", panels, StringComparison.Ordinal);
 
         /* The strip is a grid's. No line path asks for it. */
         Assert.DoesNotContain("windowFloorStrip(trend", tabs, StringComparison.Ordinal);

@@ -150,7 +150,8 @@ VALUES ($1, $2, $3, 'az-with-id', $2, $4, $5)", connection);
             var noId = await DarlingMcpPgCpuUtilizationTools.GetPgCpuUtilization(postgres, "az-no-id", cancellationToken: ct);
             Assert.Equal("precondition", Status(noId));
             Assert.Contains("azure_resource_id", noId);
-            Assert.Equal("empty", Status(await DarlingMcpPgCpuUtilizationTools.GetPgCpuUtilization(postgres, "az-empty", cancellationToken: ct)));
+            /* #12948: no run of the collector is logged for the range, so nothing was watched. */
+            Assert.Equal("unavailable", Status(await DarlingMcpPgCpuUtilizationTools.GetPgCpuUtilization(postgres, "az-empty", cancellationToken: ct)));
             Assert.Equal("not_collected", Status(await DarlingMcpPgCpuUtilizationTools.GetPgCpuUtilization(postgres, "plain-pg", cancellationToken: ct)));
 
             /* ── 2. the fleet card's cpu_source ── */

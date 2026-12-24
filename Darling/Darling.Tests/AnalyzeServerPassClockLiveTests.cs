@@ -178,8 +178,11 @@ VALUES ($1, $2, $3, $4, 'PC10446_BENIGN_WAIT', 50, 100)", connection);
         }
     ];
 
-    [Fact]
-    public async Task TheForcePlanStateRead_HeldOnItsTable_StopsAtThePassEnd_AndIsNamedAsLeftOut()
+    /// <summary>The read is two statements. When the instant ends the second one, the forced-plan captures (#13012), what the first one read stays.</summary>
+    [Theory]
+    [InlineData("plan_correction", false)]
+    [InlineData("query_store_forced_plans", true)]
+    public async Task TheForcePlanStateRead_HeldOnItsTable_StopsAtThePassEnd_AndIsNamedAsLeftOut(string heldTable, bool keepsStates)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString),
@@ -205,7 +208,7 @@ VALUES ($1, $2, $3, $4, 'PC10446_BENIGN_WAIT', 50, 100)", connection);
         using var locker = new NpgsqlConnection(scratch.ConnectionString);
         await locker.OpenAsync(ct);
         await using var held = await locker.BeginTransactionAsync(ct);
-        using (var lockTable = new NpgsqlCommand("LOCK TABLE plan_correction IN ACCESS EXCLUSIVE MODE", locker, held))
+        using (var lockTable = new NpgsqlCommand($"LOCK TABLE {heldTable} IN ACCESS EXCLUSIVE MODE", locker, held))
             await lockTable.ExecuteNonQueryAsync(ct);
 
         try
@@ -219,7 +222,7 @@ VALUES ($1, $2, $3, $4, 'PC10446_BENIGN_WAIT', 50, 100)", connection);
             await WaitForWaitersAsync(watcher, anyWaiting: false, ct);
             var cut = await read.WaitAsync(Limit, ct);
             Assert.True(cut.LeftOutForTime);
-            Assert.Null(cut.States);
+            Assert.Equal(keepsStates, cut.States is not null);
             Assert.Equal(DarlingForcePlanTargetStateReader.LeftOutForTimeReason, cut.UnavailableReason);
         }
         finally

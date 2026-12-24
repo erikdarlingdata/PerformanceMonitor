@@ -2,7 +2,7 @@
 set +e
 mkdir -p test-map-download
 error="no successful nightly run on dev has a test-map artifact"
-ids=$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow nightly.yml --branch dev --status success --limit 5 --json databaseId --jq '.[].databaseId' 2>test-map-download/list.err)
+ids=$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow nightly.yml --branch dev --status success --limit 30 --json databaseId --jq '.[].databaseId' 2>test-map-download/list.err)
 if [ -z "${ids}" ]; then
   error="the nightly run list could not be read: $(head -c 200 test-map-download/list.err | tr '\n' ' ')"
 fi

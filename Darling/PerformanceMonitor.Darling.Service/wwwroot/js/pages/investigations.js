@@ -28,7 +28,7 @@
 import { VIZ } from "../panels.js";
 import { READ_FIELDS } from "../read-fields.js";
 import { getSession } from "../views-api.js";
-import { canCloseState, closeRequest, writeAccess, SIGN_IN_SENTENCE, CLOSE_REASON_MAX_LENGTH } from "../investigation-writes.js";
+import { canCloseState, closeRequest, writeAccess, limitLine, SIGN_IN_SENTENCE, CLOSE_REASON_MAX_LENGTH } from "../investigation-writes.js";
 import { el, mount, onPageLeave, loadingStrip, emptyStrip, noticeStrip, listOnlyNote, errorStrip, readErrorStrip, readTool, apiGet, localTime, makeActivatable, rowsUnder } from "../util.js";
 
 /** The states the list read takes; an empty value is every state. */
@@ -193,12 +193,13 @@ function closeForm(row, access, offNote) {
   /* #7700: writes turned off on the store: the service refuses the close, so the form is not drawn and the section says why. */
   if (access === "off") return section("Close this request", [el("div", { class: "muted", "data-close-off": "1", text: offNote })]);
   if (access === "sign-in") return section("Close this request", [el("div", { class: "muted", "data-close-sign-in": "1", text: SIGN_IN_SENTENCE })]);
-  const reason = el("input", { type: "text", maxlength: String(CLOSE_REASON_MAX_LENGTH), "aria-label": "Reason for closing this request", "data-close-reason": "1", placeholder: "Why is this request being closed?" });
+  const reason = el("input", { type: "text", "aria-label": "Reason for closing this request", "data-close-reason": "1", placeholder: "Why is this request being closed?" });
   if (closeDraft && String(closeDraft.requestId) === String(row.request_id)) reason.value = closeDraft.reason;
+  const limit = limitLine(reason, CLOSE_REASON_MAX_LENGTH);
   const remember = (focused) => {
     closeDraft = { requestId: row.request_id, reason: reason.value, focused, caret: [reason.selectionStart, reason.selectionEnd] };
   };
-  reason.addEventListener("input", () => remember(true));
+  reason.addEventListener("input", () => { remember(true); limit.sync(); });
   reason.addEventListener("focus", () => remember(true));
   /* The rebuild removes this box, and the browser fires blur during the removal while the box is still connected, so the check waits a
      turn: a removed box leaves the focus to the box that replaces it. */
@@ -229,7 +230,7 @@ function closeForm(row, access, offNote) {
   closeNodes = { requestId: row.request_id, reason, button, status };
   return section("Close this request", [
     el("div", { class: "muted", text: "Closing ends the request for good and is recorded in its journal under your name. Give a reason." }),
-    el("div", {}, [reason, button]),
+    el("div", {}, [reason, button, limit.node]),
     status,
   ]);
 }

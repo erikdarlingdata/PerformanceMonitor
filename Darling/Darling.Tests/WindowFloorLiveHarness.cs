@@ -55,12 +55,72 @@ FROM generate_series($4::timestamp, $5::timestamp, make_interval(mins => $6)) AS
         }
     }
 
+    /// <summary>#12948: clean runs of <paramref name="collector"/> from <paramref name="from"/> to <paramref name="to"/> on a server added before them, so the range between was watched.</summary>
+    public static async Task SeedWatchedAsync(NpgsqlConnection connection, string name, string collector, DateTime from, DateTime to, CancellationToken ct)
+    {
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE collect.servers SET created_date = LEAST(created_date, $2) WHERE server_name = $1", name, DarlingMcpTestData.Naive(from.AddHours(-15)));
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT row_number() OVER () + (SELECT COALESCE(MAX(log_id), 0) FROM collect.collection_log), s.server_id, s.server_name, $2, t, 12, 'SUCCESS', 0
+FROM collect.servers AS s CROSS JOIN generate_series($3::timestamp, $4::timestamp, interval '15 minutes') AS t WHERE s.server_name = $1",
+            name, collector, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to));
+    }
+
+    /// <summary>#13018: <see cref="SeedWatchedAsync"/> for the collectors behind a daily summary's blocking and deadlock counts.</summary>
+    public static async Task SeedDaysWatchedAsync(NpgsqlConnection connection, string name, DateTime from, DateTime to, CancellationToken ct)
+    {
+        foreach (var collector in new[] { "blocked_process_report", "dmv_blocking_snapshot", "deadlocks" })
+        {
+            await SeedWatchedAsync(connection, name, collector, from, to, ct);
+        }
+    }
+
     /// <summary>#7167: one run of <paramref name="collector"/> at <paramref name="at"/> with <paramref name="status"/>. An ERROR or PERMISSIONS run is what a server the service cannot reach logs every cycle; a SUCCESS run minutes old is what makes a server collecting, whichever collector a test is about.</summary>
-    public static Task SeedRunAsync(NpgsqlConnection connection, string name, string collector, string status, DateTime at, CancellationToken ct) =>
+    public static Task SeedRunAsync(NpgsqlConnection connection, string name, string collector, string status, DateTime at, CancellationToken ct, int rows = 0) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
-SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, $3, $4, 12, $5, 0 FROM collection_log",
-            ServerIdHelper.GetDeterministicHashCode(name), name, collector, DarlingMcpTestData.Naive(at), status);
+SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, $3, $4, 12, $5, $6 FROM collection_log",
+            ServerIdHelper.GetDeterministicHashCode(name), name, collector, DarlingMcpTestData.Naive(at), status, rows);
+
+    /// <summary>
+    /// #12948: a server whose <paramref name="collector"/> ran every 10 minutes over the 24 hours to <paramref name="end"/>, in one of the
+    /// watched-range states: <c>held</c>, <c>stopped</c> (no run in the last 12 hours), <c>failed</c> (every run an ERROR) or <c>purged</c>
+    /// (the runs stored rows, and the caller seeds only the late ones the table still has). Another collector succeeds at the end, so the server is not offline.
+    /// </summary>
+    public static async Task SeedWatchStateAsync(
+        NpgsqlConnection connection, string name, string collector, string state, DateTime end, string[] tables, CancellationToken ct)
+    {
+        await SeedServerAsync(connection, name, end.AddDays(-30), collector, end.AddHours(-24), 10, state == "stopped" ? end.AddHours(-12) : end, tables, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE collection_log SET status = $3, rows_collected = $4 WHERE server_id = $1 AND collector_name = $2",
+            ServerIdHelper.GetDeterministicHashCode(name), collector, state == "failed" ? "ERROR" : "SUCCESS", state == "purged" ? 5 : 0);
+        await SeedRunAsync(connection, name, "pg_server_properties", "SUCCESS", end.AddMinutes(-1), ct);
+    }
+
+    /// <summary>
+    /// #12948: an empty answer claims quiet only over a held range. In every other state it says the state's own sentence and
+    /// <c>hints.window_state</c> names the state.
+    /// </summary>
+    public static void AssertWatchState(System.Text.Json.JsonElement root, string text, string state, string coveredClaim)
+    {
+        var (word, sentence) = state switch
+        {
+            "held" => ("all_clear", coveredClaim),
+            "stopped" or "purged" => ("partly_watched", " was watched, and nothing was found in it."),
+            _ => ("every_run_failed", "and no run succeeded"),
+        };
+        Assert.Equal(word, root.GetProperty("hints").GetProperty("window_state").GetString());
+        Assert.Contains(sentence, text, StringComparison.Ordinal);
+        if (state == "held")
+        {
+            Assert.DoesNotContain("was watched", text, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.DoesNotContain(coveredClaim, text, StringComparison.Ordinal);
+        }
+    }
 
     /// <summary>The collectors whose reads call a row current only when it came from the collector's newest successful run (<see cref="PgCurrentCapture"/>).</summary>
     private static readonly string[] CurrentCaptureCollectors = ["pg_xmin_horizon", "pg_autovacuum_stats", "pg_replication_slots", "pg_wraparound_stats"];

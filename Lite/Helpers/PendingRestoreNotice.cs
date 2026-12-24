@@ -1,4 +1,5 @@
 using System.Windows;
+using PerformanceMonitor.Notifications;
 using PerformanceMonitorLite.Database;
 
 namespace PerformanceMonitorLite.Helpers;
@@ -12,25 +13,42 @@ internal static class PendingRestoreNotice
     /// <summary>True, after telling the user why, when a restore of <paramref name="table"/> is pending.</summary>
     internal static bool Refuse(string table, Window? owner = null)
     {
+        if (RefusalText(table, App.ArchiveDirectory) is not { } text) return false;
+        if (owner != null) MessageBox.Show(owner, text, "Saved settings restore pending", MessageBoxButton.OK, MessageBoxImage.Warning);
+        else MessageBox.Show(text, "Saved settings restore pending", MessageBoxButton.OK, MessageBoxImage.Warning);
+        return true;
+    }
+
+    private static string? RefusalText(string table, string archiveDirectory)
+    {
         try
         {
-            PreservedTableRestore.ThrowIfRestorePending(App.ArchiveDirectory, table);
-            return false;
+            PreservedTableRestore.ThrowIfRestorePending(archiveDirectory, table);
+            return null;
         }
         catch (PendingRestoreException ex)
         {
-            if (owner != null) MessageBox.Show(owner, ex.Message, "Saved settings restore pending", MessageBoxButton.OK, MessageBoxImage.Warning);
-            else MessageBox.Show(ex.Message, "Saved settings restore pending", MessageBoxButton.OK, MessageBoxImage.Warning);
-            return true;
+            return ex.Message;
         }
     }
 
+    /// <summary>
+    /// Runs an open mute rule dialog's write and answers the text the dialog shows, or null when it saved (#12961). A reset can
+    /// start while the dialog is open, so the pending restore is checked here, right before the write.
+    /// </summary>
+    internal static async Task<string?> MuteSaveRefusalAsync(Func<Task<bool>> write, string? archiveDirectory = null) =>
+        RefusalText("config_mute_rules", archiveDirectory ?? App.ArchiveDirectory) ?? (await write() ? null : SaveFailedText);
+
+    /// <summary><see cref="MuteSaveRefusalAsync"/> for a new rule: one that repeats a rule in force is refused too (#12952).</summary>
+    internal static async Task<string?> MuteAddRefusalAsync(MuteRuleService service, MuteRule rule) =>
+        MuteRuleDuplicates.Find(service.GetRules(), rule, DateTime.UtcNow) is null
+            ? await MuteSaveRefusalAsync(() => service.AddRuleAsync(rule))
+            : MuteRuleDuplicates.Notice;
+
+    internal const string SaveFailedText = "The mute rule change couldn't be saved, so it wasn't applied. The log has the reason.";
+
     /// <summary>Tells the user a mute-rule write the store refused was not applied (the service returned false).</summary>
-    internal static void SaveFailed(Window? owner = null)
-    {
-        const string message = "The mute rule change couldn't be saved, so it wasn't applied. The log has the reason.";
-        Show(owner, message, "Mute rule not saved");
-    }
+    internal static void SaveFailed(Window? owner = null) => Show(owner, SaveFailedText, "Mute rule not saved");
 
     /// <summary>Where the notice goes. A test swaps it, since a MessageBox blocks the thread that opens it.</summary>
     internal static Action<Window?, string, string> Show { get; set; } = (owner, message, title) =>

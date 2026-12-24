@@ -10,6 +10,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -524,15 +525,15 @@ SELECT EXISTS
     public static readonly TimeSpan GridWideMinWindow = TimeSpan.FromHours(12);
 
     /// <summary>
-    /// The window the by-Query-Store-top reads must span before the interval table is read (#3953): 24 hours, because at 12 the
-    /// table lost to raw end to end. A read's own constant, not <see cref="GridWideMinWindow"/>.
+    /// The window the by-Query-Store-top reads must span before the interval table serves what raw still holds (#3953): 24 hours,
+    /// because at 12 the table lost to raw end to end. What raw dropped is read from the table at any length (#12998). A read's own constant, not <see cref="GridWideMinWindow"/>.
     /// <para>One value (#5971): the MCP top read (<c>DarlingDataReader.QueryStoreTopMinWindow</c>) and the by-tag rollup's Query Store
     /// section (<c>DarlingQueryTagRollupReader.QueryStoreMinWindow</c>) both read it. The 48-hour duration-trend threshold is separate.</para>
     /// </summary>
     public static readonly TimeSpan TopMinWindow = TimeSpan.FromHours(24);
 
     /// <summary>
-    /// The window the Viewer's Query Store slicer must span before it reads the interval table (#8549). A read's own constant,
+    /// The window the Viewer's Query Store slicer must span before the interval table serves what raw still holds (#8549). A read's own constant,
     /// like <see cref="GridWideMinWindow"/> and <see cref="TopMinWindow"/>.
     /// </summary>
     public static readonly TimeSpan SlicerWideMinWindow = TimeSpan.FromDays(7);
@@ -762,7 +763,7 @@ SELECT EXISTS
 
     /// <summary><see cref="IntervalStartSlack"/> as a Postgres interval literal (whole minutes, rounded up), the
     /// <c>first_execution_time &gt;= &lt;window start&gt; - IntervalStartSlackSql</c> floor of a read placed by
-    /// <c>interval_start_time_utc</c> (#5523).</summary>
+    /// <c>interval_start_time_utc</c> (#5523). The duration trend's floor is a day lower, for an interval that began before the window (#13035).</summary>
     public static readonly string IntervalStartSlackSql =
         $"interval '{(long)Math.Ceiling(IntervalStartSlack.TotalMinutes)} minutes'";
 
@@ -897,9 +898,10 @@ FROM (
     /// <paramref name="appliedThrough"/>.</item>
     /// <item>A literal end is at or after <paramref name="appliedThrough"/>. A preset (NULL) skips this, since its end
     /// is the viewer's clock, and so does a splitting reader (#11340).</item>
-    /// <item>The window is at least <paramref name="minWindow"/>.</item>
+    /// <item>The window is at least <paramref name="minWindow"/>, or raw no longer holds its start (#12998).</item>
     /// </list>
-    /// A NULL <paramref name="rawFloor"/> (a plain store) is minus infinity. Every input errs toward raw.
+    /// A NULL <paramref name="rawFloor"/> (a plain store) is minus infinity, so <see cref="ResolveReadAsync"/> passes no minimum then
+    /// for a start older than raw's retention span. Every input errs toward raw.
     /// </summary>
     public static bool UseTable(
         DateTime? filledSince,
@@ -970,7 +972,69 @@ FROM (
             return false;
         }
 
-        return windowEnd - windowStart >= minWindow;
+        return windowEnd - windowStart >= minWindow || rawReadsFrom > windowStart;
+    }
+
+    /// <summary>
+    /// The test before any store round trip: whether the gate is worth asking (#12998). A window under
+    /// <paramref name="minWindow"/> asks only when its start is older than <see cref="TimescaleSupport.RawRetentionSpan"/>, so a
+    /// live short window reads raw at no extra cost. <paramref name="utcNow"/> defaults to this process's clock.
+    /// </summary>
+    public static bool MayReadTable(DateTime windowStart, DateTime windowEnd, TimeSpan minWindow, DateTime? utcNow = null) =>
+        windowEnd - windowStart >= minWindow || StartIsOlderThanRaw(windowStart, utcNow);
+
+    /// <summary>Whether <paramref name="windowStart"/> is older than raw's retention, so raw may have dropped it (#12998).</summary>
+    public static bool StartIsOlderThanRaw(DateTime windowStart, DateTime? utcNow = null) =>
+        windowStart < (utcNow ?? DateTime.UtcNow) - TimescaleSupport.RawRetentionSpan;
+
+    /// <summary>$1 server ids, or NULL for every server, $2 the window's end (naive UTC).</summary>
+    private const string RawHoldsAnySql =
+        "SELECT EXISTS (SELECT 1 FROM collect.query_store_stats WHERE ($1::integer[] IS NULL OR server_id = ANY($1)) AND collection_time <= $2)";
+
+    /// <summary>Marks an exception that <see cref="ThrowIfRawHoldsNoneAsync"/> has thrown.</summary>
+    private const string RawHoldsNoneMark = "PerformanceMonitor.QueryStoreRawHoldsNone";
+
+    /// <summary>
+    /// #13010: rethrows <paramref name="tableFault"/>, a failed table read or source decision, when raw holds none of a window that ends at
+    /// <paramref name="windowEnd"/>, because raw would answer it empty. A window that ends within raw's retention is raw's to answer. An older one
+    /// is too while raw still has a row at or before its end, since a store without raw chunks can keep raw longer. A check that fails rethrows.
+    /// A failure this has thrown before is thrown again with no second check: a decision's failure reaches the reader's own catch as well.
+    /// </summary>
+    /// <param name="serverIds">The servers the read covers, or null for every server.</param>
+    public static async Task ThrowIfRawHoldsNoneAsync(
+        Exception tableFault, NpgsqlDataSource store, IReadOnlyCollection<int>? serverIds, DateTime windowEnd, int commandTimeoutSeconds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(tableFault);
+        ArgumentNullException.ThrowIfNull(store);
+        if (tableFault.Data.Contains(RawHoldsNoneMark))
+        {
+            ExceptionDispatchInfo.Throw(tableFault);
+        }
+
+        if (!StartIsOlderThanRaw(windowEnd))
+        {
+            return;
+        }
+
+        try
+        {
+            /* A connection of its own: the failed read's transaction may be aborted. */
+            await using var command = store.CreateCommand(RawHoldsAnySql);
+            command.CommandTimeout = commandTimeoutSeconds;
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Integer, Value = serverIds is null ? DBNull.Value : serverIds.ToArray() });
+            command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(windowEnd, DateTimeKind.Unspecified) });
+            if (await command.ExecuteScalarAsync(cancellationToken) is true)
+            {
+                return;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            /* Nothing shows that raw holds the window, so the table's fault below is the answer. */
+        }
+
+        tableFault.Data[RawHoldsNoneMark] = true;
+        ExceptionDispatchInfo.Throw(tableFault);
     }
 
     /// <summary>The clamp (review D4R H3): the table read's own lower bound AT and ABOVE raw's floor,
@@ -993,6 +1057,9 @@ FROM (
     /// <param name="SplitAtEnd">#11340: the table serves intervals collected at or before the literal end, raw the rest.</param>
     /// <param name="Source">#9287: the Viewer's note of which UTC days came from rollups and which from the table.</param>
     /// <param name="DecisionFault">#11559: the faulted decision's exception text. The Viewer passes no logger.</param>
+    /// <param name="AppliedThrough">#13005: the server's applied point, when the table serves. A window that ends before it can have intervals
+    /// whose row was collected after that end.</param>
+    /// <param name="DecisionError">#13010: the faulted decision's exception, for <see cref="ThrowIfRawHoldsNoneAsync"/>.</param>
     public readonly record struct WideReadPlan(
         bool UseTable,
         DateTime ClampedStart,
@@ -1002,7 +1069,9 @@ FROM (
         bool DecisionFailed = false,
         QueryStoreClosedDayRollup.ReadSource? Source = null,
         bool SplitAtEnd = false,
-        string? DecisionFault = null)
+        string? DecisionFault = null,
+        DateTime? AppliedThrough = null,
+        Exception? DecisionError = null)
     {
         /// <summary>Where the table's proven-complete history starts for this read: <see cref="ReadStart"/>
         /// whenever the table serves. NULL when the table does not serve (the gate could not decide), because the
@@ -1294,7 +1363,8 @@ FROM (
     /// <summary>
     /// <see cref="ResolveReadAsync"/> reduced to the gate's answer and the clamp (<see cref="ClampedStart"/>). A caller reading below
     /// raw's floor binds <see cref="WideReadPlan.ReadStart"/> from <see cref="ResolveReadAsync"/> instead.
-    /// <paramref name="legacyRows"/> is required: <see cref="LegacyRows.Refuse"/> turns clause 6 on.
+    /// <paramref name="legacyRows"/> is required: <see cref="LegacyRows.Refuse"/> turns clause 6 on. A failed decision looks like "raw" here,
+    /// so a reader that falls back to raw asks <see cref="ResolveReadAsync"/> and <see cref="ThrowIfRawHoldsNoneAsync"/> (#13010).
     /// </summary>
     public static async Task<(bool UseTable, DateTime ClampedStart)> ReadsTableAsync(
         NpgsqlConnection connection,
@@ -1562,8 +1632,9 @@ FROM (
             /* Review D4R H1: clauses 4 and 5 need no table floor at all, so check them before the two
                remaining round trips (RawChunkFloorSql's metadata read and, worse, PlainTableFloorSql's
                unindexed server-wide scan). A short window or a literal end before appliedThrough can only
-               ever land on "raw" (UseTable's own tail), so failing here saves both queries. */
-            if (windowEnd - windowStart < minWindow || (!splitAtLiteralEnd && literalWindowEnd is DateTime e && e < appliedThrough))
+               ever land on "raw" (UseTable's own tail), so failing here saves both queries. #12998: a short window that
+               starts before raw's retention goes on, since the table may be the only place that holds it. */
+            if (!MayReadTable(windowStart, windowEnd, minWindow, storeNow) || (!splitAtLiteralEnd && literalWindowEnd is DateTime e && e < appliedThrough))
             {
                 return new WideReadPlan(false, windowStart, windowStart, null);
             }
@@ -1583,11 +1654,24 @@ FROM (
                 }
             }
 
+            /* #12998: with no chunk floor (raw is not a hypertable) nothing here shows what the purge deleted, so a start older than raw's
+               retention span has no minimum window. Clause 3 still proves the table. */
+            if (rawFloor is null && StartIsOlderThanRaw(windowStart, storeNow))
+            {
+                minWindow = TimeSpan.Zero;
+            }
+
             /* Clause 2 (filledSince <= max(rawFloor, windowStart)) needs only rawFloor, already in hand from
                RawChunkFloorSql's metadata read (or never set, on a non-Timescale store) — never the table floor.
                An upgraded store whose claim doesn't cover the window yet fails here, before PlainTableFloorSql's
                scan, instead of after it. */
             if (filledSince > ClampedStart(rawFloor, windowStart))
+            {
+                return new WideReadPlan(false, windowStart, windowStart, null);
+            }
+
+            /* #12998: raw holds the short window's start, so clause 5 refuses it and the table floor is not read. */
+            if (windowEnd - windowStart < minWindow && ClampedStart(rawFloor, windowStart) == windowStart)
             {
                 return new WideReadPlan(false, windowStart, windowStart, null);
             }
@@ -1669,13 +1753,13 @@ FROM (
                 "Query Store wide-table source for server {ServerId}: {Source} (coverage since {FilledSince:o}; applied through {AppliedThrough:o}; raw floor {RawFloor:o}; window {WindowStart:o}-{WindowEnd:o}; literal end {LiteralEnd:o}; table floor {TableFloor:o}; read start {ReadStart:o}; below-floor start {BelowFloorStart:o})",
                 serverId, useTable ? "interval table" : "raw", filledSince, appliedThrough, rawFloor, windowStart, windowEnd, literalWindowEnd, tableFloor, readStart, belowFloorStart);
             var splitAtEnd = useTable && splitAtLiteralEnd && literalWindowEnd is DateTime splitEnd && splitEnd < appliedThrough;
-            return new WideReadPlan(useTable, clampedStart, readStart, belowFloorStart, useTable ? startBound : WideStartBound.Window, SplitAtEnd: splitAtEnd);
+            return new WideReadPlan(useTable, clampedStart, readStart, belowFloorStart, useTable ? startBound : WideStartBound.Window, SplitAtEnd: splitAtEnd, AppliedThrough: useTable ? appliedThrough : null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger?.LogWarning(ex, "Query Store wide-table source decision failed for server {ServerId}; reading raw", serverId);
             var fault = $"{ex.GetType().Name}: {ex.Message}" + (ex is PostgresException pg ? $" (SqlState {pg.SqlState})" : "");
-            return new WideReadPlan(false, windowStart, windowStart, null, DecisionFailed: true, DecisionFault: fault);
+            return new WideReadPlan(false, windowStart, windowStart, null, DecisionFailed: true, DecisionFault: fault, DecisionError: ex);
         }
     }
 
