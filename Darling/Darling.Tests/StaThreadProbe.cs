@@ -294,7 +294,6 @@ internal static class StaThreadProbe
         var scratch = Marshal.AllocHGlobal(64);
         var snapshot = IntPtr.Zero;
         var thread = IntPtr.Zero;
-        var timer = IntPtr.Zero;
         try
         {
             var context = new IntPtr((raw.ToInt64() + 15) & ~15L);
@@ -348,9 +347,8 @@ internal static class StaThreadProbe
                instruction in the window. A collection that starts there waits for the suspended thread when that one runs managed code, and this
                thread, stopped by the same collection, never resumes it: the process stands still for good (a CI leg lost 28 minutes to it).
                So a native timer resumes the thread when this method has not done so in time. */
-            if (!CreateTimerQueueTimer(out timer, IntPtr.Zero, s_resumeThread, thread, ResumeAfterMs, 0, ExecuteOnlyOnce))
+            if (!CreateTimerQueueTimer(out var timer, IntPtr.Zero, s_resumeThread, thread, ResumeAfterMs, 0, ExecuteOnlyOnce))
             {
-                timer = IntPtr.Zero;
                 failure = "the timer that resumes the thread could not be started";
                 return frames;
             }
@@ -376,11 +374,16 @@ internal static class StaThreadProbe
                     /* The count before this call: 0 when the timer got there first, so the registers and the stack may not belong together. */
                     heldToTheEnd = ResumeThread(thread) != 0;
                 }
+
+                /* Ended here and not after the walk: a timer that fires late could undo a suspension the runtime itself made. The two calls next to
+                   each other leave a few instructions for that, against a freeze that is certain without the timer. INVALID_HANDLE_VALUE waits for
+                   a callback that is running, so the handle it uses is still open. */
+                _ = DeleteTimerQueueTimer(IntPtr.Zero, timer, new IntPtr(-1));
             }
 
             if (suspended && !heldToTheEnd)
             {
-                failure = "a garbage collection stopped the read";
+                failure = "the thread ran again before the read ended: a garbage collection stopped the read, or it took over 250 ms";
                 return frames;
             }
 
@@ -432,12 +435,6 @@ internal static class StaThreadProbe
         }
         finally
         {
-            if (timer != IntPtr.Zero)
-            {
-                /* INVALID_HANDLE_VALUE: returns once a callback that is running has ended, so the handle it uses is still open. */
-                _ = DeleteTimerQueueTimer(IntPtr.Zero, timer, new IntPtr(-1));
-            }
-
             if (thread != IntPtr.Zero)
             {
                 _ = CloseHandle(thread);
