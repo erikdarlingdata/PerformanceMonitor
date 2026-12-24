@@ -509,7 +509,7 @@ CREATE TABLE IF NOT EXISTS notification_routes (
        - No foreign keys and no ON DELETE CASCADE: retention deletes the child rows (alerts, reports, journal) first.
        - No partial index: investigation_journal.once_key is a plain UNIQUE column. DuckDB treats NULLs as distinct
          in it, so any number of rows carry no key, and INSERT ... ON CONFLICT (once_key) DO NOTHING skips a repeated
-         key (InvestigationDuckDbSpikeTests proves both).
+         key.
        - JSON is VARCHAR (DuckDB has no jsonb); the store validates the shape before it writes.
        - No secondary index, and none on a column an UPDATE writes: DuckDB runs an UPDATE of an indexed column as a
          delete and an insert, which a second update of the same row in one transaction trips over.

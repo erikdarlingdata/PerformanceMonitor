@@ -255,8 +255,7 @@ until all four are there.
    lands in `collect` with `collect`'s ACL whether or not that is where you meant it.
 2. **The version.** Set `StorageVersion.SchemaVersion = N`.
 3. **The pins.** These are symbolic: the tests assert against `StorageVersion.SchemaVersion`, not against a
-   literal, so they follow the bump rather than needing one (`ScaffoldTests` pins it to
-   `PgMigrations.Scripts[^1].Version`, `MigrationLadderPins` pins the ladder's shape, and each rung's own
+   literal, so they follow the bump rather than needing one (`MigrationLadderPins` pins the ladder's shape, and each rung's own
    store test pins the ladder max). The literals a rung's own test does carry are its **own** ordinals,
    which never move: its version number, its probe ordinal, and the version its sentinel maps to. Write
    those the way the newest existing rung's test writes them, and leave earlier rungs' literals alone — a

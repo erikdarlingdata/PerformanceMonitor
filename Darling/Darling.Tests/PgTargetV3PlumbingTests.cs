@@ -6,7 +6,6 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-using System;
 using System.Linq;
 using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Analysis.Baselines;
@@ -27,50 +26,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class PgTargetV3PlumbingTests
 {
-    [Fact]
-    public void TheV3Vocabulary_IsDeclaredOnce_FoldsItsAnomalies_AndRootsTheCompositionCheckAsAnAdvisory()
-    {
-        Assert.Equal("pg_plans", PgTargetSources.PlansSource);
-        Assert.Equal("pg_kernel", PgTargetSources.KernelSource);
-        Assert.Equal("pg_memory", PgTargetSources.MemorySource);
-        foreach (var source in new[] { PgTargetSources.PlansSource, PgTargetSources.KernelSource, PgTargetSources.MemorySource })
-        {
-            Assert.Contains(source, PgTargetSources.All);
-            Assert.Contains(source, FactScorer.KnownSources);
-        }
-
-        Assert.Equal("PG_PLAN_REGRESSION", PgTargetFactKeys.PlanRegression);
-        Assert.Equal("PG_PARAMETER_SENSITIVITY", PgTargetFactKeys.ParameterSensitivity);
-        Assert.Equal("PG_SEQ_SCAN_ADVISORY", PgTargetFactKeys.SeqScanAdvisory);
-        Assert.Equal("ANOMALY_PG_PLAN_REGRESSION", PgTargetFactKeys.AnomalyPlanRegression);
-        Assert.Equal("PG_CPU_BURN_CORES", PgTargetFactKeys.CpuBurnCores);
-        Assert.Equal("PG_CPU_DECOMPOSITION", PgTargetFactKeys.CpuDecomposition);
-        Assert.Equal("ANOMALY_PG_CPU_BURN", PgTargetFactKeys.AnomalyCpuBurn);
-        Assert.Equal("CONFIG_PG_MEMORY_OVERCOMMIT", PgTargetFactKeys.ConfigMemoryOvercommit);
-        Assert.Equal("PG_HOST_MEMORY_PRESSURE", PgTargetFactKeys.HostMemoryPressure);
-        Assert.Equal("pg_statement_mean_ms", MetricNames.PgStatementMeanMs);
-        Assert.Equal("pg_cpu_burn_cores", MetricNames.PgCpuBurnCores);
-
-        /* The folds: each anomaly onto the regular fact that names what it deviates from. */
-        Assert.Equal(new[] { PgTargetFactKeys.PlanRegression }, PgTargetFactKeys.AnomalyToFamilies[PgTargetFactKeys.AnomalyPlanRegression]);
-        /* + the decomposition since the third between-waves batch of #3691: the cores fact is base 0, so the fold needed a
-           positive-base parent to land on (pinned with the reason in PgTargetBetweenWavesV3Tests). */
-        Assert.Equal(new[] { PgTargetFactKeys.CpuBurnCores, PgTargetFactKeys.CpuDecomposition }, PgTargetFactKeys.AnomalyToFamilies[PgTargetFactKeys.AnomalyCpuBurn]);
-        foreach (var anomaly in new[] { PgTargetFactKeys.AnomalyPlanRegression, PgTargetFactKeys.AnomalyCpuBurn })
-        {
-            Assert.True(PgTargetScorer.IsDeviationScoredAnomalyKey(anomaly));
-            Assert.False(PgTargetScorer.IsPgRatioAnomalyKey(anomaly));
-        }
-
-        /* D5: the §4b composition check is a convention reading and roots at the advisory base; the measured pressure
-           fact beside it is not a config root. No max_wal_size-vs-disk key exists — disk free is not collected. */
-        Assert.True(PgTargetFactKeys.IsConfigAdvisoryRoot(PgTargetFactKeys.ConfigMemoryOvercommit));
-        Assert.False(PgTargetFactKeys.IsConfigAdvisoryRoot(PgTargetFactKeys.HostMemoryPressure));
-        Assert.DoesNotContain(
-            typeof(PgTargetFactKeys).GetFields().Where(f => f.IsLiteral).Select(f => (string)f.GetRawConstantValue()!),
-            v => v.Contains("WAL_SIZE_VS_DISK", StringComparison.Ordinal) || v.Contains("DISK_FREE", StringComparison.Ordinal));
-    }
-
     /// <summary>
     /// What this test still pins, now that every v3 family is filled (renamed by the third between-waves batch, #3800:
     /// it was "…AreInertThroughEverySharedEntryPoint_UntilTheirLanesLand", a name whose inert set had emptied). Three

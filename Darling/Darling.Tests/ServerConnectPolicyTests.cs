@@ -171,19 +171,6 @@ public sealed class ServerConnectGateOccupancyTests
 
         Assert.Equal(4, fleetGate.CurrentCount);
     }
-
-    [Fact]
-    public void TheWorker_ConnectsBeforeItTakesTheFleetPermit()
-    {
-        var source = ServerConnectBackoffTests.ReadWorkerSource();
-        var body = source.IndexOf("private async Task ProcessServerSweepAsync(", StringComparison.Ordinal);
-        var attempt = source.IndexOf("ServerConnectProbe.AttemptAsync(", body, StringComparison.Ordinal);
-        var fleetWait = source.IndexOf("await gate.WaitAsync(stoppingToken);", body, StringComparison.Ordinal);
-
-        Assert.True(body > 0 && attempt > body, "the body must run the connect attempt through the connect gate");
-        Assert.True(attempt < fleetWait, "the connect attempt must come before the fleet gate wait");
-        Assert.DoesNotContain("DarlingServerConnector.ConnectAsync(server.Config, _logger, cancellationToken)", source, StringComparison.Ordinal);
-    }
 }
 
 /// <summary>

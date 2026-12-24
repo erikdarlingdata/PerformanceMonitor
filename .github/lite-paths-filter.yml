@@ -93,4 +93,3 @@ lite_linked_shard:
   - 'Darling/Darling.Tests/TrayIconTipProbe.cs'
   - 'Darling/Darling.Tests/TestTimeHelpers.cs'
   - 'Darling/Darling.Tests/TestWait.cs'
-  - 'Darling/Darling.Tests/WpfExitSwitchTests.cs'

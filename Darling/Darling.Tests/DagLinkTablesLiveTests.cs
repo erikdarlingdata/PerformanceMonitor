@@ -36,7 +36,7 @@ public sealed class DagLinkTablesLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the V392 rung tests (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         var bodySucceeded = false;
         try
         {
@@ -74,7 +74,7 @@ public sealed class DagLinkTablesLiveTests
     {
         Assert.SkipWhen(string.IsNullOrEmpty(ConnectionString), "Set DARLING_TEST_PG to run the V392 round trip (each mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         var bodySucceeded = false;
         try
         {

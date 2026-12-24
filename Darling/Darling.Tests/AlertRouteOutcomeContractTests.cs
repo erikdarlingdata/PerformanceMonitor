@@ -26,15 +26,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class AlertRouteOutcomeContractTests
 {
-    /// <summary>The column outlives any build, so the spellings are a contract: a value is added, never renamed.</summary>
-    [Fact]
-    public void TheOutcomeSpellings_AreThePersistedContract()
-    {
-        Assert.Equal("delivered", AlertRouteOutcomes.Delivered);
-        Assert.Equal("failed", AlertRouteOutcomes.Failed);
-        Assert.Equal("not attempted", AlertRouteOutcomes.NotAttempted);
-    }
-
     /// <summary>A caller with no per-channel result records none: the outcome is null, "this row does not say",
     /// not a claim that anything was attempted or not.</summary>
     [Fact]

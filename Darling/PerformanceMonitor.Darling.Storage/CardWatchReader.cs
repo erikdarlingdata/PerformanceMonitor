@@ -48,13 +48,15 @@ public static class CardWatchReader
     private readonly record struct Span(int ServerId, string Collector, DateTime StartUtc, DateTime EndUtc);
 
     /// <summary><see cref="CollectorWatchReader.WatchSql"/> once per span, its position last: $1 server ids, $2 collectors, $3 starts,
-    /// $4 ends, $5 gaps in minutes.</summary>
+    /// $4 ends, $5 gaps in minutes. $6 and $7 bound the runs of every span: the planner does not know a span's own range, so without them it
+    /// opens every chunk (#13080).</summary>
     private static readonly string s_cardWatchSql = $"""
         SELECT w.*, p.at
         FROM unnest($1::integer[], $2::text[], $3::timestamp[], $4::timestamp[], $5::integer[]) WITH ORDINALITY
             AS p(server_id, collector_name, start_at, end_at, gap, at)
         CROSS JOIN LATERAL (
         {CollectorWatchReader.WatchSql
+            .Replace("WHERE server_id = $1", "WHERE collection_time > $6 AND collection_time <= $7 AND server_id = $1", StringComparison.Ordinal)
             .Replace("$1", "p.server_id", StringComparison.Ordinal)
             .Replace("$2", "p.collector_name", StringComparison.Ordinal)
             .Replace("$3", "p.start_at", StringComparison.Ordinal)
@@ -65,13 +67,14 @@ public static class CardWatchReader
         """;
 
     /// <summary><see cref="CollectorWatchReader.PriorRunSql"/> once per span, its position first: $1 server ids, $2 collectors, $3 starts,
-    /// $4 the runs that can have caught up.</summary>
+    /// $4 the runs that can have caught up, $5 and $6 the bounds of every span's runs (#13080).</summary>
     private static readonly string s_cardPriorRunSql = $"""
         SELECT p.at, w.prior_ok
         FROM unnest($1::integer[], $2::text[], $3::timestamp[], $4::timestamp[]) WITH ORDINALITY
             AS p(server_id, collector_name, start_at, caught_up_at, at)
         CROSS JOIN LATERAL (
         {CollectorWatchReader.PriorRunSql
+            .Replace("WHERE server_id = $1", "WHERE collection_time >= $5 AND collection_time <= $6 AND server_id = $1", StringComparison.Ordinal)
             .Replace("$1", "p.server_id", StringComparison.Ordinal)
             .Replace("$2", "p.collector_name", StringComparison.Ordinal)
             .Replace("$3", "p.start_at", StringComparison.Ordinal)
@@ -246,16 +249,21 @@ public static class CardWatchReader
             }
         }
 
+        if (asked.Count == 0)
+        {
+            return ranges;
+        }
+
+        var gaps = asked.Select(a => (int)WatchedRange.Gap(a.Start, a.Span.EndUtc, a.Interval).TotalMinutes).ToArray();
         await using (var watch = postgres.CreateCommand(s_cardWatchSql))
         {
             watch.CommandTimeout = commandTimeoutSeconds;
             AddPairs(watch, asked.Select(a => a.Span));
             AddTimestamps(watch, asked.Select(a => a.Start));
             AddTimestamps(watch, asked.Select(a => a.Span.EndUtc));
-            watch.Parameters.Add(new NpgsqlParameter<int[]>
-            {
-                TypedValue = asked.Select(a => (int)WatchedRange.Gap(a.Start, a.Span.EndUtc, a.Interval).TotalMinutes).ToArray(),
-            });
+            watch.Parameters.Add(new NpgsqlParameter<int[]> { TypedValue = gaps });
+            AddTimestamp(watch, asked.Min(a => a.Start).AddMinutes(-gaps.Max()));
+            AddTimestamp(watch, asked.Max(a => a.Span.EndUtc).AddMinutes(gaps.Max()));
             await using var runs = await watch.ExecuteReaderAsync(cancellationToken);
             DateTime? At(int ordinal) => runs.IsDBNull(ordinal) ? null : DateTime.SpecifyKind(runs.GetDateTime(ordinal), DateTimeKind.Utc);
             while (await runs.ReadAsync(cancellationToken))
@@ -293,6 +301,8 @@ public static class CardWatchReader
             AddPairs(prior, late.Select(r => r.Key));
             AddTimestamps(prior, late.Select(r => r.Value.StartUtc));
             AddTimestamps(prior, late.Select(r => r.Value.FirstCatchUpUtc!.Value));
+            AddTimestamp(prior, late.Min(r => r.Value.StartUtc).AddDays(-1));
+            AddTimestamp(prior, late.Max(r => r.Value.FirstCatchUpUtc!.Value > r.Value.StartUtc ? r.Value.FirstCatchUpUtc.Value : r.Value.StartUtc));
             await using var reader = await prior.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
@@ -376,4 +386,7 @@ public static class CardWatchReader
             NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Timestamp,
             Value = utc.Select(t => DateTime.SpecifyKind(t, DateTimeKind.Unspecified)).ToArray(),
         });
+
+    private static void AddTimestamp(NpgsqlCommand command, DateTime utc) =>
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(utc, DateTimeKind.Unspecified) });
 }

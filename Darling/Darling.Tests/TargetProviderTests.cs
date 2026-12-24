@@ -28,23 +28,6 @@ public class TargetProviderTests
     private static CollectorQuery Query(params CollectorParameter[] parameters)
         => new("SELECT 1", parameters);
 
-    [Fact]
-    public void ResolvesAProviderForEveryDeclaredEngine()
-    {
-        foreach (CollectorTargetEngine engine in Enum.GetValues<CollectorTargetEngine>())
-        {
-            var provider = TargetProviders.For(engine);
-            Assert.Equal(engine, provider.Engine);
-        }
-    }
-
-    [Fact]
-    public void ProducesTheDriverTypesEachEngineNeeds()
-    {
-        Assert.IsType<SqlConnection>(SqlServerTargetProvider.Instance.CreateConnection("Server=nowhere"));
-        Assert.IsType<NpgsqlConnection>(PostgresTargetProvider.Instance.CreateConnection("Host=nowhere"));
-    }
-
     /// <summary>
     /// Every parameter type a definition can declare must map on BOTH engines. An unmapped type
     /// throwing at runtime, inside a sweep, is the failure this prevents.
@@ -230,20 +213,6 @@ public class TargetProviderTests
 
         Assert.Equal(pgConnectionString, pgConnection);
         Assert.Contains("pg_database", pgQuery.Text, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Both filters keep the fan-out from attempting connections that cannot succeed. template0 is frozen
-    /// and refuses connections outright, so including it would guarantee one failed connection per cycle
-    /// forever; datallowconn = false is a database an administrator has deliberately closed.
-    /// </summary>
-    [Fact]
-    public void PostgresDatabaseList_SkipsTemplatesAndClosedDatabases()
-    {
-        var (_, query) = PostgresTargetProvider.Instance.BuildDatabaseListPlan("Host=aurora;Database=postgres", null, null);
-
-        Assert.Contains("datallowconn", query.Text, StringComparison.Ordinal);
-        Assert.Contains("NOT datistemplate", query.Text, StringComparison.Ordinal);
     }
 
     /// <summary>

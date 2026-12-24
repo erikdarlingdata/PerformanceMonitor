@@ -93,6 +93,26 @@ public sealed class ViewerConfigAuditGridTests
         Assert.Equal("not applicable", notApplicable.StatusText);
         return true;
     }));
+
+    [Fact]
+    public void ThePostgresGrid_ShowsTheSuggestedValue_AndLeavesARowWithoutOneBlank() => StaTestThread.Run(() => WithTheme(() =>
+    {
+        var tab = NewTab();
+        var grid = (DataGrid)tab.FindName("PgConfigAuditGrid");
+        var host = new Fact { Source = "pg_memory", Key = PgTargetFactKeys.HostMemoryPressure };
+        host.Metadata[PgTargetScorer.MemoryTotalMinBytesKey] = 64.0 * 1024 * 1024 * 1024;
+
+        tab.ShowPgConfigAudit(PgConfigAuditRows.Build(
+            [Config(PgTargetFactKeys.ConfigEffectiveCacheSize, 4096), Config(PgTargetFactKeys.ConfigMaxConnections, 100), host], isAurora: false));
+
+        var column = Assert.Single(grid.Columns.OfType<DataGridTextColumn>(), c => Equals(c.Header, "Suggested"));
+        Assert.Equal(nameof(PgConfigRecommendation.SuggestedValue), ((System.Windows.Data.Binding)column.Binding).Path.Path);
+        var rows = grid.Items.Cast<PgConfigRecommendation>().ToDictionary(r => r.FactKey);
+        var cache = rows[PgTargetFactKeys.ConfigEffectiveCacheSize];
+        Assert.Equal(("review", "4 GB", "48 GB"), (cache.Status, cache.CurrentValue, cache.SuggestedValue));
+        Assert.Null(rows[PgTargetFactKeys.ConfigMaxConnections].SuggestedValue);
+        return true;
+    }));
 }
 
 /// <summary>#12805: the Viewer's own audit read against a live store.</summary>

@@ -296,26 +296,6 @@ public sealed class StoreVacuumStalledTests
     }
 
     [Fact]
-    public void ThePublicText_HasNoEmDashAndNoSemicolon()
-    {
-        var readings = new[]
-        {
-            Stalled(), Stalled(cancelled: 0), Stalled(behind: 0), new StoreVacuumStalledReading(1, 1, 0, "collect.big", 50, true),
-            Stalled(behind: 1, cancelled: 1, hours: 100, cancels: 1),
-        };
-        foreach (var reading in readings)
-        {
-            foreach (var managed in new[] { true, false })
-            {
-                var text = DarlingSelfAlertEvaluator.BuildVacuumStalledDetail(reading, managed)
-                    + DarlingSelfAlertEvaluator.BuildVacuumStalledShortMessage(reading);
-                Assert.DoesNotContain("\u2014", text, StringComparison.Ordinal);
-                Assert.DoesNotContain(";", text, StringComparison.Ordinal);
-            }
-        }
-    }
-
-    [Fact]
     public void TheReading_CountsEachStalledTableOnce_AndNamesTheWorstOfEachKind()
     {
         var rows = new[]

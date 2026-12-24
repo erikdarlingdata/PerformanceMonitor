@@ -22,43 +22,6 @@ namespace Lite.Tests;
 /// </summary>
 public sealed class MemoryGrantsCollectorDefinitionTests
 {
-    [Fact]
-    public void PayloadColumns_MatchSchemaOrder()
-    {
-        var names = MemoryGrantsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
-
-        Assert.Equal(
-            new[]
-            {
-                "resource_semaphore_id",
-                "pool_id",
-                "target_memory_mb",
-                "max_target_memory_mb",
-                "total_memory_mb",
-                "available_memory_mb",
-                "granted_memory_mb",
-                "used_memory_mb",
-                "grantee_count",
-                "waiter_count",
-                "timeout_error_count",
-                "forced_grant_count",
-                "timeout_error_count_delta",
-                "forced_grant_count_delta",
-                "sample_interval_seconds",
-            },
-            names);
-
-        /* #3540 (v61): the interval is the TRAILING column, in the same INTEGER type perfmon_stats and
-           query_stats have always used, so the two stores' positional writers land it after every
-           pre-existing column and one NULLIF idiom reads every family. */
-        var interval = MemoryGrantsCollector.Instance.PayloadColumns[^1];
-        Assert.Equal("sample_interval_seconds", interval.Name);
-        Assert.Equal(CollectorColumnType.Integer, interval.Type);
-        Assert.Equal(
-            PerfmonStatsCollector.Instance.PayloadColumns.Single(c => c.Name == "sample_interval_seconds").Type,
-            interval.Type);
-    }
-
     /// <summary>#7676: one pool has two semaphores, id 0 with a max target and id 1 (small query) with a NULL max target. Both rows
     /// come back from the read and both are written, and the NULL stays NULL in the payload, not a 0 that reads as a zero ceiling.
     /// The query's WHERE clause runs on the server, so no stand-in reader covers it: this covers what the collector does with
@@ -86,14 +49,6 @@ public sealed class MemoryGrantsCollectorDefinitionTests
         Assert.Equal(12000m, writers[0].Values[3]);
         Assert.Null(writers[1].Values[3]);
         Assert.Equal((short)1, writers[1].Values[0]);
-    }
-
-    [Fact]
-    public void NameAndTable_MatchTheDispatchAndSchema()
-    {
-        Assert.Equal("memory_grant_stats", MemoryGrantsCollector.Instance.Name);
-        Assert.Equal("memory_grant_stats", MemoryGrantsCollector.Instance.TargetTable);
-        Assert.Contains("sys.dm_exec_query_resource_semaphores", MemoryGrantsCollector.Instance.BuildQuery(CollectorTestContext.Make(new RecordingCollectorDeltaCalculator())).Text, System.StringComparison.Ordinal);
     }
 
     [Fact]

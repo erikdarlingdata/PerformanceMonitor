@@ -9,10 +9,12 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -43,10 +45,10 @@ public sealed class PgSecurityChecksLiveTests
     }
 
     private static async Task<Dictionary<string, PgSecurityChecksCollector.Row>> CollectAsync(
-        NpgsqlConnection connection, string hbaSource, CancellationToken ct)
+        NpgsqlConnection connection, string hbaSource, CancellationToken ct, string sessions = PgSecurityChecksCollector.SessionsSource)
     {
         await using var command = new NpgsqlCommand(
-            PgSecurityChecksCollector.BuildQueryText(connection.PostgreSqlVersion.Major, hbaSource), connection);
+            PgSecurityChecksCollector.BuildQueryText(connection.PostgreSqlVersion.Major, hbaSource, sessions), connection);
         await using var reader = await command.ExecuteReaderAsync(ct);
         var rows = await PgSecurityChecksCollector.Instance.ReadAsync(reader, null!, ct);
         Assert.Equal(9, rows.Count);
@@ -123,6 +125,8 @@ public sealed class PgSecurityChecksLiveTests
                 Assert.Equal("not_visible", rows[check].State);
                 Assert.Contains("GRANT EXECUTE", rows[check].Reason!, StringComparison.OrdinalIgnoreCase);
                 Assert.Null(rows[check].ItemCount);
+                /* The read blanks the database of a server check, so the advice cannot point at one. */
+                Assert.DoesNotContain("this database", rows[check].Reason!, StringComparison.Ordinal);
             }
 
             Assert.Equal("not_visible", rows["unencrypted_sessions"].State);
@@ -184,6 +188,160 @@ public sealed class PgSecurityChecksLiveTests
         Assert.Single(rows, r => r.CheckName == "hba_md5");
         Assert.Equal(new[] { "app", "web" }, rows.Where(r => r.CheckName == "public_schema_create").Select(r => r.DatabaseName).Order().ToArray());
         Assert.Equal("review", rows[0].State);
+    }
+
+    [Fact]
+    public async Task AFileWithAnError_HidesTheCleanRuleChecks_AndKeepsAWarning()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await DatabaseAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+
+        var rows = await CollectAsync(connection,
+            Rules(Rule(1, "host", "all", null, "password"), Rule(2, "host", null, null, null, "bad line")), ct);
+
+        Assert.Equal("not_visible", rows["hba_no_password"].State);
+        Assert.NotNull(rows["hba_no_password"].Reason);
+        Assert.Equal("not_visible", rows["hba_md5"].State);
+        Assert.Equal("warning", rows["hba_clear_password"].State);
+        Assert.Equal("review", rows["hba_errors"].State);
+    }
+
+    [Fact]
+    public async Task TheMonitorsOwnSessions_AreNotCounted_AndAnotherApplicationIs()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await DatabaseAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+
+        async Task<NpgsqlConnection> OpenAsync(string application)
+        {
+            var opened = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(scratch.ConnectionString)
+                { Pooling = false, SslMode = SslMode.Disable, ApplicationName = application }.ConnectionString);
+            await opened.OpenAsync(ct);
+            return opened;
+        }
+
+        await using var monitor = await OpenAsync("sec-monitor");
+        await using var twin = await OpenAsync("sec-monitor");
+        const string remote = "(SELECT pid, datname, usename, application_name, backend_type, '192.0.2.4'::inet AS client_addr FROM pg_catalog.pg_stat_activity "
+            + "WHERE application_name LIKE 'sec-%')";
+
+        Assert.Equal("ok", (await CollectAsync(monitor, PgSecurityChecksCollector.HbaRulesSource, ct, remote))["unencrypted_sessions"].State);
+
+        await using var app = await OpenAsync("sec-app");
+        var row = (await CollectAsync(monitor, PgSecurityChecksCollector.HbaRulesSource, ct, remote))["unencrypted_sessions"];
+        Assert.Equal("warning", row.State);
+        Assert.Equal(1, row.ItemCount);
+        Assert.Contains("sec-app", row.Items!, StringComparison.Ordinal);
+    }
+
+    private static async Task InsertCheckAsync(NpgsqlConnection connection, CancellationToken ct, DateTime at, string database, string check, string scope, string state) =>
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO pg_security_checks (collection_id, collection_time, server_id, server_name, database_name, check_name, scope, state) VALUES ($1, $2, 912816, 'sec-srv', $3, $4, $5, $6)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(at), database, check, scope, state);
+
+    private static NpgsqlDataSource Store(ScratchPostgres scratch) =>
+        NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { SearchPath = PgSchemaGenerator.SearchPath }.ConnectionString);
+
+    [Fact]
+    public async Task AServerCheck_KeepsTheWorstReadableState()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await DatabaseAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var now = DateTime.UtcNow;
+        await InsertCheckAsync(connection, ct, now, "a", "password_encryption", "server", "ok");
+        await InsertCheckAsync(connection, ct, now, "b", "password_encryption", "server", "warning");
+        await InsertCheckAsync(connection, ct, now, "a", "hba_md5", "server", "not_visible");
+        await InsertCheckAsync(connection, ct, now, "b", "hba_md5", "server", "ok");
+
+        await using var store = Store(scratch);
+        var rows = await DarlingPgSecurityChecksReader.GetLatestAsync(store, ServerId, ct);
+        Assert.Equal("warning", Assert.Single(rows, r => r.CheckName == "password_encryption").State);
+        Assert.Equal("ok", Assert.Single(rows, r => r.CheckName == "hba_md5").State);
+    }
+
+    [Fact]
+    public async Task ADatabaseTheNewestRunDidNotRead_IsNamed_AndItsRowIsOld()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await DatabaseAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "INSERT INTO servers (server_id, server_name) VALUES (912816, 'sec-srv')");
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO config.config_monitored_servers (server_id, name, host, excluded_databases) VALUES (912816, 'sec-srv', 'sec-srv', ARRAY['left_out'])");
+
+        var now = DateTime.UtcNow;
+        await InsertCheckAsync(connection, ct, now.AddHours(-6), "locked", "public_schema_create", "database", "ok");
+        await InsertCheckAsync(connection, ct, now, "app", "public_schema_create", "database", "ok");
+        foreach (var (name, template, connectable) in new[]
+            { ("app", false, true), ("locked", false, true), ("left_out", false, true), ("template1", true, true), ("template0", true, false), ("rdsadmin", false, true) })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO pg_database_size_stats (collection_id, collection_time, server_id, server_name, database_name, is_template, allows_connections) VALUES ($1, $2, 912816, 'sec-srv', $3, $4, $5)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(now), name, template, connectable);
+        }
+
+        await using var store = Store(scratch);
+        using var answer = JsonDocument.Parse(await DarlingMcpPgSecurityTools.GetPgSecurityChecks(store, "sec-srv", ct));
+        Assert.Equal(new[] { "locked" }, answer.RootElement.GetProperty("databases_not_read").EnumerateArray().Select(d => d.GetString()));
+        var old = answer.RootElement.GetProperty("checks").EnumerateArray().ToDictionary(c => c.GetProperty("database").GetString()!, c => c.GetProperty("old").GetBoolean());
+        Assert.True(old["locked"]);
+        Assert.False(old["app"]);
+
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO config.config_collector_schedules (server_id, collector_name, enabled, databases) VALUES (912816, 'pg_security_checks', TRUE, ARRAY['app'])");
+        Assert.Empty(await DarlingPgSecurityChecksReader.GetNotReadDatabasesAsync(store, ServerId, ct));
+    }
+
+    [Fact]
+    public async Task RowsOfACollectorThatStopped_AreMarkedOld()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await DatabaseAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await PgMigrations.MigrateAsync(connection, ct);
+        await InsertCheckAsync(connection, ct, DateTime.UtcNow.AddDays(-20), "app", "hba_md5", "server", "ok");
+
+        await using var store = Store(scratch);
+        Assert.True(Assert.Single(await DarlingPgSecurityChecksReader.GetLatestAsync(store, ServerId, ct)).IsOld);
+    }
+
+    [Fact]
+    public async Task AFailedFirstRun_IsNotAnsweredAsNoRunYet()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var (scratch, connection) = await DatabaseAsync(ct);
+        await using var _ = scratch;
+        await using var __ = connection;
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "INSERT INTO servers (server_id, server_name) VALUES (912816, 'sec-srv')");
+
+        await using var store = Store(scratch);
+        async Task<(string? Reason, string Message)> AnswerAsync()
+        {
+            using var answer = JsonDocument.Parse(await DarlingMcpPgSecurityTools.GetPgSecurityChecks(store, "sec-srv", ct));
+            Assert.Equal("unavailable", answer.RootElement.GetProperty("status").GetString());
+            return (answer.RootElement.GetProperty("hints").GetProperty("reason").GetString(), answer.RootElement.GetProperty("message").GetString()!);
+        }
+
+        Assert.Equal("no_run", (await AnswerAsync()).Reason);
+
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, error_message) VALUES (1, 912816, 'sec-srv', 'pg_security_checks', $1, 'ERROR', 'boom-42')",
+            DarlingMcpTestData.Naive(DateTime.UtcNow));
+        var failed = await AnswerAsync();
+        Assert.Equal("last_run_failed", failed.Reason);
+        Assert.Contains("boom-42", failed.Message, StringComparison.Ordinal);
     }
 
     private static async Task ExecAsync(NpgsqlConnection connection, string sql, CancellationToken ct)

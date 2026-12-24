@@ -64,7 +64,7 @@ namespace Darling.Tests;
 /// requires that EVERY measure in the catalog and EVERY annotation source contributed at least one
 /// statement, and that each panel mode is represented — a floor derived from the catalog rather than a
 /// number typed here, which a new measure raises on its own. Same discipline as
-/// <c>ServerLocalReadFrameDisciplineTests</c> and <c>CreationTimeClockFrameDisciplineTests</c>.</para>
+/// <c>ServerLocalReadFrameDisciplineTests</c>.</para>
 /// </summary>
 public sealed class ComposeParameterCoverageTests
 {

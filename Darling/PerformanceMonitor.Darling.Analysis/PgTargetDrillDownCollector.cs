@@ -20,8 +20,7 @@ namespace PerformanceMonitor.Darling.Analysis;
 /// Drill-down for a PostgreSQL-target pass (#3542), the engine sibling of <see cref="PgDrillDownCollector"/> behind
 /// <see cref="IDrillDownCollector"/>: per finding, run the drill-downs its story keys ask for, keep what was collected when one
 /// fails, and let shutdown residue unwind to the pass's one Information line (#2299).
-/// <para>No <c>DeSkew</c>: <c>pg_statement_stats</c> stamps <c>collection_time</c> host-UTC, and the SQL Server twin's
-/// <c>CreationTimeClockFrameDisciplineTests</c> counts are pinned by exact file path and do not list these files.</para>
+/// <para>No <c>DeSkew</c>: <c>pg_statement_stats</c> stamps <c>collection_time</c> host-UTC.</para>
 /// </summary>
 public sealed partial class PgTargetDrillDownCollector : IDrillDownCollector
 {
