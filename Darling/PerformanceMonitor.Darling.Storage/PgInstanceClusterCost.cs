@@ -9,18 +9,18 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V404: <c>collect.pg_instance_cluster</c> gains the instance class, storage type and Serverless v2 capacity range the Aurora and
+/// V405: <c>collect.pg_instance_cluster</c> gains the instance class, storage type and Serverless v2 capacity range the Aurora and
 /// RDS cost checks read, nullable, no default and no backfill, a catalog-only change. NULL means unknown, never "standard".
 /// A rollback reads nothing differently.
 /// </summary>
 public static class PgInstanceClusterCost
 {
     /// <summary>The store schema version that has these columns.</summary>
-    public const int Version = 404;
+    public const int Version = 405;
 
     /// <summary>The rung's script. A store that created the table from this build's text already has the columns.</summary>
     public const string MigrationSql = """
-/* V404: what the Aurora and RDS cost checks need. NULL means unknown, never "standard". */
+/* V405: what the Aurora and RDS cost checks need. NULL means unknown, never "standard". */
 ALTER TABLE collect.pg_instance_cluster
     ADD COLUMN IF NOT EXISTS instance_class text,
     ADD COLUMN IF NOT EXISTS storage_type text,

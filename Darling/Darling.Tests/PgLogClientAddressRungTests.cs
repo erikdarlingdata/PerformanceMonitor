@@ -8,14 +8,14 @@ using Xunit;
 namespace PerformanceMonitor.Darling.Tests;
 
 /* #1776 own-store: the one test mints its own scratch database. */
-/// <summary>#12817: the V405 rung on a store that already holds log rows.</summary>
+/// <summary>#12817: the V406 rung on a store that already holds log rows.</summary>
 public sealed class PgLogClientAddressRungTests
 {
     [Fact]
     public async Task TheRung_KeepsTheStoredRows_WithNoAddress()
     {
         var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
-        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the V405 rung test (it mints its own scratch database).");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to run the V406 rung test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
         await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct, emptyStore: true);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
