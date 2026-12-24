@@ -345,13 +345,19 @@ public partial class ViewerServerTab
 
     private const string ProcedureStatsEmptyText = "No procedure executions in the selected time window.";
 
+    /* #13050: what the empty Top Procedures grid was told of its range, so the strip above it does not ask again. Null when the grid has rows. */
+    private (DateTime StartUtc, DateTime EndUtc, bool ReadRaw, string? Sentence)? _procStatsGridNote;
+
     /// <summary>#12948: an empty grid says so when no run in the range succeeded.</summary>
     private async Task SetProcedureStatsEmptyTextAsync(ViewerRoutedRead<ViewerProcedureStatsRow> read, DateTime startUtc, DateTime endUtc)
     {
+        _procStatsGridNote = null;
         if (read.Rows.Count == 0)
         {
-            EmptyState.SetText(ProcedureStatsGrid,
-                await _dataService.EmptyRangeClaimAsync(_server.ServerId, "procedure_stats", startUtc, endUtc, readRaw: read.Tier == "raw") ?? ProcedureStatsEmptyText);
+            var readRaw = read.Tier == "raw";
+            var sentence = await _dataService.EmptyRangeClaimAsync(_server.ServerId, "procedure_stats", startUtc, endUtc, readRaw);
+            _procStatsGridNote = (startUtc, endUtc, readRaw, sentence);
+            EmptyState.SetText(ProcedureStatsGrid, sentence ?? ProcedureStatsEmptyText);
         }
     }
 
@@ -939,8 +945,10 @@ public partial class ViewerServerTab
     /// <summary>#13021: how much of an empty window <paramref name="collectorName"/> watched, or null when it watched it all.</summary>
     private async Task<string?> ReadRangeNoteAsync(string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw, ViewerLoadTimer? timer)
     {
-        var sentence = await Timed(timer, "watched range read",
-            _dataService.EmptyRangeClaimAsync(_server.ServerId, collectorName, startUtc, endUtc, readRaw, ViewerReadScope.Current));
+        var sentence = collectorName == "procedure_stats" && _procStatsGridNote is { } grid && (grid.StartUtc, grid.EndUtc, grid.ReadRaw) == (startUtc, endUtc, readRaw)
+            ? grid.Sentence
+            : await Timed(timer, "watched range read",
+                _dataService.EmptyRangeClaimAsync(_server.ServerId, collectorName, startUtc, endUtc, readRaw, ViewerReadScope.Current));
         _stripRangeNote = (collectorName, startUtc, endUtc, sentence);
         return sentence;
     }

@@ -341,7 +341,7 @@ public sealed class ViewerSlowLoadPhasesTests
         ViewerServerTab? shown = null;
         var isEmpty = false;
         var text = "";
-        LoadTabAndReadTheLine(
+        var line = LoadTabAndReadTheLine(
             new DarlingServer(1, "memory-watched", "memory-watched", true, null),
             tab =>
             {
@@ -371,6 +371,8 @@ public sealed class ViewerSlowLoadPhasesTests
 
         Assert.Equal(saysIt, isEmpty);
         Assert.Equal(saysIt ? PerformanceMonitor.Common.WatchVerdict.Unknown.Sentence : "", text);
+        /* #13050: the read is a step of its own, booked only when it runs. */
+        Assert.Equal(saysIt, line.Contains("Memory pressure watched range read", StringComparison.Ordinal));
     }
 
     /// <summary>Loads one inner tab of a server tab whose reads <paramref name="seam"/> has replaced, on a clock that always writes its line, and returns the line.</summary>

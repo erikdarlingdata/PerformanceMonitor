@@ -178,6 +178,36 @@ public sealed class FinOpsServerChoiceTests
         Assert.Equal(["removed left out"], applied);
     }
 
+    /// <summary>#13050: an older load whose read ends last, with an answer or with an error, neither applies nor throws.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async System.Threading.Tasks.Task RunAsync_AnOlderReadThatEndsLast_IsDropped(bool olderFails)
+    {
+        var sequence = new FinOpsLoadSequence();
+        var applied = new List<string>();
+        var older = new System.Threading.Tasks.TaskCompletionSource<string>();
+        var newer = new System.Threading.Tasks.TaskCompletionSource<string>();
+
+        var olderLoad = sequence.RunAsync(() => older.Task, applied.Add);
+        var newerLoad = sequence.RunAsync(() => newer.Task, applied.Add);
+        newer.SetResult("newer");
+        await newerLoad;
+        if (olderFails) older.SetException(new InvalidOperationException("late")); else older.SetResult("older");
+        await olderLoad;
+
+        Assert.Equal(["newer"], applied);
+    }
+
+    /// <summary>#13050: the newest load's own error still reaches its caller.</summary>
+    [Fact]
+    public async System.Threading.Tasks.Task RunAsync_TheNewestReadThatFails_Throws()
+    {
+        var sequence = new FinOpsLoadSequence();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => sequence.RunAsync(
+            () => System.Threading.Tasks.Task.FromException<string>(new InvalidOperationException("read")), _ => Assert.Fail("applied")));
+    }
+
     [Fact]
     public void OnlyTheLoadThatBeganLast_IsCurrent()
     {

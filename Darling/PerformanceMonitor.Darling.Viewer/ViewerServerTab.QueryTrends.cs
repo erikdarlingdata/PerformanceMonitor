@@ -101,12 +101,21 @@ public partial class ViewerServerTab
         var (procedures, queryStore) = (procDurationTask.Result, queryStoreDurationTask.Result);
 
         /* #13021: judged before the draw, so a refresh never flashes the plain empty sentence over a range nobody watched. */
-        var queriesUnwatched = duration.Points.Count > 0 && executions.Points.Count > 0 ? null
-            : await Timed(timer, "query trends watched range read", TrendUnwatchedAsync("query_stats", startUtc, endUtc, duration.Tier == PerformanceMonitor.Darling.Storage.RetentionTier.Raw));
-        var proceduresUnwatched = procedures.Points.Count > 0 ? null
-            : await Timed(timer, "procedure trend watched range read", TrendUnwatchedAsync("procedure_stats", startUtc, endUtc, procedures.Tier == PerformanceMonitor.Darling.Storage.RetentionTier.Raw));
-        var queryStoreUnwatched = queryStore.Points.Count > 0 ? null
-            : await Timed(timer, "Query Store trend watched range read", TrendUnwatchedAsync("query_store", startUtc, endUtc, !queryStore.Route.UseRollup));
+        string? queriesUnwatched = null, proceduresUnwatched = null, queryStoreUnwatched = null;
+        var (askQueries, askProcedures, askQueryStore) = (duration.Points.Count == 0 || executions.Points.Count == 0, procedures.Points.Count == 0, queryStore.Points.Count == 0);
+        var asked = (askQueries ? 1 : 0) + (askProcedures ? 1 : 0) + (askQueryStore ? 1 : 0);
+        if (asked > 0)
+        {
+            /* #13050: the needed reads run side by side, at their own width. */
+            using var unwatchedFanOut = ViewerReadFanOut.Of(asked);
+            var nothingAsked = Task.FromResult<string?>(null);
+            var queriesTask = askQueries ? Timed(timer, "query trends watched range read", TrendUnwatchedAsync("query_stats", startUtc, endUtc, duration.Tier == PerformanceMonitor.Darling.Storage.RetentionTier.Raw)) : nothingAsked;
+            var proceduresTask = askProcedures ? Timed(timer, "procedure trend watched range read", TrendUnwatchedAsync("procedure_stats", startUtc, endUtc, procedures.Tier == PerformanceMonitor.Darling.Storage.RetentionTier.Raw)) : nothingAsked;
+            var queryStoreTask = askQueryStore ? Timed(timer, "Query Store trend watched range read", TrendUnwatchedAsync("query_store", startUtc, endUtc, !queryStore.Route.UseRollup)) : nothingAsked;
+            await Task.WhenAll(queriesTask, proceduresTask, queryStoreTask);
+            unwatchedFanOut.Release();
+            (queriesUnwatched, proceduresUnwatched, queryStoreUnwatched) = (queriesTask.Result, proceduresTask.Result, queryStoreTask.Result);
+        }
 
         ClientStep(timer, "query duration chart draw", () =>
         {
