@@ -34,6 +34,7 @@ public sealed class MuteRulesBehaviourTests
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "mute-rules-harness.mjs"));
         psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "mute-rules.js"));
         psi.ArgumentList.Add(scenario);
+        psi.Environment["MUTE_METRICS"] = JsonSerializer.Serialize(AlertFamily.MetricFamilies.Keys.Append("Unlisted Alert"));
 
         Process proc;
         try
@@ -64,6 +65,31 @@ public sealed class MuteRulesBehaviourTests
     }
 
     [Fact]
+    public void ANewRule_EndsIn24Hours_AnEditedRuleKeepsItsOwnEnd_AndAClearedBoxMeansNever()
+    {
+        if (!TryRun("newRuleEnd", out var r)) return;
+
+        Assert.InRange(r.GetProperty("fresh").GetDouble(), 23.9, 24.0);
+        Assert.InRange(r.GetProperty("link").GetDouble(), 23.9, 24.0);
+        Assert.Equal("", r.GetProperty("edited").GetString());
+        Assert.False(r.GetProperty("cleared").TryGetProperty("expires_at_utc", out _));
+    }
+
+    [Fact]
+    public void TheMetricBox_SuggestsTheViewersNames()
+    {
+        if (!TryRun("metricChoices", out var r)) return;
+
+        Assert.Equal(
+            new[]
+            {
+                "Blocking Detected", "Blocking Wait Time", "Deadlocks Detected", "High CPU", "Capacity at ceiling", "Poison Wait",
+                "Runnable Queue", "Client Timeouts", "Long-Running Query", "tempdb Space", "Volume Free Space", "Long-Running Job",
+            },
+            r.GetProperty("choices").EnumerateArray().Select(c => c.GetString()!));
+    }
+
+    [Fact]
     public void APatchCarriesOnlyTheChangedFields_AndNeverEnabled()
     {
         if (!TryRun("patch", out var r)) return;
@@ -71,6 +97,31 @@ public sealed class MuteRulesBehaviourTests
         Assert.Equal("{\"reason\":\"now quiet\"}", r.GetProperty("onlyChanged").GetRawText());
         Assert.Equal("{}", r.GetProperty("nothing").GetRawText());
         Assert.False(r.GetProperty("withEnabled").GetBoolean());
+    }
+
+    /// <summary>#12950: the box holds minutes, so a start or end nobody changed is not sent and keeps its seconds.</summary>
+    [Fact]
+    public void AnUntouchedStartOrEnd_IsNotSent_AndAChangedOneIs()
+    {
+        if (!TryRun("untouchedTimes", out var r)) return;
+
+        Assert.Equal("{\"reason\":\"now quiet\"}", r.GetProperty("reasonOnly").GetRawText());
+        var changed = r.GetProperty("changedEnd");
+        Assert.True(changed.TryGetProperty("expires_at_utc", out _));
+        Assert.False(changed.TryGetProperty("starts_at_utc", out _));
+    }
+
+    /// <summary>#12950: a half-typed end or daily start has no value in the browser. It is refused, on a second Save too, not sent as
+    /// null.</summary>
+    [Theory]
+    [InlineData("halfTypedEnd", "Expires must be a complete date and time, or blank.")]
+    [InlineData("halfTypedDailyStart", "From must be a complete time, or blank.")]
+    public void AHalfTypedTime_IsRefused_AndASecondSaveSendsNothingEither(string scenario, string message)
+    {
+        if (!TryRun(scenario, out var r)) return;
+
+        Assert.Equal(0, r.GetProperty("sent").GetInt32());
+        Assert.Equal(message, r.GetProperty("message").GetString());
     }
 
     [Fact]
@@ -135,9 +186,10 @@ public sealed class MuteRulesBehaviourTests
         Assert.False(rule.MatchesAt(new AlertMuteContext { ServerName = "stored-host", ServerId = 8, MetricName = "High CPU" }, now));
         Assert.False(rule.MatchesAt(new AlertMuteContext { ServerName = "stored-host", ServerId = 7, MetricName = "Blocking" }, now));
 
+        /* High CPU carries no database or wait type, so the narrowed rule comes from a metric that carries both (#12952). */
         var narrowed = await CreateFrom(r.GetProperty("engineDetail"), 7);
-        Assert.True(narrowed.MatchesAt(new AlertMuteContext { ServerName = "stored-host", ServerId = 7, MetricName = "High CPU", DatabaseName = "Sales", WaitType = "LCK_M_X" }, now));
-        Assert.False(narrowed.MatchesAt(new AlertMuteContext { ServerName = "stored-host", ServerId = 7, MetricName = "High CPU", DatabaseName = "Other", WaitType = "LCK_M_X" }, now));
+        Assert.True(narrowed.MatchesAt(new AlertMuteContext { ServerName = "stored-host", ServerId = 7, MetricName = "Long-Running Query", DatabaseName = "Sales", WaitType = "LCK_M_X" }, now));
+        Assert.False(narrowed.MatchesAt(new AlertMuteContext { ServerName = "stored-host", ServerId = 7, MetricName = "Long-Running Query", DatabaseName = "Other", WaitType = "LCK_M_X" }, now));
     }
 
     [Fact]
@@ -173,6 +225,21 @@ public sealed class MuteRulesBehaviourTests
         Assert.Equal(JsonValueKind.Null, r.GetProperty("custom").GetProperty("database_pattern").ValueKind);
         Assert.Equal(200, r.GetProperty("longQuery").GetInt32());
         Assert.Equal(7, r.GetProperty("body").GetProperty("server_id").GetInt32());
+    }
+
+    /// <summary>#12952: a pattern the create would refuse is not filled in, and one it accepts is, for every metric.</summary>
+    [Fact]
+    public void ThePrefill_FillsExactlyThePatternsTheCreateAccepts_ForEveryMetric()
+    {
+        if (!TryRun("prefillByMetric", out var r)) return;
+
+        foreach (var metric in r.EnumerateObject())
+        {
+            var accepted = Enum.GetValues<MutePatternField>().Where(f => MuteRulePatternFields.Allows(f, metric.Name)).Select(MuteRulePatternFields.WireName);
+            Assert.Equal(accepted.Order(StringComparer.Ordinal), metric.Value.EnumerateArray().Select(f => f.GetString()).Order(StringComparer.Ordinal));
+        }
+
+        Assert.Equal(AlertFamily.MetricFamilies.Count + 1, r.EnumerateObject().Count());
     }
 
     [Fact]

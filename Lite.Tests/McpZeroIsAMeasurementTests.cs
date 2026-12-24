@@ -69,6 +69,21 @@ public sealed class McpZeroIsAMeasurementTests : IClassFixture<SharedDuckDbFixtu
     private static string LoadFixture(string name) =>
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "SystemHealth", name));
 
+    /// <summary>A successful system_health_events run every five minutes over the last 25 hours.</summary>
+    private async Task SeedSystemHealthRunsAsync()
+    {
+        using var connection = _duckDb.CreateConnection();
+        await connection.OpenAsync();
+        using var readLock = _duckDb.AcquireReadLock();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT 900000 + g.m, server_id, server_name, 'system_health_events', $1::TIMESTAMP - to_minutes(g.m * 5), 12, 'SUCCESS', 0
+FROM range(0, 301) AS g(m), (SELECT DISTINCT server_id, server_name FROM system_health_events) AS s";
+        cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified) });
+        await cmd.ExecuteNonQueryAsync();
+    }
+
     [Fact]
     public async Task TheHealthParserLadder_FourRungs_OnlyTheDeadSessionIsUnavailable()
     {
@@ -88,6 +103,9 @@ public sealed class McpZeroIsAMeasurementTests : IClassFixture<SharedDuckDbFixtu
            healthy measurement. An OOM that never happened is not a blind spot. */
         var stored = Truncate(DateTime.UtcNow.AddMinutes(-30));
         await SeedEventAsync(SystemHealthParser.SpServerDiagnosticsEvent, LoadFixture("sp_server_diagnostics_system.xml"), Truncate(DateTime.UtcNow.AddMinutes(-31)), stored);
+
+        /* #12948: the collector ran through the whole window, which the measurement needs. */
+        await SeedSystemHealthRunsAsync();
 
         var never = JsonDocument.Parse(await McpHealthParserTools.GetMemoryNodeOOM(service, _serverManager, ServerName, 24, 50)).RootElement;
         Assert.Equal("empty", never.GetProperty("status").GetString());
@@ -137,8 +155,13 @@ public sealed class McpZeroIsAMeasurementTests : IClassFixture<SharedDuckDbFixtu
         var service = new LocalDataService(_duckDb);
         var stored = Truncate(DateTime.UtcNow.AddMinutes(-30));
         await SeedEventAsync(SystemHealthParser.SpServerDiagnosticsEvent, LoadFixture("sp_server_diagnostics_system.xml"), Truncate(DateTime.UtcNow.AddMinutes(-31)), stored);
-        /* An earlier success keeps the server online (a server with no success on record answers unavailable for an empty ladder rung), so the newest run is the refusal. */
-        await SeedRunAsync("system_health_events", DateTime.UtcNow.AddMinutes(-10), "SUCCESS", null);
+        /* An earlier success keeps the server online (a server with no success on record answers unavailable for an empty ladder rung), so the newest run is the refusal.
+           #12948: the successes cover the hour, which the healthy answer needs. */
+        for (var minutes = 70; minutes >= 5; minutes -= 5)
+        {
+            await SeedRunAsync("system_health_events", DateTime.UtcNow.AddMinutes(-minutes), "SUCCESS", null);
+        }
+
         await SeedRunAsync("system_health_events", DateTime.UtcNow.AddMinutes(-1), "PERMISSIONS", "The user does not have permission to perform this action.");
 
         var gated = JsonDocument.Parse(await McpHealthParserTools.GetMemoryConditions(service, _serverManager, ServerName, 1, 50)).RootElement;

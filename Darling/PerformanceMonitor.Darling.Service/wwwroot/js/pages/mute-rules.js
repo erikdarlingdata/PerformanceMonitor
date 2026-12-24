@@ -25,23 +25,25 @@
  * el()/textContent.
  */
 
-import { storeHash, storeHeaders, el, mount, readTool, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, localTime, reportSessionExpired, networkErrorText, browserZoneOrBlank } from "../util.js";
+import { storeHash, storeHeaders, el, mount, showRefusal, readTool, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, localTime, reportSessionExpired, networkErrorText, browserZoneOrBlank } from "../util.js";
 import * as api from "../alerts-api.js";
+import { METRIC_NAMES } from "../metric-names.js";
 
 /** The editable text scope/pattern fields, in form order, with their labels. `reason` and the expiry follow. */
 export const TEXT_FIELDS = [
-  { key: "server_name", label: "Server name (exact)" },
+  { key: "server_name", label: "Server name is" },
   { key: "metric_name", label: "Metric" },
   /* #5654: limits the rule to alerts one external source raised; empty (the default) leaves it unlimited. */
   { key: "external_source", label: "External source (lower case, e.g. nagios)" },
-  { key: "database_pattern", label: "Database (substring)" },
-  { key: "wait_type_pattern", label: "Wait type (substring)" },
-  { key: "query_text_pattern", label: "Query text (substring)" },
-  { key: "job_name_pattern", label: "Job name (substring)" },
-  { key: "client_app_pattern", label: "Client application (substring)" },
+  { key: "database_pattern", label: "Database contains" },
+  { key: "wait_type_pattern", label: "Wait type contains" },
+  { key: "query_text_pattern", label: "Query text contains" },
+  { key: "job_name_pattern", label: "Job name contains" },
+  { key: "client_app_pattern", label: "Client application contains" },
   { key: "reason", label: "Reason" },
 ];
 const EXPIRY = "expires_at_utc";
+const NEW_RULE_LASTS_MS = 24 * 60 * 60 * 1000;
 /* #6231: the optional start; until it passes the rule is stored and listed but mutes nothing (a quiet window set ahead of planned work). */
 const STARTS = "starts_at_utc";
 /* server_id is not a form field: it arrives from an Alert History pre-fill and rides along in the create body, so
@@ -171,6 +173,8 @@ export function buildPatch(original, values) {
   const patch = {};
   for (const key of EDITABLE_KEYS) {
     if (key === SERVER_ID) continue; /* never edited on the form, so an edit must not clear it */
+    /* The box holds minutes, so an untouched time is told by its text and not sent: the stored seconds stay. */
+    if ((key === EXPIRY || key === STARTS) && String(values[key] || "").trim() === isoToLocalInput(original[key])) continue;
     const next = fieldValue(values, key);
     const old = original[key] == null || original[key] === "" ? null : original[key];
     const same = (key === EXPIRY || key === STARTS) && next !== null && old !== null
@@ -247,6 +251,7 @@ export const createRule = (body) => send("POST", "/api/mute-rules", body);
 const patchRule = (id, body) => send("PATCH", "/api/mute-rules/" + encodeURIComponent(id), body);
 const setEnabled = (id, enabled) => send("PUT", "/api/mute-rules/" + encodeURIComponent(id) + "/enabled", { enabled });
 export const deleteRule = (id) => send("DELETE", "/api/mute-rules/" + encodeURIComponent(id));
+export const purgeExpiredRules = () => send("POST", "/api/mute-rules/purge-expired", {});
 
 /* ─────────────────────────── page ─────────────────────────── */
 
@@ -271,11 +276,14 @@ export async function renderMuteRules(main, query) {
   }
   const session = await api.getSession();
   const canEdit = !!session.can_edit;
-  const newBtn = canEdit ? el("button", { class: "btn primary", type: "button", text: "New rule" }) : null;
+  const newBtn = canEdit ? el("button", { class: "btn primary", type: "button", text: "New Rule" }) : null;
+  const purgeBtn = canEdit ? el("button", { class: "btn", type: "button", text: "Purge Expired", onClick: () => purge() }) : null;
   const headEl = el("div", { class: "page-head" }, [
     el("h2", { text: "Mute Rules" }),
-    el("div", { class: "meta", text: "suppressed alerts are still logged" }),
+    el("div", { class: "meta", text: "Muted alerts are collected and logged, but send no notification.",
+      title: "Digest rules send them to the Daily Digest instead of paging." }),
     el("div", { class: "spacer" }),
+    purgeBtn,
     newBtn,
   ]);
   const formBox = el("div", {});
@@ -302,14 +310,14 @@ async function refreshList(state) {
   if (res.kind === "error") return mount(state.listBox, errorStrip(res.message));
   if (res.kind === "empty") {
     state.rules = [];
-    return mount(state.listBox, res.message ? plainEmptyStrip(res, "No mute rules are configured, so no alert is muted.") : emptyStrip("No mute rules are configured."));
+    return mount(state.listBox, res.message ? plainEmptyStrip(res, "No mute rules yet. Add one, or mute an alert in Alert History.") : emptyStrip("No mute rules yet. Add one, or mute an alert in Alert History."));
   }
   state.rules = (res.data && res.data.mute_rules) || [];
   drawList(state);
 }
 
 function drawList(state) {
-  if (!state.rules.length) return mount(state.listBox, emptyStrip("No mute rules are configured."));
+  if (!state.rules.length) return mount(state.listBox, emptyStrip("No mute rules yet. Add one, or mute an alert in Alert History."));
   const head = ["Status", "Scope", "External source", "Reason", "Schedule", "Starts", "Expires", "Created", state.canEdit ? "" : null]
     .filter((h) => h !== null)
     .map((h) => el("th", { text: h }));
@@ -376,7 +384,10 @@ function valuesOf(r) {
 }
 
 function notify(message, isError) {
-  if (live) mount(live.formBox, form ? [formNode(), el("div", { class: "strip " + (isError ? "error" : "notice"), text: message })] : [el("div", { class: "strip " + (isError ? "error" : "notice"), text: message })]);
+  if (!live) return;
+  const strip = el("div", { class: "strip " + (isError ? "error" : "notice"), role: isError ? "alert" : "status", text: message });
+  mount(live.formBox, form ? [formNode(), strip] : [strip]);
+  if (isError) showRefusal(strip);
 }
 
 async function toggle(r) {
@@ -392,18 +403,33 @@ async function remove(r) {
   await refreshList(live);
 }
 
+async function purge() {
+  if (!window.confirm("Delete every expired mute rule permanently?\n\nDeleting cannot be undone.")) return;
+  const res = await purgeExpiredRules();
+  if (res.kind !== "ok") return notify(res.message, true);
+  await refreshList(live);
+}
+
 /* ─────────────────────────── form ─────────────────────────── */
 
 function openForm(f) {
   form = { errors: {}, banner: null, exists: null, confirmEmpty: false, ...f };
   /* A new rule's schedule zone starts as the browser's; it rides along only when times are filled in (see scheduleOf). */
   if (form.values[RECUR_ZONE] == null) form.values[RECUR_ZONE] = browserZoneOrBlank();
+  /* #12805: a new rule, from a link too, starts with an end so a forgotten mute does not last forever. A cleared box means never. */
+  if (form.mode === "create" && form.values[EXPIRY] == null) form.values[EXPIRY] = isoToLocalInput(new Date(Date.now() + NEW_RULE_LASTS_MS).toISOString());
   drawForm();
 }
 
 function drawForm() {
   if (!live) return;
   mount(live.formBox, form ? formNode() : []);
+}
+
+/** Redraws the form after a refused save and brings the refusal into view (#13014). */
+function drawRefused() {
+  drawForm();
+  if (live && form) showRefusal(form.refusals[0]);
 }
 
 function closeForm() {
@@ -417,7 +443,16 @@ function closeForm() {
   drawForm();
 }
 
+/** Notes a node that says why the save was refused, in the order the form shows them. */
+function refusal(node) {
+  form.refusals.push(node);
+  return node;
+}
+
 function formNode() {
+  form.refusals = [];
+  const banner = form.banner ? refusal(el("div", { class: "strip error", role: "alert", text: form.banner })) : null;
+  const exists = form.exists ? refusal(existsNode()) : null;
   const fields = TEXT_FIELDS.map((f) => fieldRow(f.key, f.label, "text"));
   fields.push(fieldRow(STARTS, "Starts (local time; blank = at once)", "datetime-local"));
   fields.push(fieldRow(EXPIRY, "Expires (local time; blank = never)", "datetime-local"));
@@ -426,12 +461,12 @@ function formNode() {
   const empty = form.mode === "create" && isEmptyCreate(formToCreateBody(form.values));
   return el("div", { class: "card mute-form" }, [
     el("h3", { text: form.mode === "create" ? "New mute rule" : "Edit mute rule" }),
-    el("div", { class: "meta", text: "Alerts matching ALL filled fields are handled by the action below. Blank fields match anything." }),
+    el("div", { class: "meta", text: "An alert must match every filled field. Blank fields match anything." }),
     form.fromLink ? el("div", { class: "strip notice", role: "note", text: LINK_FILLED_NOTICE }) : null,
-    form.banner ? el("div", { class: "strip error", text: form.banner }) : null,
-    form.exists ? existsNode() : null,
+    banner,
+    exists,
     ...fields,
-    form.confirmEmpty && empty ? el("div", { class: "strip error", text: EMPTY_CREATE_WARNING }) : null,
+    form.confirmEmpty && empty ? refusal(el("div", { class: "strip error", role: "alert", text: EMPTY_CREATE_WARNING })) : null,
     el("div", { class: "form-actions" }, [
       el("button", { class: "btn primary", type: "button", text: form.confirmEmpty && empty ? "Create anyway" : "Save", onClick: submit }),
       el("button", { class: "btn", type: "button", text: "Cancel", onClick: closeForm }),
@@ -440,7 +475,7 @@ function formNode() {
 }
 
 function existsNode() {
-  return el("div", { class: "strip notice" }, [
+  return el("div", { class: "strip notice", role: "alert" }, [
     el("span", { text: form.exists.message + " " }),
     form.exists.id ? el("button", { class: "btn", type: "button", text: "Go to that rule", onClick: goToExisting }) : null,
   ]);
@@ -470,7 +505,7 @@ function actionNode() {
   return el("label", { class: "mute-field" }, [
     el("span", { class: "mute-label", text: "Action" }),
     select,
-    el("span", { class: "meta", text: "Mute records a matching alert as muted and sends nothing. The daily digest holds it back from paging, records it, and lists it in the daily digest. Pair the digest action with a repeating window." }),
+    el("span", { class: "meta", text: "Mute records the alert and sends nothing. Daily digest lists it in the digest instead of paging. Use it with a repeating window." }),
   ]);
 }
 
@@ -500,10 +535,10 @@ function scheduleNode() {
     }
   }
   return el("fieldset", { class: "mute-schedule" }, [
-    el("legend", { text: "Repeats (optional)" }),
-    el("div", { class: "meta", text: "Mute only inside a daily window. Leave the times blank for a one-off rule. With no day ticked, every day counts. A window that ends before it starts crosses midnight and belongs to the day it starts." }),
+    el("legend", { text: "Repeats" }),
+    el("div", { class: "meta", text: "Leave times blank for a one-off rule. No day ticked means every day. A window can cross midnight." }),
     el("div", { class: "mute-days" }, boxes),
-    form.errors[RECUR_DAYS] ? el("span", { class: "mute-rules-field-error", text: form.errors[RECUR_DAYS] }) : null,
+    form.errors[RECUR_DAYS] ? refusal(el("span", { class: "mute-rules-field-error", role: "alert", text: form.errors[RECUR_DAYS] })) : null,
     fieldRow(RECUR_START, "From (daily start, HH:mm)", "time"),
     fieldRow(RECUR_END, "To (daily end, HH:mm)", "time"),
     zoneRow,
@@ -516,14 +551,43 @@ function fieldRow(key, label, type) {
     form.values[key] = input.value;
     form.confirmEmpty = false;
   });
-  return el("label", { class: "mute-field" }, [
+  const row = el("label", { class: "mute-field" }, [
     el("span", { class: "mute-label", text: label }),
     input,
-    form.errors[key] ? el("span", { class: "mute-rules-field-error", text: form.errors[key] }) : null,
+    form.errors[key] ? refusal(el("span", { class: "mute-rules-field-error", role: "alert", text: form.errors[key] })) : null,
   ]);
+  if (key === "metric_name") {
+    input.setAttribute("list", "mute-metrics");
+    row.appendChild(el("datalist", { id: "mute-metrics" }, METRIC_NAMES.map((m) => el("option", { value: m }))));
+  }
+  if (TIME_BOX_REFUSALS[key]) (form.boxes || (form.boxes = {}))[key] = { input, row, note: null };
+  return row;
+}
+
+const TIME_BOX_REFUSALS = {
+  [STARTS]: "Starts must be a complete date and time, or blank.",
+  [EXPIRY]: "Expires must be a complete date and time, or blank.",
+  [RECUR_START]: "From must be a complete time, or blank.",
+  [RECUR_END]: "To must be a complete time, or blank.",
+};
+
+/** True when a time or date box is half-typed. Its value is then "", which would be sent as no time, so the refusal is added
+ *  under the box without redrawing the form: a redraw would blank what was typed. */
+function halfTyped() {
+  let first = null;
+  for (const [key, box] of Object.entries(form.boxes || {})) {
+    const bad = !!(box.input.validity && box.input.validity.badInput);
+    if (bad && !box.note) box.row.appendChild((box.note = el("span", { class: "mute-rules-field-error", role: "alert" })));
+    if (box.note) box.note.textContent = bad ? TIME_BOX_REFUSALS[key] : "";
+    if (bad && !first) first = box.note;
+  }
+  showRefusal(first);
+  return first !== null;
 }
 
 async function submit() {
+  const f = form;
+  if (!f || halfTyped()) return;
   form.errors = {};
   form.banner = null;
   form.exists = null;
@@ -534,7 +598,7 @@ async function submit() {
     if (body[SERVER_ID] !== undefined && (form.values.server_name || "").trim() !== (form.idName || "")) delete body[SERVER_ID];
     if (isEmptyCreate(body) && !form.confirmEmpty) {
       form.confirmEmpty = true;
-      return drawForm();
+      return drawRefused();
     }
     res = await createRule(body);
   } else {
@@ -543,11 +607,14 @@ async function submit() {
     res = await patchRule(form.id, patch);
   }
   if (res.kind === "ok") {
-    closeForm();
+    if (form === f) closeForm();
     return refreshList(live);
   }
-  if (res.kind === "invalid" && res.field) form.errors[res.field] = res.message;
+  /* The form was closed, or another was opened, while the save was out: the refusal is not about what is on screen now. */
+  if (form !== f) return;
+  /* The server id has no box of its own, so its refusal is the banner. */
+  if (res.kind === "invalid" && res.field && res.field !== SERVER_ID) form.errors[res.field] = res.message;
   else if (res.kind === "exists") form.exists = { id: res.existingId, message: res.message };
   else form.banner = res.message;
-  drawForm();
+  drawRefused();
 }

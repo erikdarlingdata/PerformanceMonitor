@@ -37,6 +37,7 @@ public partial class ServerTab : UserControl
     private const int SystemEventsCpuTasksSubTabIndex = 8;
     private const int SystemEventsIoIssuesSubTabIndex = 9;
     private const int SystemEventsDefaultTraceSubTabIndex = 10;
+    private const int SystemEventsEntriesSubTabIndex = 11;
 
     /// <summary>Tab 18, System Events. Loads the active sub-tab only. The two chart sub-tabs share one SYSTEM feed, so one load renders both.</summary>
     private async System.Threading.Tasks.Task RefreshSystemEventsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
@@ -69,6 +70,9 @@ public partial class ServerTab : UserControl
                 case SystemEventsIoIssuesSubTabIndex:
                     await LoadIoIssuesAsync(hoursBack, fromDate, toDate);
                     break;
+                case SystemEventsEntriesSubTabIndex:
+                    await LoadSystemHealthEntriesAsync(hoursBack, fromDate, toDate);
+                    break;
                 case SystemEventsDefaultTraceSubTabIndex:
                     await LoadDefaultTraceEventsAsync(hoursBack, fromDate, toDate);
                     break;
@@ -91,92 +95,111 @@ public partial class ServerTab : UserControl
     {
         var data = await Task.Run(() => _dataService.GetSchedulerIssuesAsync(_serverId, hoursBack, fromDate, toDate));
         _seSchedulerFilterMgr!.UpdateData(data);
-        ShowSystemHealthEmptyState(SchedulerIssuesNoDataMessage, data.Count);
-        await ShowSkipNoteAsync(SchedulerIssuesNoDataMessage, "system_health_events", data.Count);
         SchedulerIssuesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
-        await RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, SchedulerIssuesWindowTruncatedBanner, hoursBack, fromDate, toDate);
+        await ShowEventPanelAsync(SchedulerIssuesNoDataMessage, SchedulerIssuesWindowTruncatedBanner, QueryWindowRelation.SystemHealthEvents, "system_health_events", data.Count, hoursBack, fromDate, toDate);
     }
 
     private async System.Threading.Tasks.Task LoadSevereErrorsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var data = await Task.Run(() => _dataService.GetSevereErrorsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter));
         _seSevereErrorFilterMgr!.UpdateData(data);
-        ShowSystemHealthEmptyState(SevereErrorsNoDataMessage, data.Count);
-        await ShowSkipNoteAsync(SevereErrorsNoDataMessage, "system_health_events", data.Count);
         SevereErrorsCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
-        await RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, SevereErrorsWindowTruncatedBanner, hoursBack, fromDate, toDate);
+        await ShowEventPanelAsync(SevereErrorsNoDataMessage, SevereErrorsWindowTruncatedBanner, QueryWindowRelation.SystemHealthEvents, "system_health_events", data.Count, hoursBack, fromDate, toDate);
     }
 
     private async System.Threading.Tasks.Task LoadMemoryConditionsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var data = await Task.Run(() => _dataService.GetMemoryConditionsAsync(_serverId, hoursBack, fromDate, toDate));
         _seMemoryConditionsFilterMgr!.UpdateData(data);
-        ShowSystemHealthEmptyState(MemoryConditionsNoDataMessage, data.Count);
-        await ShowSkipNoteAsync(MemoryConditionsNoDataMessage, "system_health_events", data.Count);
         MemoryConditionsCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
-        await RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, MemoryConditionsWindowTruncatedBanner, hoursBack, fromDate, toDate);
+        await ShowEventPanelAsync(MemoryConditionsNoDataMessage, MemoryConditionsWindowTruncatedBanner, QueryWindowRelation.SystemHealthEvents, "system_health_events", data.Count, hoursBack, fromDate, toDate);
     }
 
     private async System.Threading.Tasks.Task LoadMemoryBrokerAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var data = await Task.Run(() => _dataService.GetMemoryBrokerAsync(_serverId, hoursBack, fromDate, toDate));
         _seMemoryBrokerFilterMgr!.UpdateData(data);
-        ShowSystemHealthEmptyState(MemoryBrokerNoDataMessage, data.Count);
-        await ShowSkipNoteAsync(MemoryBrokerNoDataMessage, "system_health_events", data.Count);
         MemoryBrokerCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
-        await RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, MemoryBrokerWindowTruncatedBanner, hoursBack, fromDate, toDate);
+        await ShowEventPanelAsync(MemoryBrokerNoDataMessage, MemoryBrokerWindowTruncatedBanner, QueryWindowRelation.SystemHealthEvents, "system_health_events", data.Count, hoursBack, fromDate, toDate);
     }
 
     private async System.Threading.Tasks.Task LoadMemoryNodeOomAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var data = await Task.Run(() => _dataService.GetMemoryNodeOomAsync(_serverId, hoursBack, fromDate, toDate));
         _seMemoryNodeOomFilterMgr!.UpdateData(data);
-        ShowSystemHealthEmptyState(MemoryNodeOomNoDataMessage, data.Count);
-        await ShowSkipNoteAsync(MemoryNodeOomNoDataMessage, "system_health_events", data.Count);
         MemoryNodeOomCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
-        await RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, MemoryNodeOomWindowTruncatedBanner, hoursBack, fromDate, toDate);
+        await ShowEventPanelAsync(MemoryNodeOomNoDataMessage, MemoryNodeOomWindowTruncatedBanner, QueryWindowRelation.SystemHealthEvents, "system_health_events", data.Count, hoursBack, fromDate, toDate);
     }
 
     private async System.Threading.Tasks.Task LoadSignificantWaitsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var data = await Task.Run(() => _dataService.GetSignificantWaitsAsync(_serverId, hoursBack, fromDate, toDate));
         _seSignificantWaitsFilterMgr!.UpdateData(data);
-        ShowSystemHealthEmptyState(SignificantWaitsNoDataMessage, data.Count);
-        await ShowSkipNoteAsync(SignificantWaitsNoDataMessage, "system_health_events", data.Count);
         SignificantWaitsCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
-        await RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, SignificantWaitsWindowTruncatedBanner, hoursBack, fromDate, toDate);
+        await ShowEventPanelAsync(SignificantWaitsNoDataMessage, SignificantWaitsWindowTruncatedBanner, QueryWindowRelation.SystemHealthEvents, "system_health_events", data.Count, hoursBack, fromDate, toDate);
     }
 
     private async System.Threading.Tasks.Task LoadCpuTasksAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var data = await Task.Run(() => _dataService.GetCpuTasksAsync(_serverId, hoursBack, fromDate, toDate));
         _seCpuTasksFilterMgr!.UpdateData(data);
-        ShowSystemHealthEmptyState(CpuTasksNoDataMessage, data.Count);
-        await ShowSkipNoteAsync(CpuTasksNoDataMessage, "system_health_events", data.Count);
         CpuTasksCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
-        await RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, CpuTasksWindowTruncatedBanner, hoursBack, fromDate, toDate);
+        await ShowEventPanelAsync(CpuTasksNoDataMessage, CpuTasksWindowTruncatedBanner, QueryWindowRelation.SystemHealthEvents, "system_health_events", data.Count, hoursBack, fromDate, toDate);
     }
 
     private async System.Threading.Tasks.Task LoadIoIssuesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var data = await Task.Run(() => _dataService.GetIoIssuesAsync(_serverId, hoursBack, fromDate, toDate));
         _seIoIssuesFilterMgr!.UpdateData(data);
-        ShowSystemHealthEmptyState(IoIssuesNoDataMessage, data.Count);
-        await ShowSkipNoteAsync(IoIssuesNoDataMessage, "system_health_events", data.Count);
         IoIssuesCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
-        await RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, IoIssuesWindowTruncatedBanner, hoursBack, fromDate, toDate);
+        await ShowEventPanelAsync(IoIssuesNoDataMessage, IoIssuesWindowTruncatedBanner, QueryWindowRelation.SystemHealthEvents, "system_health_events", data.Count, hoursBack, fromDate, toDate);
+    }
+
+    private async System.Threading.Tasks.Task LoadSystemHealthEntriesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
+    {
+        int rowCount;
+        try
+        {
+            var data = await Task.Run(() => _dataService.GetSystemHealthAsync(_serverId, hoursBack, fromDate, toDate));
+            var rows = SystemHealthEntryRow.NewestFirst(data);
+            rowCount = rows.Count;
+            ShowSystemHealthEntries(rows);
+        }
+        catch (Exception) when (!ReadScope.IsCancelled)
+        {
+            ShowSystemHealthEntriesReadFailed();
+            throw;
+        }
+
+        await ShowEmptyPanelWatchedAsync(SystemHealthEntriesNoDataMessage, SystemHealthEntriesWindowTruncatedBanner,
+            () => RefreshStoredWindowBannerAsync(QueryWindowRelation.SystemHealthEvents, SystemHealthEntriesWindowTruncatedBanner, hoursBack, fromDate, toDate, rowCount));
+    }
+
+    internal const string SystemHealthEntriesEmptyText = "No system_health entries in this window.";
+    internal const string SystemHealthEntriesFailedText = "The system_health entries could not be read.";
+
+    internal void ShowSystemHealthEntries(List<SystemHealthEntryRow> rows)
+    {
+        _seEntriesFilterMgr!.UpdateData(rows);
+        PerformanceMonitor.Ui.EmptyState.SetMessage(SystemHealthEntriesNoDataMessage, SystemHealthEntriesEmptyText);
+        ShowEventEmptyState(SystemHealthEntriesNoDataMessage, rows.Count, "system_health_events");
+        SystemHealthEntriesCountIndicator.Text = rows.Count > 0 ? PerformanceMonitor.Common.CountText.Plural(rows.Count, "entry", "entries") : "";
+    }
+
+    internal void ShowSystemHealthEntriesReadFailed()
+    {
+        _seEntriesFilterMgr!.UpdateData(new List<SystemHealthEntryRow>());
+        PerformanceMonitor.Ui.EmptyState.SetMessage(SystemHealthEntriesNoDataMessage, SystemHealthEntriesFailedText);
+        SystemHealthEntriesNoDataMessage.Visibility = Visibility.Visible;
+        SystemHealthEntriesCountIndicator.Text = "";
     }
 
     private async System.Threading.Tasks.Task LoadDefaultTraceEventsAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         var data = await Task.Run(() => _dataService.GetDefaultTraceEventsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter));
         _seDefaultTraceFilterMgr!.UpdateData(data);
-        if (DefaultTraceGapNote(_server.DisplayName, _isAzureSqlDatabase) is { } gap)
-            DefaultTraceNoDataMessage.Text = gap;
-        DefaultTraceNoDataMessage.Visibility = data.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        await ShowSkipNoteAsync(DefaultTraceNoDataMessage, "default_trace_events", data.Count);
         DefaultTraceCountIndicator.Text = data.Count > 0 ? CountText.Plural(data.Count, "event") : "";
-        await RefreshStoredWindowBannerAsync(QueryWindowRelation.DefaultTraceEvents, DefaultTraceWindowTruncatedBanner, hoursBack, fromDate, toDate);
+        await ShowEventPanelAsync(DefaultTraceNoDataMessage, DefaultTraceWindowTruncatedBanner, QueryWindowRelation.DefaultTraceEvents, "default_trace_events", data.Count, hoursBack, fromDate, toDate);
     }
 
     /// <summary>
@@ -215,18 +238,30 @@ public partial class ServerTab : UserControl
     /// (<see cref="LocalDataService.GetQueriesTabWindowUtc"/>) through <see cref="RefreshWindowTruncatedBannerAsync"/>. Each
     /// surface calls it after its rows are bound, from the one method its read runs through.
     /// </summary>
-    private System.Threading.Tasks.Task RefreshStoredWindowBannerAsync(QueryWindowRelation relation, TextBlock banner, int hoursBack, DateTime? fromDate, DateTime? toDate)
+    private System.Threading.Tasks.Task<PerformanceMonitor.Common.WatchVerdict?> RefreshStoredWindowBannerAsync(QueryWindowRelation relation, TextBlock banner, int hoursBack, DateTime? fromDate, DateTime? toDate, int rowCount = 1)
     {
         var (startUtc, endUtc) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-        return RefreshWindowTruncatedBannerAsync(relation, banner, startUtc, endUtc);
+        return RefreshWindowTruncatedBannerAsync(relation, banner, startUtc, endUtc, overRows: rowCount > 0);
     }
 
-    /// <summary>A system_health grid's empty state: shown when the window has no rows. On an Azure SQL Database it says
-    /// that the collector does not run there, in place of the grid's "no events in this window" text.</summary>
-    private void ShowSystemHealthEmptyState(TextBlock message, int rowCount)
+    /// <summary>
+    /// An event grid's empty state (#12948), hidden until all its reads are in: the engine gap, then a skipped run, then how much of the
+    /// range was watched, then the grid's own text.
+    /// </summary>
+    private async System.Threading.Tasks.Task ShowEventPanelAsync(
+        TextBlock message, TextBlock banner, QueryWindowRelation relation, string collectorName, int rowCount, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
-        if (SystemHealthGapNote(_server.DisplayName, _isAzureSqlDatabase) is { } gap)
-            message.Text = gap;
+        message.Visibility = Visibility.Collapsed;
+        await ShowSkipNoteAsync(message, collectorName, rowCount);
+        ShowEventEmptyState(message, rowCount, collectorName);
+        await ShowEmptyPanelWatchedAsync(message, banner, () => RefreshStoredWindowBannerAsync(relation, banner, hoursBack, fromDate, toDate, rowCount));
+    }
+
+    /// <summary>An event grid's text for no rows. Where its collector does not run on this engine it says that.</summary>
+    private void ShowEventEmptyState(TextBlock message, int rowCount, string collectorName)
+    {
+        if (EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, awsRdsKind: AwsRdsKind.None) is { } gap)
+            PerformanceMonitor.Ui.EmptyState.SetMessage(message, gap);
         message.Visibility = rowCount == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -270,7 +305,7 @@ public partial class ServerTab : UserControl
         if (message.Tag is not string ownText)
             message.Tag = ownText = message.Text;
 
-        message.Text = skip ?? NothingNote ?? ownText;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(message, skip ?? NothingNote ?? ownText);
     }
 
     /// <summary>The per-sub-tab Refresh button reloads the active System Events sub-tab over the toolbar's

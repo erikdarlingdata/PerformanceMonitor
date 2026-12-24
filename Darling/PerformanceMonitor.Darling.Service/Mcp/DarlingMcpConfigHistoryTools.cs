@@ -534,10 +534,17 @@ public sealed class DarlingMcpConfigHistoryTools
                         ? "No configuration change history yet: fewer than two config snapshots have been captured for this server."
                         : $"No configuration change history yet: fewer than two config snapshots have been captured for {databaseScope} on this server.")
                       + " Config is captured when the service connects to the server, so changes appear once a second connect snapshot exists."
-                : $"No configuration changes detected {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} across the captured snapshots{(databaseScope is null ? "" : " for " + databaseScope)}.",
-            notice.IsUnavailable
-                ? (object)new { server = serverName, snapshot_count = snapshotCount }
-                : (object)new { server = serverName, snapshot_count = snapshotCount, effective_start = notice.EffectiveStart, window_truncated = notice.WindowTruncated, truncation_note = notice.TruncationNote });
+                : notice.QuietUnlessCut(
+                    factual: $"No configuration changes detected {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} across the captured snapshots{(databaseScope is null ? "" : " for " + databaseScope)}",
+                    coveredClaim: "."),
+            ChangeHints(serverName, snapshotCount, notice));
+
+    private static Dictionary<string, object?> ChangeHints(string serverName, int snapshotCount, McpWindowNotice notice)
+    {
+        var hints = new Dictionary<string, object?> { ["server"] = serverName, ["snapshot_count"] = snapshotCount };
+        notice.AddTo(hints);
+        return hints;
+    }
 
     /// <summary>
     /// #5633 item 19: the empty answer of <c>get_trace_flag_changes</c>. When the trace_flags collector's newest successful run stored zero
@@ -556,13 +563,13 @@ public sealed class DarlingMcpConfigHistoryTools
            change at that run's time. Reaching this answer means none falls in the window: say that rather than imply an earlier flag is still on. */
         var message = snapshotCount == 0
             ? none + " No trace flag has ever been captured as enabled, so there is nothing to diff."
-            : none + " Earlier captures listed a flag, and a successful run that finds none counts as an empty capture, so a flag turned off shows as a change at that run's time; none falls in this window.";
+            : notice.QuietUnlessCut(
+                factual: none + " Earlier captures listed a flag, and a successful run that finds none counts as an empty capture, so a flag turned off shows as a change at that run's time",
+                coveredClaim: "; none falls in this window.");
         return McpHelpers.Status(
             "empty",
             message,
-            notice.IsUnavailable
-                ? (object)new { server = serverName, snapshot_count = snapshotCount }
-                : (object)new { server = serverName, snapshot_count = snapshotCount, effective_start = notice.EffectiveStart, window_truncated = notice.WindowTruncated, truncation_note = notice.TruncationNote });
+            ChangeHints(serverName, snapshotCount, notice));
     }
 
     /// <summary>#5245: keeps the rows whose database is one of the chosen ones (ordinal, ignoring case: the match these two
@@ -591,7 +598,8 @@ public sealed class DarlingMcpConfigHistoryTools
         NpgsqlDataSource postgres, string table, string serverName, DateTime windowStart, DateTime windowEnd, bool emptyAnswer, ILogger? logger, CancellationToken cancellationToken) =>
         DarlingMcpWindowNotice.ReadAsync(
             () => DarlingMcpWindowNotice.Probe(postgres, table, serverName, windowStart, windowEnd, cancellationToken),
-            windowStart, windowEnd, table, emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken);
+            windowStart, windowEnd, table, emptyAnswer: emptyAnswer, logger: logger, cancellationToken: cancellationToken,
+            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, table, serverName, windowStart, windowEnd, logger, cancellationToken));
 
     /// <summary>Global / Session / Global+Session scope label from the two flags.</summary>
     private static string Scope(bool? isGlobal, bool? isSession) =>

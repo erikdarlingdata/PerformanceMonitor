@@ -174,6 +174,122 @@ public sealed class SettingsWindowTabsLiteTests : IDisposable
         static string Show(object? value) => value is List<string> list ? string.Join(", ", list) : Convert.ToString(value) ?? "";
     }
 
+    /// <summary>#12944: each number box, with a value it accepts, one it refuses, words from its error and the setting it writes.</summary>
+    private static readonly (string Box, string Good, string Bad, string Label, string Setting)[] NumberBoxes =
+    {
+        ("ConnectionRefireMinutesBox", "7", "1441", "Re-alert while a problem lasts", "ConnectionRefireMinutes"),
+        ("AgLagAlertSecondsBox", "301", "86401", "secondary is behind", "AgLagAlertSeconds"),
+        ("AgRedoQueueAlertKbBox", "11", "abc", "Redo queue", "AgRedoQueueAlertKb"),
+        ("AgDisconnectRefireMinutesBox", "9", "-1", "replica is still disconnected", "AgDisconnectRefireMinutes"),
+        ("AlertCpuThresholdBox", "91", "101", "CPU above", "AlertCpuThreshold"),
+        ("AlertBlockingThresholdBox", "4", "0", "Blocking events", "AlertBlockingThreshold"),
+        ("AlertBlockingWaitSecondsBox", "31", "-1", "Long blocking wait", "AlertBlockingWaitSecondsThreshold"),
+        ("AlertDeadlockThresholdBox", "3", "0", "Deadlocks", "AlertDeadlockThreshold"),
+        ("AlertLongRunningQueryThresholdBox", "41", "0", "queries over", "AlertLongRunningQueryThresholdMinutes"),
+        ("AlertLongRunningQueryMaxResultsBox", "12", "1001", "return up to", "AlertLongRunningQueryMaxResults"),
+        ("AlertTempDbSpaceThresholdBox", "81", "101", "tempdb space usage", "AlertTempDbSpaceThresholdPercent"),
+        ("AlertTempDbLogSpaceThresholdBox", "82", "0", "tempdb log used", "AlertTempDbLogSpaceThresholdPercent"),
+        ("AlertLowDiskThresholdPercentBox", "13", "101", "Volume free space under (%)", "AlertLowDiskThresholdPercent"),
+        ("AlertLowDiskThresholdGbBox", "14", "-1", "Volume free space under (GB)", "AlertLowDiskThresholdGb"),
+        ("AlertPvsThresholdPercentBox", "42", "101", "% of database", "AlertPvsThresholdPercent"),
+        ("AlertPvsFloorGbBox", "19", "-1", "(PVS) at least", "AlertPvsFloorGb"),
+        ("AlertFileGrowthRiseMbBox", "2048", "-1", "growing over", "AlertFileGrowthRiseMb"),
+        ("AlertFileGrowthVolumePercentBox", "61", "101", "of its volume", "AlertFileGrowthVolumePercent"),
+        ("AlertFileGrowthLookbackMinutesBox", "62", "4", "growth averaged over", "AlertFileGrowthLookbackMinutes"),
+        ("AlertLongRunningJobMultiplierBox", "4", "1", "Agent jobs running over", "AlertLongRunningJobMultiplier"),
+        ("AlertLongRunningJobMaxMinutesBox", "63", "10081", "Job limit", "AlertLongRunningJobMaxMinutes"),
+        ("AlertFailedJobLookbackBox", "64", "1441", "Agent job failed", "AlertFailedJobLookbackMinutes"),
+    };
+
+    [Fact]
+    public void AnExclusionListPast256Entries_IsNamed_AndKeepsTheStoredList()
+    {
+        StaTestThread.Run(() =>
+        {
+            var before = typeof(App)
+                .GetProperties(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly)
+                .Where(p => p.GetSetMethod() is not null)
+                .ToDictionary(p => p, p => p.GetValue(null));
+            try
+            {
+                var window = NewWindow();
+                var logins = (TextBox)window.FindName("AlertLrqExcludedLoginsBox");
+                var prefixes = (TextBox)window.FindName("AlertLrqExcludedProgramNamePrefixesBox");
+                logins.Text = prefixes.Text = "kept";
+                var clean = new SettingsValidationErrors();
+                window.ApplyAlertSettings(new JsonObject(), clean);
+                Assert.Empty(clean.Messages);
+
+                logins.Text = prefixes.Text = string.Join(",", Enumerable.Range(0, 257).Select(i => "n" + i));
+                var errors = new SettingsValidationErrors();
+                window.ApplyAlertSettings(new JsonObject(), errors);
+                Assert.Equal(2, errors.Count);
+                Assert.Contains(logins, errors.Sources);
+                Assert.Contains(prefixes, errors.Sources);
+                Assert.Equal(new[] { "kept" }, App.AlertLongRunningQueryExcludedLogins);
+                Assert.Equal(new[] { "kept" }, App.AlertLongRunningQueryExcludedProgramNamePrefixes);
+            }
+            finally
+            {
+                foreach (var (setting, value) in before)
+                {
+                    setting.SetValue(null, value);
+                }
+            }
+        });
+    }
+
+    [Fact]
+    public void ARefusedNumberBox_IsNamed_AndKeepsTheStoredValue()
+    {
+        StaTestThread.Run(() =>
+        {
+            var before = typeof(App)
+                .GetProperties(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly)
+                .Where(p => p.GetSetMethod() is not null)
+                .ToDictionary(p => p, p => p.GetValue(null));
+            try
+            {
+                var window = NewWindow();
+                TextBox Box(string name) => (TextBox)window.FindName(name);
+                foreach (var box in NumberBoxes)
+                {
+                    Box(box.Box).Text = box.Good;
+                }
+
+                var clean = new SettingsValidationErrors();
+                window.ApplyAlertSettings(new JsonObject(), clean);
+                Assert.Empty(clean.Messages);
+
+                var wrong = new List<string>();
+                foreach (var box in NumberBoxes)
+                {
+                    var setting = typeof(App).GetProperty(box.Setting)!;
+                    Box(box.Box).Text = box.Bad;
+                    var errors = new SettingsValidationErrors();
+                    window.ApplyAlertSettings(new JsonObject(), errors);
+                    var kept = Convert.ToString(setting.GetValue(null), System.Globalization.CultureInfo.InvariantCulture);
+                    if (errors.Count != 1 || !errors.Messages.Single().Contains(box.Label, StringComparison.Ordinal)
+                        || !ReferenceEquals(errors.Sources.Single(), Box(box.Box)) || kept != box.Good)
+                    {
+                        wrong.Add($"{box.Box}={box.Bad}: kept {kept}; {string.Join(" / ", errors.Messages)}");
+                    }
+
+                    Box(box.Box).Text = box.Good;
+                }
+
+                Assert.Empty(wrong);
+            }
+            finally
+            {
+                foreach (var (setting, value) in before)
+                {
+                    setting.SetValue(null, value);
+                }
+            }
+        });
+    }
+
     [Fact]
     public void AValueOnATabThatIsNotShowing_IsStillSaved()
     {

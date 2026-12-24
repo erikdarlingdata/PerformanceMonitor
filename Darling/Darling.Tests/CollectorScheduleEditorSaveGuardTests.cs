@@ -196,6 +196,7 @@ public sealed class CollectorScheduleEditorSaveGuardTests
             new(ServerId, "Sales", "Sales", true, null),
             new(OtherServerId, "Tenant01", "Tenant01", true, null),
         });
+        window.AskLeave = () => MessageBoxResult.No;
         window.ShowSaveMessage = (text, _, _) => messages.Add(text);
         window.ReadRunTimesForSave = NoRunTimes;
         window.ReadSchedulesForSave = _ => Task.FromResult(new List<CollectorScheduleRow>());

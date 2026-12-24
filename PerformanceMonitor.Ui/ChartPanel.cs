@@ -29,6 +29,9 @@ public sealed class ChartPanel : ContentControl
     public static readonly DependencyProperty SubtitleProperty = DependencyProperty.Register(
         nameof(Subtitle), typeof(string), typeof(ChartPanel), new PropertyMetadata(string.Empty));
 
+    public static readonly DependencyProperty SubtitleDetailProperty = DependencyProperty.Register(
+        nameof(SubtitleDetail), typeof(string), typeof(ChartPanel), new PropertyMetadata(null, (d, _) => ((ChartPanel)d).ApplySubtitleDetail()));
+
     public static readonly DependencyProperty HeaderContentProperty = DependencyProperty.Register(
         nameof(HeaderContent), typeof(object), typeof(ChartPanel), new PropertyMetadata(null, OnHeaderContentChanged));
 
@@ -45,6 +48,9 @@ public sealed class ChartPanel : ContentControl
 
     /// <summary>The line under the title. Takes no room while empty.</summary>
     public string Subtitle { get => (string)GetValue(SubtitleProperty); set => SetValue(SubtitleProperty, value); }
+
+    /// <summary>The rest of a short <see cref="Subtitle"/>: its tooltip, and its help text for a screen reader.</summary>
+    public string? SubtitleDetail { get => (string?)GetValue(SubtitleDetailProperty); set => SetValue(SubtitleDetailProperty, value); }
 
     /// <summary>What sits on the right of the header: a legend note, a "0 throughout" mark, a button, a count.</summary>
     public object? HeaderContent { get => GetValue(HeaderContentProperty); set => SetValue(HeaderContentProperty, value); }
@@ -92,14 +98,86 @@ public sealed class ChartPanel : ContentControl
     /// <summary>The one sentence an empty card shows.</summary>
     public string EmptyText { get => (string)GetValue(EmptyTextProperty); set => SetValue(EmptyTextProperty, value); }
 
+    /// <summary>
+    /// Puts <paramref name="unwatched"/>, the sentence for a range that was not watched, in place of the plot and drops the plot's flat zero
+    /// line and its all-clear text. Null gives the plot back (#12948). The card shows its first sentence with the collector's name in
+    /// words, and the whole text is the sentence's tooltip and help text (#12805).
+    /// </summary>
+    public static void ShowUnwatched(ScottPlot.WPF.WpfPlot chart, string? unwatched)
+    {
+        System.ArgumentNullException.ThrowIfNull(chart);
+        if (unwatched is not null)
+        {
+            chart.Plot.Clear();
+            chart.Refresh();
+            EmptyState.Show(chart, false);
+        }
+
+        if (chart.Parent is ChartPanel card)
+        {
+            card.EmptyText = unwatched is null ? string.Empty : EmptyState.ShownText(unwatched);
+            card._emptyDetail = card.EmptyText == (unwatched ?? string.Empty) ? null : unwatched;
+            card.ApplyEmptyDetail();
+            card.IsEmpty = unwatched is not null;
+        }
+    }
+
+    /// <summary>What holds the plot in the card's own grid, so a text can share its cell. Null before the card has its style.</summary>
+    internal FrameworkElement? PlotCell
+    {
+        get
+        {
+            ApplyTemplate();
+            return GetTemplateChild("PART_Plot") as FrameworkElement;
+        }
+    }
+
     private Border? _card;
     private FrameworkElement? _header;
+    private TextBlock? _subtitle;
+    private TextBlock? _empty;
+    private string? _emptyDetail;
 
     public override void OnApplyTemplate()
     {
         base.OnApplyTemplate();
         _card = GetTemplateChild("PART_Card") as Border;
         _header = GetTemplateChild("PART_Header") as FrameworkElement;
+        _subtitle = GetTemplateChild("PART_Subtitle") as TextBlock;
+        ApplySubtitleDetail();
+        _empty = GetTemplateChild("PART_Empty") as TextBlock;
+        ApplyEmptyDetail();
+    }
+
+    private void ApplyEmptyDetail()
+    {
+        if (_empty is null)
+        {
+            return;
+        }
+
+        if (_emptyDetail is null)
+        {
+            _empty.ClearValue(ToolTipProperty);
+            _empty.ClearValue(IsHitTestVisibleProperty);
+            _empty.ClearValue(System.Windows.Automation.AutomationProperties.HelpTextProperty);
+            return;
+        }
+
+        _empty.ToolTip = new TextBlock { Text = _emptyDetail, TextWrapping = TextWrapping.Wrap, MaxWidth = 520 };
+        _empty.IsHitTestVisible = true;
+        System.Windows.Automation.AutomationProperties.SetHelpText(_empty, _emptyDetail);
+    }
+
+    private void ApplySubtitleDetail()
+    {
+        if (_subtitle is null || string.IsNullOrEmpty(SubtitleDetail))
+        {
+            return;
+        }
+
+        _subtitle.ToolTip = new TextBlock { Text = SubtitleDetail, TextWrapping = TextWrapping.Wrap, MaxWidth = 480 };
+        System.Windows.Automation.AutomationProperties.SetHelpText(_subtitle, SubtitleDetail);
     }
 
     /// <summary>

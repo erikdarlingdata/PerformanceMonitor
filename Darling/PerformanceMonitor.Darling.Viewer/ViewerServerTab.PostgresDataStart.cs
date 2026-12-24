@@ -21,7 +21,8 @@ public partial class ViewerServerTab
     /// awaits it after the grid is drawn (<see cref="DataStartOrNullAsync"/>, <see cref="ShowEventDataStartAsync"/>), never inside
     /// the read's <c>Task.WhenAll</c>, so a probe that throws costs the banner and not the rows.
     /// <para>Returns a completed null for a window of at most <see cref="DurationTrendRouting.TruncationSlack"/>. Reads the table
-    /// from <see cref="CollectorCatalog.All"/>, because it differs from the name (<c>pg_blocking</c> writes <c>pg_blocking_edges</c>).</para>
+    /// from <see cref="CollectorCatalog.All"/>, because it differs from the name (<c>pg_blocking</c> writes <c>pg_blocking_edges</c>).
+    /// A name the catalog does not list faults the task, so it reads as unknown and never as not held (#12943).</para>
     /// </summary>
     private Task<DateTime?> StartPgDataStartProbe(string collectorName, DateTime startUtc, DateTime endUtc)
     {
@@ -32,7 +33,7 @@ public partial class ViewerServerTab
 
         var collector = CollectorCatalog.All.FirstOrDefault(c => string.Equals(c.Name, collectorName, StringComparison.Ordinal));
         return collector is null
-            ? Task.FromResult<DateTime?>(null)
+            ? Task.FromException<DateTime?>(new ArgumentException($"'{collectorName}' is not a collector.", nameof(collectorName)))
             : _dataService.GetPgDataStartAsync(collector.TargetTable, _server.ServerId, startUtc, endUtc);
     }
 }

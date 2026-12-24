@@ -123,7 +123,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)";
         var json = await McpQueryTools.GetTopProceduresByCpu(service, _serverManager, ServerName, hours_back: 1);
 
         Assert.Equal("unavailable", Field(json, "status"));
-        Assert.Contains("no successful run inside", Field(json, "message"), StringComparison.Ordinal);
+        Assert.Contains("no successful run in the last 1h", Field(json, "message"), StringComparison.Ordinal);
     }
 
     /// <summary>#7459: "empty" means somebody looked. A trace_flags collector with no successful run answers unavailable, not the old
@@ -209,8 +209,10 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)";
         var asOfThen = await McpConfigHistoryTools.GetTraceFlagChanges(service, _serverManager, ServerName, as_of: DateTime.UtcNow.AddHours(-3).ToString("o"));
         var now = await McpConfigHistoryTools.GetTraceFlagChanges(service, _serverManager, ServerName);
 
-        Assert.Contains("at least two snapshots", Field(asOfThen, "message"), StringComparison.Ordinal);
-        Assert.Contains("No trace flags are enabled as of", Field(now, "message"), StringComparison.Ordinal);
+        /* #13036: no run is logged at or before that range, so the answer says only that. */
+        Assert.Contains("cannot show", Field(asOfThen, "message"));
+        Assert.DoesNotContain("No trace flags are enabled", Field(asOfThen, "message"), StringComparison.Ordinal);
+        Assert.Contains("No trace flags are enabled", Field(now, "message"));
     }
 
     [Fact]

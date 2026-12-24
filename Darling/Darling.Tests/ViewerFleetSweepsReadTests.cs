@@ -162,12 +162,12 @@ public sealed class ViewerFleetSweepsReadTests
 
         /* The tab's rows over those nodes. */
         var runs = FleetSweepsRows.Runs(timeline);
-        Assert.Equal(new[] { "", "INSTRUMENTS DEAD, MUTED" }, runs.Select(r => r.Flags));
+        Assert.Equal(new[] { "", "INSTRUMENTS DEAD, Muted" }, runs.Select(r => r.Flags));
         Assert.Equal("1 would have paged", runs[1].WouldHavePagedText);
         Assert.Equal("+1 watch", runs[1].WatchText);
         Assert.Equal("−1 watch", runs[0].WatchText);
         Assert.Equal("1 Critical  1 Healthy", runs[1].BandsText);
-        Assert.Equal("2 / 2 servers reported", FleetSweepsRows.DetailSummary(muted!).Split("   |   ")[1]);
+        Assert.Equal("2 of 2 servers reported", FleetSweepsRows.DetailSummary(muted!).Split(", ")[1]);
 
         /* The cadence line (#6390 S2b-B): no settings row yet reads blank, as the web page leaves it; then the Viewer's line and the
            fleet_sweep group the web page reads (get_alert_settings) agree on the same stored knob, enabled and disabled. */
@@ -193,7 +193,7 @@ public sealed class ViewerFleetSweepsReadTests
         var at = new DateTime(2026, 10, 1, 12, 0, 0, DateTimeKind.Utc);
         var first = FleetSweepPresentation.BuildSweepDetailNode(
             Run(1, at, true, true, null, """{"no_previous_sweep":true}"""), Array.Empty<FleetSweepServerVerdict>(), Array.Empty<FleetSweepWouldHavePagedEntry>());
-        Assert.Equal("First sweep: there is no previous sweep to diff against, so this document states absolutes.", FleetSweepsRows.ChangesNote(first));
+        Assert.Equal("First sweep, so there is nothing to compare.", FleetSweepsRows.ChangesNote(first));
         Assert.Null(FleetSweepsRows.WouldHavePaged(first));
         Assert.Empty(FleetSweepsRows.Verdicts(first));
 
@@ -215,5 +215,19 @@ public sealed class ViewerFleetSweepsReadTests
         Assert.Equal($"1 of {FleetSweepWatchStateMachine.EntryConsecutiveSweeps} hits to open", rows[0].Position);
         Assert.Equal("server 7", rows[1].Server);
         Assert.Equal($"1 of {FleetSweepWatchStateMachine.ExitConsecutiveSweeps} quiet to close", rows[1].Position);
+    }
+
+    [Fact]
+    public void Liveness_ReadsInTheWebPagesWords()
+    {
+        var detail = (JsonObject)JsonNode.Parse("""
+            {"instruments_alive": true, "instrument_liveness": {"alert_passes_total": 0, "alert_read_failures_total": 0, "notes": []}}
+            """)!;
+
+        var text = FleetSweepsRows.Liveness(detail);
+
+        Assert.StartsWith("Yes, alerts and collection were running", text, StringComparison.Ordinal);
+        Assert.Contains("Alert checks run: 0 (no earlier count to compare)", text, StringComparison.Ordinal);
+        Assert.Contains("Alert checks that could not read: 0", text, StringComparison.Ordinal);
     }
 }

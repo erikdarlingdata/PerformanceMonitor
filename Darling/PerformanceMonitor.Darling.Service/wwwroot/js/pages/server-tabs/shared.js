@@ -6,8 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { el, ticksCarryUnit, noteStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, markPartialSubtitle, leftOutStrip, applyDataSubtitle, mount, clear, tagPill, truncate, loadingStrip, errorStrip, readErrorStrip, emptyStrip, disclosure, noticeStrip, captionStrip, chartNote, getPath, localTime, parseUtc, windowFromHours, dbScopeChip, sourceSpan, applySourceSubtitle, setQueryWaitFilter, waitIsLinked, fmtPlain, fmtMs } from "../../util.js";
-import { renderPanel, panelEmptyStrip, emptyHeadline, setPanelSignal, getPanelSignal, loadingBodyClass, loadingClass, holdBodyClass, filledBodyClass, isEmptyLine, VIZ } from "../../panels.js";
+import { el, ticksCarryUnit, noteStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, chartStartNotes, markPartialSubtitle, leftOutStrip, applyDataSubtitle, mount, clear, tagPill, truncate, loadingStrip, errorStrip, readErrorStrip, emptyStrip, dataClaimStrip, disclosure, noticeStrip, captionStrip, chartNote, getPath, localTime, parseUtc, windowFromHours, dbScopeChip, sourceSpan, applySourceSubtitle, setQueryWaitFilter, waitIsLinked, fmtPlain, fmtMs } from "../../util.js";
+import { renderPanel, panelEmptyStrip, emptyHeadline, saysClaim, setPanelSignal, getPanelSignal, loadingBodyClass, loadingClass, holdBodyClass, filledBodyClass, isEmptyLine, VIZ } from "../../panels.js";
 import { estimatedPlotPx } from "../../trend-points.js";
 import { SNAPSHOT_LIST_CAP, snapshotTruncatedNote } from "../active-snapshots.js";
 import { skippedCycleCause, skippedCyclesNote } from "./skipped-cycles.js";
@@ -163,6 +163,21 @@ export function fanout(read, params, specs, intro = null) {
        claims it nor gets the pointer. */
     let saidEmpty = false;
     let saidBy = "";
+    /* #12933: one all-clear window note per read; a second panel beside it does not repeat it. */
+    let notedAllClear = false;
+    /* #13022: the first trimmed chart over one read says where its data starts for all of them. */
+    const chartNotes = chartStartNotes();
+    const floorOf = (spec, drawn) => {
+      const allClear = !!res.data && res.data.status === "empty";
+      if (allClear && notedAllClear) return null;
+      /* #12948: a panel whose own line is the window sentence has said it. */
+      const said = saysClaim(drawn);
+      const build = () => (said ? null : windowFloorStrip(res.data, spec, drawn));
+      const chartStart = spec.viz === "line" && !!res.data && res.data.window_truncated === true && typeof res.data.oldest_shown_utc !== "string";
+      const note = chartStart ? chartNotes(drawn, build) : build();
+      notedAllClear = notedAllClear || (allClear && (said || !!note));
+      return note;
+    };
     specs.forEach((spec, i) => {
       const body = shells[i].body;
       if (hidesPanel(spec, res, shells[i], keys[i])) return;
@@ -177,7 +192,8 @@ export function fanout(read, params, specs, intro = null) {
         if (!saidEmpty && emptyHeadline(spec, res) === res.message) saidBy = spec.title;
         saidEmpty = saidEmpty || emptyHeadline(spec, res) === res.message;
         /* #7552: the pointer names the panel that says why. */
-        return mount(body, [keptWindowStrip(res), windowFloorStrip(res.data, spec), leftOutStrip(res.data, spec), repeats ? emptyStrip("Empty for the same reason as " + (saidBy || "the panel that says why") + ".") : panelEmptyStrip(spec, res)]);
+        const strip = repeats ? emptyStrip("Empty for the same reason as " + (saidBy || "the panel that says why") + ".") : panelEmptyStrip(spec, res);
+        return mount(body, [keptWindowStrip(res), floorOf(spec, strip), leftOutStrip(res.data, spec), strip]);
       }
       try {
         /* #2802: a fanout spec carries no `params` of its own (the window lives on the shared fetch above), so
@@ -196,7 +212,7 @@ export function fanout(read, params, specs, intro = null) {
         /* #7593: `dropWhenNote` names the series and columns the note says are not shown, so the legend and the grid agree with the sentence above them. */
         const drawn = typeof note === "string" && note.trim() && Array.isArray(spec.dropWhenNote) ? withoutKeys(spec, spec.dropWhenNote) : spec;
         /* #12770: `rowsFrom` builds the rows from a nested answer, under the spec's own rowsKey. */
-        const rendered = VIZ[spec.viz](spec.rowsFrom ? { [spec.rowsKey]: spec.rowsFrom(res.data) } : res.data, { ...drawn, read, windowHours: res.keptHours || (params && params.hours), atTime: spec.atTime === false || !params || !params.server ? null : { server: params.server, item: spec.atTimeItem || "queries" } });
+        const rendered = VIZ[spec.viz](spec.rowsFrom ? { ...res.data, [spec.rowsKey]: spec.rowsFrom(res.data) } : res.data, { ...drawn, read, windowHours: res.keptHours || (params && params.hours), atTime: spec.atTime === false || !params || !params.server ? null : { server: params.server, item: spec.atTimeItem || "queries" } });
 
         applyDataSubtitle(shells[i].panel, res.data, spec);
         markPartialSubtitle(shells[i].panel, res.data, spec);
@@ -206,7 +222,7 @@ export function fanout(read, params, specs, intro = null) {
         const below = typeof spec.noteBelowFrom === "function" ? spec.noteBelowFrom(res.data) : null;
         if (isEmptyLine(rendered)) body.className = holdBodyClass(spec);
         else if (loadingClass(spec) === "loading-grid") body.className = filledBodyClass(spec);
-        mount(body, [keptWindowStrip(res), windowFloorStrip(res.data, spec), typeof note === "string" && note.trim() ? noteStrip(spec, note, res.data) : null, leftOutStrip(res.data, spec), rendered, typeof below === "string" && below.trim() ? noteStrip(null, below) : null]);
+        mount(body, [keptWindowStrip(res), floorOf(spec, rendered), typeof note === "string" && note.trim() ? noteStrip(spec, note, res.data) : null, leftOutStrip(res.data, spec), rendered, typeof below === "string" && below.trim() ? noteStrip(null, below) : null]);
       } catch (e) {
         mount(body, errorStrip("Could not render this panel: " + (e && e.message ? e.message : String(e))));
       }
@@ -412,7 +428,7 @@ export function compareDrawn(kind, cmp, ranking, title, picker, signal, plain) {
     endMs: cmp.ctx.narrowed ? cmp.ctx.endMs : undefined,
     pick: comparePick.value,
     title,
-    subtitle: cmp.ctx.label,
+    subtitle: narrowedLabel(cmp.ctx),
     picker,
     signal,
     shell: panelShell,
@@ -562,17 +578,17 @@ const PROCEDURE_OVERLAY_METRICS = {
  */
 function stripOf(kind, server, ctx) {
   if (kind === "active") {
-    return { title: "Active queries", tool: "get_active_queries", params: { server, hours: ctx.hours, limit: SNAPSHOT_LIST_CAP, snapshots_only: true, ...(activeQueriesMonitor.include ? { include_monitor: true } : {}) }, rows: (d) => d.snapshots, time: "collection_time", value: "row_count", note: (d) => snapshotTruncatedNote(d.truncated === true, Array.isArray(d.snapshots) ? d.snapshots.length : 0, d.total_snapshot_times) };
+    return { title: "Active Queries", tool: "get_active_queries", params: { server, hours: ctx.hours, limit: SNAPSHOT_LIST_CAP, snapshots_only: true, ...(activeQueriesMonitor.include ? { include_monitor: true } : {}) }, rows: (d) => d.snapshots, time: "collection_time", value: "row_count", note: (d) => snapshotTruncatedNote(d.truncated === true, Array.isArray(d.snapshots) ? d.snapshots.length : 0, d.total_snapshot_times) };
   }
   if (kind === "blocking" || kind === "deadlocks") {
     const blocking = kind === "blocking";
-    return { title: blocking ? "Blocked process reports" : "Deadlocks", tool: blocking ? "get_blocking_trend" : "get_deadlock_trend", params: { server, hours: ctx.hours }, rows: (d) => d.trend, time: "time", value: "count", stepMs: 60000 };
+    return { title: blocking ? "Blocked Process Reports" : "Deadlocks", tool: blocking ? "get_blocking_trend" : "get_deadlock_trend", params: { server, hours: ctx.hours }, rows: (d) => d.trend, time: "time", value: "count", stepMs: 60000 };
   }
   if (kind === "querystore") {
-    return { title: "Query Store duration", tool: "get_query_store_duration_trend", params: { server, hours: ctx.hours }, rows: (d) => d.trend, time: "time", value: "value", seam: (d) => d && d.routing && d.routing.raw_from };
+    return { title: "Query Store Duration", tool: "get_query_store_duration_trend", params: { server, hours: ctx.hours }, rows: (d) => d.trend, time: "time", value: "value", seam: (d) => d && d.routing && d.routing.raw_from };
   }
   const queries = kind === "queries";
-  return { title: queries ? "Query duration" : "Procedure duration", tool: queries ? "get_query_duration_trend" : "get_procedure_duration_trend", params: { server, hours: ctx.hours }, rows: (d) => d.trend, time: "time", value: "value", bucketed: true };
+  return { title: queries ? "Query Duration" : "Procedure Duration", tool: queries ? "get_query_duration_trend" : "get_procedure_duration_trend", params: { server, hours: ctx.hours }, rows: (d) => d.trend, time: "time", value: "value", bucketed: true };
 }
 
 const timeOf = (v) => (parseUtc(v) || { getTime: () => NaN }).getTime();
@@ -589,7 +605,7 @@ function overlayOf(kind, server, ctx) {
         const trend = await readToolWithinKeptHistory("get_query_trend", { server, query_hash: row.query_hash, database_name: row.database_name, hours: ctx.hours }, signal);
         if (trend.kind !== "data" || !trend.data) return null;
         const points = (Array.isArray(trend.data.trend) ? trend.data.trend : []).map((r) => ({ t: timeOf(r.collection_time), v: Number(r[metric.key]) }));
-        return { points, label: row.database_name + " · " + truncate(row.query_text || "(no statement text captured)", 40) + " (" + metric.label + ")" };
+        return { points, label: row.database_name + ", " + truncate(row.query_text || "(no statement text captured)", 40) + " (" + metric.label + ")" };
       },
     };
   }
@@ -603,7 +619,7 @@ function overlayOf(kind, server, ctx) {
         const trend = await readToolWithinKeptHistory("get_procedure_duration_trend", { server, hours: ctx.hours, ...historyTarget("procedures", row) }, signal, { plotPx: estimatedPlotPx() });
         if (trend.kind !== "data" || !trend.data) return null;
         const points = procedurePoints(trend.data.trend).map((p) => ({ t: timeOf(p.time), v: p[metric.key] == null ? NaN : Number(p[metric.key]) }));
-        return { points, label: row.database_name + " · " + truncate(row.full_name, 40) + " (" + metric.label + ")" };
+        return { points, label: row.database_name + ", " + truncate(row.full_name, 40) + " (" + metric.label + ")" };
       },
     };
   }
@@ -618,7 +634,7 @@ function overlayOf(kind, server, ctx) {
         const all = Array.isArray(res.data.points) ? res.data.points : [];
         const mine = row.plan_id == null ? all : all.filter((p) => p.plan_id === row.plan_id);
         const points = mine.map((p) => ({ t: timeOf(p.collection_time), v: Number(p.avg_duration_ms) }));
-        return { points, label: row.database_name + " · query " + row.query_id + (row.plan_id == null ? "" : " plan " + row.plan_id) + " (avg duration ms)" };
+        return { points, label: row.database_name + ", query " + row.query_id + (row.plan_id == null ? "" : " plan " + row.plan_id) + " (avg duration ms)" };
       },
     };
   }
@@ -891,6 +907,9 @@ export function linePanel(title, read, params, rowsKey, xKey, series, opts = {})
    data does not have. */
 export const SNAPSHOT = "latest snapshot";
 
+/* The page's range picker names the range, so a subtitle only names a window the picker does not: a slicer's narrowing. */
+export const narrowedLabel = (w) => (w && w.narrowed ? w.label : "");
+
 /* An Azure SQL Database (engine_edition 5) reports the HOST's sockets, cores per socket, hyperthread ratio and physical
    memory, none of which is the database's allocation (a 1-vCore database read "0 sockets, 32 cores/socket, HT ratio 64,
    about 912 GB"). get_server_properties returns those four as null there, and these tiles are not drawn. Logical CPUs
@@ -1073,21 +1092,20 @@ function waitLinkCell(server, row, timeKey) {
 
 /* #1949 ordering, which every query grid in both apps follows: the time/identity anchor, then the QUERY TEXT,
    then the metrics. Text pushed behind the metrics is text nobody scrolls to.
-   The desktop grid's columns in its order, except that Query and Module sit right of Database (the rule above)
-   rather than behind the two timestamps. The ungrouped columns are the core set and always show; the rest follow the toggles in
+   The desktop grid's columns in its order, except that Query sits right of Database (the rule above) and Module
+   follows the numbers, so Execs and the CPU columns that rank the list are in view at 1280 px. The ungrouped columns are the core set and always show; the rest follow the toggles in
    TOP_QUERY_GROUPS, all off at first. Last Execution and Creation Time arrive as UTC instants (the read converts them from the monitored
    server's clock) and print in the browser's local time; every grouped field is omitted by the read on the hourly tier and prints a dash. */
 export const TOP_QUERY_COLUMNS = [
   { key: "database_name", label: "Database", name: true },
   tagColumn(),
-  { key: "query_text", label: "Query", valueList: false, render: (r) => codeDisclosure(r.query_text) },
-  { key: "host_object", label: "Module" },
+  { key: "query_text", label: "Query", valueList: false, wrap: true, render: (r) => codeDisclosure(r.query_text) },
   { key: "last_execution_time", label: "Last Execution", format: "time", group: "Times" },
   { key: "creation_time", label: "Creation Time", format: "time", group: "Times" },
   { key: "execution_count", label: "Execs", format: "int" },
   { key: "total_cpu_ms", label: "Total CPU", format: "ms" },
   { key: "avg_cpu_ms", label: "Avg CPU", format: "ms" },
-  { key: "worker_time_per_second", label: "Peak CPU ms/s", format: "num1", group: "Times" },
+  { key: "worker_time_per_second", label: "Peak CPU ms/sec", format: "num1", group: "Times" },
   { key: "plan_generation_num", label: "Plan Gen", format: "int", group: "Times" },
   { key: "total_clr_ms", label: "Total CLR", format: "ms", group: "Times" },
   { key: "total_elapsed_ms", label: "Total Duration", format: "ms" },
@@ -1120,6 +1138,7 @@ export const TOP_QUERY_COLUMNS = [
   { key: "max_reserved_threads", label: "Max Rsvd Threads", format: "int", group: "Parallelism" },
   { key: "min_used_threads", label: "Min Used Threads", format: "int", group: "Parallelism" },
   { key: "max_used_threads", label: "Max Used Threads", format: "int", group: "Parallelism" },
+  { key: "host_object", label: "Module" },
   { key: "query_hash", label: "Query Hash", mono: true },
   { key: "query_plan_hash", label: "Plan Hash", group: "Hashes and handles", mono: true },
   { key: "sql_handle", label: "SQL Handle", group: "Hashes and handles", mono: true },
@@ -1224,14 +1243,14 @@ export function withPanelSignal(ctx) {
 export function serverTrendPanel(server, ctx, kind) {
   ctx = withPanelSignal(ctx);
   const spec = SERVER_TRENDS[kind];
-  const { panel, body } = panelShell(spec.title + " Trend", ctx.label, 2, "get_server_trend", null, null, null, "line");
+  const { panel, body } = panelShell(spec.title + " Trend", null, 2, "get_server_trend", null, null, null, "line");
   (async () => {
     const res = await readToolWithinKeptHistory("get_server_trend", { server, metric: spec.metric, hours: ctx.hours }, ctx && ctx.signal, { plotPx: estimatedPlotPx() });
     if (res.kind === "aborted") return;
     if (res.kind === "error") return mount(body, readErrorStrip(res.message));
-    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), emptyStrip(emptyHeadline(spec, res) || spec.emptyText)]);
+    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), panelEmptyStrip(spec, res)]);
     const points = res.data.trend || [];
-    if (!points.length) return mount(body, [keptWindowStrip(res), emptyStrip(spec.emptyText)]);
+    if (!points.length) return mount(body, [keptWindowStrip(res), dataClaimStrip(res.data, spec) || emptyStrip(spec.emptyText)]);
     /* #7416: these trends are levels (scheduler tasks, plan cache, tempdb allocated size), so a restart is no step in them and draws no restart strip. */
     mount(body, [
       keptWindowStrip(res),
@@ -1297,6 +1316,7 @@ const SERIES_TRENDS = {
     levels: true,
     emptyText: "No successful collector runs in this window.",
     emptyWins: true,
+    noteShort: "The five collectors with the longest run in the window.",
     note: "One line per collector, the five with the longest run in the window. Each point is the longest run in its bucket, and a collector needs runs in two buckets to draw a line, so a collector that ran in only one bucket of a short window has no line.",
     minPoints: 2,
     charts: [
@@ -1309,14 +1329,14 @@ const SERIES_TRENDS = {
 export function seriesTrendPanel(server, ctx, kind) {
   ctx = withPanelSignal(ctx);
   const spec = SERIES_TRENDS[kind];
-  const { panel, body } = panelShell(spec.title, spec.subtitle + ", " + ctx.label, 2, "get_server_trend", null, null, null, "line");
+  const { panel, body } = panelShell(spec.title, spec.subtitle, 2, "get_server_trend", null, null, null, "line");
   (async () => {
     const res = await readToolWithinKeptHistory("get_server_trend", { server, metric: kind, hours: ctx.hours }, ctx && ctx.signal, { plotPx: estimatedPlotPx() });
     if (res.kind === "aborted") return;
     if (res.kind === "error") return mount(body, readErrorStrip(res.message));
-    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), emptyStrip(emptyHeadline(spec, res) || spec.emptyText)]);
+    if (res.kind === "empty") return mount(body, [keptWindowStrip(res), panelEmptyStrip(spec, res)]);
     const series = (res.data.series || []).filter((s) => s && s[spec.seriesKey] != null);
-    if (!series.length) return mount(body, [keptWindowStrip(res), emptyStrip(spec.emptyText)]);
+    if (!series.length) return mount(body, [keptWindowStrip(res), dataClaimStrip(res.data, spec) || emptyStrip(spec.emptyText)]);
     /* #3653 A5: the payload's baseline discontinuities as a notice above the charts. */
     const draw = (chart) => {
       /* A file or collector keeps its colour in every chart of the panel: the palette index is its place in the read, not in the
@@ -1332,7 +1352,7 @@ export function seriesTrendPanel(server, ctx, kind) {
       const heading = ticksCarryUnit([tick(1)]) && chart.title.endsWith(unitSuffix) ? chart.title.slice(0, -unitSuffix.length) : chart.title;
       return drawn.length
         ? [
-            el("h4", { text: heading }),
+            spec.charts.length > 1 ? el("h4", { text: heading }) : null,
             zoomableLineChart({
               atTime: { server },
               points: mergeSeriesRows(drawn, "time", "v"),
@@ -1345,14 +1365,17 @@ export function seriesTrendPanel(server, ctx, kind) {
               ...windowFromHours(res.keptHours || ctx.hours),
             }, "series-trend|" + server + "|" + kind + "|" + chart.unit, chartZoomScope(ctx.hours)),
           ]
-        : [el("h4", { text: chart.title }), emptyStrip(chart.empty)];
+        : [spec.charts.length > 1 ? el("h4", { text: chart.title }) : null, dataClaimStrip(res.data, spec) || emptyStrip(chart.empty)];
     };
     mount(body, [
       keptWindowStrip(res),
       discontinuityStrip(res.data, { delta: spec.levels !== true }),
       ...spec.charts.flatMap(draw),
-      el("div", { class: "mp-metric-note", text: spec.note }),
-      chartNote(res.data, spec.noteKind),
+      el("div", { class: "trend-notes" }, [
+        el("div", { class: "mp-metric-note", text: spec.noteShort || spec.note }),
+        spec.noteShort ? disclosure("More detail", spec.note) : null,
+        chartNote(res.data, spec.noteKind),
+      ]),
     ]);
   })();
   return panel;
@@ -1389,7 +1412,7 @@ export const FINDING_COLUMNS = [
 /** The Analysis Findings grid of the Overview, its rows merged to one per sentence (#7582; the Recommendations tab merges the same way). */
 export function findingsPanel(server, ctx, emptyText, loadingViz = null) {
   /* #12569: `loadingViz` "grid" is for the SQL Server Overview, whose findings fill the scroll area of a ranked grid, so it holds that height while it loads. */
-  return tablePanel("Analysis Findings", "get_analysis_findings", { server, hours: ctx.hours }, "findings", FINDING_COLUMNS, ctx.label, emptyText, 2, null, null, null, null, null, null, false, null, false, { orderRows: mergeBySentence, ...(loadingViz ? { loadingViz } : {}) });
+  return tablePanel("Analysis Findings", "get_analysis_findings", { server, hours: ctx.hours }, "findings", FINDING_COLUMNS, "", emptyText, 2, null, null, null, null, null, null, false, null, false, { orderRows: mergeBySentence, ...(loadingViz ? { loadingViz } : {}) });
 }
 
 /* #2484: the raw log's columns. The duration SPLIT is the reason this table earns its place beside the
@@ -1408,20 +1431,20 @@ export function findingsPanel(server, ctx, emptyText, loadingViz = null) {
    is a store read inside the same stopwatch and is recorded nowhere, which is why that column is a floor
    and "On Store" (the binary COPY of the collected rows) is not where the probe went either. */
 export const COLLECTION_LOG_COLUMNS = [
-  { key: "collection_time", label: "When", format: "time" },
+  { key: "collection_time", label: "Collection Time", format: "time" },
   { key: "collector", label: "Collector" },
   { key: "status", label: "Status", statusSev: true },
-  { key: "duration_ms", label: "Total", format: "ms" },
-  { key: "sql_duration_ms", label: "SQL", format: "ms" },
+  { key: "duration_ms", label: "Duration", format: "ms" },
+  { key: "sql_duration_ms", label: "SQL (ms)", format: "ms" },
   { key: "sql_store_ms", label: "Store (in SQL)", format: "ms" },
-  { key: "store_duration_ms", label: "On Store", format: "ms" },
+  { key: "store_duration_ms", label: "Store (ms)", format: "ms" },
   { key: "rows_collected", label: "Rows", format: "int" },
   /* #8096: the two long-text columns are one-line clamps that open on a click, the shape the Collectors grid uses for its notes: a wrapping
      column grows a long error or run note's row to eight or nine lines at laptop widths while the column itself sits past the grid's visible
      edge, so the reader sees a tall blank row with no visible cause until the grid is scrolled sideways. */
   { key: "error_message", label: "Error", clamp: true, localizeText: true, plain: "counts" },
   /* #7416: what a successful run left ("shred gated: 1"). The read keeps it out of error_message, so a note is never read as an error. */
-  { key: "run_note", label: "Run note", clamp: true, localizeText: true, plain: "counts", hideWhenEmpty: true },
+  { key: "run_note", label: "Note", clamp: true, localizeText: true, plain: "counts", hideWhenEmpty: true },
 ];
 
 export function selectionInside(node) {
@@ -1431,16 +1454,19 @@ export function selectionInside(node) {
 
 export const COLLECTOR_COLUMNS = [
   { key: "collector", label: "Collector" },
-  { key: "status", label: "Status", statusSev: true },
+  { key: "status", label: "Status", statusSev: true, display: (r) => (r.status == null ? "—" : String(r.status).replace(/_/g, " ")) },
+  { key: "last_error_at", label: "Last Error At", format: "time" },
+  { key: "last_error", label: "Last Error", clamp: true, localizeText: true, plain: "named" },
   { key: "total_runs", label: "Runs", format: "int" },
+  { key: "successes", label: "Success", format: "int" },
   { key: "errors", label: "Errors", format: "int" },
   { key: "yields", label: "Yields", format: "int" },
   /* #2804: cycles the wall-clock budget gave up on. Beside Yields because both are guards firing rather
      than faults, but this one is data LOSS — the cycle stored nothing and advanced no watermark — and it
      is why a WARNING in the Status column may have nothing to do with the Errors beside it. */
   { key: "abandoned", label: "Abandoned", format: "int" },
-  { key: "failure_rate_pct", label: "Failure %", format: "num1" },
-  { key: "avg_duration_ms", label: "Avg Dur", format: "ms" },
+  { key: "failure_rate_pct", label: "Fail %", format: "num1" },
+  { key: "avg_duration_ms", label: "Avg Duration", format: "ms" },
   { key: "p95_duration_ms", label: "p95 Dur", format: "ms" },
   /* #3017: what the spend BOUGHT, in the columns right after what it cost. Every column to the left of
      these describes cost and none said whether any of it bought anything; the rows figure lived on
@@ -1452,6 +1478,7 @@ export const COLLECTOR_COLUMNS = [
   { key: "rows_stored", label: "Rows", format: "int" },
   { key: "runs_with_rows", label: "Runs w/ Rows", format: "int" },
   { key: "last_success", label: "Last Success", format: "time" },
+  { key: "last_run", label: "Last Run", format: "time" },
   /* #4938: a daily collector's run time on the monitored server's clock, when it is next due (UTC, shown in local
      time like Last Success), and the note a skipped day carries. The Heaviest Collectors table below ranks by cost
      per minute, which puts a once-a-day collector last, so this is the table that lists every collector with a run
@@ -1459,7 +1486,6 @@ export const COLLECTOR_COLUMNS = [
   { key: "run_at", label: "Run at", hideWhenEmpty: true },
   { key: "next_run_utc", label: "Next run", format: "time", hideWhenEmpty: true },
   { key: "run_time_note", label: "Run time", clamp: true, localizeText: true, hideWhenEmpty: true },
-  { key: "last_error", label: "Last Error", clamp: true, localizeText: true, plain: "named" },
   /* #1837: what a NON-failing run reported (an enumeration that came back with 0 items). Blank for a
      plainly healthy collector; the same column the two WPF grids carry, so the web view is not the one
      Collection Health surface that still hides it. note_summary, not the raw last_note: it carries the
@@ -1512,11 +1538,12 @@ export const HEAVIEST_COLUMNS = [
    prints its plain name (#7486), so a tile and the grid under it name one severity one way. The three severity levels are
    the words the other severity tiles and columns use, and a reason follows its level in words. */
 const PG_SEVERITY_WORDS = { ok: "Healthy", warning: "Warning", critical: "Critical" };
+const PG_ACRONYMS = { wal: "WAL", xid: "XID" };
 export function pgSeverityWord(token) {
   if (token == null || token === "") return null;
   const [level, ...reason] = String(token).split("_");
   const word = PG_SEVERITY_WORDS[level.toLowerCase()] || level.charAt(0).toUpperCase() + level.slice(1).toLowerCase();
-  return reason.length ? word + ": " + reason.join(" ") : word;
+  return reason.length ? word + ": " + reason.map((w) => PG_ACRONYMS[w.toLowerCase()] || w).join(" ") : word;
 }
 const PG_SEVERITY_TILE = { key: "worst_severity", label: "Severity", display: (d) => pgSeverityWord(d.worst_severity), small: true };
 

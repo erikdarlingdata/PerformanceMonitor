@@ -19,11 +19,12 @@
 
         <TextBlock Grid.Row="0" FontWeight="Bold" FontSize="14"
                    Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,8"
-                   Text="Database State Alert: Expected State per Database"/>
+                   Text="Expected state per database"/>
 
         <TextBlock Grid.Row="1" TextWrapping="Wrap" FontSize="11"
                    Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,12"
-                   Text="Each database's expected state is captured automatically the first time it is seen. The alert fires when the current state differs from the expected state. Change a database's expected state to stop false alarms (e.g. a log-shipping secondary is expected to be RESTORING), or set it to (ignore) to never alert on it."/>
+                   Text="The alert fires when a database leaves its expected state. Set (ignore) to never alert."
+                   ToolTip="Each database's expected state is captured the first time it is seen. Change it to stop false alarms: a log-shipping secondary is expected to be RESTORING."/>
 
         <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,10">
             <TextBlock Text="Server:" VerticalAlignment="Center" Margin="0,0,8,0"

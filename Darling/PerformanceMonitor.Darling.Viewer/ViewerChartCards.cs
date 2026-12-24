@@ -66,7 +66,7 @@ internal static class ViewerChartCards
         var seen = false;
         foreach (var plottable in plot.PlottableList)
         {
-            if (!plottable.LegendItems.Any()) continue;
+            if (!plottable.LegendItems.Any() || PerformanceMonitor.Ui.ChartAxisStart.IsBaseline(plottable)) continue;
             var limits = plottable.GetAxisLimits();
             if (!double.IsFinite(limits.Bottom) || !double.IsFinite(limits.Top)) continue;
             if (limits.Bottom != 0 || limits.Top != 0) return false;
@@ -95,8 +95,10 @@ internal static class ViewerChartCards
     }
 
     /// <summary>The card's subtitle (a note about where the numbers came from); empty clears it. A chart in no card has nowhere to show one.</summary>
-    internal static void SetSubtitle(WpfPlot chart, string? text)
+    internal static void SetSubtitle(WpfPlot chart, string? text, string? detail = null)
     {
-        if (CardOf(chart) is { } card) card.Subtitle = text ?? string.Empty;
+        if (CardOf(chart) is not { } card) return;
+        card.Subtitle = text ?? string.Empty;
+        card.SubtitleDetail = detail;
     }
 }

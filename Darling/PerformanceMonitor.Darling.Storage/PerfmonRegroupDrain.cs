@@ -92,7 +92,7 @@ public sealed class PerfmonRegroupDrain
     private readonly int _reachDays;
     private readonly TimeSpan _minPause;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
-    private readonly int _statementTimeoutSeconds;
+    private readonly Func<string, int> _statementTimeoutSecondsFor;
     private readonly Job _perfmonJob;
     private readonly Job _aggregateJob;
     private readonly Job _fileIoJob;
@@ -122,7 +122,7 @@ public sealed class PerfmonRegroupDrain
     }
 
     /// <summary>The test seam: the reach, the pause floor, the wait itself (a test records the pauses it is asked for
-    /// instead of sleeping them), the statement cap in seconds, and (#5667) a lock timeout other than the hourly pass's 3 s, for
+    /// instead of sleeping them), the statement cap in seconds for a chunk by its name (#12997: a test caps only the chunk it holds), and (#5667) a lock timeout other than the hourly pass's 3 s, for
     /// a test that needs the statement cap to be the only timeout that can fire on a held chunk, and (#10007) a hook that runs after a chunk's decompress committed
     /// with the chunk's name, and a shorter wait between the compress tries, for a test that holds the chunk only through the compress half. Production passes none.</summary>
     internal PerfmonRegroupDrain(
@@ -131,7 +131,7 @@ public sealed class PerfmonRegroupDrain
         int reachDays,
         TimeSpan minPause,
         Func<TimeSpan, CancellationToken, Task> delay,
-        int statementTimeoutSeconds = TimescaleSupport.PerfmonRegroupStatementTimeoutSeconds,
+        Func<string, int>? statementTimeoutSecondsFor = null,
         Func<NpgsqlConnection, ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>>? readCandidates = null,
         TimeSpan? lostWorkThreshold = null,
         string? lockTimeoutOverride = null,
@@ -169,7 +169,7 @@ public sealed class PerfmonRegroupDrain
         _reachDays = reachDays;
         _minPause = minPause;
         _delay = delay ?? throw new ArgumentNullException(nameof(delay));
-        _statementTimeoutSeconds = statementTimeoutSeconds;
+        _statementTimeoutSecondsFor = statementTimeoutSecondsFor ?? (static _ => TimescaleSupport.PerfmonRegroupStatementTimeoutSeconds);
     }
 
     /// <summary>The run in flight (or the last one), so shutdown can wait for it. It never faults.</summary>
@@ -391,7 +391,8 @@ public sealed class PerfmonRegroupDrain
             }
 
             var chunk = next.Value.Chunk;
-            var outcome = await TimescaleSupport.RegroupPerfmonChunkAsync(connection, _logger, next.Value, cancellationToken, _statementTimeoutSeconds, _lockTimeoutOverride, _afterDecompress, _compressRetryDelay);
+            var statementTimeoutSeconds = _statementTimeoutSecondsFor(chunk);
+            var outcome = await TimescaleSupport.RegroupPerfmonChunkAsync(connection, _logger, next.Value, cancellationToken, statementTimeoutSeconds, _lockTimeoutOverride, _afterDecompress, _compressRetryDelay);
 
             /* Every outcome waits as long as the work took: a lock lost at the end of a decompress threw a whole rewrite away,
                and the store was just as busy as after a good one. */
@@ -453,17 +454,17 @@ public sealed class PerfmonRegroupDrain
                     var ranSeconds = (int)outcome.Elapsed.TotalSeconds;
                     /* A second of slack: the client's timer runs from the command's start, a timer can fire a few
                        milliseconds early, and a server cancel inside the last second is the cap for every practical purpose. */
-                    if (outcome.Elapsed >= TimeSpan.FromSeconds(_statementTimeoutSeconds - 1))
+                    if (outcome.Elapsed >= TimeSpan.FromSeconds(statementTimeoutSeconds - 1))
                     {
                         _logger?.LogInformation(
                             "TimescaleDB: {Label} chunk {Chunk} could not be decompressed within {Seconds} s (it hit the statement cap after {Ran} s), so it is not tried again until the service restarts (#5574)",
-                            job.Label, chunk, _statementTimeoutSeconds, ranSeconds);
+                            job.Label, chunk, statementTimeoutSeconds, ranSeconds);
                     }
                     else
                     {
                         _logger?.LogInformation(
                             "TimescaleDB: {Label} chunk {Chunk} was cancelled by the server (a statement_timeout or a cancel) after {Ran} s, before the {Seconds} s statement cap, so it is not tried again until the service restarts (#5574)",
-                            job.Label, chunk, ranSeconds, _statementTimeoutSeconds);
+                            job.Label, chunk, ranSeconds, statementTimeoutSeconds);
                     }
 
                     break;
@@ -530,7 +531,7 @@ public sealed class PerfmonRegroupDrain
 
             var clock = Stopwatch.StartNew();
             var result = await TimescaleSupport.CompressRegroupedChunkAsync(
-                connection, _logger, item.Chunk, 1, TimeSpan.Zero, cancellationToken, _statementTimeoutSeconds, _lockTimeoutOverride, item.Table, item.Wanted, extraTry: true);
+                connection, _logger, item.Chunk, 1, TimeSpan.Zero, cancellationToken, _statementTimeoutSecondsFor(item.Chunk), _lockTimeoutOverride, item.Table, item.Wanted, extraTry: true);
             if (result == TimescaleSupport.PerfmonRegroupChunkResult.Regrouped)
             {
                 owedPause = Max(clock.Elapsed, _minPause);

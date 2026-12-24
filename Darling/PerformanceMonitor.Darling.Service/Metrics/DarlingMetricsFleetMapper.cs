@@ -93,7 +93,7 @@ internal static class DarlingMetricsFleetMapper
             Add("darling_server_cpu_percent", card.TotalCpuPercent);
             Add("darling_server_memory_mb", card.MemoryMb);
             Add("darling_server_buffer_pool_mb", card.BufferPoolMb);
-            Add("darling_server_blocking_events", card.BlockingCount);
+            Add("darling_server_blocking_events", card.BlockingMeasured ? card.BlockingCount : null);
             Add("darling_server_deadlocks", card.DeadlockMeasured ? card.DeadlockCount : null);
             Add("darling_server_workers_current", card.CurrentWorkers);
             Add("darling_server_workers_max", card.TotalThreads);

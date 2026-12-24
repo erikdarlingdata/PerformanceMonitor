@@ -294,6 +294,11 @@ public sealed partial class DarlingMcpAlertTools
                 return null;
             }
 
+            if (value.Length > 0 && NotificationRouteWriter.SlackTokenRefusal(slot, value, label) is { } prefixRefusal)
+            {
+                throw new NotificationRouteRefusedException(prefixRefusal, NotificationRouteRefusalKind.Value);
+            }
+
             columns.Add(column);
             v[index] = value.Length == 0 ? "" : NotificationRouteWriter.SealNewSettingsValue(slot, value, proxy, boundUrl, label, seal, refusal);
             secretNow[field] = value.Length > 0 ? "set" : "not set";

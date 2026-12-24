@@ -119,17 +119,24 @@ public sealed class DarlingMcpPgDeadlockTools
                    non-fatal skip, and quoting that sentence here is what turns "no deadlocks" into
                    not-collected WITH THE REASON. get_pg_plans already asks #2546's question for
                    pg_plan_capture; the deadlock read reads the same file the same way and had never asked. */
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, await DarlingEngineCapability.NotCollectedStatusAsync(
+                var unmet = await DarlingEngineCapability.NotCollectedStatusAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_deadlocks", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "pg_deadlocks", cancellationToken)
+                        postgres, resolved.ServerId, resolved.DisplayName, "pg_deadlocks", cancellationToken);
+                if (unmet is null)
+                {
                     /* #4966: not_collected and the precondition stay bare; a quiet answer carries the window keys under hints. */
-                    ?? McpHelpers.Status(
+                    var emptyNotice = await DarlingMcpWindowNotice.ReadEventAsync(
+                        () => DarlingMcpWindowNotice.Probe(postgres, "pg_deadlocks", resolved.ServerName, windowStart, windowEnd, cancellationToken),
+                        null, windowStart, windowEnd, "pg_deadlocks", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
+                        watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "pg_deadlocks", resolved.ServerName, windowStart, windowEnd, logger, cancellationToken));
+                    unmet = McpHelpers.Status(
                         "empty",
-                        NoDeadlocksText(resolved.DisplayName, hours_back),
-                        (await DarlingMcpWindowNotice.ReadEventAsync(
-                            () => DarlingMcpWindowNotice.Probe(postgres, "pg_deadlocks", resolved.ServerName, windowStart, windowEnd, cancellationToken),
-                            null, windowStart, windowEnd, "pg_deadlocks", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken)).AsHints()), cancellationToken, windowStart);
+                        emptyNotice.QuietUnlessCutAfter(NoDeadlocksText(resolved.DisplayName, hours_back), McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))),
+                        emptyNotice.AsHints());
+                }
+
+                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, unmet, cancellationToken, windowStart);
             }
 
             /* #4966: the notice is always COVERAGE, whether or not the cap cut the page (the cap is reported by truncated). A sparse event

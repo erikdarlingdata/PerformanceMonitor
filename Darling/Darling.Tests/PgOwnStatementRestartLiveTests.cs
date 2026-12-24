@@ -50,17 +50,20 @@ public sealed class PgOwnStatementRestartLiveTests
     public async Task AfterARestart_TheStartupRegistrationLearnsADailyCollectorsEntry_BeforeThatCollectorHasRun()
     {
         await using var fixture = await Fixture.CreateAsync();
-        /* The old build created the entry with the unmarked text; the service then restarts (an empty registry), registers what it
-           knows at startup, and fetches before the daily collector has sent a statement. */
-        await fixture.RunUnmarkedAsync(CollectorText);
-        PgOwnStatement.ResetRegistryForTests();
-        PgServiceStatements.Register();
+        await fixture.RunAsync(async () =>
+        {
+            /* The old build created the entry with the unmarked text; the service then restarts (an empty registry), registers what it
+               knows at startup, and fetches before the daily collector has sent a statement. */
+            await fixture.RunUnmarkedAsync(CollectorText);
+            PgOwnStatement.ResetRegistryForTests();
+            PgServiceStatements.Register();
 
-        var (queryId, userId, databaseId) = await fixture.FindEntryAsync();
-        var fetch = await DarlingWorker.ReadPgStatementTextAsync(fixture.Runtime, fixture.Ct);
-        var own = fetch.OwnEntries[fetch.QueryIds.IndexOf(queryId)];
+            var (queryId, userId, databaseId) = await fixture.FindEntryAsync();
+            var fetch = await DarlingWorker.ReadPgStatementTextAsync(fixture.Runtime, fixture.Ct);
+            var own = fetch.OwnEntries[fetch.QueryIds.IndexOf(queryId)];
 
-        Assert.Contains((userId, databaseId), Pairs(own));
+            Assert.Contains((userId, databaseId), Pairs(own));
+        });
         fixture.Succeeded();
     }
 
@@ -68,23 +71,26 @@ public sealed class PgOwnStatementRestartLiveTests
     public async Task AfterARestart_AFetchBeforeTheCollectorHasSentItsText_KeepsAPairAnEarlierFetchLearned()
     {
         await using var fixture = await Fixture.CreateAsync();
-        await fixture.RunUnmarkedAsync(CollectorText);
-        /* Before the restart: the collector sent its (marked) statement, so the fetch learns the old entry, and the store holds it. */
-        await fixture.RunMarkedAsync(CollectorText);
-        var (queryId, userId, databaseId) = await fixture.FindEntryAsync();
-        var first = await DarlingWorker.ReadPgStatementTextAsync(fixture.Runtime, fixture.Ct);
-        Assert.Contains((userId, databaseId), Pairs(first.OwnEntries[first.QueryIds.IndexOf(queryId)]));
-        await fixture.UpsertAsync(first);
-        Assert.Contains((userId, databaseId), Pairs(await fixture.StoredOwnEntriesAsync(queryId)));
+        await fixture.RunAsync(async () =>
+        {
+            await fixture.RunUnmarkedAsync(CollectorText);
+            /* Before the restart: the collector sent its (marked) statement, so the fetch learns the old entry, and the store holds it. */
+            await fixture.RunMarkedAsync(CollectorText);
+            var (queryId, userId, databaseId) = await fixture.FindEntryAsync();
+            var first = await DarlingWorker.ReadPgStatementTextAsync(fixture.Runtime, fixture.Ct);
+            Assert.Contains((userId, databaseId), Pairs(first.OwnEntries[first.QueryIds.IndexOf(queryId)]));
+            await fixture.UpsertAsync(first);
+            Assert.Contains((userId, databaseId), Pairs(await fixture.StoredOwnEntriesAsync(queryId)));
 
-        /* The restart: an empty registry, and no collector has sent its text yet, so this fetch cannot match the entry by shape. */
-        PgOwnStatement.ResetRegistryForTests();
-        var second = await DarlingWorker.ReadPgStatementTextAsync(fixture.Runtime, fixture.Ct);
-        Assert.DoesNotContain((userId, databaseId), PairsOrEmpty(second.OwnEntries[second.QueryIds.IndexOf(queryId)]));
-        await fixture.UpsertAsync(second);
+            /* The restart: an empty registry, and no collector has sent its text yet, so this fetch cannot match the entry by shape. */
+            PgOwnStatement.ResetRegistryForTests();
+            var second = await DarlingWorker.ReadPgStatementTextAsync(fixture.Runtime, fixture.Ct);
+            Assert.DoesNotContain((userId, databaseId), PairsOrEmpty(second.OwnEntries[second.QueryIds.IndexOf(queryId)]));
+            await fixture.UpsertAsync(second);
 
-        /* The learned pair is still there: past windows keep filtering the service's own statement. */
-        Assert.Contains((userId, databaseId), Pairs(await fixture.StoredOwnEntriesAsync(queryId)));
+            /* The learned pair is still there: past windows keep filtering the service's own statement. */
+            Assert.Contains((userId, databaseId), Pairs(await fixture.StoredOwnEntriesAsync(queryId)));
+        });
         fixture.Succeeded();
     }
 
@@ -92,30 +98,32 @@ public sealed class PgOwnStatementRestartLiveTests
     public async Task APairWhoseEntryIsGone_DropsOutWhenItsQueryIdComesBackFromAnotherLogin()
     {
         await using var fixture = await Fixture.CreateAsync();
+        await fixture.RunAsync(async () =>
+        {
+            await fixture.RunUnmarkedAsync(CollectorText);
+            await fixture.RunMarkedAsync(CollectorText);
+            var (queryId, userId, databaseId) = await fixture.FindEntryAsync();
+            var first = await DarlingWorker.ReadPgStatementTextAsync(fixture.Runtime, fixture.Ct);
+            await fixture.UpsertAsync(first);
+            Assert.Contains((userId, databaseId), Pairs(await fixture.StoredOwnEntriesAsync(queryId)));
 
-        await fixture.RunUnmarkedAsync(CollectorText);
-        await fixture.RunMarkedAsync(CollectorText);
-        var (queryId, userId, databaseId) = await fixture.FindEntryAsync();
-        var first = await DarlingWorker.ReadPgStatementTextAsync(fixture.Runtime, fixture.Ct);
-        await fixture.UpsertAsync(first);
-        Assert.Contains((userId, databaseId), Pairs(await fixture.StoredOwnEntriesAsync(queryId)));
+            /* A reset takes the service's entry out; the application then runs the same statement under its own login, so the queryid
+               comes back with an entry that is not the service's and no unmarked entry of the service's login. */
+            await fixture.ExecOnTargetAsync(
+                "DO $do$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '" + AppRole + "') THEN CREATE ROLE " + AppRole + " NOLOGIN; END IF; END $do$");
+            await fixture.ExecOnTargetAsync("GRANT " + AppRole + " TO CURRENT_USER");
+            /* This database's entries only: the view is cluster-wide and other tests keep theirs. */
+            await fixture.ExecOnTargetAsync("SELECT pg_stat_statements_reset(0, (SELECT oid FROM pg_database WHERE datname = current_database()), 0)");
+            PgOwnStatement.ResetRegistryForTests();
+            await fixture.ExecOnTargetAsync("SET ROLE " + AppRole);
+            await fixture.RunUnmarkedAsync(CollectorText);
+            await fixture.ExecOnTargetAsync("RESET ROLE");
+            var second = await DarlingWorker.ReadPgStatementTextAsync(fixture.Runtime, fixture.Ct);
+            Assert.Contains(queryId, second.QueryIds);
+            await fixture.UpsertAsync(second);
 
-        /* A reset takes the service's entry out; the application then runs the same statement under its own login, so the queryid
-           comes back with an entry that is not the service's and no unmarked entry of the service's login. */
-        await fixture.ExecOnTargetAsync(
-            "DO $do$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '" + AppRole + "') THEN CREATE ROLE " + AppRole + " NOLOGIN; END IF; END $do$");
-        await fixture.ExecOnTargetAsync("GRANT " + AppRole + " TO CURRENT_USER");
-        /* This database's entries only: the view is cluster-wide and other tests keep theirs. */
-        await fixture.ExecOnTargetAsync("SELECT pg_stat_statements_reset(0, (SELECT oid FROM pg_database WHERE datname = current_database()), 0)");
-        PgOwnStatement.ResetRegistryForTests();
-        await fixture.ExecOnTargetAsync("SET ROLE " + AppRole);
-        await fixture.RunUnmarkedAsync(CollectorText);
-        await fixture.ExecOnTargetAsync("RESET ROLE");
-        var second = await DarlingWorker.ReadPgStatementTextAsync(fixture.Runtime, fixture.Ct);
-        Assert.Contains(queryId, second.QueryIds);
-        await fixture.UpsertAsync(second);
-
-        Assert.DoesNotContain((userId, databaseId), PairsOrEmpty(await fixture.StoredOwnEntriesAsync(queryId)));
+            Assert.DoesNotContain((userId, databaseId), PairsOrEmpty(await fixture.StoredOwnEntriesAsync(queryId)));
+        });
         fixture.Succeeded();
     }
 
@@ -123,45 +131,48 @@ public sealed class PgOwnStatementRestartLiveTests
     public async Task ASensitiveStatement_IsNotACandidate_AndItsRawTextDoesNotCrossTheWire()
     {
         await using var fixture = await Fixture.CreateAsync();
-        /* #7842: pg_stat_statements is cluster-wide, so the fetch returns every statement the other classes ran on this cluster, and
-           the withheld rows among them are not this test's. One queryid can have entries whose texts differ: an entry created without
-           a parse of its own keeps the statement's raw text, while its sibling in another database holds the normalized text. The
-           picked (costliest) entry's text then names the filter's pattern and the row is withheld, and the sibling, which does not
-           name it, is a candidate. Plant such a pair first so every run meets that row, and then judge only this test's statements. */
-        var siblingQueryIds = await fixture.PlantWithheldRowWithACleanSiblingAsync();
-        await fixture.ExecOnTargetAsync(
-            "DO $do$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '" + SensitiveRole + "') THEN CREATE ROLE " + SensitiveRole + " NOLOGIN; END IF; END $do$");
-        /* Unmarked, under the service's own login: both are candidates by every test but the sensitive one. */
-        await fixture.ExecOnTargetAsync("ALTER ROLE " + SensitiveRole + " PASSWORD 'pm7697-secret-value'");
-        await fixture.RunUnmarkedAsync("SELECT count(*) AS pm7697_ordinary FROM pg_catalog.pg_class WHERE relpages > 7697");
-
-        List<RawRow> rows;
-        try
+        await fixture.RunAsync(async () =>
         {
-            rows = await fixture.FetchRawAsync();
-        }
-        finally
-        {
-            await fixture.ForgetAsync(siblingQueryIds);
-        }
+            /* #7842: pg_stat_statements is cluster-wide, so the fetch returns every statement the other classes ran on this cluster, and
+               the withheld rows among them are not this test's. One queryid can have entries whose texts differ: an entry created without
+               a parse of its own keeps the statement's raw text, while its sibling in another database holds the normalized text. The
+               picked (costliest) entry's text then names the filter's pattern and the row is withheld, and the sibling, which does not
+               name it, is a candidate. Plant such a pair first so every run meets that row, and then judge only this test's statements. */
+            var siblingQueryIds = await fixture.PlantWithheldRowWithACleanSiblingAsync();
+            await fixture.ExecOnTargetAsync(
+                "DO $do$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '" + SensitiveRole + "') THEN CREATE ROLE " + SensitiveRole + " NOLOGIN; END IF; END $do$");
+            /* Unmarked, under the service's own login: both are candidates by every test but the sensitive one. */
+            await fixture.ExecOnTargetAsync("ALTER ROLE " + SensitiveRole + " PASSWORD 'pm7697-secret-value'");
+            await fixture.RunUnmarkedAsync("SELECT count(*) AS pm7697_ordinary FROM pg_catalog.pg_class WHERE relpages > 7697");
 
-        /* The planted row: withheld, and it carries its clean sibling, never the raw text of the entry that was withheld. */
-        var sibling = Assert.Single(rows, r => siblingQueryIds.Contains(r.QueryId));
-        Assert.Equal(PgSensitiveStatementFilter.PlaceholderText, sibling.QueryText);
-        Assert.NotNull(sibling.Candidates);
-        Assert.Contains(SiblingProbeName, sibling.Candidates, StringComparison.Ordinal);
-        Assert.DoesNotContain(SiblingLiteral, sibling.Candidates, StringComparison.Ordinal);
+            List<RawRow> rows;
+            try
+            {
+                rows = await fixture.FetchRawAsync();
+            }
+            finally
+            {
+                await fixture.ForgetAsync(siblingQueryIds);
+            }
 
-        /* This test's own statement, found by its text in this database: withheld, and not a candidate. */
-        var ownQueryIds = await fixture.QueryIdsContainingAsync("ALTER ROLE " + SensitiveRole);
-        Assert.NotEmpty(ownQueryIds);
-        var sensitive = rows.Where(r => ownQueryIds.Contains(r.QueryId)).ToList();
-        Assert.NotEmpty(sensitive);
-        Assert.All(sensitive, r => Assert.Equal(PgSensitiveStatementFilter.PlaceholderText, r.QueryText));
-        Assert.All(sensitive, r => Assert.Null(r.Candidates));
-        Assert.DoesNotContain(rows, r => r.Candidates is not null && r.Candidates.Contains("ALTER ROLE", StringComparison.OrdinalIgnoreCase));
-        /* An ordinary unmarked entry of the login still is one. */
-        Assert.Contains(rows, r => r.Candidates is not null && r.Candidates.Contains("pm7697_ordinary", StringComparison.Ordinal));
+            /* The planted row: withheld, and it carries its clean sibling, never the raw text of the entry that was withheld. */
+            var sibling = Assert.Single(rows, r => siblingQueryIds.Contains(r.QueryId));
+            Assert.Equal(PgSensitiveStatementFilter.PlaceholderText, sibling.QueryText);
+            Assert.NotNull(sibling.Candidates);
+            Assert.Contains(SiblingProbeName, sibling.Candidates, StringComparison.Ordinal);
+            Assert.DoesNotContain(SiblingLiteral, sibling.Candidates, StringComparison.Ordinal);
+
+            /* This test's own statement, found by its text in this database: withheld, and not a candidate. */
+            var ownQueryIds = await fixture.QueryIdsContainingAsync("ALTER ROLE " + SensitiveRole);
+            Assert.NotEmpty(ownQueryIds);
+            var sensitive = rows.Where(r => ownQueryIds.Contains(r.QueryId)).ToList();
+            Assert.NotEmpty(sensitive);
+            Assert.All(sensitive, r => Assert.Equal(PgSensitiveStatementFilter.PlaceholderText, r.QueryText));
+            Assert.All(sensitive, r => Assert.Null(r.Candidates));
+            Assert.DoesNotContain(rows, r => r.Candidates is not null && r.Candidates.Contains("ALTER ROLE", StringComparison.OrdinalIgnoreCase));
+            /* An ordinary unmarked entry of the login still is one. */
+            Assert.Contains(rows, r => r.Candidates is not null && r.Candidates.Contains("pm7697_ordinary", StringComparison.Ordinal));
+        });
         fixture.Succeeded();
     }
 
@@ -257,6 +268,28 @@ public sealed class PgOwnStatementRestartLiveTests
                 ServerId = PgOwnStatementLiveTests.ServerId,
             };
             return new Fixture(cs!, scratch, store, target, runtime, ct);
+        }
+
+        /// <summary>
+        /// Runs a test's statements and the reads that look for their entries, and runs them again when an eviction pass landed inside
+        /// (<see cref="PgStatementTable"/>): the statement table is cluster-wide, and a statement run once is the first a pass takes. Each run
+        /// starts from this database's entries, prepared statements and stored texts cleared, so nothing an earlier run left answers for it.
+        /// </summary>
+        public async Task RunAsync(Func<Task> body)
+        {
+            var run = await PgStatementTable.RunAsync(_target, Ct, async attempt =>
+            {
+                if (attempt.Number > 1)
+                {
+                    await ExecOnTargetAsync("RESET ROLE");
+                    await ExecOnTargetAsync("DEALLOCATE ALL");
+                    await ExecOnTargetAsync("SELECT pg_stat_statements_reset(0, (SELECT oid FROM pg_database WHERE datname = current_database()), 0)");
+                    await DarlingMcpTestData.ExecAsync(_store, Ct, "DELETE FROM pg_statement_text WHERE server_id = $1", PgOwnStatementLiveTests.ServerId);
+                }
+
+                await body();
+            });
+            PgStatementTable.AssertNoPassInside(run);
         }
 
         public Task ExecOnTargetAsync(string sql) => DarlingMcpTestData.ExecAsync(_target, Ct, sql);

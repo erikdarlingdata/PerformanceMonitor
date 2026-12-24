@@ -66,17 +66,7 @@ internal sealed class GroupedTrendChartRenderer
 
         if (data.Count == 0)
         {
-            var zeroLine = chart.Plot.Add.Scatter(new[] { xMin, xMax }, new[] { 0.0, 0.0 });
-            zeroLine.LegendText = emptyLegend;
-            zeroLine.Color = ScottPlot.Color.FromHex(SeriesColors[0]);
-            zeroLine.MarkerSize = 0;
-            chart.Plot.Axes.DateTimeTicksBottomFor(_displayZone);
-            chart.Plot.Axes.SetLimitsX(xMin, xMax);
-            ChartStyle.ReapplyAxisColors(chart);
-            chart.Plot.YLabel(yLabel);
-            ChartStyle.SetChartYLimitsWithLegendPadding(chart, 0, 1);
-            _chartHelper.ShowChartLegend(chart);
-            chart.Refresh();
+            _chartHelper.RefreshEmptyChart(chart, emptyLegend, "");
             return;
         }
 

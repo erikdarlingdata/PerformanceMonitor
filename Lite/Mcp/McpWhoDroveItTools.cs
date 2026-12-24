@@ -78,7 +78,7 @@ public sealed class McpWhoDroveItTools
                         await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty",
                             $"No statement CPU for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}: the plan cache collector wrote no interval with executions in the window. "
                             + "Procedure stats are not a substitute, because they count the same work.",
-                            notice.AsHints()), start));
+                            notice.AsHints()), start, watchedBy: ["query_stats"]));
             }
 
             var serverCpuUs = page[0].ServerCpuUs;

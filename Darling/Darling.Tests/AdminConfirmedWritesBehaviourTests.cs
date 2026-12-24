@@ -101,4 +101,17 @@ public sealed class AdminConfirmedWritesBehaviourTests
             Assert.True(sent[0].GetProperty("body").GetProperty("enabled").GetBoolean());
         }
     }
+
+    // #12974: with no answer the write may have landed, so the page says it does not know and reads the switch again.
+    [Fact]
+    public void TheAgentSwitch_WhenTheConnectionIsLost_SaysItIsNotKnown_AndReadsTheStateAgain()
+    {
+        var page = AdminServerEditBehaviourTests.Run("agentSwitchLost");
+
+        var text = page.GetProperty("text").GetString()!;
+        Assert.Contains("it is not known whether the switch changed", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("The switch was not changed", text, StringComparison.Ordinal);
+        Assert.Contains("Agent changes are OFF", text, StringComparison.Ordinal);
+        Assert.Equal(2, page.GetProperty("reads").GetInt32());
+    }
 }

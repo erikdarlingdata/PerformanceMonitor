@@ -493,43 +493,97 @@ internal static class McpHelpers
         "The window holds no Query Store interval yet. A window is placed by each interval's start time, so an hourly interval that is still open, or one that started before the window, is not in it. Try a wider window with hours_back.";
 
     /// <summary>
+    /// #13076: the same rule on the desktop Query Store by Duration panels, over a watched window with no row. The duration chart draws an
+    /// interval that began before the window and overlaps it (#13035), so the panel says why it does not list that interval.
+    /// </summary>
+    public const string QueryStoreNoIntervalInPanelWindow =
+        "This list has no Query Store interval that started in the selected time window. An interval that began earlier and ran into the window is not listed. Try a wider window.";
+
+    /// <summary>#12805: what those panels show on screen. <see cref="QueryStoreNoIntervalInPanelWindow"/> is the tooltip.</summary>
+    public const string QueryStoreNoIntervalInPanelWindowShort = "No interval in this list began in this window.";
+
+    /// <summary>
     /// The <c>empty</c> answer for an <c>execution_type</c> filter that matched nothing while the same read without it returns
     /// rows, a measured zero. <paramref name="scopeText"/> (#5245) replaces the <c>in database 'X'</c> text for a multi-database read.
+    /// <paramref name="watched"/>, judged to <paramref name="windowEnd"/>, limits the zero to what was watched (#12948). The status stays
+    /// <c>empty</c> here: <see cref="WatchedStatus"/> changes it after the offline check.
     /// </summary>
-    public static string QueryStoreExecutionTypeEmpty(string executionType, int hoursBack, string? databaseName, object? hints = null, string? scopeText = null)
+    public static string QueryStoreExecutionTypeEmpty(
+        string executionType, int hoursBack, string? databaseName, object? hints, string? scopeText, WatchVerdict watched, DateTime windowEnd)
     {
         var scope = scopeText ?? (string.IsNullOrWhiteSpace(databaseName) ? "" : $" in database '{databaseName}'");
         return Status(
             "empty",
             $"No {executionType} executions{scope} in the {hoursBack}-hour window searched. The same read without "
-            + "execution_type returns rows, so Query Store is collecting and this is a measured zero, not missing "
-            + "data. Omit execution_type to see the other outcomes.",
-            hints);
+            + "execution_type returns rows" + ZeroOverWatched(watched, ", so Query Store is collecting and this is a measured zero, not missing data.")
+            + " Omit execution_type to see the other outcomes.",
+            WatchedHints(hints, watched, windowEnd));
     }
 
     /// <summary>
     /// The <c>empty</c> answer for a <c>module_name</c> filter (#4057) that matched nothing while the same read without it returns
     /// rows. Names an <c>execution_type</c> filter too when one rode along. <paramref name="windowTruncated"/> and
     /// <paramref name="hints"/> carry the window floor, because the raw tier can stop short of the window asked for (#2364, #4231).
-    /// <paramref name="scopeText"/> (#5245) is as on <see cref="QueryStoreExecutionTypeEmpty"/>.
+    /// <paramref name="scopeText"/> (#5245) and <paramref name="watched"/> are as on <see cref="QueryStoreExecutionTypeEmpty"/>.
     /// </summary>
     public static string QueryStoreModuleEmpty(
         string moduleName, string? executionType, int hoursBack, string? databaseName,
-        bool windowTruncated = false, object? hints = null, string? scopeText = null)
+        bool windowTruncated, object? hints, string? scopeText, WatchVerdict watched, DateTime windowEnd)
     {
         var outcome = executionType is null ? "" : $" with execution_type {executionType}";
         var scope = scopeText ?? (string.IsNullOrWhiteSpace(databaseName) ? "" : $" in database '{databaseName}'");
         return Status(
             "empty",
             $"No Query Store rows matched module_name '{moduleName}'{outcome}{scope} in the {hoursBack}-hour window "
-            + "searched. The same read without the filters returns rows, so Query Store is collecting and this is a "
-            + "measured zero. The match is exact and case-sensitive on the schema-qualified name the collector records "
+            + "searched. The same read without the filters returns rows" + ZeroOverWatched(watched, ", so Query Store is collecting and this is a measured zero.")
+            + " The match is exact and case-sensitive on the schema-qualified name the collector records "
             + "(the full_name get_top_procedures_by_cpu returns), applied after interval deduplication and before ranking."
-            + (windowTruncated
+            + (windowTruncated && watched.IsAllClear
                 ? " The raw tier did not reach the whole window (window_truncated), so the module may have run before "
                   + "effective_start."
                 : ""),
-            hints);
+            WatchedHints(hints, watched, windowEnd));
+    }
+
+    /// <summary>#12948: what a filtered zero claims: <paramref name="claim"/> over a fully watched range, else only what was watched.</summary>
+    private static string ZeroOverWatched(WatchVerdict watched, string claim) =>
+        watched.IsAllClear ? claim
+        : watched.Kind == WatchKind.PartlyWatched ? ", so this is a measured zero only over what was watched. " + watched.Sentence
+        : ". " + watched.Sentence;
+
+    /// <summary>
+    /// #13021: a data reply with the verdict's window keys at its top level, for rows that hold nothing the reader looks for. An all-clear
+    /// returns the reply as it was.
+    /// </summary>
+    public static string WithWatchVerdict(string reply, WatchVerdict watched, DateTime windowEnd)
+    {
+        ArgumentNullException.ThrowIfNull(watched);
+        return watched.IsAllClear
+            ? reply
+            : JsonSerializer.Serialize(WatchedHints(System.Text.Json.Nodes.JsonNode.Parse(reply), watched, windowEnd), JsonOptions);
+    }
+
+    /// <summary>#12948: <paramref name="hints"/> with the verdict's window keys in them. An all-clear leaves them as they are.</summary>
+    private static object? WatchedHints(object? hints, WatchVerdict watched, DateTime windowEnd)
+    {
+        if (watched.IsAllClear)
+        {
+            return hints;
+        }
+
+        var node = hints is null ? new System.Text.Json.Nodes.JsonObject() : JsonSerializer.SerializeToNode(hints, JsonOptions)!.AsObject();
+        var partly = watched is { Kind: WatchKind.PartlyWatched, FromUtc: not null };
+        node["effective_start"] = partly ? FormatEffectiveStart(watched.FromUtc!.Value) : null;
+        node["effective_end"] = partly && watched.ToUtc < windowEnd ? FormatEffectiveStart(watched.ToUtc!.Value) : null;
+        if (node.ContainsKey("effective_hours_back"))
+        {
+            node["effective_hours_back"] = partly ? Math.Round((windowEnd - watched.FromUtc!.Value).TotalHours, 1) : null;
+        }
+
+        node["window_truncated"] = true;
+        node["window_state"] = watched.State;
+        node["truncation_note"] = watched.Sentence;
+        return node;
     }
 
     /// <summary>
@@ -646,11 +700,12 @@ internal static class McpHelpers
     /// #6127: the window stored query_stats snapshots, but none carries a measured delta, so no CPU can be attributed. Says which
     /// window would answer, when the store holds one.
     /// </summary>
-    public static string SnapshotsWithoutDeltaMessage(string serverName, int hoursBack, long snapshots, DateTime? newestMeasuredDeltaAt, DateTime windowEnd)
+    public static string SnapshotsWithoutDeltaMessage(string serverName, int hoursBack, long snapshots, DateTime? newestMeasuredDeltaAt, DateTime windowEnd, WatchVerdict? watched = null)
     {
         var message = $"{serverName} stored {CountText.Plural(snapshots, "query_stats snapshot")} in the last {CountText.Plural(hoursBack, "hour")}, but none carries a measured delta, so no CPU can be attributed to a query in this window. "
             + "A CPU figure is the change in a plan's counters between two snapshots of the same plan; a plan sighted once, or sighted again with unmoved counters, stores zero deltas and is left out of the ranking. "
-            + "This is not a collection gap, and collection health showing stored rows is consistent with it.";
+            /* #12948: only a range watched to its end can deny a gap. */
+            + (watched is { IsAllClear: false } ? watched.Sentence : "This is not a collection gap, and collection health showing stored rows is consistent with it.");
         if (newestMeasuredDeltaAt is { } newest)
         {
             message += $" The newest snapshot with a measured delta is at {FormatEffectiveStart(newest)}; a window that reaches it (hours_back {SuggestedHoursBack(newest, windowEnd)} or more with the same as_of) answers.";
@@ -827,9 +882,9 @@ internal static class McpHelpers
     /// Validates a page start against <see cref="MaxTop"/> together with the page's size, so every page a cut reply names is one the tool
     /// accepts (#12909). Callers run <see cref="ValidateTop(int, string)"/> first.
     /// </summary>
-    public static string? ValidateOffset(int offset, int top) =>
+    public static string? ValidateOffset(int offset, int top, string topName = "top") =>
         offset < 0 || offset > MaxTop - top
-            ? Refusal("offset", $"offset must be 0 or more, and offset + top at most {MaxTop} (got offset {offset}, top {top}).")
+            ? Refusal("offset", $"offset must be 0 or more, and offset + {topName} at most {MaxTop} (got offset {offset}, {topName} {top}).")
             : null;
 
     /// <summary>
@@ -1055,6 +1110,85 @@ internal static class McpHelpers
             : JsonSerializer.Serialize(new { status, message, hints }, JsonOptions);
     }
 
+    /// <summary>
+    /// #12948: <paramref name="answer"/> with <c>empty</c> changed to <c>unavailable</c> when its <c>window_state</c> (under <c>hints</c>, or
+    /// beside <c>status</c> in the trend envelope) says nothing in the range was watched, because clients read <c>empty</c> as a true negative.
+    /// Any other answer comes back as the same string. Call it after the offline check, which looks for <c>empty</c>.
+    /// </summary>
+    public static string WatchedStatus(string answer)
+    {
+        if (!answer.Contains("\"window_state\"", StringComparison.Ordinal))
+        {
+            return answer;
+        }
+
+        try
+        {
+            if (System.Text.Json.Nodes.JsonNode.Parse(answer) is System.Text.Json.Nodes.JsonObject node
+                && WordAt(node, "status") == "empty"
+                && SaysNothingWatched(node))
+            {
+                node["status"] = "unavailable";
+                return node.ToJsonString(JsonOptions);
+            }
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            /* Not an envelope: it has no status word to change. */
+        }
+
+        return answer;
+    }
+
+    private static bool SaysNothingWatched(System.Text.Json.Nodes.JsonObject node) =>
+        IsNothingWatched(WordAt(node["hints"] as System.Text.Json.Nodes.JsonObject, "window_state") ?? WordAt(node, "window_state"));
+
+    private static bool IsNothingWatched(string? windowState) =>
+        windowState is "not_watched" or "every_run_failed" or "not_held" or "unknown";
+
+    /// <summary>
+    /// #13030: what a notice's window keys say about the answer's own collector, for <see cref="OfflineEmptyAnswer"/>: the sentence of a
+    /// range nobody watched, or the time a partly watched one was watched to. Both null for any other state.
+    /// </summary>
+    public static (string? UnwatchedSentence, DateTime? WatchedToUtc) WatchOf(string? windowState, string? truncationNote, string? effectiveEnd)
+    {
+        if (IsNothingWatched(windowState))
+        {
+            return (string.IsNullOrWhiteSpace(truncationNote) ? null : truncationNote, null);
+        }
+
+        return windowState == "partly_watched"
+            && DateTime.TryParse(effectiveEnd, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var watchedTo)
+            ? (null, watchedTo)
+            : (null, null);
+    }
+
+    /// <summary><see cref="WatchOf"/> over the window keys of <paramref name="answer"/>, under <c>hints</c> or beside <c>status</c>. A string that is no envelope gives neither.</summary>
+    public static (string? UnwatchedSentence, DateTime? WatchedToUtc) WatchOfAnswer(string answer)
+    {
+        try
+        {
+            if (System.Text.Json.Nodes.JsonNode.Parse(answer) is System.Text.Json.Nodes.JsonObject node)
+            {
+                var keys = node["hints"] is System.Text.Json.Nodes.JsonObject hints && WordAt(hints, "window_state") is not null ? hints : node;
+                return WatchOf(WordAt(keys, "window_state"), WordAt(keys, "truncation_note"), WordAt(keys, "effective_end"));
+            }
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            /* Not an envelope: it says nothing about its collector. */
+        }
+
+        return (null, null);
+    }
+
+    private static string? WordAt(System.Text.Json.Nodes.JsonObject? node, string key) =>
+        node?[key] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<string>(out var word) ? word : null;
+
+    /// <summary><c>empty</c>, or the <c>unavailable</c> <see cref="WatchedStatus"/> writes for it, so a more exact reason can still replace it.</summary>
+    private static bool IsEmptyOrUnwatched(System.Text.Json.Nodes.JsonObject node) =>
+        WordAt(node, "status") is { } word && (word == "empty" || (word == "unavailable" && SaysNothingWatched(node)));
+
     /// <summary>The first words of <see cref="CollectedThroughSentence"/>; a client or a product's own check can tell the answer by them.</summary>
     public const string CollectedThroughOpening = "Nothing was recorded through the last collection at ";
 
@@ -1089,9 +1223,12 @@ internal static class McpHelpers
     /// #7724: what an empty read answers for a server already judged offline. A window that ends at or before the newest collection
     /// is inside collected history, so <c>null</c>. A window that starts at or before it gets <see cref="CollectedThroughStatus"/>.
     /// Any other window gets <paramref name="offlineAnswerJson"/>.
+    /// <para>#13030: the newest collection can be another collector's. <paramref name="unwatchedSentence"/> (the answer's own collector watched
+    /// nothing) replaces the claim, with no <c>collected_through</c>. <paramref name="watchedToUtc"/> inside the window replaces a later newest collection.</para>
     /// </summary>
     public static string? OfflineEmptyAnswer(
-        string offlineLead, DateTime? newestCollectionUtc, DateTime windowEndUtc, DateTime? windowStartUtc, string offlineAnswerJson)
+        string offlineLead, DateTime? newestCollectionUtc, DateTime windowEndUtc, DateTime? windowStartUtc, string offlineAnswerJson,
+        string? unwatchedSentence = null, DateTime? watchedToUtc = null)
     {
         if (newestCollectionUtc is not { } through)
         {
@@ -1103,9 +1240,22 @@ internal static class McpHelpers
             return null;
         }
 
-        return windowStartUtc is { } start && through >= start
-            ? CollectedThroughStatus(through, offlineLead)
-            : offlineAnswerJson;
+        if (windowStartUtc is not { } start || through < start)
+        {
+            return offlineAnswerJson;
+        }
+
+        if (!string.IsNullOrWhiteSpace(unwatchedSentence))
+        {
+            return JsonSerializer.Serialize(new
+            {
+                status = "unavailable",
+                message = offlineLead.TrimEnd() + " " + unwatchedSentence,
+                collected_through_note = unwatchedSentence,
+            }, JsonOptions);
+        }
+
+        return CollectedThroughStatus(watchedToUtc is { } to && to >= start && to < through ? to : through, offlineLead);
     }
 
     /// <summary>True when <paramref name="answerJson"/> is a status envelope whose <c>status</c> is <c>empty</c> or <c>unavailable</c> (#6074).</summary>
@@ -1195,7 +1345,7 @@ internal static class McpHelpers
     public static string NeverRanUnavailable(string emptyAnswer, string serverName, string collectorName, string? message = null)
     {
         if (System.Text.Json.Nodes.JsonNode.Parse(emptyAnswer) is not System.Text.Json.Nodes.JsonObject node
-            || node["status"]?.GetValue<string>() != "empty")
+            || !IsEmptyOrUnwatched(node))
         {
             return emptyAnswer;
         }
@@ -1207,12 +1357,12 @@ internal static class McpHelpers
             : Status("unavailable", message);
     }
 
-    /// <summary>Whether <paramref name="answer"/> is an <c>empty</c> status envelope (the only answer <see cref="NeverRanUnavailable"/> changes).</summary>
+    /// <summary>Whether <paramref name="answer"/> is an <c>empty</c> status envelope, or the <c>unavailable</c> of an unwatched range (#12948) (the only answer <see cref="NeverRanUnavailable"/> changes).</summary>
     public static bool IsEmptyEnvelope(string answer)
     {
         try
         {
-            return System.Text.Json.Nodes.JsonNode.Parse(answer) is System.Text.Json.Nodes.JsonObject node && node["status"]?.GetValue<string>() == "empty";
+            return System.Text.Json.Nodes.JsonNode.Parse(answer) is System.Text.Json.Nodes.JsonObject node && IsEmptyOrUnwatched(node);
         }
         catch (JsonException)
         {
@@ -1287,11 +1437,40 @@ internal static class McpHelpers
     /// #4966: builds the message of an empty answer, replacing only the claim clause. The <paramref name="factual"/> first sentence,
     /// without its closing period, is kept. A covered window reads <paramref name="factual"/> + <paramref name="coveredClaim"/>. A cut
     /// window (<paramref name="windowTruncated"/>) reads <paramref name="factual"/> + ". " + <see cref="CutWindowClaim"/> for
-    /// <paramref name="effectiveStart"/>. <paramref name="tail"/> follows the claim on both branches.
+    /// <paramref name="effectiveStart"/>. <paramref name="tail"/> follows the claim on both branches. <paramref name="note"/> is the
+    /// watched-range sentence (#12948), which takes the cut claim's place because it names both ends. Without an
+    /// <paramref name="effectiveStart"/> nothing of the range was watched or held, so it takes the factual sentence's place too (#13036).
     /// </summary>
     public static string QuietUnlessCut(
-        bool windowTruncated, string? effectiveStart, string factual, string coveredClaim, string tail = "") =>
-        windowTruncated
-            ? factual + ". " + CutWindowClaim(effectiveStart) + tail
-            : factual + coveredClaim + tail;
+        bool windowTruncated, string? effectiveStart, string factual, string coveredClaim, string tail = "", string? note = null) =>
+        !windowTruncated ? factual + coveredClaim + tail
+            : note is not null && string.IsNullOrEmpty(effectiveStart) ? note + tail
+            : factual + ". " + (note ?? CutWindowClaim(effectiveStart)) + tail;
+
+    /// <summary>
+    /// #13036: a finished empty <paramref name="text"/> with the watched-range <paramref name="sentence"/> after it. Without an
+    /// <paramref name="effectiveStart"/> nothing of the range was watched or held, so the sentence stands alone.
+    /// </summary>
+    public static string WithWatchSentence(string text, string? sentence, string? effectiveStart) =>
+        sentence is null ? text
+            : string.IsNullOrEmpty(effectiveStart) ? sentence
+            : text + " " + sentence;
+
+    /// <summary>
+    /// #13036: the message of an empty read over two collectors when only one of them watched any of the range: that one's
+    /// <c>claim</c> (without its closing period), then what the other one cannot say. Null when both watched some of it or neither did.
+    /// </summary>
+    public static string? OneHalfWatched(string claimA, WatchVerdict watchA, string claimB, WatchVerdict watchB)
+    {
+        ArgumentNullException.ThrowIfNull(watchA);
+        ArgumentNullException.ThrowIfNull(watchB);
+        var a = watchA.Kind <= WatchKind.PartlyWatched;
+        if (a == watchB.Kind <= WatchKind.PartlyWatched)
+        {
+            return null;
+        }
+
+        var (claim, watched, other) = a ? (claimA, watchA, watchB) : (claimB, watchB, watchA);
+        return claim + "." + (watched.IsAllClear ? "" : " " + watched.Sentence) + " " + other.Sentence;
+    }
 }

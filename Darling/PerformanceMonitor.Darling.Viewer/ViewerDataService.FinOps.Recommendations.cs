@@ -185,7 +185,7 @@ public sealed partial class ViewerDataService
         if (!server.IsPostgres)
         {
             var (sqlRows, note) = await GetRecommendationsWithNoteAsync(server.ServerId, server.MonthlyCostUsd, cancellationToken);
-            return new(sqlRows, note, "No recommendations: nothing needs attention, or not enough has been collected yet.");
+            return new(sqlRows, note, "No recommendations, or not enough data yet.");
         }
 
         var aws = await DarlingPgAwsCostReader.ReadIfAwsAsync(_dataSource, server.ServerId, server.DisplayName, server.EngineKind,
@@ -207,7 +207,7 @@ public sealed partial class ViewerDataService
 public sealed record RecommendationsView(List<RecommendationRow> Rows, string? Note, string? EmptyText,
     string NoEstimateText = RecommendationsView.NoCostEstimateText, bool NotCollected = false)
 {
-    public const string NoCostEstimateText = "No estimate: set this server's Monthly Cost ($) in its server settings to see estimated savings.";
+    public const string NoCostEstimateText = "No estimate: set this server's Monthly Cost ($) to see savings.";
 }
 
 /// <summary>

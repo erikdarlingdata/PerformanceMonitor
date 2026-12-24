@@ -47,7 +47,7 @@ const LOCKING_COLUMNS = [
   { key: "page_lock_wait_ms", label: "Page lock wait", format: "ms", cellClass: heatClass(1) },
   { key: "lock_escalations", label: "Escalations", format: "int" },
   { key: "page_latch_wait_ms", label: "Page latch", format: "ms", cellClass: heatClass(2) },
-  { key: "page_io_latch_wait_ms", label: "Page IO latch", format: "ms", cellClass: heatClass(3) },
+  { key: "page_io_latch_wait_ms", label: "Page I/O latch", format: "ms", cellClass: heatClass(3) },
 ];
 
 const DETAIL_COUNTERS = [
@@ -175,7 +175,7 @@ export const tab = {
       mount(content, [
         renderPanel({
           title: "Locking & Contention",
-          subtitle: choice.db ? "daily collection, database " + choice.db : "daily collection",
+          subtitle: (choice.db ? "daily collection, database " + choice.db : "daily collection") + ". Cumulative since restart, cells shaded by wait time",
           read: "get_object_locking",
           params,
           notCollectedLine: ctx && ctx.postgres ? PG_NOT_COLLECTED : null,

@@ -54,6 +54,7 @@ public partial class ServerTab : UserControl
     internal void UpdateBlockingDurationChart(List<BlockingDurationStatsPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         ClearChart(BlockingDurationChart);
+        GivePlotBack(BlockingDurationChart, data.Count > 0);
         ApplyTheme(BlockingDurationChart);
 
         var (rangeStart, rangeEnd) = StatsChartRange(hoursBack, fromDate, toDate);
@@ -114,6 +115,7 @@ public partial class ServerTab : UserControl
     internal void UpdateBlockingTotalDurationChart(List<BlockingDurationStatsPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         ClearChart(BlockingTotalDurationChart);
+        GivePlotBack(BlockingTotalDurationChart, data.Count > 0);
         ApplyTheme(BlockingTotalDurationChart);
 
         var (rangeStart, rangeEnd) = StatsChartRange(hoursBack, fromDate, toDate);
@@ -167,6 +169,7 @@ public partial class ServerTab : UserControl
     private void UpdateDeadlockWaitChart(List<DeadlockSeverityStatsPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         ClearChart(DeadlockWaitChart);
+        GivePlotBack(DeadlockWaitChart, data.Count > 0);
         ApplyTheme(DeadlockWaitChart);
 
         var (rangeStart, rangeEnd) = StatsChartRange(hoursBack, fromDate, toDate);
@@ -225,6 +228,7 @@ public partial class ServerTab : UserControl
     private void UpdateDeadlockTotalWaitChart(List<DeadlockSeverityStatsPoint> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
         ClearChart(DeadlockTotalWaitChart);
+        GivePlotBack(DeadlockTotalWaitChart, data.Count > 0);
         ApplyTheme(DeadlockTotalWaitChart);
 
         var (rangeStart, rangeEnd) = StatsChartRange(hoursBack, fromDate, toDate);

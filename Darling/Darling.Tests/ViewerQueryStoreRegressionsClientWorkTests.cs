@@ -21,7 +21,7 @@ namespace Darling.Tests;
 /// <summary>
 /// #11683: the client work around the Viewer's Query Store Regressions read. The grid has 35 fixed-width columns, so a row that builds every
 /// cell lays out 50 x 35 cells for a window that shows about a third of them: the grid virtualizes its columns. A first open builds the
-/// grid's template and headers, which the load's line names as a step of its own and does while the store reads are in flight. Both tests
+/// grid's template and headers, which the load's line names as a step of its own and does while the store reads are in flight. The tests
 /// read the rendered grid or the load's clock, not the XAML.
 /// </summary>
 [Collection("application-theme")] // #8395: changes the application-scope theme
@@ -95,6 +95,169 @@ public sealed class ViewerQueryStoreRegressionsClientWorkTests
         Assert.True(rowsRealized > 0, "no row was realized");
         Assert.True(cellsInFirstRow > 0 && cellsInFirstRow < columns,
             $"a row built {cellsInFirstRow} cells of the grid's {columns} columns, so the columns outside the window are laid out as well");
+    }
+
+    /// <summary>#13010: a range whose read failed shows no rows, no banner and no empty-range claim from the range before it.</summary>
+    [Theory]
+    [InlineData(5, "QueryStoreGrid", "QueryStoreTruncationBanner")]
+    [InlineData(6, "QueryStoreRegressionsGrid", "QueryStoreRegressionsTruncationBanner")]
+    public void AFailedRead_LeavesNothingOfThePreviousRange(int subTab, string gridName, string bannerName)
+    {
+        var fail = false;
+        var (rowsBefore, rowsAfter) = (0, -1);
+        string? textBefore = null, textAfter = null, status = null;
+        var bannerAfter = Visibility.Visible;
+        Themed(async () =>
+        {
+            var tab = NewTab();
+            tab.StatusChanged += text => status = text;
+            tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+            {
+                RegressionsDataStart = (start, _) => Task.FromResult<DateTime?>(start.AddDays(-1)),
+                Regressions = (_, _) => fail
+                    ? Task.FromException<ViewerQueryStoreRegressionsRead>(new TimeoutException())
+                    : Task.FromResult(new ViewerQueryStoreRegressionsRead([new ViewerQueryStoreRegressionRow { QueryId = 1, DatabaseName = "SalesDemo" }], null)),
+                QueryStoreGrid = (_, _) => fail
+                    ? Task.FromException<(List<ViewerQueryStoreRow>, PerformanceMonitor.Darling.Storage.QueryStoreIntervalWide.WideReadPlan?)>(new TimeoutException())
+                    : Task.FromResult((new List<ViewerQueryStoreRow> { new() { QueryId = 1, DatabaseName = "SalesDemo" } }, (PerformanceMonitor.Darling.Storage.QueryStoreIntervalWide.WideReadPlan?)null)),
+            };
+            var window = new Window { Content = tab, Width = 1600, Height = 900 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                ((TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = subTab;
+                var queries = ((TabControl)tab.FindName("InnerTabs")).Items.OfType<TabItem>().ToList().FindIndex(t => Equals(t.Header, "Queries"));
+                var grid = (DataGrid)tab.FindName(gridName);
+                var banner = (TextBlock)tab.FindName(bannerName);
+                textBefore = PerformanceMonitor.Ui.EmptyState.GetText(grid);
+                await tab.LoadInnerTabAsync(queries, new ViewerLoadTimer(int.MaxValue));
+                rowsBefore = grid.Items.Count;
+                banner.Visibility = Visibility.Visible;
+
+                fail = true;
+                await tab.LoadInnerTabAsync(queries, new ViewerLoadTimer(int.MaxValue));
+                (rowsAfter, textAfter, bannerAfter) = (grid.Items.Count, PerformanceMonitor.Ui.EmptyState.GetText(grid), banner.Visibility);
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+
+        Assert.Equal((1, 0), (rowsBefore, rowsAfter));
+        Assert.NotNull(textAfter);
+        Assert.NotEqual(textBefore, textAfter);
+        Assert.Equal(Visibility.Collapsed, bannerAfter);
+        Assert.False(string.IsNullOrEmpty(status));
+    }
+
+    private static object? Call(ViewerServerTab tab, string method, params object?[] args) =>
+        typeof(ViewerServerTab).GetMethod(method, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(tab, args);
+
+    /// <summary>The sentences drawn in the cell of the Query Store grid.</summary>
+    private static List<string> Drawn(ViewerServerTab tab) =>
+        new[] { "QueryStoreEmptyMessage", "QueryStoreComparisonEmptyText" }.Select(name => (TextBlock)tab.FindName(name))
+            .Where(text => text.Visibility == Visibility.Visible && text.Opacity > 0).Select(text => text.Text).ToList();
+
+    /// <summary>#13010: with Compare on, a failed grid, strip or comparison read leaves no comparison rows of the range before it.</summary>
+    [Theory]
+    [InlineData("grid")]
+    [InlineData("strip")]
+    [InlineData("comparison")]
+    public void AFailedRead_LeavesNoEarlierComparison(string failed)
+    {
+        var rows = -1;
+        var shown = Visibility.Visible;
+        List<string> drawn = [];
+        Themed(async () =>
+        {
+            var tab = NewTab();
+            tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+            {
+                /* The strip's read goes to the store, which fails at once. */
+                QueryStoreGrid = (_, _) => failed == "grid"
+                    ? Task.FromException<(List<ViewerQueryStoreRow>, PerformanceMonitor.Darling.Storage.QueryStoreIntervalWide.WideReadPlan?)>(new InvalidOperationException())
+                    : Task.FromResult((new List<ViewerQueryStoreRow> { new() { QueryId = 1, DatabaseName = "SalesDemo" } }, (PerformanceMonitor.Darling.Storage.QueryStoreIntervalWide.WideReadPlan?)null)),
+                QueryStoreComparison = (_, _, _, _) => Task.FromException<List<PerformanceMonitor.Ui.QueryStatsComparisonItem>>(new InvalidOperationException()),
+            };
+            var window = new Window { Content = tab, Width = 1600, Height = 900 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                ((TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = 5;
+                tab.SetCompareSelectionWithoutReload(1);
+                /* The comparison of the range before. */
+                var comparison = (DataGrid)tab.FindName("QueryStoreComparisonGrid");
+                comparison.ItemsSource = new List<PerformanceMonitor.Ui.QueryStatsComparisonItem> { new() { BaselineExecutionCount = 1 } };
+                comparison.Visibility = Visibility.Visible;
+                ((DataGrid)tab.FindName("QueryStoreGrid")).Visibility = Visibility.Collapsed;
+
+                if (failed != "comparison")
+                {
+                    var queries = ((TabControl)tab.FindName("InnerTabs")).Items.OfType<TabItem>().ToList().FindIndex(t => Equals(t.Header, "Queries"));
+                    await tab.LoadInnerTabAsync(queries, new ViewerLoadTimer(int.MaxValue));
+                }
+                else
+                {
+                    var end = new DateTime(2026, 9, 15, 6, 0, 0, DateTimeKind.Utc);
+                    var read = Call(tab, "StartQueryStoreComparison", end.AddHours(-1), end, null);
+                    await Assert.ThrowsAsync<InvalidOperationException>(() => (Task)Call(tab, "ApplyQueryStoreComparisonAsync", read, new PerformanceMonitor.Ui.StripGridReads().BeginPick())!);
+                }
+
+                (rows, shown, drawn) = (comparison.Items.Count, comparison.Visibility, Drawn(tab));
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+
+        Assert.Equal((0, Visibility.Collapsed), (rows, shown));
+        /* A failed strip read says so in the grid's cell itself. */
+        Assert.Equal(failed switch { "grid" => [ViewerServerTab.GridNotLoadedText], "strip" => [ViewerServerTab.StripNotLoadedText], _ => Array.Empty<string>() }, drawn);
+    }
+
+    /// <summary>#13005: the banner carries the read's after-end sentence, alone or after the "Showing since" text, and the next read without one takes it away.</summary>
+    [Fact]
+    public void TheBanner_SaysWhenFiguresCanIncludeRunsAfterTheRange()
+    {
+        /* The count is given as JSON, so the test names the read's field without its constructor. */
+        var late = System.Text.Json.JsonSerializer.Deserialize<ViewerQueryStoreRegressionsRead>("""{"Rows":[],"AfterEndIntervals":2}""")!;
+        var plain = new ViewerQueryStoreRegressionsRead(new List<ViewerQueryStoreRegressionRow>(), null);
+        var shown = new List<string?>();
+        DateTime? since = null;
+        Themed(async () =>
+        {
+            var tab = NewTab();
+            var window = new Window { Content = tab, Width = 1600, Height = 900 };
+            StaTestThread.ShowOffScreen(window);
+            try
+            {
+                ((TabControl)tab.FindName("QueriesSubTabControl")).SelectedIndex = 6;
+                var queries = ((TabControl)tab.FindName("InnerTabs")).Items.OfType<TabItem>().ToList().FindIndex(t => Equals(t.Header, "Queries"));
+                var banner = (TextBlock)tab.FindName("QueryStoreRegressionsTruncationBanner");
+                foreach (var (read, cut) in new[] { (late, false), (plain, false), (plain, true), (late, true) })
+                {
+                    tab.QueriesReadsOverride = new ViewerServerTab.QueriesSubTabReads
+                    {
+                        RegressionsDataStart = (start, _) => Task.FromResult<DateTime?>(cut ? since ??= start.AddDays(-1) : null),
+                        Regressions = (_, _) => Task.FromResult(read),
+                    };
+                    await tab.LoadInnerTabAsync(queries, new ViewerLoadTimer(int.MaxValue));
+                    shown.Add(banner.Visibility == Visibility.Visible ? banner.Text : null);
+                }
+            }
+            finally
+            {
+                window.Close();
+            }
+        });
+
+        Assert.NotNull(shown[0]);
+        Assert.Null(shown[1]);
+        Assert.NotNull(shown[2]);
+        Assert.StartsWith(shown[2]!, shown[3], StringComparison.Ordinal);
+        Assert.EndsWith(shown[0]!, shown[3], StringComparison.Ordinal);
     }
 
     [Fact]

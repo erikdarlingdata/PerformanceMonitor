@@ -105,7 +105,7 @@ try {
   fetches.length = 0;
   let root = tab.build("srv-a", {});
   await settle();
-  out.databases = { reads: seen(), selects: pickerButton(root, "Window") ? 1 : 0 };
+  out.databases = { reads: seen(), selects: pickerButton(root, "Range") ? 1 : 0 };
 
   // Open the database: the objects read at the default window (30 days = 720 hours), with the picker.
   body = JSON.stringify(objBody(30));
@@ -115,39 +115,39 @@ try {
   // #5562 R5: the Compact rolling-only picker, whole days (the heatmap has one column per day), reach 2160 hours for this view.
   out.objects = {
     reads: seen(),
-    options: pickerItems(root, "Window").filter((i) => !i.disabled).map((i) => i.name),
-    disabled: pickerItems(root, "Window").filter((i) => i.disabled).map((i) => i.name + ": " + i.why),
-    value: pickerText(root, "Window"),
-    refused: { hours: pickRange(root, "Window", "200h"), calendar: pickRange(root, "Window", "last month"), tooLong: pickRange(root, "Window", "120d"), tooShort: pickRange(root, "Window", "3d"), oneDay: pickRange(root, "Window", "1d") },
+    options: pickerItems(root, "Range").filter((i) => !i.disabled).map((i) => i.name),
+    disabled: pickerItems(root, "Range").filter((i) => i.disabled).map((i) => i.name + ": " + i.why),
+    value: pickerText(root, "Range"),
+    refused: { hours: pickRange(root, "Range", "200h"), calendar: pickRange(root, "Range", "last month"), tooLong: pickRange(root, "Range", "120d"), tooShort: pickRange(root, "Range", "3d"), oneDay: pickRange(root, "Range", "1d") },
   };
 
   // Pick 90 days, then 7 days: each re-reads with days * 24.
   for (const days of [90, 7]) {
     fetches.length = 0;
     body = JSON.stringify(objBody(days));
-    pickRange(root, "Window", days + "d");
+    pickRange(root, "Range", days + "d");
     await settle();
-    out["picked" + days] = { reads: seen(), value: pickerText(root, "Window") };
+    out["picked" + days] = { reads: seen(), value: pickerText(root, "Range") };
   }
 
   // The poll rebuilds the tab for the same server: one read with the picked window, picker still on it.
   fetches.length = 0;
   root = tab.build("srv-a", {});
   await settle();
-  out.rebuilt = { reads: seen(), value: pickerText(root, "Window") };
+  out.rebuilt = { reads: seen(), value: pickerText(root, "Range") };
 
   // Another server starts at the databases level.
   body = JSON.stringify(dbBody);
   fetches.length = 0;
   root = tab.build("srv-b", {});
   await settle();
-  out.other = { reads: seen(), selects: pickerButton(root, "Window") ? 1 : 0 };
+  out.other = { reads: seen(), selects: pickerButton(root, "Range") ? 1 : 0 };
   // ... and its own objects read starts at 30 days.
   body = JSON.stringify(objBody(30));
   fetches.length = 0;
   findText(root, "button", "Show objects").handlers.click();
   await settle();
-  out.otherObjects = { reads: seen(), value: pickerText(root, "Window") };
+  out.otherObjects = { reads: seen(), value: pickerText(root, "Range") };
   console.log(JSON.stringify(out));
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });

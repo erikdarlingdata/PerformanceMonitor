@@ -112,7 +112,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
             await InsertAsync(connection, at, 60, "Orders.Api", 50, "SELECT victim", ct);
 
             await using var viewer = new ViewerDataService(cs!);
-            static PerformanceMonitor.Ui.WaitDrillDownHelper.SnapshotInfo Info(ViewerQuerySnapshotRow r) => new()
+            static PerformanceMonitor.Common.WaitDrillDownHelper.SnapshotInfo Info(ViewerQuerySnapshotRow r) => new()
             {
                 SessionId = r.SessionId,
                 BlockingSessionId = r.BlockingSessionId,
@@ -122,10 +122,10 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
             var (_, grid) = await viewer.GetLatestQuerySnapshotsAsync(ServerId, end.AddHours(-1), end, cancellationToken: ct);
             var waiters = grid.Select(Info).ToList();
             Assert.Equal(60, Assert.Single(waiters).SessionId);
-            Assert.Empty(PerformanceMonitor.Ui.WaitDrillDownHelper.WalkBlockingChains(waiters, waiters));
+            Assert.Empty(PerformanceMonitor.Common.WaitDrillDownHelper.WalkBlockingChains(waiters, waiters));
 
             var (_, all) = await viewer.GetLatestQuerySnapshotsAsync(ServerId, end.AddHours(-1), end, cancellationToken: ct, includeMonitor: true);
-            var head = Assert.Single(PerformanceMonitor.Ui.WaitDrillDownHelper.WalkBlockingChains(waiters, all.Select(Info)));
+            var head = Assert.Single(PerformanceMonitor.Common.WaitDrillDownHelper.WalkBlockingChains(waiters, all.Select(Info)));
             Assert.Equal(50, head.SessionId);
             Assert.Equal(1, head.BlockedSessionCount);
             bodySucceeded = true;
@@ -190,6 +190,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
             var end = DarlingMcpTestData.TruncateToSeconds(DateTime.UtcNow);
             var at = end.AddMinutes(-2);
             await InsertAsync(connection, at, 50, "PerformanceMonitorDarling", 0, "SELECT head", ct);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_snapshots", end.AddHours(-24), at, ct);
             const string LeftOut = "monitor's own statements are left out";
 
             static string Message(string json) => JsonDocument.Parse(json).RootElement.GetProperty("message").GetString()!;

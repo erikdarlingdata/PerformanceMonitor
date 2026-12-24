@@ -326,7 +326,7 @@ public sealed class FleetSweepEngineTests
         var composition = ComposeSimple(new[] { faulted, Healthy(2, "server-b") });
 
         Assert.False(composition.Run.InstrumentsAlive);
-        Assert.Contains("Unreadable is not quiet", composition.Verdicts.Single(v => v.ServerId == 1).BandReason, StringComparison.Ordinal);
+        Assert.Contains("Could not read this server's data", composition.Verdicts.Single(v => v.ServerId == 1).BandReason, StringComparison.Ordinal);
         Assert.Contains("boom: socket reset", composition.Run.InstrumentLivenessJson, StringComparison.Ordinal);
 
         /* No staleness item for a server the sweep could not read — a fault is not evidence of
@@ -372,7 +372,7 @@ public sealed class FleetSweepEngineTests
             previousRun: PreviousRun(alertsEnabled: false),
             instruments: SteadyInstruments(passes: 500));
         Assert.True(muted.Run.InstrumentsAlive);
-        Assert.Contains("Expected under the alert master switch", muted.Run.InstrumentLivenessJson, StringComparison.Ordinal);
+        Assert.Contains("the alert master switch was off", muted.Run.InstrumentLivenessJson, StringComparison.Ordinal);
 
         /* A restart since the previous sweep resets the in-memory counter: baseline declared reset,
            comparison declared unjudgeable, liveness not failed on it. */
@@ -405,16 +405,16 @@ public sealed class FleetSweepEngineTests
             new[] { Healthy(1, "server-a") },
             previousRun: PreviousRun(alertsEnabled: true),
             instruments: new FleetSweepInstrumentCounters(Now.AddMinutes(-30), 5, 0));
-        var restartNotes = Notes(restarted).Where(n => n.StartsWith("Service restarted since the previous sweep", StringComparison.Ordinal)).ToArray();
+        var restartNotes = Notes(restarted).Where(n => n.StartsWith("The service restarted since the previous sweep", StringComparison.Ordinal)).ToArray();
         Assert.Single(restartNotes);
-        Assert.StartsWith("Service restarted since the previous sweep: the pass-counter baseline reset", restartNotes[0], StringComparison.Ordinal);
+        Assert.StartsWith("The service restarted since the previous sweep, so alert checks cannot be compared", restartNotes[0], StringComparison.Ordinal);
         Assert.DoesNotContain("\u2014", restartNotes[0], StringComparison.Ordinal);
 
         var steady = ComposeSimple(
             new[] { Healthy(1, "server-a") },
             previousRun: PreviousRun(alertsEnabled: true),
             instruments: SteadyInstruments(passes: 600));
-        Assert.DoesNotContain(Notes(steady), n => n.StartsWith("Service restarted", StringComparison.Ordinal));
+        Assert.DoesNotContain(Notes(steady), n => n.StartsWith("The service restarted", StringComparison.Ordinal));
     }
 
     /* ─────────────────────── master-off: the sweep produces, and delivers nothing ─────────────────────── */
@@ -807,7 +807,7 @@ public sealed class FleetSweepEngineTests
         /* The no-data card names the window and the classification. */
         var stale = composition.Verdicts.Single(v => v.ServerId == 1);
         Assert.Equal("No Data", stale.Band);
-        Assert.Contains("startup-transient", stale.BandReason, StringComparison.Ordinal);
+        Assert.Contains("had just restarted", stale.BandReason, StringComparison.Ordinal);
 
         /* No staleness item opens, and the standing one is OMITTED — untouched, not missed. */
         Assert.DoesNotContain(composition.WatchItems, w => w.ItemKey == FleetSweepEngine.CollectionStaleItemKey);

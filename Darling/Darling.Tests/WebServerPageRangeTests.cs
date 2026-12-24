@@ -372,6 +372,20 @@ public sealed class WebServerPageRangeTests
         Assert.Equal(5, live.GetProperty("hours").GetInt32());
     }
 
+    [Fact]
+    public void TheAddress_CarriesTheRange_AndOneThatCannotBeReadGivesTheDefault()
+    {
+        if (!WebRangeKeptHistoryBehaviourTests.TryRun("customAddress", out var r)) return;
+
+        const string pair = "#/server/SRV1/cpu?range=fixed:2026-01-02T07:15:00Z/2026-01-02T10:30:00Z";
+        var found = r.GetProperty("found");
+        Assert.Equal(4, found.GetProperty("linked").GetProperty("hours").GetInt32());
+        Assert.Equal(pair, found.GetProperty("linked").GetProperty("hash").GetString());
+        Assert.Equal(24, found.GetProperty("unreadable").GetProperty("hours").GetInt32());
+        Assert.Equal("#/server/SRV1/cpu", found.GetProperty("unreadable").GetProperty("hash").GetString());
+        Assert.Equal(pair, found.GetProperty("picked").GetProperty("hash").GetString());
+    }
+
     /// <summary>Through the page: applying a past-end range re-reads the tab with the rounded hours and <c>as_of</c>, and a
     /// read that names no window (the scheduler pressure read) is left as it was.</summary>
     [Fact]

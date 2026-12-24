@@ -149,8 +149,7 @@ public sealed class DarlingMcpPgSlotTools
                     hints = emptyNotice.AsHints(),
                     omitted_slots = omittedSlots,
                     omitted_slots_note = omittedNote,
-                    finding = McpHelpers.QuietUnlessCut(
-                        emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                    finding = emptyNotice.QuietUnlessCut(
                         factual: omittedSlots.Count > 0
                             ? "This instance has no replication slots in the collector's newest run; the slots in omitted_slots "
                                 + "were present earlier in the window and have been dropped since"

@@ -357,6 +357,7 @@ VALUES ($1, $2, $3, $4, 'db_a', 4, $5, 'Regular', 2000, 90000, 90000, 100, 777, 
     {
         var service = await BuildStoreAsync();
 
+        await WatchedRuns.SeedAsync(_duckDb!, _quietId, QuietServer, "query_store", 24);
         var clear = await AskAsync(service, 24, null, null);
         Assert.Equal("empty", clear.Status);
         Assert.Contains("all-clear", clear.Message, StringComparison.Ordinal);
@@ -379,13 +380,14 @@ VALUES ($1, $2, $3, $4, 'db_a', 4, $5, 'Regular', 2000, 90000, 90000, 100, 777, 
     {
         var service = await BuildStoreAsync();
 
+        await WatchedRuns.SeedAsync(_duckDb!, _quietId, QuietServer, "query_store", 24);
         var clear = await AskAsync(service, 24, "db_a", null);
         Assert.Equal("empty", clear.Status);
         Assert.Contains("all-clear", clear.Message, StringComparison.Ordinal);
 
         var onlyBaseline = await AskAsync(service, 24, "db_b", null);
         Assert.Equal("empty", onlyBaseline.Status);
-        Assert.Contains("nothing of it collected IN the last", onlyBaseline.Message, StringComparison.Ordinal);
+        Assert.Contains("nothing of it collected in the last", onlyBaseline.Message, StringComparison.Ordinal);
 
         var onlyRecent = await AskAsync(service, 24, "db_r", null);
         Assert.Equal("unavailable", onlyRecent.Status);

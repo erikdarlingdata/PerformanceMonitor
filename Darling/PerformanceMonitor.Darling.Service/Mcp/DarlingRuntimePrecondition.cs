@@ -143,6 +143,39 @@ ORDER BY lower(database_name), database_name";
         }
     }
 
+    /// <summary>#13018: the status of a collector's newest run inside a range, so a past range is not answered by today's run.
+    /// $1 server_id, $2 collector, $3/$4 range.</summary>
+    public const string LatestStatusInWindowSql = """
+        SELECT status
+        FROM collect.collection_log
+        WHERE server_id = $1
+        AND   collector_name = $2
+        AND   collection_time > $3
+        AND   collection_time <= $4
+        ORDER BY collection_time DESC
+        LIMIT 1
+        """;
+
+    /// <summary><see cref="LatestStatusAsync"/> for the runs in (<paramref name="windowStartUtc"/>, <paramref name="windowEndUtc"/>].</summary>
+    public static async Task<string?> LatestStatusInWindowAsync(
+        NpgsqlDataSource postgres, int serverId, string collectorName, DateTime windowStartUtc, DateTime windowEndUtc, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await using var command = postgres.CreateCommand(LatestStatusInWindowSql);
+            command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+            DarlingMcpReadParameters.AddInt(command, serverId);
+            DarlingMcpReadParameters.AddText(command, collectorName);
+            DarlingMcpReadParameters.AddTimestamp(command, windowStartUtc);
+            DarlingMcpReadParameters.AddTimestamp(command, windowEndUtc);
+            return await command.ExecuteScalarAsync(cancellationToken) as string;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>
     /// #10204: the answer of a read that found nothing from a PostgreSQL target's own collector (one that runs on every PostgreSQL engine, so there is no
     /// engine gate to ask): the <c>precondition</c> envelope when the newest run recorded a named skip, else <c>unavailable</c> with
@@ -251,6 +284,18 @@ ORDER BY lower(database_name), database_name";
         string serverName,
         string collectorName,
         string what,
+        (DateTime StartUtc, DateTime EndUtc)? range = null,
+        CancellationToken cancellationToken = default) =>
+        (await HealthyEmptyAsync(postgres, serverId, serverName, collectorName, what, range, cancellationToken))?.Message;
+
+    /// <summary><see cref="HealthyEmptyMessageAsync"/> with the range's <c>window_state</c>, for a caller that answers with the envelope (#12948).</summary>
+    public static async Task<HealthyEmpty?> HealthyEmptyAsync(
+        NpgsqlDataSource postgres,
+        int serverId,
+        string serverName,
+        string collectorName,
+        string what,
+        (DateTime StartUtc, DateTime EndUtc)? range = null,
         CancellationToken cancellationToken = default)
     {
         string? status;
@@ -267,7 +312,18 @@ ORDER BY lower(database_name), database_name";
             return null;
         }
 
-        return CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc);
+        var message = CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc);
+        if (message is null || range is not { } asked)
+        {
+            return message is null ? null : new HealthyEmpty(message, null);
+        }
+
+        /* #12948: one clean run says nothing for the part of the range nobody watched. */
+        var watched = await CollectorWatchReader.JudgeAsync(
+            postgres, serverId, null, collectorName, asked.StartUtc, asked.EndUtc, cancellationToken: cancellationToken);
+        return new HealthyEmpty(
+            CollectorRuntimePrecondition.HealthyEmptyMessage(serverName, collectorName, what, status, errorMessage, observedUtc, watched)!,
+            watched.IsAllClear ? null : watched.State);
     }
 
     /// <summary>

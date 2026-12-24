@@ -127,14 +127,15 @@ public sealed class McpMemoryTools
                     return precondition;
                 }
 
+                var emptyNotice = await McpQueryTools.EmptyWindowNoticeAsync(dataService, QueryWindowRelation.MemoryStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "memory_stats");
                 return await McpQueryTools.WithEmptyWindowNoticeAsync(await dataService.HasAnyMemoryStatAsync(resolved.ServerId)
                     ? McpHelpers.Status(
                         "empty",
-                        await McpQueryTools.QuietWindowMessageAsync(dataService, QueryWindowRelation.MemoryStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "memory_stats", $"No memory samples recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}", ". This server HAS collected memory stats before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent samples."))
+                        McpQueryTools.QuietWindowMessage(emptyNotice, $"No memory samples recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}", ". This server HAS collected memory stats before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent samples."))
                     : McpHelpers.Status(
                         "unavailable",
                         $"No memory stats have EVER been recorded for {resolved.DisplayName}. This is not an empty window: the memory_stats collector has stored nothing at all for this server. Check that collection is running and that the server is enabled; get_memory_stats will be equally empty until it does."),
-                    dataService, QueryWindowRelation.MemoryStats, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd, "memory_stats");
+                    dataService, emptyNotice, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd);
             }
 
             /* Joined from the memory-grant series (#3548), SUM(granted_memory_mb) across pools per snapshot — the
@@ -247,7 +248,7 @@ public sealed class McpMemoryTools
                     ?? await McpQueryTools.OfflineInsteadOfEmptyAsync(dataService, resolved.ServerId, windowEnd, McpHelpers.Status("empty", "No memory pressure events found in the requested time range.",
                         (await McpQueryTools.WindowNoticeAsync(
                             () => dataService.GetQueryWindowFloorAsync(QueryWindowRelation.MemoryPressureEvents, resolved.ServerId, windowEnd.AddHours(-hours_back), windowEnd),
-                            windowEnd.AddHours(-hours_back), windowEnd, "memory_pressure_events", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back));
+                            windowEnd.AddHours(-hours_back), windowEnd, "memory_pressure_events", emptyAnswer: true)).AsHints()), windowEnd.AddHours(-hours_back), watchedBy: ["memory_pressure_events"]);
             }
 
             /* #4966: where this server's memory_pressure_events data starts for the window. The list is windowed on sample_time,
@@ -302,6 +303,13 @@ public sealed class McpMemoryTools
                     memory_node_id = r.MemoryNodeId
                 })
             }, McpHelpers.JsonOptions);
+
+            /* #13021: rows with no event at medium or worse read as "no pressure", so the reply says how much of the range was watched. Darling's twin does the same. */
+            if (page.MediumOrWorseEvents == 0)
+            {
+                reply = McpHelpers.WithWatchVerdict(
+                    reply, await dataService.JudgeWatchedRangeAsync(resolved.ServerId, "memory_pressure_events", requestedStart, windowEnd, overRows: true), windowEnd);
+            }
 
             /* #11243: the page above is capped by rows (limit), not by bytes, so the default 200 rows of a busy week still ran past the
                32,768-byte response budget with no word of it. The newest events that fit are kept, whole events only, still oldest first

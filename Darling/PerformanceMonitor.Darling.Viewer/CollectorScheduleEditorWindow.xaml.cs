@@ -16,6 +16,7 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Ui;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Viewer;
@@ -46,6 +47,14 @@ public partial class CollectorScheduleEditorWindow : Window
     private bool _resetToDefaults;         // Reset to Defaults was confirmed for this scope and not saved yet (#4938)
     private bool _suppressPresetChange;
     private bool _suppressScopeReload;
+
+    private (CollectorScheduleEditItem Item, DataGridColumn Column)? _badCell;   // a number cell whose text is not a number (#12969)
+    private string _shownCells = "";       // the cells as last shown or saved, to tell whether there are unsaved edits (#12969)
+    private int _scopeIndex = -1;          // the scope box's item the grid shows
+    private bool _saving;
+    private bool _confirming;
+    private bool _closeAsked;
+    private bool _allowClose;
 
     /* What the Run at line needs to know about the scope's server (#4938): its clock from the newest
        server_properties row (null until it has one, which reads the time as UTC) and whether it is an Azure SQL
@@ -95,6 +104,9 @@ public partial class CollectorScheduleEditorWindow : Window
     internal Action<string, string, MessageBoxImage> ShowSaveMessage { get; set; } =
         static (text, caption, image) => MessageBox.Show(text, caption, MessageBoxButton.OK, image);
 
+    /// <summary>How unsaved changes are asked about before they are left (#12969), a Yes/No/Cancel message box unless a test sets it.</summary>
+    internal Func<MessageBoxResult> AskLeave { get; set; }
+
     /// <summary>How long the Save's re-read may take before the Save is refused (#11044).</summary>
     internal TimeSpan SaveReReadBound { get; set; } = TimeSpan.FromSeconds(30);
 
@@ -106,6 +118,9 @@ public partial class CollectorScheduleEditorWindow : Window
         InitializeComponent();
         _dataService = dataService;
         _servers = servers;
+        AskLeave = () => MessageBox.Show(this,
+            "There are unsaved changes. Yes saves them, No discards them, and Cancel keeps editing.",
+            "Save changes?", MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
         ReadSchedules = () => _dataService.GetCollectorSchedulesAsync();
         ReadRunTimes = () => _dataService.GetCollectorRunTimesAsync();
         ResetAllServerSchedules = () => _dataService.ResetAllServerSchedulesAsync();
@@ -140,16 +155,16 @@ public partial class CollectorScheduleEditorWindow : Window
         var deltaNames = CollectorSchedulePresets.BuildDefaultSchedule()
             .Where(s => CollectorDeltaCalculator.IsDeltaFamily(s.Name))
             .Select(s => s.Name);
-        FooterHintText.Text +=
-            $" Delta collectors ({string.Join(", ", deltaNames)}) accept at most {CollectorDeltaCalculator.MaxDeltaFrequencyMinutes} minutes: " +
-            $"past the {CollectorDeltaCalculator.DefaultMaxGapSeconds / 60}-minute delta gap policy every reading would be discarded as stale and recorded as zero.";
+        FooterHintText.ToolTip +=
+            $" Delta collectors ({string.Join(", ", deltaNames)}) accept at most {CollectorDeltaCalculator.MaxDeltaFrequencyMinutes} minutes. " +
+            $"Past {CollectorDeltaCalculator.DefaultMaxGapSeconds / 60} minutes every reading is discarded as stale and recorded as zero.";
 
         /* #11043: the collectors whose raw rows the anomaly baselines read keep at least the baseline window, so the hint names them. */
         var baselineNames = CollectorSchedulePresets.BuildDefaultSchedule()
             .Where(s => CollectorScheduleBounds.RetentionFloorDays(s.Name) > 1)
             .Select(s => s.Name);
-        FooterHintText.Text +=
-            $" Keep (days) is at least {BaselineMath.BaselineWindowDays} for {string.Join(", ", baselineNames)}: the anomaly baselines read {BaselineMath.BaselineWindowDays} days of their rows, so a lower value is refused.";
+        FooterHintText.ToolTip +=
+            $" Keep (days) is at least {BaselineMath.BaselineWindowDays} for {string.Join(", ", baselineNames)}, which the anomaly baselines read.";
 
         await ReloadSchedulesAsync();
         await ReloadRunTimesAsync();
@@ -228,19 +243,39 @@ public partial class CollectorScheduleEditorWindow : Window
         }
     }
 
-    private void ScopeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private async void ScopeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_suppressScopeReload)
         {
             return;
         }
 
+        if (HasUnsavedChanges())
+        {
+            var next = ScopeCombo.SelectedIndex;
+            SelectScope(_scopeIndex);
+            if (!await ConfirmLeaveAsync())
+            {
+                return;
+            }
+
+            SelectScope(next);
+        }
+
         LoadScopeSchedule();
+    }
+
+    private void SelectScope(int index)
+    {
+        _suppressScopeReload = true;
+        ScopeCombo.SelectedIndex = index;
+        _suppressScopeReload = false;
     }
 
     internal void LoadScopeSchedule()
     {
         _scopeServerId = (ScopeCombo.SelectedItem as ComboBoxItem)?.Tag as int?;
+        _scopeIndex = ScopeCombo.SelectedIndex;
         _resetToDefaults = false;   /* a Reset belongs to the scope it was made in, and a reload shows what is stored */
 
         var isServerScope = _scopeServerId is not null;
@@ -251,7 +286,7 @@ public partial class CollectorScheduleEditorWindow : Window
         if (isServerScope)
         {
             HeaderText.Text = $"Collector Schedules: {(ScopeCombo.SelectedItem as ComboBoxItem)?.Content}";
-            SubHeaderText.Text = "This server's custom schedule. Uncheck 'Use default schedule' to override the fleet-wide defaults for it. Keep (days) is fleet-wide: change it under All servers.";
+            SubHeaderText.Text = "This server's custom schedule. Keep (days) is fleet-wide: change it under All servers.";
             var hasOverride = CollectorScheduleOverlay.ServerHasOverride(_allOverrides, _runTimes, _scopeServerId!.Value);
 
             _suppressPresetChange = true;
@@ -261,7 +296,7 @@ public partial class CollectorScheduleEditorWindow : Window
         else
         {
             HeaderText.Text = "Collector Schedules: All servers";
-            SubHeaderText.Text = "The fleet-wide default schedule. Every server without its own override collects on this schedule.";
+            SubHeaderText.Text = "The schedule for every server without its own override.";
         }
 
         /* The run time is read on the scope's own server clock, so a server scope reads that server's clock and engine
@@ -311,8 +346,129 @@ public partial class CollectorScheduleEditorWindow : Window
     private void ScheduleGrid_SelectionChanged(object sender, SelectionChangedEventArgs e) => RefreshRunAtDetail();
 
     /// <summary>A cell edit is committed after this event, so the line is refreshed once it has been.</summary>
-    private void ScheduleGrid_CellEditEnding(object sender, DataGridCellEditEndingEventArgs e) =>
+    private void ScheduleGrid_CellEditEnding(object sender, DataGridCellEditEndingEventArgs e)
+    {
+        TrackBadCell(e);
         Dispatcher.BeginInvoke(new Action(RefreshRunAtDetail), DispatcherPriority.Background);
+    }
+
+    /// <summary>Notes a number cell whose text its column cannot store (#12969), by the same source update and error check the grid's
+    /// own commit runs. The grid then leaves the cell in edit with the old number behind it, whichever cell the person goes to next.</summary>
+    private void TrackBadCell(DataGridCellEditEndingEventArgs e)
+    {
+        if (e.EditingElement is not TextBox box || e.Row.Item is not CollectorScheduleEditItem item)
+        {
+            return;
+        }
+
+        var bad = false;
+        if (e.EditAction == DataGridEditAction.Commit)
+        {
+            box.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
+            bad = Validation.GetHasError(box);
+        }
+
+        if (bad)
+        {
+            _badCell = (item, e.Column);
+        }
+        else if (_badCell is { } known && ReferenceEquals(known.Item, item) && known.Column == e.Column)
+        {
+            _badCell = null;
+        }
+    }
+
+    /// <summary>Commits the cell being edited, and a bad cell the person left earlier. False when a cell still holds no number.</summary>
+    private bool CommitCells()
+    {
+        ScheduleGrid.CommitEdit(DataGridEditingUnit.Row, true);
+        if (_badCell is { } bad)
+        {
+            ScheduleGrid.CurrentCell = new DataGridCellInfo(bad.Item, bad.Column);
+            ScheduleGrid.CommitEdit(DataGridEditingUnit.Row, true);
+        }
+
+        return _badCell is null;
+    }
+
+    /// <summary>Puts the keyboard in one cell, in edit.</summary>
+    private void FocusCell(CollectorScheduleEditItem item, DataGridColumn column)
+    {
+        ScheduleGrid.SelectedItem = item;
+        ScheduleGrid.ScrollIntoView(item, column);
+        ScheduleGrid.CurrentCell = new DataGridCellInfo(item, column);
+        if (column.GetCellContent(item) is TextBox editor)
+        {
+            editor.Focus();
+            return;
+        }
+
+        ScheduleGrid.Focus();
+        ScheduleGrid.BeginEdit();
+    }
+
+    private string BadCellRefusal(CollectorScheduleEditItem item, DataGridColumn column)
+    {
+        var (least, most) = column == KeepColumn
+            ? (CollectorScheduleBounds.RetentionFloorDays(item.Name), CollectorScheduleDefaults.MaxRetentionDays)
+            : (0, CollectorDeltaCalculator.IsDeltaFamily(item.Name) ? CollectorDeltaCalculator.MaxDeltaFrequencyMinutes : CollectorScheduleDefaults.MaxFrequencyMinutes);
+        return $"{column.Header} for {item.Name} must be a whole number from {least} to {most}.";
+    }
+
+    /// <summary>The grid's cells as text, to tell whether anything was changed since they were shown.</summary>
+    private string CellsAsText() => string.Join('\n', _editing.Select(i =>
+        $"{i.Name}|{i.Enabled}|{i.FrequencyMinutes}|{i.RetentionDays}|{i.RunAtText}|{i.DatabasesText}"));
+
+    private bool CellsChanged() => !_dataService.IsReadOnly && (!CommitCells() || CellsAsText() != _shownCells);
+
+    private bool HasUnsavedChanges() =>
+        CellsChanged()
+        || (!_dataService.IsReadOnly && _resetToDefaults)
+        || (!_dataService.IsReadOnly && _editing.Count > 0 && _scopeServerId is int serverId
+            && UseDefaultCheckBox.IsChecked == CollectorScheduleOverlay.ServerHasOverride(_allOverrides, _runTimes, serverId));
+
+    /// <summary>Asks what to do with unsaved changes (#12969). True when they were saved or discarded, false to stay.</summary>
+    private async Task<bool> ConfirmLeaveAsync()
+    {
+        if (_confirming) return false;
+        _confirming = true;
+        _closeAsked = false;
+        try
+        {
+            var answer = AskLeave();
+            if (answer == MessageBoxResult.No) return true;
+            if (answer != MessageBoxResult.Yes || !await SaveAsync() || _closed) return false;
+
+            await ReloadSchedulesAsync();
+            await ReloadRunTimesAsync();
+            _shownCells = CellsAsText();
+            _resetToDefaults = false;
+            if (_closed) return false;
+            if (!_closeAsked) return true;
+
+            _allowClose = true;
+            _ = Dispatcher.InvokeAsync(Close);
+            return false;
+        }
+        finally { _confirming = false; }
+    }
+
+    /* WPF refuses Close() while the Closing event that asked is still running, so the close is issued again from a later frame.
+       A close during a Save goes on, and that Save writes nothing (#11044). A close while a saved schedule is read again waits for the read. */
+    private async void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (_allowClose || _saving || !HasUnsavedChanges()) return;
+        e.Cancel = true;
+        if (_confirming)
+        {
+            _closeAsked = true;
+            return;
+        }
+
+        if (!await ConfirmLeaveAsync()) return;
+        _allowClose = true;
+        await Dispatcher.InvokeAsync(Close);
+    }
 
     /// <summary>
     /// The line under the grid for the selected row (#4938): what its Run at time means on the server's clock and in UTC, the
@@ -356,6 +512,7 @@ public partial class CollectorScheduleEditorWindow : Window
            excluded); a customizing server shows its own effective schedule. */
         var overlayScope = usesDefault ? (int?)null : _scopeServerId;
         _editing = CollectorScheduleOverlay.BuildEffectiveSchedule(_allOverrides, _runTimes, overlayScope);
+        _shownCells = CellsAsText();
 
         BindGrid();
         UpdateEditableState(!usesDefault);
@@ -366,6 +523,7 @@ public partial class CollectorScheduleEditorWindow : Window
     {
         ScheduleGrid.ItemsSource = null;
         ScheduleGrid.ItemsSource = _editing;
+        _badCell = null;
         /* #6768: a new ItemsSource (a scope change, Reset, Copy from) comes with a fresh view that has no filter, so the filter is
            applied again after every bind. */
         ApplyFilter();
@@ -380,19 +538,8 @@ public partial class CollectorScheduleEditorWindow : Window
     /// </summary>
     private void ApplyFilter()
     {
-        var text = FilterBox.Text;
-        var disabledOnly = DisabledOnlyCheckBox.IsChecked == true;
-        if (text.Trim().Length == 0 && !disabledOnly)
-        {
-            ScheduleGrid.Items.Filter = null;
-            NoMatchText.Visibility = Visibility.Collapsed;
-            return;
-        }
-
-        var shown = new HashSet<CollectorScheduleEditItem>(
-            _editing.Where(i => CollectorScheduleFilter.Matches(i.Name, i.Enabled, text, disabledOnly)));
-        ScheduleGrid.Items.Filter = row => row is CollectorScheduleEditItem item && shown.Contains(item);
-        NoMatchText.Visibility = shown.Count == 0 && _editing.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        CollectorScheduleFilter.Apply(ScheduleGrid, _editing, i => i.Name, i => i.Enabled,
+            FilterBox.Text, DisabledOnlyCheckBox.IsChecked == true, NoMatchText);
     }
 
     private void Filter_Changed(object sender, RoutedEventArgs e) => ApplyFilter();
@@ -432,14 +579,33 @@ public partial class CollectorScheduleEditorWindow : Window
         }
     }
 
-    private void UseDefaultCheckBox_Changed(object sender, RoutedEventArgs e)
+    private async void UseDefaultCheckBox_Changed(object sender, RoutedEventArgs e)
     {
         if (_suppressPresetChange || _scopeServerId is null)
         {
             return;
         }
 
+        if (CellsChanged())
+        {
+            var next = UseDefaultCheckBox.IsChecked;
+            SetUseDefault(next != true);
+            if (!await ConfirmLeaveAsync())
+            {
+                return;
+            }
+
+            SetUseDefault(next);
+        }
+
         RebuildEditingForScope();
+    }
+
+    private void SetUseDefault(bool? value)
+    {
+        _suppressPresetChange = true;
+        UseDefaultCheckBox.IsChecked = value;
+        _suppressPresetChange = false;
     }
 
     private void DetectActivePreset()
@@ -539,8 +705,40 @@ public partial class CollectorScheduleEditorWindow : Window
 
     private async void SaveButton_Click(object sender, RoutedEventArgs e)
     {
-        /* Flush any in-progress cell edit into the bound items before we read them. */
-        ScheduleGrid.CommitEdit(DataGridEditingUnit.Row, true);
+        if (await SaveAsync())
+        {
+            _allowClose = true;
+            Close();
+        }
+    }
+
+    /// <summary>Shows why one cell stops the Save (#12969) and puts the keyboard in it.</summary>
+    private void RefuseCell(string refusal, CollectorScheduleEditItem item, DataGridColumn column)
+    {
+        ShowSaveMessage(refusal, "Collector Schedules", MessageBoxImage.Warning);
+        FocusCell(item, column);
+    }
+
+    /// <summary>Writes the scope on screen. False when it was refused, which the person has then been told.</summary>
+    private async Task<bool> SaveAsync()
+    {
+        if (!CommitCells() && _badCell is { } bad)
+        {
+            RefuseCell(BadCellRefusal(bad.Item, bad.Column), bad.Item, bad.Column);
+            return false;
+        }
+
+        foreach (var item in _editing)
+        {
+            if (!CollectorScheduleOverlay.TryParseRunAt(item.RunAtText, out _, out var runAtError))
+            {
+                /* The filter may be hiding the row (#6768). */
+                FilterBox.Clear();
+                DisabledOnlyCheckBox.IsChecked = false;
+                RefuseCell($"'{item.Name}': {runAtError}", item, RunAtColumn);
+                return false;
+            }
+        }
 
         /* #11044: every value the Save uses is taken here, before the re-read's await, and the scope, the preset and the grid are
            disabled while it runs, so a scope picked during the re-read never receives the plan of the scope the Save started on. */
@@ -556,6 +754,7 @@ public partial class CollectorScheduleEditorWindow : Window
         var scopeWasEnabled = ScopeCombo.IsEnabled;
         var presetWasEnabled = PresetCombo.IsEnabled;
         var gridWasEnabled = ScheduleGrid.IsEnabled;
+        _saving = true;
         SaveButton.IsEnabled = false;
         ScopeCombo.IsEnabled = false;
         PresetCombo.IsEnabled = false;
@@ -581,7 +780,7 @@ public partial class CollectorScheduleEditorWindow : Window
             if (_closed)
             {
                 /* The window closed during the re-read: nothing is saved and nothing is shown. */
-                return;
+                return false;
             }
 
             if (plan.Refusal is string refusal)
@@ -590,13 +789,13 @@ public partial class CollectorScheduleEditorWindow : Window
                 FilterBox.Clear();
                 DisabledOnlyCheckBox.IsChecked = false;
                 ShowSaveMessage(refusal, "Collector Schedules", MessageBoxImage.Warning);
-                return;
+                return false;
             }
 
             await WriteSchedules(scopeServerId, plan.Rows, plan.RunTimeChanges, plan.ClearRunTimes);
 
             Saved = true;
-            Close();
+            return true;
         }
         catch (ViewerReadOnlyException ex)
         {
@@ -612,11 +811,14 @@ public partial class CollectorScheduleEditorWindow : Window
         }
         finally
         {
+            _saving = false;
             SaveButton.IsEnabled = !_dataService.IsReadOnly;
             ScopeCombo.IsEnabled = scopeWasEnabled;
             PresetCombo.IsEnabled = presetWasEnabled;
             ScheduleGrid.IsEnabled = gridWasEnabled;
         }
+
+        return false;
     }
 
     /// <summary>
@@ -631,8 +833,13 @@ public partial class CollectorScheduleEditorWindow : Window
             return;
         }
 
+        if (HasUnsavedChanges() && !await ConfirmLeaveAsync())
+        {
+            return;
+        }
+
         var result = AskYesNo(
-            "Reset EVERY server to the fleet-wide default schedule?\n\n" +
+            "Reset every server to the fleet-wide default schedule?\n\n" +
             "This removes all per-server schedule overrides and run times; the fleet-wide default schedule and run times are not changed. " +
             "This can't be undone.",
             "Apply Default to All Servers", MessageBoxImage.Warning);

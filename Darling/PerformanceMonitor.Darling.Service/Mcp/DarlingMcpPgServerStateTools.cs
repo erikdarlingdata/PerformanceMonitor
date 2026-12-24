@@ -89,8 +89,8 @@ public sealed class DarlingMcpPgServerStateTools
                         postgres, resolved.ServerId, resolved.DisplayName, "pg_buffer_usage", cancellationToken)
                     ?? McpHelpers.Status(
                         "empty",
-                        $"No buffer pool contents recorded for {resolved.DisplayName} in the last "
-                        + $"{CountText.Plural(hours_back, "hour")}. This needs the pg_buffercache extension in the database "
+                        $"No buffer pool contents recorded for {resolved.DisplayName} "
+                        + $"{McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. This needs the pg_buffercache extension in the database "
                         + "the collector connects to."), cancellationToken, windowEnd.AddHours(-hours_back));
             }
 
@@ -520,8 +520,7 @@ public sealed class DarlingMcpPgServerStateTools
 
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, McpHelpers.Status(
                         "empty",
-                        McpHelpers.QuietUnlessCut(
-                            emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                        emptyNotice.QuietUnlessCut(
                             factual: $"No lock activity sampled on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}"
                                 + ". This is a SAMPLE of pg_locks rather than an event log",
                             coveredClaim: ", so this is the "
@@ -707,8 +706,8 @@ public sealed class DarlingMcpPgServerStateTools
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_write_stats", cancellationToken)
                     ?? McpHelpers.Status(
                         "empty",
-                        $"No checkpoint or WAL activity recorded for {resolved.DisplayName} in the last "
-                        + $"{CountText.Plural(hours_back, "hour")}. These are differenced across snapshots, so a single "
+                        $"No checkpoint or WAL activity recorded for {resolved.DisplayName} "
+                        + $"{McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. These are differenced across snapshots, so a single "
                         + "collection has nothing to difference against and the window fills on the "
                         + "second one.",
                         /* #4966: the window keys ride on an empty answer under hints, from the coverage probe; not_collected (above) stays bare. */
@@ -1227,10 +1226,9 @@ public sealed class DarlingMcpPgServerStateTools
 
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, McpHelpers.Status(
                         "empty",
-                        McpHelpers.QuietUnlessCut(
-                            emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
-                            factual: $"No configuration parameter changed value on {resolved.DisplayName} in the last "
-                                + $"{CountText.Plural(hours_back, "hour")}",
+                        emptyNotice.QuietUnlessCut(
+                            factual: $"No configuration parameter changed value on {resolved.DisplayName} "
+                                + $"{McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                             coveredClaim: ". That is a real finding rather than missing data - this "
                                 + "read compares consecutive snapshots, so an unchanged server produces no rows."),
                         emptyNotice.AsHints()), cancellationToken, emptyStart);

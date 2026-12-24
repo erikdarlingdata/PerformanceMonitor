@@ -213,4 +213,27 @@ public sealed class AdminReportFeedbackBehaviourTests
         Assert.Contains(Strings(afterAnswer.GetProperty("lines")), l => l.Contains("web: wrong", System.StringComparison.Ordinal) && l.Contains("never a real block", System.StringComparison.Ordinal));
         Assert.Equal("Feedback recorded.", Assert.Single(Strings(afterAnswer.GetProperty("status"))));
     }
+
+    // #12974: saving replaces this person's earlier answer, so the form opens on it. Another person's answer is not a start.
+    [Theory]
+    [InlineData("own", "partly|false_positive|step of ann|ann says")]
+    [InlineData("other", "right|||")]
+    public void TheForm_OpensOnThisPersonsOwnEarlierAnswer(string kind, string boxes)
+    {
+        var page = AdminServerEditBehaviourTests.Run("feedbackStart:" + kind);
+
+        Assert.Equal(boxes, string.Join("|", Strings(page.GetProperty("boxes"))));
+    }
+
+    [Fact]
+    public void ACommentOverTheLimit_StaysWhole_ShowsItsCount_AndIsRefusedInWords()
+    {
+        var page = AdminServerEditBehaviourTests.Run("feedbackStart:long");
+
+        Assert.False(page.GetProperty("cuts").GetBoolean());
+        Assert.Equal(4001, page.GetProperty("typed").GetInt32());
+        Assert.Equal("4001 of 4000 characters", Assert.Single(Strings(page.GetProperty("count"))));
+        Assert.Equal(0, page.GetProperty("writes").GetInt32());
+        Assert.Equal("The feedback was not recorded. Comment has 4001 characters and the limit is 4000.", Assert.Single(Strings(page.GetProperty("status"))));
+    }
 }

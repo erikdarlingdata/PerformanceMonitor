@@ -256,9 +256,9 @@ public sealed class ViewerSessionStatsMappingTests
     {
         var (topApp, topHost, databases) = SessionStatsSummary.Format(null);
 
-        Assert.Equal("N/A", topApp);
-        Assert.Equal("N/A", topHost);
-        Assert.Equal("N/A", databases);
+        Assert.Equal("--", topApp);
+        Assert.Equal("--", topHost);
+        Assert.Equal("--", databases);
     }
 
     [Fact]
@@ -280,8 +280,8 @@ public sealed class ViewerSessionStatsMappingTests
 
         var (topApp, topHost, databases) = SessionStatsSummary.Format(point);
 
-        Assert.Equal("N/A", topApp);
-        Assert.Equal("N/A", topHost);
+        Assert.Equal("--", topApp);
+        Assert.Equal("--", topHost);
         Assert.Equal("3", databases);
     }
 
