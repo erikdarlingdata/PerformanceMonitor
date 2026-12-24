@@ -140,6 +140,46 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
         });
     }
 
+    /// <summary>#13018: the calendar's day panel says which part of the day was watched, in the tab's display zone, and nothing over a whole day.</summary>
+    [Fact]
+    public async Task DailyCalendarDayPanel_SaysWhichPartWasWatched()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var whole = _end.Date.AddDays(-2);
+        var part = _end.Date.AddDays(-1);
+        foreach (var collector in new[] { "blocked_process_report", "deadlocks" })
+        {
+            foreach (var at in new[] { whole, whole.AddMinutes(1435), part.AddHours(9), part.AddHours(9).AddMinutes(10) })
+            {
+                await _seed.ExecuteAsync(@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)", _nextId++, _serverId, ServerName, collector, Naive(at));
+            }
+        }
+
+        WithTab(async tab =>
+        {
+            var zone = (TimeZoneInfo)typeof(ServerTab).GetMethod("GetPickerZone", Private)!.Invoke(tab, null)!;
+            var calendar = (PerformanceMonitor.Ui.PerformanceCalendar)tab.FindName("DailyCalendar");
+            var reasons = (System.Windows.Controls.ItemsControl)calendar.FindName("DayDetailReasons");
+
+            async Task<string[]> SaidAsync(DateTime day)
+            {
+                calendar.DisplayMonth = new DateTime(day.Year, day.Month, 1);
+                await Call(tab, "LoadCalendarMonthAsync", calendar.DisplayMonth);
+                calendar.SelectedDate = Naive(day);
+                return System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Cast<string>(reasons.ItemsSource));
+            }
+
+            Assert.Equal(["No issues detected."], await SaidAsync(whole));
+            var said = await SaidAsync(part);
+            Assert.Equal(2, said.Length);
+            Assert.StartsWith("Too little of this day was watched", said[0], StringComparison.Ordinal);
+            var from = PerformanceMonitor.Ui.DisplayZone.Format(part.AddHours(9), zone, "yyyy-MM-dd HH:mm:ss");
+            Assert.Contains("Only " + from + " to ", said[1], StringComparison.Ordinal);
+        });
+    }
+
     /// <summary>#13021: the Overview lanes and the Wait Stats chart, both with no type to pick and with a picked type that has no row.</summary>
     [Theory]
     [InlineData(Held)]

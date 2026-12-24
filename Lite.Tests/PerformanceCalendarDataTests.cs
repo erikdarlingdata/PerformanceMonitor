@@ -84,6 +84,18 @@ public class PerformanceCalendarDataTests : IClassFixture<SharedDuckDbFixture>, 
             "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status) VALUES ($1,$2,$3,'wait_stats',$4,$5)",
             _nextId--, ServerId, ServerName, day.AddHours(1), status);
 
+    /// <summary>The blocking and deadlock collectors' first and last run of a day watched whole (four runs), which a Healthy band needs (#13018).</summary>
+    private async Task SeedWatchedDayAsync(DateTime day)
+    {
+        foreach (var collector in new[] { "blocked_process_report", "deadlocks" })
+        foreach (var at in new[] { day.AddMinutes(1), day.AddMinutes(1435) })
+        {
+            await ExecAsync(
+                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected) VALUES ($1,$2,$3,$4,$5,'SUCCESS',0)",
+                _nextId--, ServerId, ServerName, collector, at);
+        }
+    }
+
     private Task SeedWaitAsync(DateTime day, string waitType, long deltaMs) =>
         ExecAsync(
             "INSERT INTO wait_stats (collection_id, collection_time, server_id, server_name, wait_type, delta_wait_time_ms) VALUES ($1,$2,$3,$4,$5,$6)",
@@ -136,6 +148,7 @@ public class PerformanceCalendarDataTests : IClassFixture<SharedDuckDbFixture>, 
         // count still lands in the row (the drill and tooltip keep it); waits decide the top-wait ranking
         // (CXPACKET should win) but never the band.
         await SeedCollectionRunAsync(Day(2));
+        await SeedWatchedDayAsync(Day(2));
         await SeedWaitAsync(Day(2), "CXPACKET", 100_000);
         await SeedWaitAsync(Day(2), "PAGEIOLATCH_SH", 50_000);
         await SeedDeadlockAsync(Day(2));
@@ -182,6 +195,7 @@ public class PerformanceCalendarDataTests : IClassFixture<SharedDuckDbFixture>, 
 
         // 07-12 Healthy: collected, quiet.
         await SeedCollectionRunAsync(Day(12));
+        await SeedWatchedDayAsync(Day(12));
 
         // 07-13 Critical via a single 60-second block (#3539 A3): the rate-independent Critical arm.
         await SeedCollectionRunAsync(Day(13));
@@ -195,7 +209,8 @@ public class PerformanceCalendarDataTests : IClassFixture<SharedDuckDbFixture>, 
 
         // 07-16 Healthy despite an ERROR run: one of eleven runs is a 9% share, under the bar — disclosed
         // on the cell with its share, not banded (#3539 A2).
-        for (var i = 0; i < 10; i++)
+        await SeedWatchedDayAsync(Day(16));
+        for (var i = 0; i < 6; i++)
             await SeedCollectionRunAsync(Day(16), status: "SUCCESS");
         await SeedCollectionRunAsync(Day(16), status: "ERROR");
 
@@ -289,6 +304,7 @@ public class PerformanceCalendarDataTests : IClassFixture<SharedDuckDbFixture>, 
     public async Task GetDailySummary_SingleDay_DelegatesToRange_AndReturnsNoDataRowWhenEmpty()
     {
         await SeedCollectionRunAsync(Day(2));
+        await SeedWatchedDayAsync(Day(2));
         await SeedDeadlockAsync(Day(2));
 
         var seeded = await _dataService.GetDailySummaryAsync(ServerId, Day(2));
