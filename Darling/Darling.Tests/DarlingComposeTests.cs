@@ -3971,6 +3971,8 @@ public sealed class DarlingComposeLivePostgresTests
                 await connection.OpenAsync(ct);
                 await PgMigrations.MigrateAsync(connection, ct);
                 await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+                /* #13018: a watched range, so the panel carries no notice. */
+                await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_stats", DateTime.UtcNow.AddHours(-241), DateTime.UtcNow, ct);
             }
 
             await using var postgres = NpgsqlDataSource.Create(connectionString!);
@@ -3998,7 +4000,10 @@ public sealed class DarlingComposeLivePostgresTests
         finally
         {
             await LiveStoreCleanup.RunAsync(connectionString!, bodySucceeded, async (cleanup, cleanupCt) =>
-                await DarlingMcpTestData.ExecAsync(cleanup, cleanupCt, "DELETE FROM servers WHERE server_id = $1", ServerId));
+            {
+                await DarlingMcpTestData.ExecAsync(cleanup, cleanupCt, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
+                await DarlingMcpTestData.ExecAsync(cleanup, cleanupCt, "DELETE FROM servers WHERE server_id = $1", ServerId);
+            });
         }
     }
 }
