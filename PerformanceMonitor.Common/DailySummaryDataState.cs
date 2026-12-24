@@ -38,6 +38,51 @@ namespace PerformanceMonitor.Common
         /// reached it, or the sources age out unevenly). The rows are real and the zeros may be absences, so the band is
         /// <see cref="DailyHealthBand.NoData"/>.</summary>
         PastHorizon = 3,
+
+        /// <summary>Runs are recorded, but the blocking or the deadlock collector did not watch the whole day (#13018), so a zero
+        /// of theirs covers only the watched part. <see cref="DailySummaryWatch"/> says which part, and whether it is long enough for a
+        /// Healthy band.</summary>
+        PartlyWatched = 4,
+    }
+
+    /// <summary>
+    /// What the collectors behind a day's blocking and deadlock counts watched of it (#13018). Judge both with <c>overRows</c>, because a
+    /// day's counts can be above zero. A null verdict is a collector nobody asked, and claims nothing.
+    /// </summary>
+    /// <param name="Blocking">The better of the blocked process report and DMV snapshot collectors' verdicts.</param>
+    /// <param name="Deadlocks">The deadlock collector's verdict.</param>
+    public sealed record DailySummaryWatch(WatchVerdict? Blocking, WatchVerdict? Deadlocks)
+    {
+        /// <summary>False when a part of the day is known to be unwatched. A part the run history no longer covers is unknown, not
+        /// unwatched.</summary>
+        public bool IsWhole => !Unwatched(Blocking) && !Unwatched(Deadlocks);
+
+        /// <summary>Neither collector watched the hour that a deadlock or blocking rate needs, so a quiet day is no Healthy day. An app
+        /// that runs only in office hours watches part of each day and keeps its band.</summary>
+        public bool TooShortForVerdict => TooShort(Blocking) && TooShort(Deadlocks);
+
+        /// <summary>Which part was watched, or null for a whole day.</summary>
+        public string? Sentence
+        {
+            get
+            {
+                var blocking = Unwatched(Blocking) ? Blocking!.Sentence : null;
+                var deadlocks = Unwatched(Deadlocks) ? Deadlocks!.Sentence : null;
+                if (blocking is not null && blocking == deadlocks)
+                    return "Blocking and deadlocks: " + blocking;
+
+                return blocking is null
+                    ? deadlocks is null ? null : "Deadlocks: " + deadlocks
+                    : "Blocking: " + blocking + (deadlocks is null ? "" : " Deadlocks: " + deadlocks);
+            }
+        }
+
+        private static bool Unwatched(WatchVerdict? verdict) =>
+            verdict is { Kind: WatchKind.EveryRunFailed or WatchKind.NotWatched } or { Kind: WatchKind.PartlyWatched, OnlyOlderPartUnknown: false };
+
+        private static bool TooShort(WatchVerdict? verdict) =>
+            Unwatched(verdict)
+            && !(verdict is { Kind: WatchKind.PartlyWatched, FromUtc: { } from, ToUtc: { } to } && to - from >= ServerHealthThresholds.DeadlockRateMinimumWindow);
     }
 
     /// <summary>
@@ -68,6 +113,11 @@ namespace PerformanceMonitor.Common
             return collectionRuns > 0 ? DailySummaryDataState.Collected : DailySummaryDataState.NoRunRecord;
         }
 
+        /// <summary>The state once the day's watched ranges are known (#13018): a collected day that nobody watched to its end is
+        /// <see cref="DailySummaryDataState.PartlyWatched"/>. Every other state already says that its zeros are in doubt.</summary>
+        public static DailySummaryDataState WithWatch(DailySummaryDataState state, DailySummaryWatch? watch) =>
+            state == DailySummaryDataState.Collected && watch is { IsWhole: false } ? DailySummaryDataState.PartlyWatched : state;
+
         /// <summary>
         /// The oldest UTC day every signal the band reads is still present: the DATE of the shortest retention's cutoff, at most a
         /// partial day generous on the DELETE path, so a day with rows is never called purged.
@@ -87,14 +137,20 @@ namespace PerformanceMonitor.Common
             DailySummaryDataState.Collected => "collected",
             DailySummaryDataState.Purged => "purged",
             DailySummaryDataState.PastHorizon => "past_horizon",
+            DailySummaryDataState.PartlyWatched => "partly_watched",
             _ => "no_run_record",
         };
 
         /// <summary>The one-sentence reason a non-collected day carries on its row, <c>null</c> for a collected day.
         /// It says what the zeros are, so a reader seeing <c>deadlock_count: 0</c> beside <c>health_band: NoData</c>
         /// need not guess which to believe.</summary>
-        public static string? Note(DailySummaryDataState state, DateTime retentionHorizon, int signalSourcesPresent = 0) => state switch
+        public static string? Note(
+            DailySummaryDataState state, DateTime retentionHorizon, int signalSourcesPresent = 0, DailySummaryWatch? watch = null) => state switch
         {
+            DailySummaryDataState.PartlyWatched =>
+                "PARTLY WATCHED: the blocking or deadlock collector did not watch the whole day, so its zero covers only the watched part. "
+                + watch?.Sentence
+                + (watch is { TooShortForVerdict: true } ? " That is under an hour, so a quiet day gets no Healthy band." : ""),
             DailySummaryDataState.Purged =>
                 "PURGED: this day is before the store's retention_horizon (" + retentionHorizon.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
                 + ") and none of the per-signal tables the band reads (waits, queries, deadlocks, blocking, CPU, memory) holds a row for it; their zeros are absences, not measurements. "

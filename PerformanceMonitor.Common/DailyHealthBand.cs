@@ -58,6 +58,10 @@ namespace PerformanceMonitor.Common
         /// <summary>True when any collection ran that day. When false the band is always <see cref="DailyHealthBand.NoData"/>.</summary>
         public bool HasData { get; init; }
 
+        /// <summary>True when too little of the window was watched for a Healthy band (#13018,
+        /// <see cref="DailySummaryWatch.TooShortForVerdict"/>). What was counted is real, so Warning and Critical stand.</summary>
+        public bool TooLittleWatched { get; init; }
+
         /// <summary>Deadlocks captured in the window. Banded as a RATE over <see cref="Window"/> through the
         /// card band's own tiers (#3525) — see <see cref="DailyHealthBandCalculator.Classify"/>.</summary>
         public long Deadlocks { get; init; }
@@ -264,7 +268,7 @@ namespace PerformanceMonitor.Common
                 return DailyHealthBand.Warning;
             }
 
-            return DailyHealthBand.Healthy;
+            return signals.TooLittleWatched ? DailyHealthBand.NoData : DailyHealthBand.Healthy;
         }
 
         /// <summary>
@@ -359,7 +363,7 @@ namespace PerformanceMonitor.Common
                 return "No data collected.";
 
             var lines = BuildSignalLines(signals, peakBlockMs: 0);
-            return lines.Count == 0 ? "No issues detected." : string.Join(Environment.NewLine, lines);
+            return lines.Count == 0 ? QuietText(signals) : string.Join(Environment.NewLine, lines);
         }
 
         /// <summary>
@@ -374,8 +378,10 @@ namespace PerformanceMonitor.Common
         /// null for the sentence without a date.</param>
         /// <param name="signalSourcesPresent">How many of the <see cref="DailySummaryRetention.SignalSourceCount"/>
         /// signal sources still hold rows for the day, used in the past-horizon sentence.</param>
+        /// <param name="watch">What was watched of the day, whose sentence follows the signals of a partly watched one.</param>
         public static string Describe(
-            in DailyHealthSignals signals, DailySummaryDataState state, DateTime? retentionHorizon, int signalSourcesPresent = 0)
+            in DailyHealthSignals signals, DailySummaryDataState state, DateTime? retentionHorizon, int signalSourcesPresent = 0,
+            DailySummaryWatch? watch = null)
         {
             var horizon = retentionHorizon is DateTime h
                 ? " (" + h.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ")"
@@ -396,6 +402,8 @@ namespace PerformanceMonitor.Common
                        tooltip and the missing run record is a trailing disclosure, not a replacement. */
                     return Describe(signals) + Environment.NewLine
                         + "No collector run is recorded for this day; the counts are as read, but nothing records that the day was fully collected.";
+                case DailySummaryDataState.PartlyWatched when watch?.Sentence is { } sentence:
+                    return Describe(signals) + Environment.NewLine + sentence;
                 default:
                     return Describe(signals);
             }
@@ -413,8 +421,11 @@ namespace PerformanceMonitor.Common
                 return new[] { "No collection this day." };
 
             var lines = BuildSignalLines(signals, peakBlockMs);
-            return lines.Count == 0 ? new List<string> { "No issues detected." } : lines;
+            return lines.Count == 0 ? new List<string> { QuietText(signals) } : lines;
         }
+
+        private static string QuietText(in DailyHealthSignals signals) =>
+            signals.TooLittleWatched ? "Too little of this day was watched to call it healthy." : "No issues detected.";
 
         /// <summary>
         /// Which day-detail drill buttons to offer, in panel order. A day with no collection offers none. Top Queries is always
