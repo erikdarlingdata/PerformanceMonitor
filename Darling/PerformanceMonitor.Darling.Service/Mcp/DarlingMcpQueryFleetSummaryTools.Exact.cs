@@ -23,14 +23,15 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 /* #13108: each server's exact Query Store totals below the raw tail. The rollup says which databases a server has and how to split the total. */
 public sealed partial class DarlingMcpQueryFleetSummaryTools
 {
-    /// <summary>The seconds of the read's one deadline the exact totals may use. Past them the answer is the rollup's, with its note.</summary>
+    /// <summary>The seconds of the read's one deadline the exact totals may use. Past them the answer is the rollup's, with its note.
+    /// The clock is read between statements, so a server's validity gate, which can run several under one limit, may go past it.</summary>
     internal const int ExactReadSeconds = McpCommandDeadlines.ReadSeconds / 3;
 
     internal const string RollupCountingNote =
         "Some hours of the Query Store source come from the hourly rollup, where an interval collected across an hour boundary counts in both hours, so totals can be too high.";
 
     internal const string SplitEstimateNote =
-        "Where the statement runs in several databases of one server, the server's Query Store total is exact and the split between its databases is an estimate from the rollup's shares.";
+        "Where the statement runs in several databases of one server, the hours read from the exact tables are split between them by the rollup's shares, so each database's figure is an estimate.";
 
     private const string QueryStoreExactSavepoint = "query_store_exact";
 
@@ -113,40 +114,34 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
     }
 
     /// <summary>
-    /// Each server's total over the exact pairs. $1 query_hash, $2 servers, $3/$4 the (hour, server) pairs, $5/$6 the (day, server) pairs, $7/$8 the
-    /// day bounds, then two bounds per hour range.
-    /// <para>The tables have no index on the hash, so each range is read once for every server and matched to its pairs after it is grouped. A join to
-    /// the pairs first would let the planner probe one server and hour at a time over the same pages.</para>
+    /// Each server's total over the exact pairs. $1 query_hash, $2/$3 the (hour, server) pairs, $4/$5 the (day, server) pairs, $6 the hours, $7 the days.
+    /// <para>Each hour or day is one probe of the (hour or day, query_hash) index, on every PostgreSQL version. The rows meet their pairs after they are
+    /// grouped: a join to the pairs first would let the planner probe once per server.</para>
     /// </summary>
-    internal static string BuildQueryStoreExactTotalsSql(int hourRanges, bool days)
+    internal static string BuildQueryStoreExactTotalsSql(bool hours, bool days)
     {
-        static string Arm(string table, string column, string from, string to, string pairs) => $"""
+        static string Arm(string table, string column, string values, string pairs) => $"""
             SELECT g.server_id, g.executions, g.cpu_us, g.elapsed_us
             FROM
             (
                 SELECT t.{column} AS at, t.server_id, SUM(t.ec_sum) AS executions, SUM(t.cpu_wsum) AS cpu_us, SUM(t.dur_wsum) AS elapsed_us
                 FROM {table} AS t
-                WHERE t.query_hash = $1
-                AND   t.server_id = ANY($2::integer[])
-                AND   t.{column} >= {from}::timestamp
-                AND   t.{column} < {to}::timestamp
+                WHERE t.{column} = ANY({values}::timestamp[])
+                AND   t.query_hash = $1
                 GROUP BY t.{column}, t.server_id
             ) AS g
             JOIN unnest({pairs}) AS p(at, server_id) ON p.at = g.at AND p.server_id = g.server_id
             """;
 
         var arms = new List<string>();
-        for (var range = 0; range < hourRanges; range++)
+        if (hours)
         {
-            var first = 9 + (2 * range);
-            arms.Add(Arm(
-                "collect.query_store_hash_hourly", "hour", "$" + first.ToString(CultureInfo.InvariantCulture), "$" + (first + 1).ToString(CultureInfo.InvariantCulture),
-                "$3::timestamp[], $4::integer[]"));
+            arms.Add(Arm("collect.query_store_hash_hourly", "hour", "$6", "$2::timestamp[], $3::integer[]"));
         }
 
         if (days)
         {
-            arms.Add(Arm(QueryStoreHashDaily.Table, "day", "$7", "$8", "$5::timestamp[], $6::integer[]"));
+            arms.Add(Arm(QueryStoreHashDaily.Table, "day", "$7", "$4::timestamp[], $5::integer[]"));
         }
 
         return new StringBuilder()
@@ -160,11 +155,12 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
     /// The exact totals of the hours below <paramref name="rawFrom"/>, on the read's own snapshot, or null when the exact tables can answer none of them.
     /// Validity is the tag roll-up's: the interval table's gate (<see cref="QueryStoreIntervalWide.ResolveReadAsync"/>), then
     /// <see cref="QueryTagRollupHashRoute.ExactPairsAsync"/>.
-    /// <para>It runs in a savepoint under <see cref="ExactReadSeconds"/>. A read that runs out of time leaves the rollup's answer, never an error.</para>
+    /// <para>A table without its (hour or day, query_hash) index is not read, because one statement would read all of its rows. The background step builds both.</para>
+    /// <para>It runs in a savepoint under <paramref name="readSeconds"/>. A read that runs out of time leaves the rollup's answer, never an error.</para>
     /// </summary>
     internal static async Task<ExactTotals?> ReadExactTotalsAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, string hash, DateTime start, DateTime windowEnd, DateTime rawFrom, DailyMidPlan? mid,
-        Stopwatch readClock, CancellationToken cancellationToken)
+        Stopwatch readClock, double readSeconds, CancellationToken cancellationToken)
     {
         /* The rollup's arms take every bucket that begins before the window end, so the last hour is whole here too. */
         var end = QueryTagRollupHashRoute.CeilHour(windowEnd < rawFrom ? windowEnd : rawFrom);
@@ -172,7 +168,7 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
         ExactTotals? exact;
         try
         {
-            exact = await ReadExactTotalsCoreAsync(connection, transaction, hash, start, end, windowEnd, rawFrom, mid, readClock, cancellationToken);
+            exact = await ReadExactTotalsCoreAsync(connection, transaction, hash, start, end, windowEnd, rawFrom, mid, readClock, readSeconds, cancellationToken);
         }
         catch (PostgresException ex) when (!cancellationToken.IsCancellationRequested
             && ex.SqlState is PostgresErrorCodes.QueryCanceled or PostgresErrorCodes.InFailedSqlTransaction or PostgresErrorCodes.UndefinedTable)
@@ -187,11 +183,11 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
 
     private static async Task<ExactTotals?> ReadExactTotalsCoreAsync(
         NpgsqlConnection connection, NpgsqlTransaction transaction, string hash, DateTime start, DateTime end, DateTime windowEnd, DateTime rawFrom, DailyMidPlan? mid,
-        Stopwatch readClock, CancellationToken cancellationToken)
+        Stopwatch readClock, double readSeconds, CancellationToken cancellationToken)
     {
         async Task<bool> TimeLeftAsync()
         {
-            var left = ExactReadSeconds - readClock.Elapsed.TotalSeconds;
+            var left = readSeconds - readClock.Elapsed.TotalSeconds;
             if (left <= 0)
             {
                 return false;
@@ -203,11 +199,21 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
             return true;
         }
 
-        var firsts = new Dictionary<int, DateTime>();
         if (!await TimeLeftAsync())
         {
             return null;
         }
+
+        var hoursIndexed = await QueryStoreBackgroundIndexes.IsBuiltAsync(
+            connection, transaction, QueryStoreBackgroundIndexes.HashHourlyHourHash, ExactReadSeconds, cancellationToken);
+        var daysIndexed = await QueryStoreBackgroundIndexes.IsBuiltAsync(
+            connection, transaction, QueryStoreBackgroundIndexes.HashDailyDayHash, ExactReadSeconds, cancellationToken);
+        if (!hoursIndexed && !daysIndexed)
+        {
+            return null;
+        }
+
+        var firsts = new Dictionary<int, DateTime>();
 
         await using (var presence = SnapshotCommand(BuildQueryStorePresenceSql(mid is not null), connection, transaction))
         {
@@ -253,7 +259,7 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
             return null;
         }
 
-        var plan = await QueryTagRollupHashRoute.ExactPairsAsync(connection, allowed, end, ExactReadSeconds, cancellationToken);
+        var plan = await QueryTagRollupHashRoute.ExactPairsAsync(connection, allowed, end, ExactReadSeconds, cancellationToken, TimeLeftAsync);
         if (plan is null)
         {
             return null;
@@ -261,13 +267,17 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
 
         /* A day the daily rollup serves is one row per database, so it is exact as a whole day or not at all. */
         bool InMid(DateTime at) => mid is not null && at >= mid.DStart && at < mid.DEnd;
-        plan = plan with { TablePairs = plan.TablePairs.Where(p => !InMid(p.Hour)).ToList() };
+        plan = plan with
+        {
+            TablePairs = hoursIndexed ? plan.TablePairs.Where(p => !InMid(p.Hour)).ToList() : [],
+            DayPairs = daysIndexed ? plan.DayPairs : [],
+        };
         if (!plan.ReadsHashTables || !await TimeLeftAsync())
         {
             return null;
         }
 
-        var totals = await ReadExactSumsAsync(connection, transaction, hash, allowed.Keys.ToArray(), plan, end, cancellationToken);
+        var totals = await ReadExactSumsAsync(connection, transaction, hash, plan, cancellationToken);
 
         /* The hourly arms join whole hours, so a day outside the daily arm is its 24 hours there. */
         var hours = plan.TablePairs
@@ -283,23 +293,16 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
     }
 
     private static async Task<List<(int ServerId, long Executions, long CpuUs, long ElapsedUs)>> ReadExactSumsAsync(
-        NpgsqlConnection connection, NpgsqlTransaction transaction, string hash, int[] servers, QueryTagRollupHashRoute.Plan plan, DateTime end, CancellationToken cancellationToken)
+        NpgsqlConnection connection, NpgsqlTransaction transaction, string hash, QueryTagRollupHashRoute.Plan plan, CancellationToken cancellationToken)
     {
-        var ranges = QueryTagRollupHashRoute.HourlyReadFor(plan, end);
-        await using var command = SnapshotCommand(BuildQueryStoreExactTotalsSql(ranges.RangeFrom.Length, plan.UsesDays), connection, transaction);
+        await using var command = SnapshotCommand(BuildQueryStoreExactTotalsSql(plan.TablePairs.Count > 0, plan.UsesDays), connection, transaction);
         DarlingMcpReadParameters.AddText(command, hash);
-        AddArray(command, NpgsqlDbType.Integer, servers);
         AddArray(command, NpgsqlDbType.Timestamp, plan.TablePairs.Select(p => p.Hour).ToArray());
         AddArray(command, NpgsqlDbType.Integer, plan.TablePairs.Select(p => p.ServerId).ToArray());
         AddArray(command, NpgsqlDbType.Timestamp, plan.DayPairs.Select(p => p.Day).ToArray());
         AddArray(command, NpgsqlDbType.Integer, plan.DayPairs.Select(p => p.ServerId).ToArray());
-        DarlingMcpReadParameters.AddTimestamp(command, plan.UsesDays ? plan.DayPairs.Min(p => p.Day) : end);
-        DarlingMcpReadParameters.AddTimestamp(command, plan.UsesDays ? plan.DayPairs.Max(p => p.Day).AddDays(1) : end);
-        for (var range = 0; range < ranges.RangeFrom.Length; range++)
-        {
-            DarlingMcpReadParameters.AddTimestamp(command, ranges.RangeFrom[range]);
-            DarlingMcpReadParameters.AddTimestamp(command, ranges.RangeTo[range]);
-        }
+        AddArray(command, NpgsqlDbType.Timestamp, plan.TablePairs.Select(p => p.Hour).Distinct().ToArray());
+        AddArray(command, NpgsqlDbType.Timestamp, plan.DayPairs.Select(p => p.Day).Distinct().ToArray());
 
         var totals = new List<(int, long, long, long)>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);

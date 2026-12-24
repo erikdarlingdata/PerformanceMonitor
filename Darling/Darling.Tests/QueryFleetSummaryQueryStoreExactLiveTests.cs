@@ -102,6 +102,11 @@ ORDER BY s.server_id, s.database_name, s.runtime_stats_interval_id, s.collection
                 }
             }
 
+            foreach (var spec in new[] { QueryStoreBackgroundIndexes.HashHourlyHourHash, QueryStoreBackgroundIndexes.HashDailyDayHash })
+            {
+                await QueryStoreBackgroundIndexes.EnsureAsync(connection, spec, NullLogger.Instance, ct);
+            }
+
             return store;
         }
         catch
@@ -204,6 +209,69 @@ ORDER BY s.server_id, s.database_name, s.runtime_stats_interval_id, s.collection
         Assert.Equal(9, rows.Single(r => r.Database == "DbTail").Executions);
         Assert.Equal(7, rows.Single(r => r.Server == "exact-two").Executions);
         Assert.Equal(DarlingMcpQueryFleetSummaryTools.SplitEstimateNote, note);
+    }
+
+    [Fact]
+    public async Task AnIntervalThatBeganBeforeTheWindow_AndWasLastCollectedInTheRawTail_CountsOnceInFull()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await CreateAsync(async (connection, first) =>
+        {
+            /* A one-day interval of day three. The window starts two hours below the raw tail. */
+            await IntervalAsync(connection, One, "DbA", 1, first.AddDays(2), ct, (140, 3), (200, 5), (270, 8));
+        }, ct);
+
+        var (rows, note) = await ReadAsync(store, store.End, 4, ct);
+        Assert.Equal(new Row("exact-one", "DbA", 8, 8, 16), Assert.Single(rows));
+        Assert.Null(note);
+    }
+
+    [Fact]
+    public async Task ATableWithoutItsValidIndex_IsNotRead_AndItsHoursKeepTheRollupAndItsNote()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await CreateAsync(async (connection, first) =>
+        {
+            var rawFrom = first.AddDays(2).AddHours(4);
+            await IntervalAsync(connection, One, "DbA", 1, first.AddHours(10), ct, (20, 7), (65, 10));
+            await IntervalAsync(connection, One, "DbA", 2, rawFrom.AddHours(-3), ct, (40, 2), (70, 4));
+        }, ct);
+
+        var (rows, note) = await ReadAsync(store, store.End, 54, ct);
+        Assert.Equal(14, Assert.Single(rows).Executions);
+        Assert.Null(note);
+
+        /* What a stopped build leaves. The days are the rollup's 17, the hours stay exact. */
+        await ExecAsync(store.Connection, $"UPDATE pg_index SET indisvalid = false WHERE indexrelid = '{QueryStoreBackgroundIndexes.HashDailyDayHashIndexName}'::regclass", ct);
+        (rows, note) = await ReadAsync(store, store.End, 54, ct);
+        Assert.Equal(21, Assert.Single(rows).Executions);
+        Assert.Equal(DarlingMcpQueryFleetSummaryTools.RollupCountingNote, note);
+
+        /* The other way round: the days are exact, the hours are the rollup's 6. */
+        await ExecAsync(store.Connection, $"UPDATE pg_index SET indisvalid = true WHERE indexrelid = '{QueryStoreBackgroundIndexes.HashDailyDayHashIndexName}'::regclass", ct);
+        await ExecAsync(store.Connection, "DROP INDEX " + QueryStoreBackgroundIndexes.HashHourlyHourHashIndexName, ct);
+        (rows, note) = await ReadAsync(store, store.End, 54, ct);
+        Assert.Equal(16, Assert.Single(rows).Executions);
+        Assert.Equal(DarlingMcpQueryFleetSummaryTools.RollupCountingNote, note);
+    }
+
+    [Fact]
+    public async Task AnExactReadThatRunsOutOfTime_LeavesTheRollupAndItsNote()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var store = await CreateAsync((connection, first) => SeedOneDatabaseAsync(connection, first, ct), ct);
+
+        await using var holder = new NpgsqlConnection(store.Scratch.ConnectionString);
+        await holder.OpenAsync(ct);
+        await using var held = await holder.BeginTransactionAsync(ct);
+        await ExecAsync(holder, "LOCK TABLE collect.query_store_hash_hourly IN ACCESS EXCLUSIVE MODE", ct);
+
+        var (rows, _) = await DarlingMcpQueryFleetSummaryTools.ReadQueryStoreSplitAsync(
+            store.Source, DarlingMcpQueryFleetSummaryTools.BuildQueryStoreTailSql(byServerIndex: false), DarlingMcpQueryFleetSummaryTools.BuildQueryStoreRestSql(mid: false),
+            Hash, store.End.AddHours(-54), store.End, store.RawFrom, 50, ct,
+            exactTailSql: DarlingMcpQueryFleetSummaryTools.BuildQueryStoreTailSql(byServerIndex: false, straddlers: true), exactReadSeconds: 2);
+        Assert.Equal(35, Assert.Single(rows).Executions);
+        Assert.Equal(DarlingMcpQueryFleetSummaryTools.RollupCountingNote, DarlingMcpQueryFleetSummaryTools.QueryStoreCountingNote(rows, store.End, store.RawFrom));
     }
 
     [Fact]

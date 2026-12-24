@@ -230,9 +230,11 @@ AND   f.hour < $2";
         HashSet<DateTime> Built, HashSet<(DateTime Hour, int ServerId)> Stale, HashSet<DateTime> LateWriteHours, HashSet<DateTime> FailingHours,
         HashSet<DateTime> BlockedHours, HashSet<(DateTime Day, int ServerId)>? ValidDays);
 
-    /// <summary>Reads <see cref="Validity"/> for the hours <c>[first, wholeEnd)</c>, or null on a store without the hash tables.</summary>
+    /// <summary>Reads <see cref="Validity"/> for the hours <c>[first, wholeEnd)</c>, or null on a store without the hash tables.
+    /// <paramref name="timeLeft"/> is asked before each later statement, and false also gives null.</summary>
     private static async Task<Validity?> ReadValidityAsync(
-        NpgsqlConnection connection, int[] servers, DateTime first, DateTime wholeEnd, int readSeconds, CancellationToken cancellationToken)
+        NpgsqlConnection connection, int[] servers, DateTime first, DateTime wholeEnd, int readSeconds, CancellationToken cancellationToken,
+        Func<Task<bool>>? timeLeft = null)
     {
         await using (var probe = new NpgsqlCommand(ProbeSql, connection) { CommandTimeout = readSeconds })
         {
@@ -240,6 +242,11 @@ AND   f.hour < $2";
             {
                 return null;
             }
+        }
+
+        if (timeLeft is not null && !await timeLeft())
+        {
+            return null;
         }
 
         var built = new HashSet<DateTime>();
@@ -286,6 +293,11 @@ AND   f.hour < $2";
         HashSet<(DateTime Day, int ServerId)>? validDays = null;
         if (CeilDay(first).AddDays(1) <= wholeEnd)
         {
+            if (timeLeft is not null && !await timeLeft())
+            {
+                return null;
+            }
+
             var days = await QueryStoreHashDaily.ReadValidDaysAsync(connection, servers, first, wholeEnd, cancellationToken, readSeconds);
             validDays = days.ToHashSet();
         }
@@ -295,10 +307,12 @@ AND   f.hour < $2";
 
     /// <summary>
     /// #13108: which (day, server) and (hour, server) pairs of <c>[start, end)</c> the hash tables hold exactly, by the checks of
-    /// <see cref="TryPlanAsync"/>. No backlog cut: the caller has another source for every other hour. Null when there is none.
+    /// <see cref="TryPlanAsync"/>. No backlog cut: the caller has another source for every other hour. Null when there is none, or when
+    /// <paramref name="timeLeft"/>, asked between the statements, is false.
     /// </summary>
     public static async Task<Plan?> ExactPairsAsync(
-        NpgsqlConnection connection, IReadOnlyDictionary<int, DateTime> allowed, DateTime end, int readSeconds, CancellationToken cancellationToken)
+        NpgsqlConnection connection, IReadOnlyDictionary<int, DateTime> allowed, DateTime end, int readSeconds, CancellationToken cancellationToken,
+        Func<Task<bool>>? timeLeft = null)
     {
         ArgumentNullException.ThrowIfNull(allowed);
         if (allowed.Count < 1)
@@ -306,7 +320,7 @@ AND   f.hour < $2";
             return null;
         }
 
-        var validity = await ReadValidityAsync(connection, allowed.Keys.ToArray(), CeilHour(allowed.Values.Min()), FloorHour(end), readSeconds, cancellationToken);
+        var validity = await ReadValidityAsync(connection, allowed.Keys.ToArray(), CeilHour(allowed.Values.Min()), FloorHour(end), readSeconds, cancellationToken, timeLeft);
         var plan = validity is null ? null : Split(allowed, end, validity.Built, validity.Stale, validity.ValidDays);
         return plan is { ReadsHashTables: true } ? plan : null;
     }

@@ -431,18 +431,20 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
     /// <paramref name="byServerIndex"/> the arm runs once per server through <see cref="PgTableTuning.QueryStoreServerHashIndexName"/>, giving one index
     /// range per server without relying on PostgreSQL 18's skip scan. The rows are the same. Without the index the arm keeps its one-filter shape.</para>
     /// <para>#13108: with <paramref name="straddlers"/>, $6 names the servers whose last hour below $4 is read from the exact tables. Those keep an interval
-    /// in the hour of its last collection only, so one that began below $4 and was collected again from $4 on is this arm's.</para></summary>
+    /// in the hour of its last collection only, so one that began below $4, or before the window, and was collected again from $4 on is this arm's.</para></summary>
     private static string QueryStoreTailCtes(bool byServerIndex, bool straddlers = false)
     {
         var open = byServerIndex ? "servers AS sv CROSS JOIN LATERAL (" : "(";
         var serverBound = byServerIndex ? "server_id = sv.server_id AND " : "";
         var startsInTail = straddlers
-            ? "(interval_start_time_utc >= $4 OR (server_id = ANY($6::integer[]) AND collection_time >= $4))"
-            : "interval_start_time_utc >= $4";
+            ? "((interval_start_time_utc >= $2 AND interval_start_time_utc >= $4) OR (server_id = ANY($6::integer[]) AND collection_time >= $4))"
+            : "interval_start_time_utc >= $2\n                AND   interval_start_time_utc >= $4";
+        /* An interval that began before the window is placed at the window's start. */
+        var pointTime = straddlers ? "GREATEST(identified.interval_start_time_utc, $2)" : "identified.interval_start_time_utc";
         return $"""
         placed AS
         (
-            SELECT identified.server_id, identified.database_name, identified.interval_start_time_utc AS point_time,
+            SELECT identified.server_id, identified.database_name, {pointTime} AS point_time,
                    identified.execution_count, identified.avg_duration_us, identified.avg_cpu_time_us
             FROM {open}
                 SELECT server_id, database_name, interval_start_time_utc, execution_count, avg_duration_us, avg_cpu_time_us,
@@ -453,7 +455,6 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
                        ) AS rn
                 FROM query_store_stats
                 WHERE {serverBound}query_hash = $1
-                AND   interval_start_time_utc >= $2
                 AND   {startsInTail}
                 AND   interval_start_time_utc < $3
                 AND   collection_time >= GREATEST($2, $4) - interval '1 hour'
@@ -894,7 +895,7 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
     /// </summary>
     internal static async Task<(List<FleetRow> Rows, int Pairs)> ReadQueryStoreSplitAsync(
         NpgsqlDataSource postgres, string tailSql, string restSql, string hash, DateTime start, DateTime windowEnd, DateTime rawFrom, int limit,
-        CancellationToken cancellationToken, DailyMidPlan? mid = null, string? exactTailSql = null)
+        CancellationToken cancellationToken, DailyMidPlan? mid = null, string? exactTailSql = null, double exactReadSeconds = ExactReadSeconds)
     {
         var readClock = Stopwatch.StartNew();
         await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
@@ -906,7 +907,7 @@ public sealed partial class DarlingMcpQueryFleetSummaryTools
 
         var exact = exactTailSql is null
             ? null
-            : await ReadExactTotalsAsync(connection, transaction, hash, start, windowEnd, rawFrom, mid, readClock, cancellationToken);
+            : await ReadExactTotalsAsync(connection, transaction, hash, start, windowEnd, rawFrom, mid, readClock, exactReadSeconds, cancellationToken);
         if (exact is not null)
         {
             tailSql = exactTailSql!;
