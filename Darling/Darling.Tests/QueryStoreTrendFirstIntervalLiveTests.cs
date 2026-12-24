@@ -67,6 +67,7 @@ public sealed class QueryStoreTrendFirstIntervalLiveTests
             await SeedAsync(connection, "hourly", Day.AddHours(hour), TimeSpan.FromHours(1), wide, ct);
         }
 
+        await SeedAsync(connection, "no_end", Day.AddHours(9), TimeSpan.FromHours(1), wide, ct, storesEnd: false);
         if (form == Form.RollupRawTail)
         {
             await TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
@@ -79,6 +80,9 @@ public sealed class QueryStoreTrendFirstIntervalLiveTests
         Assert.Equal([Daily, Day.AddHours(7)], await Read(new(7, 5, 0), new(7, 29, 0)));
         Assert.Equal([Daily, Day.AddHours(7), Day.AddHours(8)], await Read(new(7, 50, 0), new(8, 20, 0)));
         Assert.Equal([Daily, Day.AddHours(7)], await Read(new(7, 0, 0), new(8, 0, 0)));
+        /* A row that stored no end counts from its start. */
+        Assert.Equal([Daily, Day.AddHours(8), Day.AddHours(9)], await Read(new(8, 50, 0), new(9, 20, 0)));
+        Assert.Equal([Daily], await Read(new(9, 5, 0), new(9, 30, 0)));
         /* The day-long interval ends at the start. */
         Assert.Empty(await Read(new(10, 0, 0), new(10, 30, 0)));
     }
@@ -205,11 +209,11 @@ public sealed class QueryStoreTrendFirstIntervalLiveTests
     }
 
     /// <summary>One interval of ten executions, last collected halfway through it.</summary>
-    private static Task SeedAsync(NpgsqlConnection connection, string database, DateTime started, TimeSpan length, bool wide, CancellationToken ct)
+    private static Task SeedAsync(NpgsqlConnection connection, string database, DateTime started, TimeSpan length, bool wide, CancellationToken ct, bool storesEnd = true)
     {
         static string At(DateTime t) => $"timestamp '{t:yyyy-MM-dd HH:mm}'";
         var id = (long)(started - Day.AddDays(-2)).TotalHours;
-        var (first, last, collected, ended) = (At(started.AddMinutes(5)), At(started.AddMinutes(25)), At(started + (length / 2)), At(started + length));
+        var (first, last, collected, ended) = (At(started.AddMinutes(5)), At(started.AddMinutes(25)), At(started + (length / 2)), storesEnd ? At(started + length) : "NULL");
         return ExecAsync(connection, wide
             ? $"""
                 INSERT INTO collect.query_store_interval_wide
