@@ -129,7 +129,7 @@ public partial class InvestigationsWindow : Window
     private void ShowDetail(InvestigationPanelDetail detail)
     {
         var r = detail.Request;
-        var facts = string.Join(" | ", new[]
+        var facts = string.Join(", ", new[]
         {
             "State " + r.State,
             r.ClaimedBy is null ? "no agent" : "agent " + r.ClaimedBy,

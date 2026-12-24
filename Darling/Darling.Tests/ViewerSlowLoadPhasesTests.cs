@@ -1112,7 +1112,7 @@ public sealed class ViewerSlowLoadPhasesTests
     /// <summary>Loads one Queries sub-tab whose store reads <paramref name="reads"/> hands in, on <paramref name="timer"/>, and returns the lines the load wrote.
     /// #9919: the tab's first-open clock, which the sub-tab pick below starts, has its threshold out of reach, so the only line a load writes is the one
     /// <paramref name="timer"/> decides: the test sets that clock's threshold.</summary>
-    private static List<string> LoadQueriesSubTab(int subTabIndex, ViewerServerTab.QueriesSubTabReads reads, ViewerLoadTimer timer, Func<Task>? whileLoading = null)
+    private static List<string> LoadQueriesSubTab(int subTabIndex, ViewerServerTab.QueriesSubTabReads reads, ViewerLoadTimer timer, Func<Task>? whileLoading = null, Action<ViewerServerTab>? loaded = null)
     {
         var lines = new List<string>();
         RunThemed(async () =>
@@ -1136,6 +1136,7 @@ public sealed class ViewerSlowLoadPhasesTests
                 }
 
                 await load;
+                loaded?.Invoke(tab);
             }
             finally
             {
@@ -1144,6 +1145,24 @@ public sealed class ViewerSlowLoadPhasesTests
         });
 
         return lines;
+    }
+
+    [Theory]
+    [InlineData(null, "No Query Store waits in this window.")]
+    [InlineData("Only part of this range was watched.", "Only part of this range was watched.")]
+    public void QueryStoreOverheadGrid_WithNoWaits_SaysWhy(string? note, string expected)
+    {
+        string? shown = null;
+        LoadQueriesSubTab(7, new ViewerServerTab.QueriesSubTabReads
+        {
+            ClutterDataStart = (_, _) => Task.FromResult<DateTime?>(null),
+            Clutter = (_, _) => Task.FromResult(new ViewerDataService.QueryStoreClutterResult(
+                new List<ViewerDataService.QueryStoreClutterRow>(), new ViewerDataService.QueryStoreOverheadSummary { WaitsNote = note })),
+        }, new ViewerLoadTimer(OutOfReachMs), loaded: tab =>
+            shown = ((Grid)((DataGrid)tab.FindName("QueryStoreOverheadGrid")).Parent).Children.OfType<TextBlock>()
+                .SingleOrDefault(block => block.Visibility == Visibility.Visible)?.Text);
+
+        Assert.Equal(expected, shown);
     }
 
     [Theory]

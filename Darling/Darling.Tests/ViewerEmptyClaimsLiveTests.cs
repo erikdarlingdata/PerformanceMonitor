@@ -29,7 +29,7 @@ public sealed class ViewerEmptyClaimsLiveTests
     private const int Watched = 9301;
     private const int Stopped = 9302;
     private const int Failed = 9303;
-    private const string NoJobs = "No job runs recorded in the selected time range";
+    private const string NoJobs = "No job runs recorded in this window.";
 
     [Fact]
     public async Task AnEmptyScreen_ClaimsNothingHappened_OnlyForAWatchedRange()
@@ -142,7 +142,7 @@ public sealed class ViewerEmptyClaimsLiveTests
 
                 /* #13021: the Block Chain message. */
                 var chain = await viewer.NoBlockChainTextAsync(id, 57, pairRows: 0, end.AddHours(-1), end, t => $"{t:yyyy-MM-dd HH:mm}");
-                Assert.StartsWith("No reconstructable blocking chain for SPID 57 in the selected range.", chain, StringComparison.Ordinal);
+                Assert.StartsWith("No reconstructable blocking chain for SPID 57 in this window.", chain, StringComparison.Ordinal);
                 Assert.Equal(id == Watched, chain.Contains("The session may not have been blocked", StringComparison.Ordinal));
                 Assert.Equal(id == Stopped, chain.Contains("Only ", StringComparison.Ordinal));
                 Assert.Equal(id == Failed, chain.Contains("no run succeeded", StringComparison.Ordinal));
@@ -198,7 +198,7 @@ public sealed class ViewerEmptyClaimsLiveTests
                 await using (var tag = new NpgsqlCommand("INSERT INTO config.query_tags (name) SELECT 'fixture' WHERE NOT EXISTS (SELECT 1 FROM config.query_tags)", connection)) await tag.ExecuteNonQueryAsync(ct);
                 var byTag = await viewer.GetQueryTagRollupDataAsync([id], hour, end, ct);
                 var deadlocks = QueryTagUsageView.Build(byTag, [(id, "s" + id)], allServers: false, tagFilter: null).Tables.Single(t => t.Section == "deadlocks");
-                Assert.StartsWith(starts ?? "No deadlock graphs in the window.", deadlocks.Message, StringComparison.Ordinal);
+                Assert.StartsWith(starts ?? "None in this time range.", deadlocks.Message, StringComparison.Ordinal);
             }
 
             /* All Servers: the first server that was not watched to the end is named. */
@@ -236,6 +236,48 @@ public sealed class ViewerEmptyClaimsLiveTests
             await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
             await scratch.DisposeAsync();
         }
+    }
+
+    /// <summary>#13066: an empty capture-session surface says a watched range lost events, and an unwatched range gives only its own sentence.</summary>
+    [Theory]
+    [InlineData("blocked_process_report")]
+    [InlineData("deadlocks")]
+    public async Task AnEmptyCaptureSurface_SaysTheLoss_OnlyOverAWatchedRange(string collector)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live Viewer lost-events cases.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var now = DateTime.UtcNow;
+        var end = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, DateTimeKind.Utc);
+        await SeedAsync(connection, end, ct);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+
+        Task<string?> SaidAsync(int id) => viewer.UnwatchedOrLossAsync(id, collector, null, "Nothing here.", end.AddHours(-1), end, at => $"<{at:HH:mm}>");
+        async Task PlantAsync(string note)
+        {
+            await using var set = new NpgsqlCommand(
+                "UPDATE collect.collection_log SET error_message = $1 WHERE collector_name = $2 AND status = 'SUCCESS' AND collection_time = $3", connection);
+            set.Parameters.AddWithValue(note);
+            set.Parameters.AddWithValue(collector);
+            set.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(end.AddMinutes(-40), DateTimeKind.Unspecified) });
+            Assert.Equal(2, await set.ExecuteNonQueryAsync(ct));
+        }
+
+        Assert.Null(await SaidAsync(Watched));
+        var unwatched = await SaidAsync(Stopped);
+        Assert.StartsWith("Only ", unwatched, StringComparison.Ordinal);
+
+        await PlantAsync("ring_buffer_evicted=12 ring_buffer_loss_window_s=60 ring_buffer_events_limit=1000");
+        Assert.StartsWith("Nothing here, but the ring buffer lost events", await SaidAsync(Watched), StringComparison.Ordinal);
+        Assert.Equal(unwatched, await SaidAsync(Stopped));
+
+        await PlantAsync("ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60 ring_buffer_events_limit=1000");
+        Assert.StartsWith($"Nothing here, but the collector run at <{end.AddMinutes(-40):HH:mm}> found", await SaidAsync(Watched), StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -434,12 +476,12 @@ public sealed class ViewerEmptyClaimsLiveTests
         {
             foreach (var (window, load, own) in new (System.Windows.Window, string, string)[]
             {
-                (new WaitDrillDownWindow(viewer, id, "s", "PAGEIOLATCH_SH", start, end), "LoadDataAsync", "in the selected time range."),
-                (new WaitDrillDownWindow(viewer, id, "s", "LCK_M_X", start, end), "LoadDataAsync", "No query-level data found for LCK_M_X in the selected time range."),
-                (new WaitDrillDownWindow(viewer, id, "s", "SOS_SCHEDULER_YIELD", start, end), "LoadDataAsync", "No query snapshots found in the selected time range."),
-                (new ProcedureHistoryWindow(viewer, id, "Db", "dbo", "p", start, end), "LoadHistoryAsync", "No history data found for this procedure in the selected time range."),
-                (new QueryStatsHistoryWindow(viewer, id, "s", "Db", "0x11", "SELECT 1", start, end), "LoadHistoryAsync", "No history data found for this query in the selected time range."),
-                (new QueryStoreHistoryWindow(viewer, id, "s", "Db", 11, 22, "SELECT 1", start, end), "LoadHistoryAsync", "No history data found for this query in the selected time range."),
+                (new WaitDrillDownWindow(viewer, id, "s", "PAGEIOLATCH_SH", start, end), "LoadDataAsync", "in this window."),
+                (new WaitDrillDownWindow(viewer, id, "s", "LCK_M_X", start, end), "LoadDataAsync", "No query-level data found for LCK_M_X in this window."),
+                (new WaitDrillDownWindow(viewer, id, "s", "SOS_SCHEDULER_YIELD", start, end), "LoadDataAsync", "No query snapshots found in this window."),
+                (new ProcedureHistoryWindow(viewer, id, "Db", "dbo", "p", start, end), "LoadHistoryAsync", "No history data found for this procedure in this window."),
+                (new QueryStatsHistoryWindow(viewer, id, "s", "Db", "0x11", "SELECT 1", start, end), "LoadHistoryAsync", "No history data found for this query in this window."),
+                (new QueryStoreHistoryWindow(viewer, id, "s", "Db", 11, 22, "SELECT 1", start, end), "LoadHistoryAsync", "No history data found for this query in this window."),
             })
             {
                 await (Task)window.GetType().GetMethod(load, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(window, [])!;

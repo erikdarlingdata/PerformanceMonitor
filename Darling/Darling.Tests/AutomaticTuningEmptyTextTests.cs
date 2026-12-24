@@ -49,7 +49,7 @@ public sealed class AutomaticTuningEmptyTextTests
         }
         else
         {
-            Assert.StartsWith("No plan correction data collected for this server yet", message, StringComparison.Ordinal);
+            Assert.StartsWith("No plan correction data has been collected for this server yet", message, StringComparison.Ordinal);
             Assert.Contains("has not stored a cycle", message, StringComparison.Ordinal);
             Assert.DoesNotContain("has no automatic tuning", message, StringComparison.Ordinal);
         }

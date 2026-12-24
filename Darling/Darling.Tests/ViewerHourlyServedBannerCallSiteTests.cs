@@ -35,7 +35,7 @@ public sealed class ViewerHourlyServedBannerCallSiteTests
     private static readonly DateTime FirstBucket = WindowStart.AddDays(1);
     private static readonly DateTime RawFloor = WindowStart.AddDays(4);
     private const string Suffix = " - aggregated hourly";
-    private const string SlicerStart = " · slicer since ";
+    private const string SlicerStart = ", slicer since ";
 
     /// <summary>The banner each draw gives for the grid: the load's, then the slicer changes' (the whole window, then a selection that starts later).</summary>
     private sealed record Draws(string Load, string SlicerChangeWholeWindow, string SlicerChangeLaterSelection, bool LoadDecidedRollup);

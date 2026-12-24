@@ -284,7 +284,7 @@ public sealed class ViewerAzureSqlDatabaseGapCoverageTests
         Assert.Equal("n/a", ViewerServerTab.MemoryModelText("N/A"));
         Assert.Equal("CONVENTIONAL", ViewerServerTab.MemoryModelText("CONVENTIONAL"));
         Assert.Equal("LOCK_PAGES", ViewerServerTab.MemoryModelText("LOCK_PAGES"));
-        Assert.Equal("", ViewerServerTab.MemoryModelText(""));
+        Assert.Equal("--", ViewerServerTab.MemoryModelText(""));
     }
 
     private static string Squash(string sql) => Regex.Replace(sql, @"\s+", " ").Trim();

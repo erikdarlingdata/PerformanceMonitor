@@ -65,7 +65,7 @@ public partial class ViewerServerTab
         var text = QueryStatsGrid.Visibility == Visibility.Visible
             ? TopQueriesEmptyText.Text(_queryStatsRowCount, QueryStatsSlicer.HasData)
             : null;
-        QueryStatsEmptyMessage.Text = text ?? "";
+        PerformanceMonitor.Ui.EmptyState.SetMessage(QueryStatsEmptyMessage, text ?? "");
         QueryStatsEmptyMessage.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
     }
     private string _procStatsSlicerMetric = "TotalCpu";
@@ -401,7 +401,7 @@ public partial class ViewerServerTab
     internal static HourlyServed? ProcStatsHourlyServedOnSlicerChange(ViewerRoutedRead<ViewerProcedureStatsRow> read, bool loadedSlicerReadsRollup) =>
         HourlyServedOf(read.Tier, read.HourlyFirstBucket, loadedSlicerReadsRollup);
 
-    private const string ProcedureStatsEmptyText = "No procedure executions in the selected time window.";
+    private const string ProcedureStatsEmptyText = "No procedure executions in this window.";
 
     /* #13050: what the empty Top Procedures grid was told of its range, so the strip above it does not ask again. Null when the grid has rows. */
     private (DateTime StartUtc, DateTime EndUtc, bool ReadRaw, string? Sentence)? _procStatsGridNote;
@@ -418,7 +418,7 @@ public partial class ViewerServerTab
         if (read.Rows.Count == 0)
         {
             var readRaw = read.Tier == "raw";
-            var claim = await _dataService.EmptyRangeClaimAsync(_server.ServerId, "procedure_stats", startUtc, endUtc, readRaw);
+            var claim = await EmptyRoutedRangeNoteAsync("procedure_stats", startUtc, endUtc, readRaw);
             if (mine.IsNewest)
             {
                 _procStatsGridNote = (startUtc, endUtc, readRaw, claim);
@@ -674,8 +674,8 @@ public partial class ViewerServerTab
                 {
                     var showingSince = BannerTime(servedStart!.Value);
                     text = $"Showing since {showingSince}{startReason}"
-                        + (widePlan?.Source?.BannerNote() is { } rollupNote ? $" · {rollupNote}" : string.Empty)
-                        + (slicerSince is null || slicerSince == showingSince ? string.Empty : $" · slicer since {slicerSince}");
+                        + (widePlan?.Source?.BannerNote() is { } rollupNote ? $", {rollupNote}" : string.Empty)
+                        + (slicerSince is null || slicerSince == showingSince ? string.Empty : $", slicer since {slicerSince}");
                 }
                 else if (hourlyServed && hourly!.Value.FirstBucket is null)
                 {
@@ -684,7 +684,7 @@ public partial class ViewerServerTab
                 else if (hourlyServed)
                 {
                     text = $"Showing {BannerTime(requestedStartUtc)}"
-                        + (slicerSince is null ? string.Empty : $" · slicer since {slicerSince}");
+                        + (slicerSince is null ? string.Empty : $", slicer since {slicerSince}");
                 }
                 else
                 {
@@ -728,7 +728,7 @@ public partial class ViewerServerTab
         if (tableSlicerSince is not null)
         {
             banner.Text = (truncated
-                ? $"Showing since {gridSince} · slicer since {tableSlicerSince}"
+                ? $"Showing since {gridSince}, slicer since {tableSlicerSince}"
                 : $"Slicer since {tableSlicerSince} (the grid shows the full window)") + tierSuffix;
         }
         else
@@ -844,7 +844,7 @@ public partial class ViewerServerTab
         var gridNamesStart = false;
         if (read.Rows.Count == 0)
         {
-            var claim = await _dataService.EmptyRangeClaimAsync(_server.ServerId, "query_store", startUtc, endUtc, readRaw: read.Source == "raw");
+            var claim = await EmptyRoutedRangeNoteAsync("query_store", startUtc, endUtc, readRaw: read.Source == "raw");
             var afterRange = floorTask.IsCompletedSuccessfully ? QueryStoreRegressionsStartAfterRangeText(floorTask.Result, endUtc) : null;
             gridNamesStart = claim is null && afterRange is not null;
             EmptyState.SetText(QueryStoreRegressionsGrid, claim ?? afterRange ?? QueryStoreRegressionsEmptyText);
@@ -945,7 +945,7 @@ public partial class ViewerServerTab
     /// "nothing got worse".
     /// </summary>
     internal const string QueryStoreRegressionsEmptyText =
-        "No regressions to show. Each query is compared with the 7 days before the selected range, so a range that reaches back to the start of the stored Query Store data has nothing earlier to compare with.";
+        "No regressions. A range that reaches the start of the stored Query Store data has nothing earlier to compare with.";
 
     /// <summary>
     /// The banner text for a grid whose read left databases out (#6654), or null when none were left out. The grid has no
@@ -1041,7 +1041,7 @@ public partial class ViewerServerTab
 
     /// <summary>What the regressions banner adds when the store starts at or after the range's start (#6750).</summary>
     internal const string QueryStoreRegressionsEmptyBaselineSuffix =
-        " · the baseline holds no hours, so timeouts and errors are flagged on recent runs alone, and a cost flag can come only from a run before the window that was collected later";
+        ". The baseline holds no hours, so timeouts and errors are flagged on recent runs alone, and a cost flag can come only from a run before the window that was collected later";
 
     /// <summary>
     /// Loads the Plan Corrections grid (#1952), the engine's own automatic plan correction recommendations over the toolbar's
@@ -1059,7 +1059,9 @@ public partial class ViewerServerTab
         if (rows.Count == 0)
         {
             ApplyPlanCorrectionEmptyTexts(PlanCorrectionTarget());
-            if (await Timed(timer, "watched range read", EmptyRangeNoteAsync("plan_correction", startUtc, endUtc)) is { } note)
+            /* Where the version has no automatic tuning, the grid already says so. */
+            if (_planCorrectionOwnText == PlanCorrectionsQuietWindowText
+                && await Timed(timer, "watched range read", EmptyRangeNoteAsync("plan_correction", startUtc, endUtc)) is { } note)
             {
                 PerformanceMonitor.Ui.EmptyState.SetText(PlanCorrectionGrid, note);
             }
@@ -1165,11 +1167,13 @@ public partial class ViewerServerTab
         }
 
         _queryStatsSlicerData = data;
-        _queryStatsSlicerMetric = "TotalCpu";
+        /* #12805: the grid under the strip opens sorted by total duration, so the strip does too. */
+        _queryStatsSlicerMetric = "TotalElapsed";
+        foreach (var bucket in data) bucket.Value = bucket.TotalElapsed;
         if (data.Count == 0)
-            await ShowEmptyStripWatchedAsync(QueryStatsSlicer, "No query statistics in the selected time window.", "query_stats", startUtc, endUtc, readRaw: !_queryStatsSlicerReadsRollup, timer);
+            await ShowEmptyStripWatchedAsync(QueryStatsSlicer, "No query statistics in this window.", "query_stats", startUtc, endUtc, readRaw: !_queryStatsSlicerReadsRollup, timer);
         else
-            QueryStatsSlicer.LoadData(data, "Total CPU (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
+            QueryStatsSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
         UpdateQueryStatsEmptyMessage();
     }
 
@@ -1243,11 +1247,12 @@ public partial class ViewerServerTab
         }
 
         _procStatsSlicerData = data;
-        _procStatsSlicerMetric = "TotalCpu";
+        _procStatsSlicerMetric = "TotalElapsed";
+        foreach (var bucket in data) bucket.Value = bucket.TotalElapsed;
         if (data.Count == 0)
-            await ShowEmptyStripWatchedAsync(ProcStatsSlicer, "No procedure statistics in the selected time window.", "procedure_stats", startUtc, endUtc, readRaw: !_procStatsSlicerReadsRollup, timer);
+            await ShowEmptyStripWatchedAsync(ProcStatsSlicer, "No procedure statistics in this window.", "procedure_stats", startUtc, endUtc, readRaw: !_procStatsSlicerReadsRollup, timer);
         else
-            ProcStatsSlicer.LoadData(data, "Total CPU (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
+            ProcStatsSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
     }
 
     private async void OnProcStatsSlicerChanged(object? sender, SlicerRangeEventArgs e)
@@ -1308,7 +1313,8 @@ public partial class ViewerServerTab
     {
         var (data, plan) = await read;
         _queryStoreSlicerData = data;
-        _queryStoreSlicerMetric = "TotalCpu";
+        _queryStoreSlicerMetric = "TotalElapsed";
+        foreach (var bucket in data) bucket.Value = bucket.TotalElapsed;
         if (data.Count == 0)
         {
             QueryStoreSlicer.ShowEmpty(PendingStripText());
@@ -1316,11 +1322,11 @@ public partial class ViewerServerTab
                 async () => await ReadRangeNoteAsync("query_store", startUtc, endUtc, readRaw: plan is null, timer) ?? QueryStoreEmptyWindowText);
         }
         else
-            QueryStoreSlicer.LoadData(data, "Total CPU (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
+            QueryStoreSlicer.LoadData(data, "Total Duration (ms)", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
     }
 
     /// <summary>What the Query Store panel says over a window that holds no rows.</summary>
-    internal const string QueryStoreEmptyWindowText = PerformanceMonitor.Common.McpHelpers.QueryStoreNoIntervalInPanelWindow;
+    internal const string QueryStoreEmptyWindowText = PerformanceMonitor.Common.McpHelpers.QueryStoreNoIntervalInPanelWindowShort;
 
     /// <summary>
     /// #8541: follows the Query Store panel saying its window is empty. It asks the store why
@@ -1344,15 +1350,22 @@ public partial class ViewerServerTab
 
         var (readableSecondary, staleCapture) = await dataService.GetQueryStoreEmptyReasonAsync(server.ServerId, server.DisplayName);
         var text = readableSecondary;
+        string? detail = null;
         if (text is null)
         {
-            var window = windowText is null ? shown : await windowText();
-            text = staleCapture is null ? window : window + " " + staleCapture;
+            /* #12805: the panel keeps the capture's age in view. The collector's schedule goes to the tooltip. */
+            text = windowText is null ? shown : await windowText();
+            detail = text == QueryStoreEmptyWindowText ? PerformanceMonitor.Common.McpHelpers.QueryStoreNoIntervalInPanelWindow : null;
+            if (staleCapture is not null)
+            {
+                detail = (detail ?? text) + " " + staleCapture;
+                text += " " + PerformanceMonitor.Common.ShortText.FirstSentence(staleCapture, max: 0);
+            }
         }
 
         if (ReferenceEquals(slicer.EmptyText, shown))
         {
-            slicer.ShowEmpty(text);
+            slicer.ShowEmpty(text, detail);
         }
     }
 

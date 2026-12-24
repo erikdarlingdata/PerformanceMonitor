@@ -445,16 +445,16 @@ public partial class CustomViewsWindow : Window
         }
     }
 
-    private async void Rename_Click(object sender, RoutedEventArgs e) => await ChangeStoredViewAsync(
+    private void Rename_Click(object sender, RoutedEventArgs e) => ChangeStoredView(
         "Rename Custom View", "New name:", view => view.Name, CustomViewStore.MaxNameLength, false,
         (view, name) => (name, view.Folder), "renamed");
 
-    private async void Move_Click(object sender, RoutedEventArgs e) => await ChangeStoredViewAsync(
+    private void Move_Click(object sender, RoutedEventArgs e) => ChangeStoredView(
         "Move Custom View", "Folder (leave empty for the top level):", view => view.Folder ?? string.Empty, CustomViewStore.MaxFolderLength, true,
         (view, folder) => (view.Name, folder.Length == 0 ? null : folder), "moved");
 
     /// <summary>Renames or moves the stored view: its saved definition is written back unchanged, under the version loaded.</summary>
-    private async Task ChangeStoredViewAsync(
+    private void ChangeStoredView(
         string title, string prompt, Func<CustomView, string> initial, int maxLength, bool allowEmpty,
         Func<CustomView, string, (string Name, string? Folder)> apply, string verb)
     {
@@ -469,23 +469,25 @@ public partial class CustomViewsWindow : Window
             return;
         }
 
-        var answer = Prompt(title, prompt, initial(view), maxLength, allowEmpty);
-        if (answer is null)
+        /* The prompt stays open until the change is saved, so a refused name can be corrected in place (#12805). */
+        new TagNameDialog(title, prompt, initial(view), maxLength, allowEmpty)
         {
-            return;
-        }
-
-        try
-        {
-            var (name, folder) = apply(view, answer);
-            var result = await _dataService.UpdateCustomViewAsync(
-                view.Id, name, view.Description, view.DefinitionJson, view.Version, folder);
-            await ShowResultAsync(result, verb);
-        }
-        catch (Exception ex)
-        {
-            ShowError("Could not change the custom view", ex);
-        }
+            Owner = this,
+            Save = async answer =>
+            {
+                try
+                {
+                    var (name, folder) = apply(view, answer);
+                    var result = await _dataService.UpdateCustomViewAsync(
+                        view.Id, name, view.Description, view.DefinitionJson, view.Version, folder);
+                    return await ShowResultAsync(result, verb) ? null : EditorStatus.Text;
+                }
+                catch (Exception ex)
+                {
+                    return $"Could not change the custom view: {ex.Message}";
+                }
+            },
+        }.ShowDialog();
     }
 
     private async void Delete_Click(object sender, RoutedEventArgs e)

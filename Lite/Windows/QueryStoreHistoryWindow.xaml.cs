@@ -95,6 +95,7 @@ public partial class QueryStoreHistoryWindow : Window
             }
 
             _filterManager!.UpdateData(_historyData);
+            ApplyDefaultDescendingByCollectionTime();
 
             if (_historyData.Count > 0)
             {
@@ -107,16 +108,16 @@ public partial class QueryStoreHistoryWindow : Window
                 var zone = _displayZone();
                 var first = ServerTimeHelper.FormatInstant(_historyData.First().CollectionTime, zone, "MM/dd HH:mm");
                 var last = ServerTimeHelper.FormatInstant(_historyData.Last().CollectionTime, zone, "MM/dd HH:mm");
-                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)} | " +
-                                   $"Total Executions: {totalExec:N0} | " +
+                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)}, " +
+                                   $"Total Executions: {totalExec:N0}, " +
                                    (planCount > 1 ? $"{planCount} different plans" : "Single plan");
             }
             else
             {
                 /* #13021: a range the collector did not watch says so. */
                 var emptyZone = _displayZone();
-                SummaryText.Text = await System.Threading.Tasks.Task.Run(() => _dataService.EmptyRangeClaimAsync(_serverId, "query_store", _hoursBack, null, null, emptyZone))
-                    ?? "No history data found for this query in the selected time range.";
+                PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await System.Threading.Tasks.Task.Run(() => _dataService.EmptyRangeClaimAsync(_serverId, "query_store", _hoursBack, null, null, emptyZone))
+                    ?? "No history data found for this query in this window.");
             }
 
             UpdateChart();
@@ -125,6 +126,19 @@ public partial class QueryStoreHistoryWindow : Window
         {
             SummaryText.Text = $"Error loading history: {DuckDbMemoryLimitSetting.Describe(ex)}";
         }
+    }
+
+    /// <summary>
+    /// #12805: the grid opens newest first, as the Viewer's does. Only the grid's view is reordered: the read stays ascending for
+    /// the chart and the summary. Skipped when a sort exists.
+    /// </summary>
+    private void ApplyDefaultDescendingByCollectionTime()
+    {
+        if (HistoryDataGrid.Items.SortDescriptions.Count != 0)
+            return;
+
+        HistoryDataGrid.Items.SortDescriptions.Add(new System.ComponentModel.SortDescription(
+            nameof(QueryStoreHistoryRow.CollectionTime), System.ComponentModel.ListSortDirection.Descending));
     }
 
     private void UpdateChart()

@@ -84,8 +84,8 @@ public partial class ServerTab : UserControl
                 /* The note stands in only for the panel's own text. Whatever else the loader wrote there (an engine gap, a skipped
                    run, a failed read) says more, before and after something is collected. */
                 var ownText = block.Tag as string ?? "";
-                if (block.Text == (note is null ? _nothingNoteShown : ownText) || (note is not null && block.Text == _nothingNoteShown))
-                    block.Text = note ?? ownText;
+                if (Says(block, _nothingNoteShown) || (note is not null && Says(block, ownText)))
+                    PerformanceMonitor.Ui.EmptyState.SetMessage(block, note ?? ownText);
             }
             else if (note is not null && block.Text.StartsWith("Showing since", StringComparison.Ordinal))
             {
@@ -95,6 +95,10 @@ public partial class ServerTab : UserControl
 
         _nothingNoteShown = note;
     }
+
+    /* A block holds a text as written (XAML) or as SetMessage shows it: shortened, collector names as words. */
+    private static bool Says(TextBlock block, string? text) =>
+        text is not null && (block.Text == text || block.Text == PerformanceMonitor.Ui.EmptyState.ShownText(text));
 
     /* Runs before the tab's loaders write anything, so the Tag holds the panel's own text and not a note. */
     private void KeepOwnEmptyTexts()
@@ -272,6 +276,65 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>
+    /// For a grid whose only message is its empty text (#12805): with no rows it says the note in place of
+    /// <paramref name="ownText"/>. A grid with rows reads nothing.
+    /// </summary>
+    private System.Threading.Tasks.Task ShowGridNoteAsync(DataGrid grid, string collectorName, int rowCount, string ownText) =>
+        ShowGridNoteAsync(grid, rowCount, ownText, () => GridNoteAsync(collectorName));
+
+    /// <summary>The note of an empty grid, or null. The whole-server note wins over everything but the engine's.</summary>
+    private async System.Threading.Tasks.Task<string?> GridNoteAsync(string collectorName)
+    {
+        var note = await ReadGridNoteAsync(
+            _dataService, _serverId, _server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition);
+
+        return EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition) is null
+            ? NothingNote ?? note
+            : note;
+    }
+
+    internal static async System.Threading.Tasks.Task ShowGridNoteAsync(
+        DataGrid grid, int rowCount, string ownText, Func<System.Threading.Tasks.Task<string?>> readNote)
+    {
+        if (rowCount > 0)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetText(grid, ownText);
+            return;
+        }
+
+        var note = await readNote();
+
+        /* A newer read may have filled the grid meanwhile. */
+        if (grid.Items.Count > 0)
+            return;
+
+        PerformanceMonitor.Ui.EmptyState.SetText(grid, note ?? ownText);
+        PerformanceMonitor.Ui.EmptyState.Show(grid, true);
+    }
+
+    /// <summary>The engine gap, skipped-run or never-ran sentence for an empty grid, or null. A failed read makes no claim.</summary>
+    internal static async System.Threading.Tasks.Task<string?> ReadGridNoteAsync(
+        LocalDataService data, int serverId, string serverName, bool isAzureSqlDatabase, string collectorName,
+        AwsRdsKind awsRdsKind, int sqlMajorVersion, int engineEdition)
+    {
+        string? skipped = null;
+        var runs = CollectorRunHistory.Empty;
+        try
+        {
+            (skipped, runs) = await System.Threading.Tasks.Task.Run(async () =>
+                (await SkippedRunNoteAsync(data, serverId, serverName, collectorName), await data.GetCollectorRunHistoryAsync(serverId)));
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            AppLogger.Info("ServerTab", $"[{serverName}] {collectorName} run history read failed: {ex.Message}");
+        }
+
+        var gap = EngineGapStateFromRuns(
+            serverName, isAzureSqlDatabase, collectorName, 0, skipped, runs, awsRdsKind, sqlMajorVersion, engineEdition);
+        return gap.Visibility == Visibility.Visible ? gap.Text : null;
+    }
+
+    /// <summary>
     /// Fills the empty-state note by <see cref="EngineGapStateFromRuns"/>. With <paramref name="keepsOwnEmptyText"/> (a change grid that
     /// already says "no changes") the gap sentence replaces that text until the gap is gone.
     /// </summary>
@@ -307,7 +370,7 @@ public partial class ServerTab : UserControl
             gapShows = true;
         }
 
-        message.Text = gapShows ? gap.Text : ownText;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(message, gapShows ? gap.Text : ownText);
         message.Visibility = gapShows || (keepsOwnEmptyText && rowCount == 0) ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -392,7 +455,7 @@ public partial class ServerTab : UserControl
         if (rowCount == 0 && NothingNote is { } nothing && visibility != Visibility.Visible)
             (text, visibility) = (nothing, Visibility.Visible);
 
-        TempDbNoDataMessage.Text = text;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(TempDbNoDataMessage, text);
         TempDbNoDataMessage.Visibility = visibility;
     }
 

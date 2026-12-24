@@ -184,8 +184,8 @@ public sealed class ViewerUnwatchedChartsLiveTests
         var end = DateTime.UtcNow;
         foreach (var (index, load, name, own) in new[]
         {
-            (3, "LoadTopQueriesAsync", "QueryStats", "No query statistics in the selected time window."),
-            (4, "LoadTopProceduresAsync", "ProcStats", "No procedure statistics in the selected time window."),
+            (3, "LoadTopQueriesAsync", "QueryStats", "No query statistics in this window."),
+            (4, "LoadTopProceduresAsync", "ProcStats", "No procedure statistics in this window."),
             (5, "LoadQueryStoreAsync", "QueryStore", ViewerServerTab.QueryStoreEmptyWindowText),
         })
         {

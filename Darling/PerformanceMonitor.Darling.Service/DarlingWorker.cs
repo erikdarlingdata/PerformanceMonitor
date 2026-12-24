@@ -1785,6 +1785,7 @@ LIMIT 1";
 
     /* #5632 step 7: where the worker publishes its store owner data source for the force and unforce tools. Null in a test-built worker. */
     private readonly StoreOwnerSource? _ownerSource;
+    private readonly DarlingPersonalTokenSnapshot? _personalTokenSnapshot;
     /* #6066: the store's pseudonym key, read over the owner connection the first time a metadataOnly webhook token needs it. */
     private readonly PseudonymKeySource? _pseudonymKeys;
     /* #7041: where the running evaluator is published for send_daily_health_report_now. Null in a test-constructed worker. */
@@ -1845,11 +1846,12 @@ LIMIT 1";
        and at each hourly flush); its own reads never go through admission. */
     private readonly ReadAdmission? _readAdmission;
 
-    public DarlingWorker(ILogger<DarlingWorker> logger, ILoggerFactory loggerFactory, McpRuntimeState mcpState, WebRuntimeState webState, MonitoredServerRegistryState registryState, CollectorRuntimeState collectorState, WebTlsCertificateState webTlsCertState, BaselineCache baselineCache, ReadLatencyAccumulator readLatency, SlowReadLog? slowReads = null, McpTlsCertificateState? mcpTlsCertState = null, ReadAdmission? readAdmission = null, StoreOwnerSource? ownerSource = null, PseudonymKeySource? pseudonymKeys = null, DailyHealthReportHub? dailyReportHub = null, PerformanceMonitor.Darling.Service.Chat.SlackListenerRuntimeState? slackListenerState = null, PerformanceMonitor.Darling.Service.Mcp.PasswordKeyStartupFacts? passwordKeyFacts = null)
+    public DarlingWorker(ILogger<DarlingWorker> logger, ILoggerFactory loggerFactory, McpRuntimeState mcpState, WebRuntimeState webState, MonitoredServerRegistryState registryState, CollectorRuntimeState collectorState, WebTlsCertificateState webTlsCertState, BaselineCache baselineCache, ReadLatencyAccumulator readLatency, SlowReadLog? slowReads = null, McpTlsCertificateState? mcpTlsCertState = null, ReadAdmission? readAdmission = null, StoreOwnerSource? ownerSource = null, PseudonymKeySource? pseudonymKeys = null, DailyHealthReportHub? dailyReportHub = null, PerformanceMonitor.Darling.Service.Chat.SlackListenerRuntimeState? slackListenerState = null, PerformanceMonitor.Darling.Service.Mcp.PasswordKeyStartupFacts? passwordKeyFacts = null, IServiceProvider? services = null)
     {
         _passwordKeyFacts = passwordKeyFacts;
         _slackListenerState = slackListenerState;
         _ownerSource = ownerSource;
+        _personalTokenSnapshot = services?.GetService(typeof(DarlingPersonalTokenSnapshot)) as DarlingPersonalTokenSnapshot;
         _pseudonymKeys = pseudonymKeys;
         _dailyReportHub = dailyReportHub;
         _slowReads = slowReads;

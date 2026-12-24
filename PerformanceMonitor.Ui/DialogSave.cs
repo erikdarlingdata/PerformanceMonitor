@@ -45,6 +45,21 @@ public sealed class DialogSave
         RunSave(save);
     }
 
+    /// <summary>Shows why the form cannot be saved as it stands. The dialog stays open.</summary>
+    public void Refuse(string refusal)
+    {
+        _status.Text = refusal;
+        _status.SetResourceReference(TextBlock.ForegroundProperty, "WarningTextBrush");
+        _status.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>Takes the last refusal off the screen, so a new attempt starts without it.</summary>
+    public void ClearRefusal()
+    {
+        _status.Text = "";
+        _status.Visibility = Visibility.Collapsed;
+    }
+
     private async void RunSave(Func<Task<string?>> save)
     {
         _saveButton.IsEnabled = false;
@@ -64,9 +79,7 @@ public sealed class DialogSave
         _saveButton.IsEnabled = true;
         if (refusal is not null)
         {
-            _status.Text = refusal;
-            _status.SetResourceReference(TextBlock.ForegroundProperty, "WarningTextBrush");
-            _status.Visibility = Visibility.Visible;
+            Refuse(refusal);
             return;
         }
 

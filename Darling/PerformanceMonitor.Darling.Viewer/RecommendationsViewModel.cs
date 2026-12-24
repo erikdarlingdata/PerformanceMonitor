@@ -193,8 +193,8 @@ public sealed class RecommendationCardViewModel
     /// <summary>Whether a database line should be shown at all.</summary>
     public bool HasDatabase => Core.HasDatabase;
 
-    /// <summary>The operator-facing advice prose.</summary>
-    public string? AdviceText => Core.AdviceText;
+    /// <summary>The operator-facing advice prose, shown without the markdown backticks that the stored text keeps (#12805).</summary>
+    public string? AdviceText => Core.AdviceText?.Replace("`", "", StringComparison.Ordinal);
 
     /// <summary>Whether there is advice prose to render.</summary>
     public bool HasAdvice => Core.HasAdvice;

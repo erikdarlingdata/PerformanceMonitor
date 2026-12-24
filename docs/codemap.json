@@ -660,7 +660,7 @@
       ]
     }
   ],
-  "generated_from": "24add4b4f0",
+  "generated_from": "21b02df4e1",
   "mcp_tools": [
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpAlertSourceTools.cs",
@@ -1433,6 +1433,11 @@
       "product": "Darling"
     },
     {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgCapacityForecastTools.cs",
+      "name": "get_pg_capacity_forecast",
+      "product": "Darling"
+    },
+    {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgTrendTools.cs",
       "name": "get_pg_checkpoint_trend",
       "product": "Darling"
@@ -1440,6 +1445,16 @@
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgIndexTools.cs",
       "name": "get_pg_column_stats",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgConnectionTools.cs",
+      "name": "get_pg_connection_trend",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgConnectionTools.cs",
+      "name": "get_pg_connections",
       "product": "Darling"
     },
     {
@@ -1558,6 +1573,11 @@
       "product": "Darling"
     },
     {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgProgressTools.cs",
+      "name": "get_pg_progress",
+      "product": "Darling"
+    },
+    {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgStatementTools.cs",
       "name": "get_pg_query_detail",
       "product": "Darling"
@@ -1615,6 +1635,11 @@
     {
       "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgTableBloatTools.cs",
       "name": "get_pg_table_bloat",
+      "product": "Darling"
+    },
+    {
+      "file": "Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgFunctionTools.cs",
+      "name": "get_pg_top_functions",
       "product": "Darling"
     },
     {
@@ -3099,9 +3124,9 @@
     }
   ],
   "migrations": {
-    "count": 393,
+    "count": 400,
     "file": "Darling/PerformanceMonitor.Darling.Storage/PgMigrations.Ladder.cs",
-    "newest_version": 394
+    "newest_version": 401
   },
   "overview": [
     "This repository holds two products you can build and run. Darling is a headless collector service that keeps its data in PostgreSQL with TimescaleDB, and it comes with a WPF viewer and a web dashboard. Lite is a portable WPF app that keeps its data in DuckDB.",
@@ -3355,7 +3380,7 @@
     {
       "name": "Darling.Tests",
       "project": "Darling/Darling.Tests/Darling.Tests.csproj",
-      "test_classes": 4292
+      "test_classes": 4389
     },
     {
       "name": "PerformanceMonitor.Exporter.TestChild",
@@ -3370,7 +3395,7 @@
     {
       "name": "Lite.Tests",
       "project": "Lite.Tests/Lite.Tests.csproj",
-      "test_classes": 1377
+      "test_classes": 1403
     }
   ]
 }
