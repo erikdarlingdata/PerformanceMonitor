@@ -15,9 +15,9 @@ The Full Dashboard and the CLI installer are frozen in a zip file. Nothing in th
 In numbers:
 
 - 26 projects (4 app, 10 library, 5 test, 7 tool).
-- 354 Darling MCP tools and 133 Lite MCP tools.
-- 393 store migrations. The newest is version 394.
-- 5758 test classes in 5 test projects.
+- 359 Darling MCP tools and 133 Lite MCP tools.
+- 400 store migrations. The newest is version 401.
+- 5881 test classes in 5 test projects.
 - 29 CI workflows.
 
 To build, run these from the repository root:
@@ -231,13 +231,13 @@ Start here:
 
 ## Store migrations
 
-Darling's PostgreSQL store has 393 migrations. The newest is version 394. The list is in [`Darling/PerformanceMonitor.Darling.Storage/PgMigrations.Ladder.cs`](../Darling/PerformanceMonitor.Darling.Storage/PgMigrations.Ladder.cs). Version numbers are not gapless, so the count is lower than the newest version.
+Darling's PostgreSQL store has 400 migrations. The newest is version 401. The list is in [`Darling/PerformanceMonitor.Darling.Storage/PgMigrations.Ladder.cs`](../Darling/PerformanceMonitor.Darling.Storage/PgMigrations.Ladder.cs). Version numbers are not gapless, so the count is lower than the newest version.
 
 ## MCP tools
 
 A tool is a method that carries the `McpServerTool` attribute. Each row names the tool and the file that declares it.
 
-### Darling MCP tools (354)
+### Darling MCP tools (359)
 
 | Tool | Declared in |
 |---|---|
@@ -395,8 +395,11 @@ A tool is a method that carries the `McpServerTool` attribute. Each row names th
 | `get_pg_autovacuum_workers` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgAutovacuumWorkersTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgAutovacuumWorkersTools.cs) |
 | `get_pg_blocking` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgBlockingTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgBlockingTools.cs) |
 | `get_pg_buffer_usage` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgServerStateTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgServerStateTools.cs) |
+| `get_pg_capacity_forecast` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgCapacityForecastTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgCapacityForecastTools.cs) |
 | `get_pg_checkpoint_trend` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgTrendTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgTrendTools.cs) |
 | `get_pg_column_stats` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgIndexTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgIndexTools.cs) |
+| `get_pg_connection_trend` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgConnectionTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgConnectionTools.cs) |
+| `get_pg_connections` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgConnectionTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgConnectionTools.cs) |
 | `get_pg_cpu_utilization` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgCpuUtilizationTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgCpuUtilizationTools.cs) |
 | `get_pg_cron_jobs` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgCronTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgCronTools.cs) |
 | `get_pg_database_stats` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgDatabaseTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgDatabaseTools.cs) |
@@ -420,6 +423,7 @@ A tool is a method that carries the `McpServerTool` attribute. Each row names th
 | `get_pg_plan_capture_readiness` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgPlanTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgPlanTools.cs) |
 | `get_pg_plans` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgPlanTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgPlanTools.cs) |
 | `get_pg_predicate_stats` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgPredicateTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgPredicateTools.cs) |
+| `get_pg_progress` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgProgressTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgProgressTools.cs) |
 | `get_pg_query_detail` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgStatementTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgStatementTools.cs) |
 | `get_pg_query_duration_trend` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgTrendTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgTrendTools.cs) |
 | `get_pg_replication_slots` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgSlotTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgSlotTools.cs) |
@@ -432,6 +436,7 @@ A tool is a method that carries the `McpServerTool` attribute. Each row names th
 | `get_pg_standby_stats` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgStandbyStatsTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgStandbyStatsTools.cs) |
 | `get_pg_subscriptions` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgSubscriptionTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgSubscriptionTools.cs) |
 | `get_pg_table_bloat` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgTableBloatTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgTableBloatTools.cs) |
+| `get_pg_top_functions` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgFunctionTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgFunctionTools.cs) |
 | `get_pg_top_queries` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgStatementTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgStatementTools.cs) |
 | `get_pg_wait_load_trend` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgTrendTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgTrendTools.cs) |
 | `get_pg_wait_sampling` | [`Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgWaitSamplingTools.cs`](../Darling/PerformanceMonitor.Darling.Service/Mcp/DarlingMcpPgWaitSamplingTools.cs) |
@@ -741,10 +746,10 @@ A test class is a file whose name ends in `Tests.cs`.
 | Test project | Test classes |
 |---|---|
 | [`Darling/Darling.Tests.Standin/Darling.Tests.Standin.csproj`](../Darling/Darling.Tests.Standin/Darling.Tests.Standin.csproj) | 0 |
-| [`Darling/Darling.Tests/Darling.Tests.csproj`](../Darling/Darling.Tests/Darling.Tests.csproj) | 4292 |
+| [`Darling/Darling.Tests/Darling.Tests.csproj`](../Darling/Darling.Tests/Darling.Tests.csproj) | 4389 |
 | [`Exporter/PerformanceMonitor.Exporter.TestChild/PerformanceMonitor.Exporter.TestChild.csproj`](../Exporter/PerformanceMonitor.Exporter.TestChild/PerformanceMonitor.Exporter.TestChild.csproj) | 0 |
 | [`Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj`](../Exporter/PerformanceMonitor.Exporter.Tests/PerformanceMonitor.Exporter.Tests.csproj) | 89 |
-| [`Lite.Tests/Lite.Tests.csproj`](../Lite.Tests/Lite.Tests.csproj) | 1377 |
+| [`Lite.Tests/Lite.Tests.csproj`](../Lite.Tests/Lite.Tests.csproj) | 1403 |
 
 ## CI
 
@@ -782,4 +787,4 @@ A test class is a file whose name ends in `Tests.cs`.
 
 ---
 
-Generated from commit `24add4b4f0`. To refresh it, run `python tools/codemap/codemap.py`.
+Generated from commit `21b02df4e1`. To refresh it, run `python tools/codemap/codemap.py`.
