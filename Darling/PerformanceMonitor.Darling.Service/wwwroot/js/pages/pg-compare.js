@@ -45,16 +45,22 @@ function sectionNode(s) {
   return el("section", { "data-section": s.id }, children);
 }
 
-function controls(state) {
+function controls(state, signal) {
   const go = (change) => {
     location.hash = storeHash(compareHref({ ...state, ...change }));
   };
   const endInput = el("input", { type: "datetime-local" });
   const d = new Date(state.end);
   endInput.value = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  endInput.addEventListener("change", () => {
+  const drawn = endInput.value;
+  /* A browser sends "change" for each part of the date typed. The aborted signal covers the blur of a box that is being removed. */
+  const applyEnd = () => {
     const ms = Date.parse(endInput.value);
-    if (Number.isFinite(ms)) go({ end: new Date(ms).toISOString() });
+    if (!signal.aborted && endInput.value !== drawn && Number.isFinite(ms)) go({ end: new Date(ms).toISOString() });
+  };
+  endInput.addEventListener("blur", applyEnd);
+  endInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") applyEnd();
   });
   const hours = el("input", { type: "number", min: "1", max: "24" });
   hours.value = String(state.hours);
@@ -97,7 +103,7 @@ export async function renderPgCompare(main, route) {
   mount(main, el("div", {}, [
     el("div", { class: "page-head pg-compare-head" }, [
       el("a", { href: storeHash("#/server/") + encodeURIComponent(state.server), text: "Back to " + state.server }),
-      controls(state),
+      controls(state, signal),
       save,
     ]),
     el("h2", { text: "Compare periods" }),

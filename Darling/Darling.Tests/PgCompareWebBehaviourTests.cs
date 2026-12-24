@@ -84,8 +84,8 @@ public sealed class PgCompareWebBehaviourTests
 
         Assert.Equal(3, rows.Length);
         Assert.Equal(new[] { "app: select 1", "", "400 ms (was 100 ms, +300%)", "20 (was 10, +100%)", "20 ms (was 10 ms, +100%)" }, rows[0]);
-        Assert.Equal(new[] { "app: select 3", "new", "8 ms (was 0 ms)", "2 (was 0)", "4 ms (was 0 ms)" }, rows[1]);
-        Assert.Equal(new[] { "app: select 2", "gone", "0 ms (was 5 ms, -100%)", "0 (was 1, -100%)", "0 ms (was 5 ms, -100%)" }, rows[2]);
+        Assert.Equal(new[] { "app: select 3", "new", "8 ms (was 0 ms)", "2 (was 0)", "4 ms (was \u2014)" }, rows[1]);
+        Assert.Equal(new[] { "app: select 2", "gone", "0 ms (was 5 ms, -100%)", "0 (was 1, -100%)", "\u2014 (was 5 ms)" }, rows[2]);
         Assert.Equal("new", r.GetProperty("zeroThenSome").GetString());
         Assert.Equal(new[] { "same", "about the same", "+8%" }, Strings(r.GetProperty("words")));
     }
@@ -144,10 +144,10 @@ public sealed class PgCompareWebBehaviourTests
         Assert.Contains("Later: l1 to l2 (Zone)", lines);
         Assert.Contains("## Top queries", lines);
         var row = lines.Single(l => l.StartsWith("| app: select"));
-        Assert.StartsWith("| app: select a \\| b from t\\\\ xxx", row);
+        Assert.StartsWith("| app: select a \\| b from \\<t\\\\ xxx", row);
         Assert.Contains("x... | new |", row);
         Assert.DoesNotContain("+", row);
-        Assert.Equal(200 - "select a | b\nfrom t\\ ".Length, row.Count(c => c == 'x'));
+        Assert.Equal(200 - "select a | b\nfrom <t\\ ".Length, row.Count(c => c == 'x'));
     }
 
     [Fact]
@@ -176,6 +176,111 @@ public sealed class PgCompareWebBehaviourTests
         var row = Assert.Single(r.GetProperty("rows").EnumerateArray());
         Assert.Equal(new[] { "q1", "h1", "h2" }, Strings(row));
         Assert.Equal(r.GetProperty("notes").GetInt32() + 1, r.GetProperty("cutNotes").GetInt32());
+    }
+
+    [Fact]
+    public void ALongestRunMissingFromAFullList_IsUnknown_AndFromAShortList_IsZero()
+    {
+        var r = Run("runs");
+
+        var earlier = r.GetProperty("cutEarlier");
+        Assert.Equal(new[] { "Longest run: app.late", "\u2014", "5.0 min", "\u2014" }, Strings(earlier.GetProperty("row")));
+        Assert.Contains("Earlier", Assert.Single(Strings(earlier.GetProperty("notes"))));
+        var later = r.GetProperty("cutLater");
+        Assert.Equal(new[] { "Longest run: app.late", "5.0 min", "\u2014", "\u2014" }, Strings(later.GetProperty("row")));
+        Assert.Contains("Later", Assert.Single(Strings(later.GetProperty("notes"))));
+        Assert.Equal("new", Strings(r.GetProperty("whole").GetProperty("row"))[3]);
+        Assert.Empty(Strings(r.GetProperty("whole").GetProperty("notes")));
+    }
+
+    [Fact]
+    public void AFigureThatWasNotMeasured_IsADash_NotZero()
+    {
+        var r = Run("unmeasured");
+        var rows = r.GetProperty("goneUntimed").EnumerateArray().Select(Strings).ToArray();
+
+        /* The earlier period has no read time at all, so neither row can have one there, and no write was counted anywhere. */
+        Assert.Equal("7 ms (was \u2014)", rows.Single(x => x[1] == "new")[3]);
+        Assert.Equal("\u2014", rows.Single(x => x[1] == "gone")[3]);
+        Assert.All(rows, x => Assert.Equal("\u2014", x[4]));
+        Assert.Equal("5 ms (was \u2014)", Strings(r.GetProperty("noCalls")).Last());
+    }
+
+    [Theory]
+    [InlineData("queries")]
+    [InlineData("waits")]
+    [InlineData("io")]
+    [InlineData("plans")]
+    [InlineData("activity")]
+    public void ACutList_IsNamedWithItsPeriod(string section)
+    {
+        var notes = Strings(Run("listCuts").GetProperty(section));
+
+        Assert.Contains("Earlier period", notes[0]);
+        Assert.DoesNotContain("Later period", notes[0]);
+        Assert.Contains("Later period", notes[1]);
+        Assert.DoesNotContain("Earlier period", notes[1]);
+        Assert.DoesNotContain("period:", notes[2]);
+    }
+
+    [Fact]
+    public void AStatisticsReset_IsNotedOnItsPeriod()
+    {
+        var r = Run("reset");
+
+        Assert.Contains("Earlier", Assert.Single(Strings(r.GetProperty("earlier"))));
+        Assert.Empty(Strings(r.GetProperty("neither")));
+    }
+
+    [Fact]
+    public void AWatchedPeriodWithNothingInIt_IsComparedAsZero_AndAPartlyWatchedOneIsNot()
+    {
+        var r = Run("measuredZero");
+        string?[][] Rows(string id) => r.GetProperty(id).EnumerateArray().Select(Strings).ToArray();
+
+        Assert.Contains(Rows("activity"), x => x.SequenceEqual(new[] { "Transactions", "0", "9", "new" }));
+        /* The empty reply says nothing about the row counters. */
+        Assert.Contains(Rows("activity"), x => x.SequenceEqual(new[] { "Rows inserted", "\u2014", "4", "\u2014" }));
+        Assert.Equal(new[] { "b, o, c", "new", "3 (was 0)", "\u2014", "2 (was 0)" }, Assert.Single(Rows("io")));
+        Assert.Contains(Rows("vacuum"), x => x.SequenceEqual(new[] { "Peak workers", "0", "2", "new" }));
+        Assert.All(r.GetProperty("cut").EnumerateArray(), n => Assert.Equal(0, n.GetInt32()));
+    }
+
+    [Theory]
+    [InlineData("configCutOne")]
+    [InlineData("configNotHeld")]
+    [InlineData("configThrough")]
+    public void ASpanOfSettingsNobodyWatched_KeepsItsMessage_AndIsNotNoRows(string scenario)
+    {
+        var text = Config(Run(scenario)).GetProperty("text").GetString();
+
+        Assert.Contains("EMPTY-REPLY", text);
+        Assert.DoesNotContain("No rows.", text);
+    }
+
+    [Fact]
+    public void AnEmptyCutEarlierSettingsRead_IsNamedBesideTheLaterRows_AndAWatchedOneIsNoRows()
+    {
+        var cut = Config(Run("configCut"));
+        Assert.Contains("work_mem", Strings(cut.GetProperty("cells")));
+        Assert.Contains("Earlier period", cut.GetProperty("text").GetString());
+        Assert.Contains("EMPTY-REPLY", cut.GetProperty("text").GetString());
+
+        var watched = Config(Run("configWatched")).GetProperty("text").GetString();
+        Assert.Contains("No rows.", watched);
+        Assert.DoesNotContain("EMPTY-REPLY", watched);
+    }
+
+    [Fact]
+    public void TheEndBox_RedrawsOnLeaveOrEnter_OnlyWithANewValue()
+    {
+        var r = Run("endBox");
+
+        Assert.False(r.GetProperty("untouched").GetBoolean());
+        Assert.False(r.GetProperty("typing").GetBoolean());
+        Assert.True(r.GetProperty("blur").GetBoolean());
+        Assert.True(r.GetProperty("enter").GetBoolean());
+        Assert.False(r.GetProperty("afterLeaving").GetBoolean());
     }
 
     private static JsonElement Config(JsonElement run) =>

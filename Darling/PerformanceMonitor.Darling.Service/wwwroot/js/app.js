@@ -712,7 +712,7 @@ function updateStatusBar(d, withExtras = true) {
    re-read adds almost nothing and costs a lot. The page's own server picker and range picker still re-read it.
    Store Health (#8787): one read takes seconds of catalog work, and the page has its own Refresh button.
    My MCP tokens (#8737): a re-draw would drop the token value shown once after a create, and the form's open input.
-   Period comparison (#12810): one report takes about 16 reads over two fixed periods. */
+   Period comparison (#12810): one report is many reads over two fixed periods. */
 function isNoPollRoute(routeName) {
   return routeName === "editor" || routeName === "notebookEditor" || routeName === "alertEditor"
     || routeName === "triage" || routeName === "queryTagUsage" || routeName === "storeHealth" || routeName === "mcpTokens" || routeName === "perfcast"

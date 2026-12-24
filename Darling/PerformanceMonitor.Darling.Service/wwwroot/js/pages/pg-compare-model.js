@@ -72,7 +72,15 @@ export function sideOf(res) {
     return { ok: true, data: res.data, partial: res.data.window_truncated === true || !!res.keptHours };
   }
   const why = res && res.message ? String(res.message).replace(/\s+/g, " ").trim() : "no data";
-  return { ok: false, why, status: res && res.kind === "empty" ? res.status : "error" };
+  return { ok: false, why, status: res && res.kind === "empty" ? res.status : "error", watched: watchedAndEmpty(res) };
+}
+
+/* True only when the reply itself says that the whole window was collected, so its "nothing found" is a measured zero. */
+function watchedAndEmpty(res) {
+  if (!res || res.kind !== "empty" || res.status !== "empty" || res.notHeld || res.keptHours) return false;
+  if (res.data && res.data.collected_through_note) return false;
+  const hints = res.hints || {};
+  return hints.window_truncated === false && (hints.window_state == null || hints.window_state === "all_clear");
 }
 
 function cut(s, max) {
@@ -100,11 +108,9 @@ export function changeWord(from, to, sayNew = true) {
 const emptyPair = (p) => !p.from && !p.to;
 const size = (p) => (p ? Math.abs((p.to ?? 0) - (p.from ?? 0)) : 0);
 
-/**
- * Matches the two periods' rows on `keyOf`. `spec.sums` are totals added per key, `spec.derive` makes figures from the
- * summed totals. A row whose figures are zero or unmeasured in both periods is left out. Biggest difference first.
- * `cutList` says which period's list was cut at `spec.limit`: a row missing there is unknown, neither new nor gone.
- */
+/* Matches the two periods' rows on `keyOf`. `sums` are added per key, and a column with `of` is made from the sums. A row missing
+   from a whole list is 0, but unknown where `cutList` says the list was cut, in a made column, or in one that period did not measure.
+   A row with nothing in both periods is left out. Biggest difference first. */
 export function matchRows(earlierRows, laterRows, spec, cutList = {}) {
   const gather = (rows) => {
     const map = new Map();
@@ -119,16 +125,19 @@ export function matchRows(earlierRows, laterRows, spec, cutList = {}) {
   };
   const before = gather(earlierRows);
   const after = gather(laterRows);
+  const valueOf = (side, c) => (c.of ? c.of(side.totals) : side.totals[c.id] ?? null);
+  const measuredIn = (map) => spec.columns.map((c) => map.size === 0 || [...map.values()].some((r) => valueOf(r, c) != null));
+  const measured = { before: measuredIn(before), after: measuredIn(after) };
   const out = [];
   for (const id of new Set([...after.keys(), ...before.keys()])) {
     const b = before.get(id);
     const a = after.get(id);
-    const figures = spec.columns.map((c) => {
-      const read = (side, wasCut) => {
-        if (!side) return wasCut ? null : 0;
-        return c.of ? c.of(side.totals) : side.totals[c.id] ?? null;
+    const figures = spec.columns.map((c, i) => {
+      const read = (side, other, wasCut, known) => {
+        if (side) return valueOf(side, c);
+        return c.of || wasCut || !known || valueOf(other, c) == null ? null : 0;
       };
-      return { from: read(b, cutList.earlier), to: read(a, cutList.later) };
+      return { from: read(b, a, cutList.earlier, measured.before[i]), to: read(a, b, cutList.later, measured.after[i]) };
     });
     if (figures.every(emptyPair)) continue;
     const below = "below top " + spec.limit;
@@ -187,6 +196,22 @@ const WRITE_FIELDS = [
   ["WAL full page images", "wal_fpi"],
 ];
 
+/* The most runs get_pg_autovacuum_workers returns in longest_runs. */
+const LONGEST_RUNS = 5;
+const longestRuns = (side) => side.data.window?.longest_runs || [];
+const runsMayBeCut = (side) => longestRuns(side).length >= LONGEST_RUNS;
+const runLabel = (r) => "Longest run: " + (r.database ?? "?") + "." + (r.relation ?? "?");
+
+/* One line per period where a run of the other period may rank below the ones read. */
+function runNotes(e, l) {
+  const lacks = (side, other) => {
+    const held = new Set(longestRuns(side).map(runLabel));
+    return runsMayBeCut(side) && longestRuns(other).some((r) => !held.has(runLabel(r)));
+  };
+  return [["Earlier", e, l], ["Later", l, e]]
+    .map(([name, side, other]) => (lacks(side, other) ? name + " period: only the " + LONGEST_RUNS + " longest runs are read, a dash is a run not among them." : null));
+}
+
 function vacuumTotals(d) {
   const w = d.window || {};
   const share = num(w.saturated_share);
@@ -195,8 +220,9 @@ function vacuumTotals(d) {
     "All workers busy, share of samples": share == null ? null : Math.round(share * 1000) / 10,
   };
   for (const r of w.longest_runs || []) {
-    const label = "Longest run: " + (r.database ?? "?") + "." + (r.relation ?? "?");
-    out[label] = Math.max(out[label] ?? 0, num(r.running_seconds) ?? 0);
+    const label = runLabel(r);
+    const ran = num(r.running_seconds);
+    out[label] = ran == null ? out[label] ?? null : Math.max(out[label] ?? 0, ran);
   }
   return out;
 }
@@ -204,12 +230,20 @@ function vacuumTotals(d) {
 const FORMATS = { "Temp files written": fmtBytes, "Cache hit": percent, "All workers busy, share of samples": percent };
 const formatOf = (label) => (label.startsWith("Longest run") ? seconds : FORMATS[label] || fmtInt);
 
-/* Two {label: value} objects as measures. A label only one side has is 0 on the other when `absentIsZero` says so. */
-function pair(before, after, absentIsZero) {
-  const gap = (side, label) => (label in side ? side[label] : absentIsZero(label) ? 0 : null);
+/* Two {label: value} objects as measures. A label that only one side has is `absent.earlier` or `absent.later` on the other. */
+function pair(before, after, absent = {}) {
+  const gap = (side, label, none) => (label in side ? side[label] : none ?? null);
   return [...new Set([...Object.keys(after), ...Object.keys(before)])]
-    .map((label) => ({ label, from: gap(before, label), to: gap(after, label), format: formatOf(label) }));
+    .map((label) => ({ label, from: gap(before, label, absent.earlier), to: gap(after, label, absent.later), format: formatOf(label) }));
 }
+
+/* One line per period whose list was cut, so the row count under the table does not read as every row. */
+const cutNotes = (limit) => (e, l) => [["Earlier", e], ["Later", l]]
+  .map(([name, side]) => (side.data.truncated === true ? name + " period: only the top " + limit + " rows were read." : null));
+
+const resetNotes = (e, l) => [["Earlier", e], ["Later", l]]
+  .map(([name, side]) => ((side.data.databases || []).some((r) => r && r.counters_were_reset === true)
+    ? name + " period: statistics were reset, so its totals are lower bounds." : null));
 
 /* A statement cut for its cell keeps the whole text in `more`. */
 function queryCell(r, prefix = "") {
@@ -271,24 +305,27 @@ const count = (id) => ({ id });
 const duration = (id) => ({ id, format: fmtMs });
 const MEASURE_HEADERS = ["Measure", "Earlier", "Later", "Change"];
 
-/* The two-sided sections: the read each makes, and the table made from two good sides. */
+/* The two-sided sections: the read each makes, and the table made from two good sides. `zero` is the reply that a watched
+   period with nothing in it stands for. A read whose empty reply measures nothing has none. */
 export const SECTIONS = [
   {
     id: "activity", title: "Activity", read: "get_pg_database_stats", limit: 1000,
     headers: MEASURE_HEADERS, textColumns: 1,
-    rows: (e, l) => measureRows(pair(activityTotals(e.data), activityTotals(l.data), () => false)),
+    zero: { databases: [{ xact_commit: 0, xact_rollback: 0, blks_hit: 0, blks_read: 0 }], total_temp_bytes: 0, total_deadlocks: 0 },
+    rows: (e, l) => measureRows(pair(activityTotals(e.data), activityTotals(l.data))),
+    note: (e, l) => [...cutNotes(1000)(e, l), ...resetNotes(e, l)],
   },
   {
     id: "queries", title: "Top queries", read: "get_pg_top_queries", limit: 100,
-    headers: ["Query", "Status", "Total time", "Calls", "Time per call"], textColumns: 2,
+    headers: ["Query", "Status", "Total time", "Calls", "Time per call"], textColumns: 2, zero: { queries: [] }, note: cutNotes(100),
     rows: (e, l) => matched(e.data.queries, l.data.queries, e, l, {
       limit: 100, keyOf: (r) => [r.database_name, r.queryid], labelOf: queryLabel, sums: ["total_exec_time_ms", "calls"],
-      columns: [duration("total_exec_time_ms"), count("calls"), { of: (t) => (t.calls > 0 ? t.total_exec_time_ms / t.calls : 0), format: fmtMs }],
+      columns: [duration("total_exec_time_ms"), count("calls"), { of: (t) => (t.calls > 0 && t.total_exec_time_ms != null ? t.total_exec_time_ms / t.calls : null), format: fmtMs }],
     }),
   },
   {
     id: "waits", title: "Waits", read: "get_pg_wait_stats", limit: 100,
-    headers: ["Wait", "Status", "Wait time", "Waits"], textColumns: 2,
+    headers: ["Wait", "Status", "Wait time", "Waits"], textColumns: 2, note: cutNotes(100),
     rows: (e, l) => matched(e.data.waits, l.data.waits, e, l, {
       limit: 100, keyOf: (r) => [r.wait_type, r.wait_event], labelOf: (r) => r.wait_type + ": " + r.wait_event,
       sums: ["total_wait_time_ms", "waits"], columns: [duration("total_wait_time_ms"), count("waits")],
@@ -296,7 +333,7 @@ export const SECTIONS = [
   },
   {
     id: "io", title: "I/O", read: "get_pg_io_stats", limit: 100,
-    headers: ["Source", "Status", "Reads", "Read time", "Writes"], textColumns: 2,
+    headers: ["Source", "Status", "Reads", "Read time", "Writes"], textColumns: 2, zero: { combinations: [] }, note: cutNotes(100),
     rows: (e, l) => matched(e.data.combinations, l.data.combinations, e, l, {
       limit: 100, keyOf: (r) => [r.backend_type, r.object_type, r.context], labelOf: (r) => [r.backend_type, r.object_type, r.context].join(", "),
       sums: ["reads", "read_time_ms", "writes"], columns: [count("reads"), duration("read_time_ms"), count("writes")],
@@ -310,7 +347,9 @@ export const SECTIONS = [
   {
     id: "vacuum", title: "Autovacuum", read: "get_pg_autovacuum_workers",
     headers: MEASURE_HEADERS, textColumns: 1,
-    rows: (e, l) => measureRows(pair(vacuumTotals(e.data), vacuumTotals(l.data), (label) => label.startsWith("Longest run"))),
+    zero: { window: { peak_workers: 0, saturated_share: 0, longest_runs: [] } },
+    rows: (e, l) => measureRows(pair(vacuumTotals(e.data), vacuumTotals(l.data), { earlier: runsMayBeCut(e) ? null : 0, later: runsMayBeCut(l) ? null : 0 })),
+    note: runNotes,
   },
   {
     id: "plans", title: "Changed plans", read: "get_pg_plans", limit: 100, none: "No plan was captured",
@@ -318,17 +357,21 @@ export const SECTIONS = [
     rows: (e, l, mixed) => planChanges(e.data.plans, l.data.plans, mixed),
     note: (e, l, mixed) => [
       mixed && mixed.size ? "Queries in more than one database are left out." : null,
-      e.data.truncated || l.data.truncated ? "Only the top 100 plans of a period are read, so a plan below them can look new." : null,
+      e.data.truncated ? "Earlier period: only the top 100 plans were read, so a later plan may not be new." : null,
+      l.data.truncated ? "Later period: only the top 100 plans were read, so a changed plan can be missing." : null,
     ],
   },
 ];
 
 /* The waits of a server without measured wait totals: the sampled read, one row per wait and query, added up per wait. */
-const sampledMs = (rows) => (rows || []).map((r) => ({ ...r, ms: num(r.estimated_wait_ms) ?? (num(r.session_seconds) ?? 0) * 1000 }));
+const sampledMs = (rows) => (rows || []).map((r) => {
+  const s = num(r.session_seconds);
+  return { ...r, ms: num(r.estimated_wait_ms) ?? (s == null ? null : s * 1000) };
+});
 
 export const SAMPLED_WAITS = {
   id: "waits", title: "Waits", read: "get_pg_wait_sampling", limit: 1000,
-  headers: ["Wait", "Status", "Sampled wait time (estimate)"], textColumns: 2,
+  headers: ["Wait", "Status", "Sampled wait time (estimate)"], textColumns: 2, zero: { waits: [] },
   rows: (e, l) => matched(sampledMs(e.data.waits), sampledMs(l.data.waits), e, l, {
     limit: 1000, keyOf: (r) => [r.event_type, r.wait_event], labelOf: (r) => r.event_type + ": " + r.wait_event,
     sums: ["ms"], columns: [duration("ms")],
@@ -339,11 +382,19 @@ export const SAMPLED_WAITS = {
 /* The most hours get_pg_server_config_changes takes. */
 const CONFIG_MAX_HOURS = 168;
 
-export const CONFIG_SECTION = { id: "config", title: "Configuration changes", read: "get_pg_server_config_changes", headers: ["Changed at", "Setting", "Old", "New"] };
+export const CONFIG_SECTION = { id: "config", title: "Configuration changes", read: "get_pg_server_config_changes", none: "This span was not watched in full", headers: ["Changed at", "Setting", "Old", "New"] };
 
-/* One two-sided section as drawn and as printed. A side that answered no data or an error is named and nothing is compared. */
-export function buildSection(def, earlier, later, mixed) {
+/* One two-sided section as drawn and as printed. A side that answered no data or an error is named and nothing is compared,
+   but a watched period with nothing in it is compared as zero when the other one has rows. */
+export function buildSection(def, earlierSide, laterSide, mixed) {
   const notes = [];
+  const orZero = (name, side, other) => {
+    if (!side.watched || !other.ok || !def.zero) return side;
+    notes.push(name + " period: watched, with nothing recorded.");
+    return { ok: true, data: def.zero };
+  };
+  const earlier = orZero("Earlier", earlierSide, laterSide);
+  const later = orZero("Later", laterSide, earlierSide);
   if (sameReason(earlier, later)) {
     notes.push({
       text: earlier.status === "error" ? "Neither period could be read." : (def.none || "Nothing to compare") + " in either period.",
@@ -385,11 +436,11 @@ export function configReads(p) {
   ];
 }
 
-/* `parts` holds {name, side} per read of configReads, in its order. */
+/* `parts` holds {name, side} per read of configReads, in its order. An empty side is no finding unless its span was watched. */
 export function buildConfigSection(parts, localTime) {
   const notes = [];
   const say = (name, text) => notes.push(name ? name + ": " + text : text[0].toUpperCase() + text.slice(1));
-  const missing = parts.filter(({ side }) => !side.ok && side.status !== "empty");
+  const missing = parts.filter(({ side }) => !side.ok && !side.watched);
   if (missing.length === 2 && sameReason(missing[0].side, missing[1].side)) {
     notes.push(whyNote("", CONFIG_SECTION, missing[0].side));
   } else {
@@ -439,7 +490,7 @@ function cellMarkdown(c) {
   return c.from === undefined ? c.v : c.v + " (was " + c.from + (c.change ? ", " + c.change : "") + ")";
 }
 
-const md = (v) => String(v ?? "").replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r\n|\r|\n/g, " ");
+const md = (v) => String(v ?? "").replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/</g, "\\<").replace(/\r\n|\r|\n/g, " ");
 
 export function reportMarkdown(report) {
   const out = ["# " + md(report.server), "", "Earlier: " + md(report.earlier), "Later: " + md(report.later)];

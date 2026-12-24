@@ -4,7 +4,7 @@
 import { pathToFileURL } from "node:url";
 
 class FakeNode {
-  constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this._text = ""; this.className = ""; this.style = {}; this.dataset = {}; this.value = ""; }
+  constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this._text = ""; this.className = ""; this.style = {}; this.dataset = {}; this.value = ""; this.listeners = {}; }
   get firstChild() { return this.children[0] || null; }
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
   set textContent(v) { this._text = String(v); this.children = []; }
@@ -12,7 +12,8 @@ class FakeNode {
   getAttribute(k) { return this.attrs[k]; }
   appendChild(c) { this.children.push(c); return c; }
   removeChild(c) { this.children = this.children.filter((x) => x !== c); return c; }
-  addEventListener() {}
+  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
+  fire(type, event = {}) { (this.listeners[type] || []).forEach((fn) => fn(event)); }
 }
 class FakeText extends FakeNode { constructor(t) { super("#text"); this._text = t; } }
 globalThis.Node = FakeNode;
@@ -68,7 +69,7 @@ if (scenario === "periods") {
   out.labels = s.rows.map((r) => r[0]);
   out.notes = s.notes;
 } else if (scenario === "markdown") {
-  const section = queries([], [query("1", 1, 1, "select a | b\nfrom t\\ " + "x".repeat(300))]);
+  const section = queries([], [query("1", 1, 1, "select a | b\nfrom <t\\ " + "x".repeat(300))]);
   out.md = model.reportMarkdown({ server: "pg|one", earlier: "e1 to e2 (Zone)", later: "l1 to l2 (Zone)", sections: [section] });
 } else if (scenario === "readable") {
   const long = "select " + "y".repeat(300);
@@ -79,13 +80,64 @@ if (scenario === "periods") {
   out.plans = plans.notes;
   out.activity = { headers: activity.headers, rows: activity.rows };
   out.top = { headers: top.headers, more: top.rows[0][0].more, md: model.reportMarkdown({ server: "s", earlier: "e", later: "l", sections: [activity, top] }) };
+} else if (scenario === "runs") {
+  const run = (relation, running_seconds) => ({ database: "app", relation, running_seconds });
+  const side = (...runs) => good({ window: { peak_workers: 1, saturated_share: 0, longest_runs: runs } });
+  const five = [1, 2, 3, 4].map((i) => run("t" + i, 1000 - i)).concat(run("t1", 900));
+  const show = (before, after) => { const s = model.buildSection(def("vacuum"), before, after); return { row: s.rows.find((r) => r[0].endsWith(".late")), notes: s.notes }; };
+  out.cutEarlier = show(side(...five), side(run("late", 300)));
+  out.cutLater = show(side(run("late", 300)), side(...five));
+  out.whole = show(side(run("t1", 1000)), side(run("late", 300)));
+} else if (scenario === "unmeasured") {
+  const io = (context, read_time_ms) => ({ backend_type: "client", object_type: "relation", context, reads: 5, read_time_ms, writes: null });
+  const build = (before, after) => model.buildSection(def("io"), good({ combinations: before }), good({ combinations: after })).rows;
+  out.goneUntimed = build([io("normal", null)], [io("vacuum", 7)]);
+  out.noCalls = queries([query("1", 0, 5)], [query("1", 1, 5)]).rows[0];
+} else if (scenario === "listCuts") {
+  const row = { queries: [query("1", 1, 1)], waits: [{ wait_type: "IO", wait_event: "x", total_wait_time_ms: 1, waits: 1 }], combinations: [{ backend_type: "b", object_type: "o", context: "c", reads: 1 }],
+    plans: [], databases: [{ xact_commit: 1 }] };
+  for (const id of ["queries", "waits", "io", "plans", "activity"]) {
+    out[id] = [[true, false], [false, true], [false, false]].map(([e, l]) => model.buildSection(def(id), good({ ...row, truncated: e }), good({ ...row, truncated: l })).notes.join(" "));
+  }
+} else if (scenario === "reset") {
+  const side = (counters_were_reset) => good({ databases: [{ xact_commit: 5, counters_were_reset: false }, { xact_commit: 1, counters_were_reset }] });
+  out.earlier = model.buildSection(def("activity"), side(true), side(false)).notes;
+  out.neither = model.buildSection(def("activity"), side(false), side(false)).notes;
+} else if (scenario === "measuredZero") {
+  const empty = (hints) => model.sideOf({ kind: "empty", status: "empty", message: "nothing moved", hints });
+  const watched = empty({ window_truncated: false, window_state: "all_clear" });
+  const have = {
+    activity: good({ databases: [{ xact_commit: 9, tup_inserted: 4 }] }),
+    io: good({ combinations: [{ backend_type: "b", object_type: "o", context: "c", reads: 3, read_time_ms: null, writes: 2 }] }),
+    vacuum: good({ window: { peak_workers: 2, saturated_share: 0.5, longest_runs: [{ database: "app", relation: "t", running_seconds: 60 }] } }),
+  };
+  for (const id of Object.keys(have)) out[id] = model.buildSection(def(id), watched, have[id]).rows;
+  out.cut = [empty({ window_truncated: true, effective_start: "2026-03-10T11:30:00Z", window_state: "partly_watched" }), empty(null)].map((s) => model.buildSection(def("io"), s, have.io).rows.length);
+} else if (scenario === "endBox") {
+  globalThis.fetch = async (path) => ({ ok: true, status: 200, url: path, headers: { get: () => null }, text: async () => "{}" });
+  const page = await import(pathToFileURL(root + "/pages/pg-compare.js").href);
+  const main = new FakeNode("main");
+  await page.renderPgCompare(main, { server: "pg", end: "2026-03-10T12:00:30.000Z", hours: 1, with: "previous" });
+  const find = (n) => (n.tag === "input" && n.listeners.keydown ? n : n.children.map(find).find(Boolean)) || null;
+  const box = find(main);
+  const start = globalThis.location.hash;
+  const moved = () => { const m = globalThis.location.hash !== start; globalThis.location.hash = start; return m; };
+  if (box) {
+    box.fire("change"); box.fire("blur"); out.untouched = moved();
+    box.value = "2026-03-09T08:00";
+    box.fire("change"); out.typing = moved();
+    box.fire("blur"); out.blur = moved();
+    box.fire("keydown", { key: "Enter" }); out.enter = moved();
+    (await import(pathToFileURL(root + "/util.js").href)).beginPageScope();
+    box.fire("blur"); out.afterLeaving = moved();
+  }
 } else if (scenario === "address") {
   const state = { server: "a b&c", end: "2026-03-10T12:00:00.000Z", hours: 6, with: "lastweek" };
   out.back = model.compareQueryRoute(model.compareHref(state));
   out.odd = model.compareQueryRoute("#/pg-compare?server=s&hours=99&with=never&end=nonsense");
   out.other = model.compareQueryRoute("#/pg-query?server=s");
-} else if (["page", "sampled", "lastweek", "lastweekFailed"].includes(scenario)) {
-  const lastWeek = scenario.startsWith("lastweek");
+} else if (["page", "sampled", "lastweek", "lastweekFailed", "configCut", "configCutOne", "configNotHeld", "configThrough", "configWatched"].includes(scenario)) {
+  const lastWeek = scenario.startsWith("lastweek") || scenario === "configCut";
   const asked = [];
   globalThis.fetch = async (path, init) => {
     const u = new URL(path, "http://x");
@@ -101,7 +153,17 @@ if (scenario === "periods") {
       const row = (queryid, ms) => ({ event_type: "IO", wait_event: "DataFileRead", queryid, estimated_wait_ms: ms });
       body = { waits: later ? [row("1", 30), row("2", 20)] : [row("1", 10)] };
     }
-    if (tool === "get_pg_server_config_changes" && lastWeek) {
+    const quiet = (hints, more = {}) => ({ status: "empty", message: "No setting changed. EMPTY-REPLY", hints, ...more });
+    const cutHints = { effective_start: "2026-03-10T11:30:00Z", window_truncated: true, window_state: "partly_watched", truncation_note: "partial" };
+    const configReplies = {
+      configCut: later ? { changes: [{ changed_at: "2026-03-10T10:00:00Z", name: "work_mem", old_value: "1", new_value: "2" }] } : quiet(cutHints),
+      configCutOne: quiet(cutHints),
+      configNotHeld: quiet({ effective_start: null, window_truncated: true, truncation_note: "EMPTY-REPLY not held" }),
+      configThrough: { status: "unavailable", message: "offline", collected_through_note: "EMPTY-REPLY collected through 11:30" },
+      configWatched: quiet({ effective_start: null, window_truncated: false, window_state: "all_clear", truncation_note: null }),
+    };
+    if (tool === "get_pg_server_config_changes" && configReplies[scenario]) body = configReplies[scenario];
+    else if (tool === "get_pg_server_config_changes" && lastWeek) {
       /* Answers as the server does: at most 168 hours, and the planted changes inside the window. */
       const end = Date.parse(p.get("as_of")), start = end - Number(p.get("hours")) * 3600000;
       const change = (changed_at, name) => ({ changed_at, name, old_value: "1", new_value: "2" });
