@@ -244,19 +244,33 @@ public partial class ViewerServerTab
     private readonly StripGridReads _procStatsReads = new();
     private readonly StripGridReads _queryStoreReads = new();
 
-    /// <summary>#13019: after a failed load or strip read, the strip's range is read again when the grid holds the whole range under it.</summary>
-    private static void ReadPickedRangeAgain(StripGridReads.Ticket mine, TimeRangeSlicerControl strip)
+    /// <summary>#13019: after a failed load or strip read, the strip raises its pick again or says it did not load (<see cref="StripGridReads.Ticket.StripAfterFailure"/>).</summary>
+    private void SettleFailedStrip(StripGridReads.Ticket mine, TimeRangeSlicerControl strip)
     {
-        if (!ViewerReadScope.Current.IsCancellationRequested && mine.GridNeedsPickedRange(strip.IsNarrowed))
+        if (ViewerReadScope.Current.IsCancellationRequested)
         {
-            strip.RaiseSelection();
+            return;
+        }
+
+        switch (mine.StripAfterFailure(strip.IsNarrowed ? strip.SelectionStartUtc : null, strip.IsNarrowed ? strip.SelectionEndUtc : null))
+        {
+            case StripGridReads.AfterFailure.RaisePick:
+                strip.RaiseSelection();
+                break;
+            case StripGridReads.AfterFailure.EmptyStrip:
+                /* A sort redraws the strip from this data, so it goes too. */
+                if (strip == QueryStatsSlicer) _queryStatsSlicerData = null;
+                else if (strip == ProcStatsSlicer) _procStatsSlicerData = null;
+                else _queryStoreSlicerData = null;
+                strip.ShowEmpty("The time-range chart did not load.");
+                break;
         }
     }
 
     private async Task LoadTopQueriesAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
         timer?.Surface = "Queries > Top Queries by Duration";
-        var mine = _queryStatsReads.BeginLoad();
+        var mine = _queryStatsReads.BeginLoad(startUtc, endUtc);
         var tagFilter = await CurrentQueryTagFilterAsync();
         var floorTask = Timed(timer, "data start", _dataService.GetQueryStatsWindowFloorAsync(_server.ServerId, startUtc, endUtc));
         var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.TopQueriesGrid?.Invoke(startUtc, endUtc) ?? _dataService.GetTopQueriesByCpuRoutedAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter, tags: tagFilter), read => read.Rows.Count);
@@ -310,7 +324,7 @@ public partial class ViewerServerTab
                fault in it is not left unobserved, but nothing waits for it. */
             _ = ViewerDataService.ObserveAsync(slicerTask);
             _ = comparison?.Observe();
-            ReadPickedRangeAgain(mine, QueryStatsSlicer);
+            SettleFailedStrip(mine, QueryStatsSlicer);
             throw;
         }
 
@@ -401,7 +415,7 @@ public partial class ViewerServerTab
     private async Task LoadTopProceduresAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
         timer?.Surface = "Queries > Top Procedures by Duration";
-        var mine = _procStatsReads.BeginLoad();
+        var mine = _procStatsReads.BeginLoad(startUtc, endUtc);
         var tagFilter = await CurrentQueryTagFilterAsync();
         var floorTask = Timed(timer, "data start", _dataService.GetProcedureStatsWindowFloorAsync(_server.ServerId, startUtc, endUtc));
         var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.TopProceduresGrid?.Invoke(startUtc, endUtc) ?? _dataService.GetTopProceduresByCpuRoutedAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter, tags: tagFilter), read => read.Rows.Count);
@@ -451,7 +465,7 @@ public partial class ViewerServerTab
                fault in it is not left unobserved, but nothing waits for it. */
             _ = ViewerDataService.ObserveAsync(slicerTask);
             _ = comparison?.Observe();
-            ReadPickedRangeAgain(mine, ProcStatsSlicer);
+            SettleFailedStrip(mine, ProcStatsSlicer);
             throw;
         }
 
@@ -485,7 +499,7 @@ public partial class ViewerServerTab
     private async Task LoadQueryStoreAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
         timer?.Surface = "Queries > Query Store by Duration";
-        var mine = _queryStoreReads.BeginLoad();
+        var mine = _queryStoreReads.BeginLoad(startUtc, endUtc);
         var tagFilter = await CurrentQueryTagFilterAsync();
         var floorTask = Timed(timer, "data start", _dataService.GetQueryStoreWindowFloorAsync(_server.ServerId, startUtc, endUtc));
         /* #3953 clause 4: only a genuine custom range is a literal end the gate must honor against
@@ -546,7 +560,7 @@ public partial class ViewerServerTab
                fault in it is not left unobserved, but nothing waits for it. */
             _ = ViewerDataService.ObserveAsync(slicerTask);
             _ = comparison?.Observe();
-            ReadPickedRangeAgain(mine, QueryStoreSlicer);
+            SettleFailedStrip(mine, QueryStoreSlicer);
             throw;
         }
 

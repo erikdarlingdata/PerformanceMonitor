@@ -158,7 +158,7 @@ public partial class ServerTab : UserControl
 
         SelectActiveQueriesForDrillDown();
         /* #13019: an older read draws nothing over this, and this draws nothing over a newer one. */
-        var mine = _activeQueriesReads.BeginLoad();
+        var mine = _activeQueriesReads.BeginLoad(fromDate, toDate);
         var includeMonitor = ActiveQueriesIncludeMonitor;
         var snapshots = await StripReadAsync("ActiveQueries", fromDate, () => Task.Run(() => _dataService.GetLatestQuerySnapshotsAsync(_serverId, 0, fromDate, toDate, includeMonitor: includeMonitor)));
         if (mine.TakeGrid())
@@ -184,15 +184,15 @@ public partial class ServerTab : UserControl
 
         MainTabControl.SelectedIndex = BlockingTabIndex;
         BlockingSubTabControl.SelectedIndex = BlockedProcessReportsSubTabIndex;
-        var mine = _blockedProcessReads.BeginLoad();
+        var mine = _blockedProcessReads.BeginLoad(fromDate, toDate);
         var bprRead = await StripReadAsync("BlockedProcess", fromDate, () => Task.Run(() => _dataService.ReadRecentBlockedProcessReportsAsync(_serverId, 0, fromDate, toDate)));
         if (!mine.TakeGrid()) return;
         _blockedProcessFilterMgr!.UpdateData(bprRead.Rows);
         /* The drill window is the naive-UTC pair GetDrillWindow built (#4766), which the grid read above took as it is: the
            banner follows it, so it stops describing the last range read (#4966). */
         await RefreshCappedGridBannerAsync(QueryWindowRelation.BlockedProcessReports, BlockedProcessReportsWindowTruncatedBanner, fromDate, toDate, bprRead.Rows, LocalDataService.BlockedProcessReportGridCap, BlockedProcessRowTimeUtc, bprRead.CappedSourceStartUtc, mine: mine);
-        /* #12948: the strip carries the grid's empty text. #13019: it is read with rows too, because the load the tab switch
-           starts leaves the strip to this drill. */
+        /* #12948: the strip carries the grid's empty text. #13019: it is read with rows too, for a drill that no
+           later load follows. */
         await LoadBlockingSlicerAsync(mine);
     }
 
@@ -203,7 +203,7 @@ public partial class ServerTab : UserControl
 
         MainTabControl.SelectedIndex = BlockingTabIndex;
         BlockingSubTabControl.SelectedIndex = DeadlocksSubTabIndex;
-        var mine = _deadlockReads.BeginLoad();
+        var mine = _deadlockReads.BeginLoad(fromDate, toDate);
         var dlr = await StripReadAsync("Deadlock", fromDate, () => Task.Run(() => _dataService.GetRecentDeadlocksAsync(_serverId, 0, fromDate, toDate)));
         var details = await ParseDeadlocksOffUiThreadAsync(dlr);
         if (!mine.TakeGrid()) return;
@@ -224,7 +224,7 @@ public partial class ServerTab : UserControl
         SelectActiveQueriesForDrillDown();
 
         AppLogger.Info("DrillDown", $"Calling GetLatestQuerySnapshotsAsync with fromDate={fromDate:O}, toDate={toDate:O}");
-        var mine = _activeQueriesReads.BeginLoad();
+        var mine = _activeQueriesReads.BeginLoad(fromDate, toDate);
         var includeMonitor = ActiveQueriesIncludeMonitor;
         var snapshots = await StripReadAsync("ActiveQueries", fromDate, () => Task.Run(() => _dataService.GetLatestQuerySnapshotsAsync(_serverId, 0, fromDate, toDate, includeMonitor: includeMonitor)));
         AppLogger.Info("DrillDown", $"Got {snapshots.Count} snapshots");

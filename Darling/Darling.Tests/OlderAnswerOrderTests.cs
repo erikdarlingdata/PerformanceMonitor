@@ -95,11 +95,14 @@ public sealed class OlderAnswerOrderTests
         Assert.Equal(["first", "error: no store"], window.Drawn);
     }
 
+    private static readonly DateTime Day = new(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTime Noon = Day.AddHours(12);
+
     [Fact]
     public void AGridTakesOnlyItsNewestRead_AndALoadWhoseStripWentBackToTheWholeRangeAsksForIt()
     {
         var reads = new StripGridReads();
-        var load = reads.BeginLoad();
+        var load = reads.BeginLoad(Day, Day.AddDays(1));
         Assert.True(load.IsNewest);
         Assert.False(load.GridNeedsWholeRange(stripIsNarrowed: false)); // it drew the whole range itself
 
@@ -113,7 +116,7 @@ public sealed class OlderAnswerOrderTests
         Assert.False(load.GridNeedsWholeRange(stripIsNarrowed: true)); // the strip raises the kept pick itself
         Assert.True(load.GridNeedsWholeRange(stripIsNarrowed: false));
 
-        var newerLoad = reads.BeginLoad();
+        var newerLoad = reads.BeginLoad(Day, Day.AddDays(1));
         Assert.False(load.OwnsStrip);
         Assert.False(load.GridNeedsWholeRange(stripIsNarrowed: false));
         Assert.True(newerLoad.TakeGrid());
@@ -128,10 +131,10 @@ public sealed class OlderAnswerOrderTests
         var reads = new StripGridReads();
         var older = reads.BeginPick();
         var pick = reads.BeginPick();
-        var load = reads.BeginLoad();
+        var load = reads.BeginLoad(Day, Day.AddDays(1));
         Assert.True(pick.IsNewest); // the load can still fail, and then this answer is the only one
         Assert.False(older.IsNewest);
-        Assert.False(load.GridNeedsPickedRange(stripIsNarrowed: true)); // it drew nothing, so the pick still draws
+        Assert.Equal(StripGridReads.AfterFailure.KeepStrip, load.StripAfterFailure(Noon, Day.AddDays(1))); // it drew nothing, so the pick still draws
     }
 
     [Fact]
@@ -139,24 +142,38 @@ public sealed class OlderAnswerOrderTests
     {
         var reads = new StripGridReads();
         reads.BeginPick();
-        var load = reads.BeginLoad();
+        var load = reads.BeginLoad(Day, Day.AddDays(1));
         Assert.True(load.TakeGrid());
-        Assert.True(load.GridNeedsPickedRange(stripIsNarrowed: true));
-        Assert.False(load.GridNeedsPickedRange(stripIsNarrowed: false));
+        Assert.Equal(StripGridReads.AfterFailure.RaisePick, load.StripAfterFailure(Noon, Day.AddDays(1)));
+        Assert.Equal(StripGridReads.AfterFailure.EmptyStrip, load.StripAfterFailure(null, null));
 
-        var newerLoad = reads.BeginLoad(); // it fails before it draws, and the grid still holds the load before it
-        Assert.False(load.GridNeedsPickedRange(stripIsNarrowed: true));
-        Assert.True(newerLoad.GridNeedsPickedRange(stripIsNarrowed: true));
+        var newerLoad = reads.BeginLoad(Day, Day.AddDays(1)); // it fails before it draws, and the grid still holds the load before it
+        Assert.Equal(StripGridReads.AfterFailure.KeepStrip, load.StripAfterFailure(Noon, Day.AddDays(1)));
+        Assert.Equal(StripGridReads.AfterFailure.RaisePick, newerLoad.StripAfterFailure(Noon, Day.AddDays(1)));
+        Assert.Equal(StripGridReads.AfterFailure.KeepStrip, newerLoad.StripAfterFailure(null, null));
 
         reads.BeginPick();
-        Assert.False(newerLoad.GridNeedsPickedRange(stripIsNarrowed: true));
+        Assert.Equal(StripGridReads.AfterFailure.KeepStrip, newerLoad.StripAfterFailure(Noon, Day.AddDays(1)));
+    }
+
+    /// <summary>The pick is the second half of <see cref="Day"/>. The load reads another day, or two hours inside the pick.</summary>
+    [Theory]
+    [InlineData(48, 72)]
+    [InlineData(14, 16)]
+    public void AFailedStripRead_NeverRaisesAPick_ThatAReloadWouldDrop(int fromHour, int toHour)
+    {
+        var reads = new StripGridReads();
+        reads.BeginPick();
+        var load = reads.BeginLoad(Day.AddHours(fromHour), Day.AddHours(toHour));
+        Assert.True(load.TakeGrid());
+        Assert.Equal(StripGridReads.AfterFailure.EmptyStrip, load.StripAfterFailure(Noon, Day.AddDays(1)));
     }
 
     [Fact]
     public void RowsWithoutAStrip_StopOlderReads_AndLeaveTheRunningLoadItsStrip()
     {
         var reads = new StripGridReads();
-        var load = reads.BeginLoad();
+        var load = reads.BeginLoad(Day, Day.AddDays(1));
         var pick = reads.BeginPick();
         reads.DrawWithoutStrip();
         Assert.False(load.TakeGrid());

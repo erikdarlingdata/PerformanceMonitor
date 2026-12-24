@@ -286,6 +286,28 @@ public sealed class ViewerOlderAnswerTests
         Assert.Equal(Day.AddHours(12), held.Reads[3].Start);
     });
 
+    [Fact]
+    public void AFailedStripRead_KeepsTheRowsOfAnotherDay_AndDropsTheOldStrip() => RunThemed(async () =>
+    {
+        var held = new HeldGrid("Query Store", holdStrip: true);
+        var first = await held.LoadAsync(Day);
+        held.Reads[0].Answer(held.NewRow());
+        held.StripReads[0].Answer();
+        await first;
+        await held.PickSecondHalfAsync(Day);
+        held.Reads[1].Answer(held.NewRow());
+
+        var second = await held.LoadAsync(Day.AddDays(2));
+        var newest = held.NewRow();
+        held.Reads[2].Answer(newest);
+        held.StripReads[1].Fail();
+        await Assert.ThrowsAnyAsync<Exception>(() => second);
+        await SettleAsync();
+        Assert.Same(newest, held.Row);
+        Assert.Equal(3, held.Reads.Count);
+        Assert.False(held.Strip.HasData);
+    });
+
     [Theory]
     [InlineData("Top Queries")]
     [InlineData("Top Procedures")]

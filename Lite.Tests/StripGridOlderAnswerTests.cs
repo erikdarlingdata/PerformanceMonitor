@@ -12,6 +12,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -109,7 +110,7 @@ public sealed class StripGridOlderAnswerTests : IDisposable
             _ => new List<QuerySnapshotRow> { new() { SessionId = row } },
         });
 
-        internal async Task FailGridAsync(int index) => (await ReadAsync(_grid, index)).SetException(new InvalidOperationException("grid"));
+        internal async Task FailGridAsync(int index, Exception? error = null) => (await ReadAsync(_grid, index)).SetException(error ?? new InvalidOperationException("grid"));
 
         /// <summary>Answers the strip's read with a day of hourly buckets.</summary>
         internal async Task AnswerStripAsync(int index, DateTime start) => (await ReadAsync(StripName, index)).SetResult(
@@ -227,6 +228,63 @@ public sealed class StripGridOlderAnswerTests : IDisposable
         Assert.Equal(Day.AddHours(12), held.GridReadStart(3));
         await held.AnswerGridAsync(3, row: 4);
         await UntilAsync(() => held.Row == 4);
+    });
+
+    [Theory]
+    [InlineData("BlockedProcess")]
+    [InlineData("Deadlock")]
+    [InlineData("ActiveQueries")]
+    public Task AFailedStripRead_KeepsTheRowsOfAnotherDay_AndDropsTheOldStrip(string grid) => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, grid);
+        var first = held.Load(Day);
+        await held.AnswerGridAsync(0, row: 1);
+        await held.AnswerStripAsync(0, Day);
+        await first;
+        await SettleAsync();
+        held.PickSecondHalf(Day);
+        await held.AnswerGridAsync(1, row: 2);
+        await UntilAsync(() => held.Row == 2);
+
+        var second = held.Load(Day.AddDays(2));
+        await held.AnswerGridAsync(2, row: 3);
+        await held.FailStripAsync(1);
+        await second;
+        await UntilAsync(() => !held.Strip.HasData);
+        await SettleAsync();
+        Assert.Equal(3, held.Row);
+        Assert.Equal(3, held.GridReads);
+    });
+
+    /// <summary>A failed load raises the pick inside its refresh pass, and a newer request then cancels the pass.</summary>
+    [Theory]
+    [InlineData("ActiveQueries")]
+    [InlineData("QueryStats")]
+    [InlineData("ProcStats")]
+    public Task APickCancelledWithItsPass_RaisesNoError(string grid) => WithTabAsync(async tab =>
+    {
+        var errors = new List<Exception>();
+        DispatcherUnhandledExceptionEventHandler onError = (_, e) =>
+        {
+            errors.Add(e.Exception);
+            e.Handled = true;
+        };
+        Dispatcher.CurrentDispatcher.UnhandledException += onError;
+        try
+        {
+            var held = new HeldGrid(tab, grid);
+            using var pass = new CancellationTokenSource();
+            ReadScope.Enter(pass.Token);
+            held.PickSecondHalf(Day);
+            await pass.CancelAsync();
+            await held.FailGridAsync(0, new OperationCanceledException(pass.Token));
+            await SettleAsync();
+            Assert.Empty(errors);
+        }
+        finally
+        {
+            Dispatcher.CurrentDispatcher.UnhandledException -= onError;
+        }
     });
 
     /// <summary>Query Store is not here: its strip reads run one at a time, so an older one never ends after a newer one.</summary>

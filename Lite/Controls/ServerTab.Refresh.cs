@@ -785,7 +785,8 @@ public partial class ServerTab : UserControl
     /// </summary>
     private async System.Threading.Tasks.Task RefreshQueryStoreByDurationAsync(int hoursBack, DateTime? fromDate, DateTime? toDate, CancellationToken ct)
     {
-        var mine = _queryStoreGridReads.BeginLoad();
+        var mine = BeginLoad(_queryStoreGridReads, hoursBack, fromDate, toDate);
+        TimeRangeSlicerControl? unreadStrip = QueryStoreSlicer; // the strip's own load settles it once started
         try
         {
             var windowStart = default(DateTime);
@@ -811,7 +812,7 @@ public partial class ServerTab : UserControl
                        on the Top Queries case above. */
                     (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                 },
-                () => { _ = LoadQueryStoreSlicerAsync(mine, ct); },
+                () => { unreadStrip = null; _ = LoadQueryStoreSlicerAsync(mine, ct); },
                 () => mine.IsNewest ? RefreshQueryStoreComparisonAsync(windowStart, windowEnd) : Task.CompletedTask,
                 async () =>
                 {
@@ -832,14 +833,14 @@ public partial class ServerTab : UserControl
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshQueryStoreByDurationAsync failed: {ex.Message}");
-            ReadPickedRangeAgain(mine, QueryStoreSlicer);
+            SettleFailedStrip(mine, unreadStrip);
         }
     }
 
     /// <summary>Tab 2 — Queries</summary>
     private async System.Threading.Tasks.Task RefreshQueriesAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
-        (PerformanceMonitor.Ui.StripGridReads.Ticket Mine, TimeRangeSlicerControl Strip)? load = null;
+        (PerformanceMonitor.Ui.StripGridReads.Ticket Mine, TimeRangeSlicerControl Strip)? load = null; // null again once the strip's own load, which settles the strip, has started
         try
         {
             /* Only the visible sub-tab is read. */
@@ -878,7 +879,7 @@ public partial class ServerTab : UserControl
                         }));
                     break;
                 case ActiveQueriesSubTabIndex: // Active Queries
-                    var activeMine = _activeQueriesReads.BeginLoad();
+                    var activeMine = BeginLoad(_activeQueriesReads, hoursBack, fromDate, toDate);
                     load = (activeMine, ActiveQueriesSlicer);
                     var includeMonitor = ActiveQueriesIncludeMonitor;
                     var snapshots = await StripReadAsync("ActiveQueries", fromDate, () => Task.Run(() => _dataService.GetLatestQuerySnapshotsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter, includeMonitor: includeMonitor)));
@@ -888,6 +889,7 @@ public partial class ServerTab : UserControl
                         LiveSnapshotIndicator.Text = "";
                     }
 
+                    load = null;
                     _ = LoadActiveQueriesSlicerAsync(activeMine);
                     if (activeMine.IsNewest)
                     {
@@ -901,7 +903,7 @@ public partial class ServerTab : UserControl
                 case TopQueriesByDurationSubTabIndex: // Top Queries by Duration
                     /* One pair of instants for the grid read, the strip load, the comparison and the banner. */
                     var (topQueriesStart, topQueriesEnd) = QueriesWindowUtc(hoursBack, fromDate, toDate, DateTime.UtcNow);
-                    var statsMine = _queryStatsReads.BeginLoad();
+                    var statsMine = _queryStatsReads.BeginLoad(topQueriesStart, topQueriesEnd);
                     load = (statsMine, QueryStatsSlicer);
                     var queryStats = await ReadTopQueriesAsync(0, topQueriesStart, topQueriesEnd);
                     if (statsMine.TakeGrid())
@@ -912,6 +914,7 @@ public partial class ServerTab : UserControl
 
                     TabFirstLoad.RowsHanded();
                     SetDefaultSortIfNone(QueryStatsGrid, "TotalElapsedMs", ListSortDirection.Descending);
+                    load = null;
                     _ = LoadQueryStatsSlicerAsync(topQueriesStart, topQueriesEnd, statsMine);
                     if (statsMine.IsNewest)
                     {
@@ -925,12 +928,13 @@ public partial class ServerTab : UserControl
                     }
                     break;
                 case 3: // Top Procedures by Duration
-                    var procMine = _procStatsReads.BeginLoad();
+                    var procMine = BeginLoad(_procStatsReads, hoursBack, fromDate, toDate);
                     load = (procMine, ProcStatsSlicer);
                     var (procStats, procLeftOut) = await ReadTopProceduresAsync(hoursBack, fromDate, toDate);
                     if (procMine.TakeGrid()) _procStatsFilterMgr!.UpdateData(procStats);
                     TabFirstLoad.RowsHanded();
                     SetDefaultSortIfNone(ProcedureStatsGrid, "TotalElapsedMs", ListSortDirection.Descending);
+                    load = null;
                     _ = LoadProcStatsSlicerAsync(procMine);
                     if (procMine.IsNewest)
                     {
@@ -971,7 +975,7 @@ public partial class ServerTab : UserControl
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshQueriesAsync failed: {ex.Message}");
-            ReadPickedRangeAgain(load?.Mine, load?.Strip);
+            SettleFailedStrip(load?.Mine, load?.Strip);
         }
     }
 
@@ -1356,7 +1360,7 @@ public partial class ServerTab : UserControl
     /// <summary>Tab 8 — Blocking</summary>
     private async System.Threading.Tasks.Task RefreshBlockingAsync(int hoursBack, DateTime? fromDate, DateTime? toDate)
     {
-        (PerformanceMonitor.Ui.StripGridReads.Ticket Mine, TimeRangeSlicerControl Strip)? load = null;
+        (PerformanceMonitor.Ui.StripGridReads.Ticket Mine, TimeRangeSlicerControl Strip)? load = null; // null again once the strip's own load, which settles the strip, has started
         try
         {
             /* Only the visible sub-tab is read, then the alert counts. */
@@ -1386,7 +1390,7 @@ public partial class ServerTab : UserControl
                     }
                     break;
                 case BlockedProcessReportsSubTabIndex: // Blocked Process Reports
-                    var blockedMine = _blockedProcessReads.BeginLoad();
+                    var blockedMine = BeginLoad(_blockedProcessReads, hoursBack, fromDate, toDate);
                     load = (blockedMine, BlockingSlicer);
                     var bprRead = await StripReadAsync("BlockedProcess", fromDate, () => Task.Run(() => _dataService.ReadRecentBlockedProcessReportsAsync(_serverId, hoursBack, fromDate, toDate, SelectedDatabaseFilter)));
                     var bpr = bprRead.Rows;
@@ -1401,10 +1405,11 @@ public partial class ServerTab : UserControl
                         var (windowStart6, windowEnd6) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                         await RefreshCappedGridBannerAsync(QueryWindowRelation.BlockedProcessReports, BlockedProcessReportsWindowTruncatedBanner, windowStart6, windowEnd6, bpr, LocalDataService.BlockedProcessReportGridCap, BlockedProcessRowTimeUtc, bprRead.CappedSourceStartUtc, mine: blockedMine);
                     }
+                    load = null;
                     await LoadBlockingSlicerAsync(blockedMine);
                     break;
                 case DeadlocksSubTabIndex: // Deadlocks
-                    var deadlockMine = _deadlockReads.BeginLoad();
+                    var deadlockMine = BeginLoad(_deadlockReads, hoursBack, fromDate, toDate);
                     load = (deadlockMine, DeadlockSlicer);
                     var dlr = await StripReadAsync("Deadlock", fromDate, () => Task.Run(() => _dataService.GetRecentDeadlocksAsync(_serverId, hoursBack, fromDate, toDate)));
                     var dlrDetails = await ParseDeadlocksOffUiThreadAsync(dlr);
@@ -1419,6 +1424,7 @@ public partial class ServerTab : UserControl
                         var (windowStart7, windowEnd7) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
                         await RefreshCappedGridBannerAsync(QueryWindowRelation.Deadlocks, DeadlocksWindowTruncatedBanner, windowStart7, windowEnd7, dlr, LocalDataService.DeadlockGridCap, DeadlockRowTimeUtc, mine: deadlockMine);
                     }
+                    load = null;
                     await LoadDeadlockSlicerAsync(deadlockMine);
                     break;
                 case 4: // Blocking Stats — blocking + deadlock severity (4 charts + summary strip)
@@ -1440,7 +1446,7 @@ public partial class ServerTab : UserControl
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] RefreshBlockingAsync failed: {ex.Message}");
-            ReadPickedRangeAgain(load?.Mine, load?.Strip);
+            SettleFailedStrip(load?.Mine, load?.Strip);
         }
     }
 
@@ -1477,7 +1483,7 @@ public partial class ServerTab : UserControl
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] LoadBlockingSlicerAsync failed: {ex.Message}");
-            ReadPickedRangeAgain(mine, BlockingSlicer);
+            SettleFailedStrip(mine, BlockingSlicer);
         }
     }
 
@@ -1509,7 +1515,7 @@ public partial class ServerTab : UserControl
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {
             AppLogger.Info("ServerTab", $"[{_server.DisplayName}] LoadDeadlockSlicerAsync failed: {ex.Message}");
-            ReadPickedRangeAgain(mine, DeadlockSlicer);
+            SettleFailedStrip(mine, DeadlockSlicer);
         }
     }
 

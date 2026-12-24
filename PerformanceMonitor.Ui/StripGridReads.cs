@@ -6,6 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
+
 namespace PerformanceMonitor.Ui;
 
 /// <summary>
@@ -20,17 +22,30 @@ internal sealed class StripGridReads
     private int _newestPick;
     private int _drawnLoad;
 
-    /// <summary>Starts a load. Call it before the load's first await.</summary>
-    internal Ticket BeginLoad() => new(this, _newestLoad = ++_newest, isPick: false);
+    /// <summary>Starts a load of the given UTC range. Call it before the load's first await.</summary>
+    internal Ticket BeginLoad(DateTime startUtc, DateTime endUtc) => new(this, _newestLoad = ++_newest, isPick: false, startUtc, endUtc);
 
     /// <summary>Starts a pick. Call it before the pick's first await.</summary>
-    internal Ticket BeginPick() => new(this, _newestPick = ++_newest, isPick: true);
+    internal Ticket BeginPick() => new(this, _newestPick = ++_newest, isPick: true, default, default);
 
     /// <summary>Rows that come with no strip of their own are drawn now: no older read draws over them, and a running load keeps its strip.</summary>
     internal void DrawWithoutStrip() => _drawnLoad = ++_newest;
 
+    /// <summary>What the strip does once a load, or its strip read, has failed.</summary>
+    internal enum AfterFailure
+    {
+        /// <summary>The strip and the grid still belong together.</summary>
+        KeepStrip,
+
+        /// <summary>The strip raises its selection again: the load drew over that pick, and the pick lies in the load's range.</summary>
+        RaisePick,
+
+        /// <summary>The strip says it did not load: it shows another range than the rows this load drew.</summary>
+        EmptyStrip,
+    }
+
     /// <summary>One read's place in the order.</summary>
-    internal sealed class Ticket(StripGridReads owner, int number, bool isPick)
+    internal sealed class Ticket(StripGridReads owner, int number, bool isPick, DateTime startUtc, DateTime endUtc)
     {
         /// <summary>
         /// True while this read may draw the grid, its banners and its comparison: a load until a newer load or pick begins, a pick
@@ -60,9 +75,23 @@ internal sealed class StripGridReads
         internal bool GridNeedsWholeRange(bool stripIsNarrowed) => OwnsStrip && owner._newest == owner._newestPick && !stripIsNarrowed;
 
         /// <summary>
-        /// Asked once this load or its strip has failed. A load drew the whole range over the newest pick and the strip still marks
-        /// that pick, so the strip has to raise it once more.
+        /// Asked once this load or its strip read has failed, with the range the strip marks, or nulls when it marks no part of itself.
+        /// A pick comes back under the rule of a reload that worked (<see cref="SlicerReloadSelection.Carry"/>), so a pick of another
+        /// range never replaces the rows this load drew.
         /// </summary>
-        internal bool GridNeedsPickedRange(bool stripIsNarrowed) => IsNewest && owner._drawnLoad > owner._newestPick && stripIsNarrowed;
+        internal AfterFailure StripAfterFailure(DateTime? pickedStartUtc, DateTime? pickedEndUtc)
+        {
+            if (!IsNewest || owner._drawnLoad < owner._newestPick)
+            {
+                return AfterFailure.KeepStrip;
+            }
+
+            if (SlicerReloadSelection.Carry(pickedStartUtc, pickedEndUtc, startUtc, endUtc) is not null)
+            {
+                return AfterFailure.RaisePick;
+            }
+
+            return owner._drawnLoad == number ? AfterFailure.EmptyStrip : AfterFailure.KeepStrip;
+        }
     }
 }
