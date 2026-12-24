@@ -448,24 +448,22 @@ internal static class ComposePanelRunner
            relation. Probed lazily, cached per data source. */
         var (rollups, coverage) = await ComposeStoreAvailability.GetRollupsAsync(postgres, cancellationToken);
 
-        /* #4605: Query Store never takes the recent-window rollup route (it can't be exact,
-           even on the corrected hourly), so its own bounded fast path is the wide table (V145) — decided
-           HERE, in the runner, before compiling, because ComposeCompiler.Compile stays pure and never opens
-           a connection. Only checked for a panel that actually reads query_store_stats; every other panel
-           pays nothing extra. */
-        /* #6807: ask the router first. A window older than RetentionTierRouter.RawMaxAge routes to the corrected hourly rollup
-           (ComposeCompiler.BuildFactRelation returns it before any wide-table branch), so the wide table is never read: its
-           eligibility gate, its size guard and its notes would all describe a table this panel does not touch. A panel the
-           router sends to a rollup skips them; one that reads the wide table (a recent window, or a dimension no rollup carries) is unchanged. */
+        /* #4605: a Query Store panel reads the interval table when its checks pass. Decided here because ComposeCompiler.Compile
+           never opens a connection. */
+        /* #13096: an hourly rollup row holds an interval's running total, so an interval collected in two hours counts twice. The interval table
+           answers instead for as long as it keeps rows, and the rollup answers a range that starts earlier or that the checks refuse. */
         /* A scoped caller reaches every guard below. serverScope holds only servers the grant permits by this point, so the
            guards' refusals and notices, which name the servers they counted, name no server outside the grant. */
         (bool Eligible, DateTime? WideStart, QueryStoreIntervalWide.WideStartBound Bound, string? SettingServer, long? GroupMembers, DateTime? StampThrough, IReadOnlyList<int>? RawServerIds, bool FleetReady, int RawServersShortOfStart, bool LastIntervalMayBeMissing) wideResolution = default;
+        var ageRoute = ComposeCompiler.ResolveFactRoute(plan!, now, start, rollups, coverage);
         if (plan!.Measure.SourceTable == "query_store_stats"
-            && !ComposeCompiler.ResolveFactRoute(plan, now, start, rollups, coverage).IsCagg)
+            && (!ageRoute.IsCagg || start >= now.AddDays(-QueryStoreIntervalPartitions.WideHorizonDays)))
         {
             try
             {
-                wideResolution = await ResolveQueryStoreWideEligibleAsync(postgres, serverScope, start, end, hasWindowEnd ? end : (DateTime?)null, cancellationToken, plan);
+                wideResolution = ageRoute.IsCagg
+                    ? await ResolveQueryStoreWideForRollupRangeAsync(postgres, serverScope, start, end, hasWindowEnd ? end : (DateTime?)null, ageRoute, plan, cancellationToken)
+                    : await ResolveQueryStoreWideEligibleAsync(postgres, serverScope, start, end, hasWindowEnd ? end : (DateTime?)null, cancellationToken, plan);
             }
             catch (PostgresException ex)
             {
@@ -492,7 +490,7 @@ internal static class ComposePanelRunner
         if (queryStoreWideEligible)
         {
             var countedStart = wideResolution.WideStart is { } wideReadStart && wideReadStart > start ? wideReadStart : start;
-            var limit = QueryStoreWideReadGuard.LimitFor(ComposeCompiler.RankedTimeSeriesScansFactRowsTwice(plan!, start, end, wideResolution.GroupMembers));
+            var limit = QueryStoreWideReadGuard.LimitFor(ComposeCompiler.RankedTimeSeriesScansFactRowsTwice(plan!, start, end, wideResolution.GroupMembers, ageRoute));
             /* #5582 part 3: the hours the rollup answers count at ComposeLimits.StampRowWeight, but only when this panel's text really reads
                the rollup. A panel it cannot serve compiles to the wide-table text, and keeping the stamp-through would under-count it. */
             if (wideResolution.StampThrough is not null
@@ -514,7 +512,16 @@ internal static class ComposePanelRunner
                unchanged. A log that cannot answer adds nothing: the guard fails open, as it always has. */
             if (await QueryStoreWideReadGuard.CheckAsync(postgres, serverScope, countedStart, end, logger, StorageCommandDeadlines.ComposedReadSeconds, cancellationToken, limit, stampThrough, rawServerIds, start, readsFleetRollup) is { } tooBig)
             {
-                return ComposeRunOutcome.BadRequest(tooBig);
+                if (!ageRoute.IsCagg)
+                {
+                    return ComposeRunOutcome.BadRequest(tooBig);
+                }
+
+                /* #13096: the rollup still answers a range of this age, so a read the guard refuses goes there. */
+                wideResolution = default;
+                queryStoreWideEligible = false;
+                rawServerIds = null;
+                stampThrough = null;
             }
         }
 
@@ -684,6 +691,7 @@ internal static class ComposePanelRunner
                     retentionNotice,
                     ComposeStoreAvailability.BuildRowCapNotice(plan.Mode, rows.Count, rows.Count >= ComposeLimits.HardRowCap ? EarliestBucket(rows) : null),
                     defaultTopNCut ? ComposeStoreAvailability.BuildDefaultTopNNotice(plan.TopN) : null,
+                    HoldsNothing(rows) ? null : QueryStoreHourStraddleNotice(plan, compiled.Route),
                     ComposeSourceRouter.FleetAutoHourNoteFor(plan, (end - start).TotalSeconds, fleetScope)) is string notice)
             {
                 payload["notice"] = notice;
@@ -1090,6 +1098,139 @@ internal static class ComposePanelRunner
             ComposeReadNotes.NoteFallback(ReadFallback.GateFailed, "#4605 compose Query Store wide-table eligibility check", ex);
             return default;
         }
+    }
+
+    /// <summary>
+    /// #13096: <see cref="ResolveQueryStoreWideEligibleAsync"/> for a window whose age alone picks <paramref name="rollup"/>. Raw no longer answers
+    /// such a window, so there is no split: the table serves only when every server with rollup rows in the window passes from the window's own start.
+    /// Anything else, a fault included, is the default, and the rollup answers the whole panel.
+    /// </summary>
+    private static async Task<(bool Eligible, DateTime? WideStart, QueryStoreIntervalWide.WideStartBound Bound, string? SettingServer, long? GroupMembers, DateTime? StampThrough, IReadOnlyList<int>? RawServerIds, bool FleetReady, int RawServersShortOfStart, bool LastIntervalMayBeMissing)> ResolveQueryStoreWideForRollupRangeAsync(
+        NpgsqlDataSource postgres, IReadOnlyList<string>? serverScope, DateTime start, DateTime end,
+        DateTime? literalWindowEnd, ComposeRoute rollup, PanelPlan plan, System.Threading.CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var connection = await postgres.OpenConnectionAsync(cancellationToken);
+
+            int schemaVersion;
+            await using (var probe = new NpgsqlCommand(QueryStoreWideSchemaVersionSql, connection) { CommandTimeout = StorageCommandDeadlines.ComposedReadSeconds })
+            {
+                schemaVersion = (int)(await probe.ExecuteScalarAsync(cancellationToken))!;
+            }
+
+            if (schemaVersion < 145)
+            {
+                return default;
+            }
+
+            /* A disabled server's history is in the rollup too, so it is checked like the others. */
+            var ids = new List<int>();
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            await using (var servers = new NpgsqlCommand(QueryStoreWideServerIdsSql, connection) { CommandTimeout = StorageCommandDeadlines.ComposedReadSeconds })
+            {
+                servers.Parameters.Add(new NpgsqlParameter
+                {
+                    NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text,
+                    Value = serverScope is { Count: > 0 } ? (object)serverScope.ToArray() : DBNull.Value,
+                });
+                await using var reader = await servers.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    ids.Add(reader.GetInt32(0));
+                    names.Add(reader.GetString(1));
+                }
+            }
+
+            /* The interval table finds a server's name in the registry. Only the rollup matches a name the registry does not hold (#5525). */
+            if (serverScope is { Count: > 0 } && !serverScope.All(names.Contains))
+            {
+                return default;
+            }
+
+            var held = new List<int>();
+            var heldSql = QueryStoreServersInRollupSql(rollup);
+            await using (var command = new NpgsqlCommand(heldSql, connection) { CommandTimeout = StorageCommandDeadlines.ComposedReadSeconds })
+            {
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer, Value = ids.ToArray() });
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(start, DateTimeKind.Unspecified) });
+                command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Timestamp, Value = DateTime.SpecifyKind(end, DateTimeKind.Unspecified) });
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    held.Add(reader.GetInt32(0));
+                }
+            }
+
+            if (held.Count == 0)
+            {
+                return default;
+            }
+
+            var storeWide = new QueryStoreIntervalWide.StoreWideInputsCache();
+            storeWide.ReadTableFloorsTogether(held, inTransaction: false);
+            var lastIntervalMayBeMissing = false;
+            foreach (var serverId in held)
+            {
+                /* No literal end and no minimum window: both send a server to raw, which is not a source for a window this old. */
+                var read = await QueryStoreIntervalWide.ResolveReadAsync(
+                    connection, serverId, start, end, literalWindowEnd: null, TimeSpan.Zero,
+                    StorageCommandDeadlines.ComposedReadSeconds, ComposeReadNotes.CurrentLogger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken, storeWide: storeWide);
+                if (!read.UseTable || read.ReadStart > start)
+                {
+                    if (read.DecisionFailed)
+                    {
+                        ComposeReadNotes.Note(ReadFallback.GateFailed);
+                    }
+
+                    return default;
+                }
+
+                lastIntervalMayBeMissing |= literalWindowEnd < read.AppliedThrough;
+            }
+
+            var groupMembers = await QueryStoreGroupMembers.ResolveAsync(connection, plan, held.Count, StorageCommandDeadlines.ComposedReadSeconds, cancellationToken, ComposeReadNotes.CurrentLogger);
+            var stampThrough = await ResolveQueryStoreStampThroughAsync(connection, start, end, schemaVersion, cancellationToken);
+            return (true, start, QueryStoreIntervalWide.WideStartBound.Window, null, groupMembers, stampThrough, null, schemaVersion >= QueryStoreComposeStamp.FleetRungVersion, 0, lastIntervalMayBeMissing);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ComposeReadNotes.Note(ReadFallback.GateFailed);
+            ComposeReadNotes.Warn("#13096 the Query Store interval table check failed, so the panel reads the hourly rollup", ex);
+            return default;
+        }
+    }
+
+    /// <summary>#13096: which of the servers $1 have a row in <paramref name="rollup"/> over the window [$2, $3), the bounds the panel puts on it.
+    /// One index probe per server that stops at its first row.</summary>
+    private static string QueryStoreServersInRollupSql(ComposeRoute rollup) => $"""
+        SELECT s.server_id
+        FROM unnest($1::integer[]) AS s(server_id)
+        CROSS JOIN LATERAL (
+            SELECT 1
+            FROM {rollup.CaggFromClause ?? $"{PgSchemaGenerator.CollectSchema}.{rollup.CaggRelation} AS {ComposeRoute.FactAlias}"}
+            WHERE {ComposeRoute.FactAlias}.server_id = s.server_id
+            AND   {ComposeRoute.FactAlias}.{ComposeRoute.CaggTimeColumn} >= $2
+            AND   {ComposeRoute.FactAlias}.{ComposeRoute.CaggTimeColumn} < $3
+            LIMIT 1
+        ) AS held
+        """;
+
+    /// <summary>The words of <see cref="QueryStoreHourStraddleNotice"/>.</summary>
+    internal const string QueryStoreHourStraddleText =
+        "In this range, a Query Store interval that was collected across an hour boundary counts in both hours, so totals can be too high.";
+
+    /// <summary>#13096: what a Query Store panel says when a rollup answered it, or null. The day-grain daily keeps an interval once a day, and a
+    /// repeated running total changes no minimum or maximum.</summary>
+    private static string? QueryStoreHourStraddleNotice(PanelPlan plan, ComposeRoute route)
+    {
+        static bool Repeats(ComposeAggregate aggregate) => aggregate is not (ComposeAggregate.Min or ComposeAggregate.Max);
+        return route.IsCagg
+            && plan.Measure.SourceTable == "query_store_stats"
+            && route.CaggRelation != TimescaleSupport.QueryStoreStatsDayGrainDailyView
+            && (Repeats(plan.Aggregate) || (plan.Overlay is { } overlay && Repeats(overlay.Aggregate)))
+                ? QueryStoreHourStraddleText
+                : null;
     }
 
     /// <summary>#6115: the servers with a coverage row for the interval table. $1 none.</summary>
