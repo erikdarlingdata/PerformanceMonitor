@@ -1022,7 +1022,7 @@ WITH statement_split AS
 
     /// <summary>
     /// Work memory for every PLAN_REGRESSION read, via <c>SET LOCAL</c> in its transaction (#5812, #8570). The hash
-    /// aggregates spill at the default 4MB (<c>PlanRegressionDailyNoSpillRig</c>). It is per node, so one read may take
+    /// aggregates spill at the default 4MB. It is per node, so one read may take
     /// several multiples of it. Size <c>MaxConcurrentSweeps</c> (plus on-demand analysis reads outside the sweep gate)
     /// against store memory before raising it.
     /// </summary>

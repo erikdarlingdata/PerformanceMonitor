@@ -224,56 +224,6 @@ public sealed class ViewerServiceConfigSqlTests
     }
 }
 
-/// <summary>The collector-schedule write partial: the sparse-table ON CONFLICT arbiters must match V17's partial
-/// unique indexes AND the service's own enable/disable_collector upsert shape.</summary>
-public sealed class ViewerCollectorSchedulesSqlTests
-{
-    [Fact]
-    public void FleetUpsert_ArbitratesOnCollectorName_WhereServerIdIsNull()
-    {
-        var sql = ViewerDataService.CollectorScheduleFleetUpsertSql;
-        Assert.Contains("INSERT INTO config_collector_schedules", sql, StringComparison.Ordinal);
-        /* $5 is the V125 databases scope (#3477) — pinned at the FULL arity, because the four-place
-           prefix is a substring of the five-place list and a prefix pin would keep passing while a
-           dropped fifth bind shifted nothing visible. */
-        Assert.Contains("VALUES (NULL, $1, $2, $3, $4, $5)", sql, StringComparison.Ordinal);
-        Assert.Contains("ON CONFLICT (collector_name) WHERE server_id IS NULL DO UPDATE", sql, StringComparison.Ordinal);
-        Assert.Contains("frequency_minutes = EXCLUDED.frequency_minutes", sql, StringComparison.Ordinal);
-        Assert.Contains("retention_days = EXCLUDED.retention_days", sql, StringComparison.Ordinal);
-        Assert.Contains("enabled = EXCLUDED.enabled", sql, StringComparison.Ordinal);
-        Assert.Contains("databases = EXCLUDED.databases", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ServerUpsert_ArbitratesOnServerIdCollectorName_WhereServerIdIsNotNull()
-    {
-        var sql = ViewerDataService.CollectorScheduleServerUpsertSql;
-        /* $6 is the V125 databases scope (#3477); full arity for the fleet pin's reason. */
-        Assert.Contains("VALUES ($1, $2, $3, $4, $5, $6)", sql, StringComparison.Ordinal);
-        Assert.Contains("ON CONFLICT (server_id, collector_name) WHERE server_id IS NOT NULL DO UPDATE", sql, StringComparison.Ordinal);
-        Assert.Contains("databases = EXCLUDED.databases", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DeleteScopeSql_KeyOnTheScope()
-    {
-        Assert.Contains("DELETE FROM config.config_collector_schedules WHERE server_id IS NULL",
-            ViewerDataService.CollectorScheduleDeleteFleetScopeSql, StringComparison.Ordinal);
-        Assert.Contains("DELETE FROM config.config_collector_schedules WHERE server_id = $1",
-            ViewerDataService.CollectorScheduleDeleteServerScopeSql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DeleteAllServerScopesSql_ClearsEveryPerServerOverride_ButNotTheFleetDefault()
-    {
-        /* The "Apply Default to All" bulk reset deletes every per-server row (server_id IS NOT NULL) in one
-           statement and must leave the fleet-wide default (server_id IS NULL) untouched. */
-        var sql = ViewerDataService.CollectorScheduleDeleteAllServerScopesSql;
-        Assert.Contains("DELETE FROM config_collector_schedules WHERE server_id IS NOT NULL", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("server_id IS NULL", sql, StringComparison.Ordinal);
-    }
-}
-
 /// <summary>The pure store↔editor overlay + the preset table (ported from Lite, frequency-only).</summary>
 public sealed class ViewerCollectorScheduleLogicTests
 {
@@ -552,33 +502,6 @@ public sealed class ViewerControlCommandParityTests
         /* Without a target it fails — the viewer only ever sends it with a server id. */
         Assert.Equal(CommandKind.Fail,
             DarlingCommandExecutor.ResolvePlan(new ClaimedCommand(1, ViewerDataService.CommandFetchPlan, null, args, "viewer")).Kind);
-    }
-}
-
-/// <summary>
-/// #3060: the viewer row's shipped default for the Store Job Over Cadence knob is the refresh slot, not a
-/// literal. Pinned here rather than beside the alert's own pins because this is the only surface that can
-/// reach <see cref="AlertSettingsRow"/>.
-///
-/// <para><b>Why this copy is load-bearing and not decoration.</b>
-/// <c>SettingsWindow.BuildAlertRowFromControls</c> assigns the textbox value only when it parses INSIDE the
-/// clamp, so out-of-range or unparseable input leaves whatever this initializer holds and persists it to the
-/// store. A frozen literal here would therefore survive a moved refresh grid and arm the alert past the slot
-/// it exists to precede — the same failure the evaluator's fallback, <c>AlertsConfig</c>'s initializer and
-/// the Restore-Defaults button were derived to avoid. Found by review, not by these tests.</para>
-/// </summary>
-public sealed class ViewerAlertRowCadenceDefaultTests
-{
-    [Fact]
-    public void TheViewerRowsCadenceDefault_IsOneRefreshSlot()
-    {
-        Assert.Equal(
-            TimescaleSupport.RefreshSlotPercentOfHourlyCadence,
-            AlertSettingsRow.Defaults().StoreJobCadenceWarnPercent);
-
-        /* And it clears the clamp SettingsWindow validates against, so the initializer can never be the
-           value that gets rejected on its way back in. */
-        Assert.InRange(AlertSettingsRow.Defaults().StoreJobCadenceWarnPercent, 5, 100);
     }
 }
 

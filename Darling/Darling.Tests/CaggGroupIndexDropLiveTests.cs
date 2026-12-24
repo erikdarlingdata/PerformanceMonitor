@@ -505,7 +505,7 @@ public sealed class CaggGroupIndexDropLiveTests
             await dropInstallId.ExecuteNonQueryAsync(ct);
         }
 
-        if (simulatedVersion < MuteRuleServerIdRungTests.RungVersion)
+        if (simulatedVersion < PgMigrations.Scripts.Single(m => m.Name == "mute-rule-server-id").Version)
         {
             /* V157 - the mute rule's store server id; the column is the probe's sentinel. */
             await using var dropServerId = new NpgsqlCommand(

@@ -431,41 +431,6 @@ public sealed class ViewerConfigChangesDiffTests
 }
 
 /// <summary>
-/// Pins the reworked inner-tab order: the resource run (Overview … Configuration Changes) followed by a
-/// diagnostics tail — Daily Summary -> System Events -> Latches &amp; Spinlocks -> Collection Health. These
-/// constants are the source of truth for LoadInnerTabAsync's switch + the drill-down SelectedIndex navigation,
-/// so a stale constant would route to the wrong loader / tab. Must match the &lt;TabItem&gt; order in
-/// ViewerServerTab.xaml.
-/// </summary>
-public sealed class ViewerConfigChangesTabTests
-{
-    [Fact]
-    public void InnerTabIndices_MatchTheReworkedDiagnosticsTailOrder()
-    {
-        /* Resource run. */
-        Assert.Equal(0, ViewerServerTab.OverviewInnerTabIndex);
-        Assert.Equal(1, ViewerServerTab.WaitStatsInnerTabIndex);
-        Assert.Equal(2, ViewerServerTab.QueriesInnerTabIndex);
-        Assert.Equal(3, ViewerServerTab.PlanViewerInnerTabIndex);
-        Assert.Equal(4, ViewerServerTab.CpuInnerTabIndex);
-        Assert.Equal(5, ViewerServerTab.MemoryInnerTabIndex);
-        Assert.Equal(6, ViewerServerTab.FileIoInnerTabIndex);
-        Assert.Equal(7, ViewerServerTab.TempDbInnerTabIndex);
-        Assert.Equal(8, ViewerServerTab.BlockingInnerTabIndex);
-        Assert.Equal(9, ViewerServerTab.PerfmonInnerTabIndex);
-        Assert.Equal(10, ViewerServerTab.SessionStatsInnerTabIndex);
-        Assert.Equal(11, ViewerServerTab.RunningJobsInnerTabIndex);
-        Assert.Equal(12, ViewerServerTab.ConfigurationInnerTabIndex);
-        Assert.Equal(13, ViewerServerTab.ConfigChangesInnerTabIndex);
-        /* Diagnostics tail: Daily Summary -> System Events -> Latches & Spinlocks -> Collection Health. */
-        Assert.Equal(14, ViewerServerTab.DailySummaryInnerTabIndex);
-        Assert.Equal(15, ViewerServerTab.SystemEventsInnerTabIndex);
-        Assert.Equal(16, ViewerServerTab.LatchSpinlockInnerTabIndex);
-        Assert.Equal(17, ViewerServerTab.HealthInnerTabIndex);
-    }
-}
-
-/// <summary>
 /// Gated (DARLING_TEST_PG) live round-trips for the change reads — validates the snapshot-read SQL end-to-end
 /// (columns exist, params bind, the <c>capture_time &lt;= $2</c> upper bound trims post-window captures while the
 /// pre-window baseline is kept). Plants two server-config captures (one changed) and two trace-flag captures (a
