@@ -608,7 +608,7 @@ internal static class ComposeStoreAvailability
     };
 
     /* The panel's rows are already read, so a slow notice must not hold them back: past this the panel is answered without it (#13018). */
-    private const int UnwatchedReadSeconds = 3;
+    private const int UnwatchedReadSeconds = 5;
 
     /// <summary>
     /// The notice for a panel whose source collector did not watch the whole window on every server in scope (#13018), else null. Null too for
