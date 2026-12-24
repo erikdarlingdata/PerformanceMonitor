@@ -32,7 +32,7 @@ on:
     branches: [dev]
   pull_request:
     types: [opened, synchronize, reopened]
-    branches: [dev, main]
+    branches: [dev, main, 'release/**']
   schedule:
     # Hourly, off the hour (GitHub's :00 queue is the crowded one). The scheduled run executes the default branch's copy of this
     # file and does nothing but re-dispatch onto dev, so a change here reaches the schedule only once main carries it.
@@ -209,7 +209,7 @@ jobs:
 
       # The exporter job (Exporter/) has its own path rule: the `exporter` filter in build.yml, read here through ci-select.py
       # so there is one copy of the patterns. A run that plans every area (the hourly dispatch, a push the map answered FULL for),
-      # a pull request that is not against dev, an empty file list and a file list that cannot be trusted all run it; a dev push
+      # a pull request that is not against dev or a release branch, an empty file list and a file list that cannot be trusted all run it; a dev push
       # with a file list follows the pull request's rule (#7819). Root files (the solution, Directory.*.props, global.json,
       # nuget.config) are in the `root` filter. A change to this workflow runs it too (ci-select.py's exporter_run, #10543): the plan
       # narrows that change to the classes that read the file, and the jobs it defines still run to test their own edit.
@@ -240,7 +240,7 @@ jobs:
       # a file of the repro, a file its project links, or a restore input changed. The linked files are read from the repro's own
       # project file, so a file linked later is covered without a second list here. A change to this workflow runs it too, so an
       # edit to the job is exercised by its own run. A run that is not a pull request or dev push (the hourly dispatch), a pull
-      # request not against dev, an empty file list and a file list that cannot be trusted run it, as the exporter rule does.
+      # request not against dev or a release branch, an empty file list and a file list that cannot be trusted run it, as the exporter rule does.
       # A run that plans every area because one file is unknown to the plan does not build it on that account.
       - name: Decide whether the compaction repro job runs
         id: compaction_repro
@@ -264,7 +264,7 @@ jobs:
           inputs = {"Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", "global.json", "nuget.config", "NuGet.config", ".github/workflows/pr.yml"}
           run = (
               os.environ["EVENT_NAME"] not in ("pull_request", "push")
-              or os.environ["BASE_REF"] != "dev"
+              or not (os.environ["BASE_REF"] == "dev" or os.environ["BASE_REF"].startswith("release/"))
               or not files
               or any(f.startswith("unknown/") for f in files)
               or any(f.startswith(repro + "/") or f in linked or f in inputs for f in files)
