@@ -86,7 +86,7 @@ export const MEASUREMENT_LABELS = [
   "ring_buffer_loss_at_least", "ring_buffer_loss_unknown", "ring_buffer_loss_window_s", "ring_buffer_memory_capped",
   "ring_buffer_truncated", "shred_gated", "slow_statements_dropped", "statement_scrub_ms",
   "statement_scrub_named", "statement_scrub_timeouts", "statement_scrub_unjudged", "statements_dealloc",
-  "statements_epoch_changes", "summary_missing", "tempdb_autogrows_dropped", "xe_session_dropped",
+  "statements_epoch_changes", "summary_missing", "tempdb_autogrows_dropped", "xe_session_dropped", "xe_session_restarted",
 ];
 const LABEL_SET = new Set(MEASUREMENT_LABELS);
 

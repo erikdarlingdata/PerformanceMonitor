@@ -17,7 +17,7 @@
    Self-contained: admin.js hands this file its helpers, so a change here never touches that file's tab code. */
 
 import { VIZ } from "../panels.js";
-import { el, mount, errorStrip, emptyStrip, noticeStrip, captionStrip, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
+import { el, mount, showRefusal, errorStrip, emptyStrip, noticeStrip, captionStrip, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
 
 export const AGENT_CHANGE_COLUMNS = [
   { key: "when", label: "When", format: "time" },
@@ -108,6 +108,8 @@ export function agentUndoOutcome(res) {
 let status = null;
 let busy = false;
 let pending = null;
+/* What the last draw put at the top of the tab for the person to read next: a question to answer, or a refusal (#13014). */
+let attentionNode = null;
 /* #7954: true while the Turn on warning panel is shown; the switch is written only from that panel's button. */
 let pendingSwitch = false;
 const buttons = new Set();
@@ -138,8 +140,11 @@ export async function buildAgentChanges(body, generation, ctx) {
   if (!ctx.isCurrent(generation)) return;
   buttons.clear();
   const nodes = [];
-  if (status) nodes.push(status.isError ? errorStrip(status.message) : noticeStrip(status.message));
-  if (pending) nodes.push(confirmPanel(pending, ctx));
+  const statusStrip = status ? (status.isError ? errorStrip(status.message) : noticeStrip(status.message)) : null;
+  if (statusStrip) nodes.push(statusStrip);
+  const question = pending ? confirmPanel(pending, ctx) : null;
+  if (question) nodes.push(question);
+  attentionNode = question || (status && status.isError ? statusStrip : null);
   const bad = ctx.failure(res);
   if (bad) return mount(body, nodes.concat([bad]));
   const data = res.data || {};
@@ -230,12 +235,13 @@ async function flip(enabled, ctx) {
   } finally {
     setBusy(false);
   }
-  ctx.repaint();
+  await ctx.repaint();
+  showRefusal(attentionNode);
 }
 
 /** The confirm step of a plan undo: the exact statement, the state read on the server, and a button that sends the second request. */
 function confirmPanel(p, ctx) {
-  return el("div", { class: "notice" }, [
+  return el("div", { class: "notice", role: "alertdialog", "aria-label": "Confirm the undo of agent change " + p.calledId }, [
     el("p", { text: p.message }),
     el("p", { text: agentStateText(p.state) }),
     el("pre", { text: p.statement }),
@@ -259,7 +265,8 @@ async function undo(calledId, ctx, sent) {
   }
   setBusy(false);
   if (out.message) status = { message: out.message, isError: out.isError };
-  ctx.repaint();
+  await ctx.repaint();
+  showRefusal(attentionNode);
 }
 
 /** Clears the last answer; admin.js calls it when the person leaves the tab. */

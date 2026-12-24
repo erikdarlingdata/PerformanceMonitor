@@ -21,7 +21,7 @@
    Self-contained: admin.js hands this file its helpers. */
 
 import { VIZ } from "../panels.js";
-import { el, mount, errorStrip, emptyStrip, noticeStrip, captionStrip, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
+import { el, mount, showRefusal, errorStrip, emptyStrip, noticeStrip, captionStrip, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
 import { overLimit, limitLine } from "../investigation-writes.js";
 
 export const AGENT_LEVEL_CHOICES = [
@@ -218,6 +218,8 @@ export function routeOutcome(verb, res) {
 let routeEntries = null;
 let routeStatus = null;
 let routeBusy = false;
+/* The box the status is drawn in, the newest draw's: the 60 s poll can redraw the tab while a save is out. */
+let routeStatusBox = null;
 
 const statusNode = (status) => (status ? (status.isError ? errorStrip(status.message) : noticeStrip(status.message)) : null);
 
@@ -227,6 +229,8 @@ async function sendRoute(verb, entries, repaint, button) {
   routeBusy = true;
   if (button) button.disabled = true;
   let out;
+  /* False when the entries themselves were refused: nothing the tab reads can have changed, so only the message is drawn (#13014). */
+  let reread = true;
   try {
     if (verb === "delete") {
       out = routeOutcome(verb, await apiWrite("DELETE", "/api/notification-routes/" + entries.id));
@@ -234,10 +238,12 @@ async function sendRoute(verb, entries, repaint, button) {
       const built = routePayload(entries);
       if (built.error) {
         out = { message: built.error, isError: true };
+        reread = false;
       } else {
         const path = entries.id == null ? "/api/notification-routes" : "/api/notification-routes/" + entries.id;
         const res = await apiWrite(entries.id == null ? "POST" : "PUT", path, built.payload);
         out = routeOutcome(verb, res);
+        reread = !res || res.status !== 400;
         /* #7952: a 409 means the route was changed elsewhere since Edit was pressed, so the entries hold a stale version and every Save
            sent from them is refused again. Dropping the entries makes the next draw read the current route and its version, as the profile
            save does; the service's sentence stays in the status line, so the person sees the change and makes theirs again. */
@@ -251,7 +257,9 @@ async function sendRoute(verb, entries, repaint, button) {
   if (button) button.disabled = false;
   if (out.message) routeStatus = { message: out.message, isError: out.isError };
   if (out.isError === false) routeEntries = null;
-  await repaint();
+  if (reread) await repaint(out.isError);
+  else mount(routeStatusBox, statusNode(routeStatus));
+  showRefusal(routeStatusBox);
 }
 
 /** #7949: a scope picker's choices: the "all" choice, every server and every tag, then one choice for each stored scope ("s<id>" or "t<id>") the
@@ -377,10 +385,8 @@ function routeForm(options) {
 
 /** The nodes the Routes tab shows above its grid for an editing seat: the status of the last write and the form. */
 export function routeEditorNodes(options) {
-  const nodes = [];
-  const status = statusNode(routeStatus);
-  if (status) nodes.push(status);
-  nodes.push(captionStrip(ROUTES_EDITING_NOTE));
+  routeStatusBox = el("div", { "data-role": "route-status" }, statusNode(routeStatus));
+  const nodes = [routeStatusBox, captionStrip(ROUTES_EDITING_NOTE)];
   /* #7949: said when a list behind the Applies to box could not be read; a route's stored scope is kept either way. */
   if (options.scopesComplete === false) nodes.push(noticeStrip(SCOPES_UNREAD_NOTE));
   nodes.push(routeForm(options));
@@ -390,8 +396,8 @@ export function routeEditorNodes(options) {
 /** The nodes for a seat that lists only. */
 /* #6274: a seat that is not a signed-in admin lists only, and the service says why in its own sentence (sign in as an admin, or use the Viewer). */
 export function routeListOnlyNodes(message, managed, adminWritesOff) {
-  const status = statusNode(routeStatus);
-  return (status ? [status] : []).concat([captionStrip(message || routesListOnly(managed, adminWritesOff))]);
+  routeStatusBox = el("div", { "data-role": "route-status" }, statusNode(routeStatus));
+  return [routeStatusBox, captionStrip(message || routesListOnly(managed, adminWritesOff))];
 }
 
 /** The Routes grid's extra columns: Agent use for everyone, Change (Edit and Delete) for an editing seat. */
@@ -469,6 +475,7 @@ let profileScope = "";
 const profileDrafts = new Map();
 let profileStatus = null;
 let profileBusy = false;
+let profileStatusBox = null;
 
 /** The scope picker's value as the write's two ids. */
 export function profileScopeIds(value) {
@@ -486,9 +493,8 @@ export async function buildProfiles(body, generation, ctx) {
   const d = res.data || {};
   const canEdit = session.can_edit === true && d.can_edit === true;
   const profiles = Array.isArray(d.profiles) ? d.profiles : [];
-  const nodes = [];
-  const status = statusNode(profileStatus);
-  if (status) nodes.push(status);
+  profileStatusBox = el("div", { "data-role": "profile-status" }, statusNode(profileStatus));
+  const nodes = [profileStatusBox];
   nodes.push(captionStrip(canEdit ? PROFILES_NOTE : (typeof d.sign_in_message === "string" && d.sign_in_message) || profilesListOnly(session.managed_store === true, session.admin_writes_off === true)));
   if (canEdit && fleet.complete === false) nodes.push(noticeStrip(SCOPES_UNREAD_NOTE));
   if (canEdit) nodes.push(profileForm(profiles, fleet, d.max_length || 4000, ctx));
@@ -541,7 +547,8 @@ function profileForm(profiles, fleet, maxLength, ctx) {
       const over = overLimit("Profile", textBox.value, maxLength);
       if (over) {
         profileStatus = { message: "The profile was not saved. " + over, isError: true };
-        await ctx.repaint();
+        mount(profileStatusBox, statusNode(profileStatus));
+        showRefusal(profileStatusBox);
         return;
       }
       profileBusy = true;
@@ -575,6 +582,7 @@ function profileForm(profiles, fleet, maxLength, ctx) {
       if (out.message) profileStatus = { message: out.message, isError: out.isError };
       if (out.isError === false) profileDrafts.delete(saving);
       await ctx.repaint();
+      showRefusal(profileStatusBox);
     },
   });
   return el("div", { class: "tag-form", "data-profile-form": "1" }, [
