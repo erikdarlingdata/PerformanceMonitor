@@ -101,6 +101,15 @@ public static partial class DarlingCliCommands
             output.WriteLine("WARNING: " + warning);
         }
 
+        /* #12824: a warning, so an upgrade does not start failing a validation. */
+        foreach (var server in config.Servers)
+        {
+            if (server.IsPostgres && PostgresHostSetting.Refusal(server.Host) is { } commaHost)
+            {
+                output.WriteLine($"WARNING: server '{server.DisplayName}': {commaHost}");
+            }
+        }
+
         /* The service, not this process, reads the key at start, so on Windows the key file is judged as the account the service is registered under. */
         if (OperatingSystem.IsWindows() && ApplyValidateConfigAccount(config, registeredServiceAccount) is { } judgedAs)
         {

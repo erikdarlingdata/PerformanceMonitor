@@ -181,7 +181,7 @@ public sealed class ViewerServerStoreTests : IDisposable
             var store = NewStore();
             store.AddServer(new ViewerServerEntry { ServerName = "shared", DisplayName = "Existing" }, null, null);
 
-            var (imported, skipped) = store.ImportServersFromFile(source);
+            var (imported, skipped, _) = store.ImportServersFromFile(source);
 
             Assert.Equal(1, imported);   // "extra"
             Assert.Equal(1, skipped);    // "shared" already present
@@ -205,7 +205,8 @@ public sealed class ViewerServerStoreTests : IDisposable
         try
         {
             fillSource(new ViewerServerStore(source, new FakeSecretStore()));
-            return target.ImportServersFromFile(source);
+            var (imported, skipped, _) = target.ImportServersFromFile(source);
+            return (imported, skipped);
         }
         finally
         {
@@ -291,15 +292,52 @@ public sealed class ViewerServerStoreTests : IDisposable
         {
             var store = NewStore();
 
-            var (imported, skipped) = store.ImportServersFromFile(source);
+            var counts = store.ImportServersFromFile(source);
 
-            Assert.Equal(1, imported);
-            Assert.Equal(2, skipped);
+            Assert.Equal((1, 0, 2), counts);   // refused, not "already configured" (#12973)
             Assert.Equal("plain-host", Assert.Single(store.GetAllServers()).ServerName);
         }
         finally
         {
             try { File.Delete(source); } catch { /* best-effort */ }
         }
+    }
+
+    /// <summary>#12973: a null row after a good one is refused and counted, and the good rows on both sides are saved.</summary>
+    [Fact]
+    public void ImportServersFromFile_ANullRow_IsRefusedAndCounted_AndItsNeighboursAreSaved()
+    {
+        var source = Path.Combine(Path.GetTempPath(), $"viewer-servers-src-{Guid.NewGuid():N}.json");
+        File.WriteAllText(source, "[{\"ServerName\":\"first\"},null,{\"ServerName\":\"last\"}]");
+        try
+        {
+            Assert.Equal((2, 0, 1), NewStore().ImportServersFromFile(source));
+
+            Assert.Equal(new[] { "first", "last" }, NewStore().GetAllServers().Select(s => s.ServerName).Order(StringComparer.Ordinal));
+        }
+        finally
+        {
+            try { File.Delete(source); } catch { /* best-effort */ }
+        }
+    }
+
+    /// <summary>#12973: when the registry cannot be saved, the import throws and no imported server or star stays in memory.</summary>
+    [Fact]
+    public void ImportServersFromFile_WhenTheSaveFails_LeavesTheRegistryInMemoryAsItWas()
+    {
+        var store = NewStore();
+        store.AddServer(new ViewerServerEntry { ServerName = "existing", DisplayName = "Existing" }, null, null);
+
+        /* Held open with no sharing, so the registry can be neither read nor replaced. */
+        using (new FileStream(_path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Assert.Throws<IOException>(() => ImportFromRegistryHolding(store, source =>
+            {
+                source.AddServer(new ViewerServerEntry { ServerName = "extra", DisplayName = "Extra" }, null, null);
+                source.SetFavorite(11, true);
+            }));
+        }
+
+        Assert.Equal("existing", Assert.Single(store.GetAllServers()).ServerName);
     }
 }

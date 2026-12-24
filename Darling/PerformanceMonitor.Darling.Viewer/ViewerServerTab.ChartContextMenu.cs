@@ -266,9 +266,14 @@ public partial class ViewerServerTab
         {
             var (startUtc, endUtc) = GetWindowUtc();
             /* #7386: the same start the render gave the chart, so a reset does not bring back the time before the server's data. */
-            chart.Plot.Axes.SetLimitsX(
-                ChartXStart(chart.Plot, startUtc, endUtc),
-                endUtc.ToOADate());
+            var axisStart = ChartXStart(chart.Plot, startUtc, endUtc);
+            /* #13035: the Query Store trend's first interval can begin before the range, and a reset keeps it in view. */
+            if (ReferenceEquals(chart, QueryStoreDurationTrendChart))
+            {
+                axisStart = PerformanceMonitor.Ui.ChartAxisStart.CoverFirstInterval(chart.Plot, axisStart, startUtc.ToOADate(), endUtc.ToOADate());
+            }
+
+            chart.Plot.Axes.SetLimitsX(axisStart, endUtc.ToOADate());
             chart.Plot.Axes.AutoScaleY();
         }
 

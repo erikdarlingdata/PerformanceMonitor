@@ -14,7 +14,7 @@ import { pgSeverityWord } from "./shared.js";
 export const PG_SUBSCRIPTION_COLUMNS = [
   { key: "database", label: "Database" },
   { key: "subscription", label: "Subscription" },
-  { key: "state", label: "State" },
+  { key: "state", label: "State", display: (r) => (r.state === "no_worker" ? "no worker" : r.state) },
   { key: "lag_seconds", label: "Lag (s)", format: "num1" },
   { key: "sync_workers", label: "Sync Workers" },
   { key: "apply_errors_in_window", label: "Apply Errors" },
@@ -28,8 +28,8 @@ export const PG_REPLICATION_STATS_COLUMNS = [
   { key: "sync_state", label: "Sync" },
   { key: "replay_lag_ms", label: "Replay Lag", format: "ms" },
   { key: "worst_replay_lag_ms", label: "Worst Lag", format: "ms" },
-  { key: "replay_bytes_behind", label: "Bytes Behind", format: "int" },
-  { key: "worst_replay_bytes_behind", label: "Worst Behind", format: "int" },
+  { key: "replay_bytes_behind", label: "Bytes Behind", format: "bytes" },
+  { key: "worst_replay_bytes_behind", label: "Worst Behind", format: "bytes" },
   { key: "samples", label: "Samples", format: "int" },
 ];
 
@@ -48,7 +48,7 @@ export const PG_SLOT_COLUMNS = [
   { key: "xmin_age", label: "xmin Age", format: "int" },
   { key: "catalog_xmin_age", label: "Catalog xmin Age", format: "int" },
   { key: "inactive_since", label: "Inactive Since", format: "time" },
-  { key: "invalidation_reason", label: "Invalidated", wrap: true },
+  { key: "invalidation_reason", label: "Invalidated", clamp: true },
   { key: "conflicting", label: "Conflicting", format: "bool" },
   /* #12755: what decoding cost each logical slot in the window. A slot with no figures shows a dash, and the note column says why. */
   { key: "decoding.decoded_bytes", label: "Decoded", format: "bytes" },
@@ -57,5 +57,5 @@ export const PG_SLOT_COLUMNS = [
   { key: "decoding.streamed_bytes", label: "Streamed", format: "bytes" },
   { key: "decoding.spill_txns", label: "Spilled Txns", format: "int" },
   { key: "decoding.counter_resets", label: "Counter Restarts", align: "right", display: (r) => (r.decoding && r.decoding.counter_resets ? String(r.decoding.counter_resets) : "—"), hideWhenZero: true },
-  { key: "decoding_note", label: "Decoding Note", wrap: true, hideWhenEmpty: true },
+  { key: "decoding_note", label: "Decoding Note", clamp: true, hideWhenEmpty: true },
 ];

@@ -85,6 +85,7 @@ public sealed class DarlingMcpPgPlanAnalysisLiveTests
             /* A second shape of the same statement, older, with the misestimate and a JIT block. */
             await SeedCaptureAsync(connection, ct, now.AddMinutes(-60), "ccdd3344", 1000, Misestimated);
             await SeedCaptureAsync(connection, ct, now.AddMinutes(-70), "eeff5566", 1000, WithJit);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "pg_plan_capture", DateTime.UtcNow.AddHours(-25), DateTime.UtcNow, ct);
 
             var newest = JsonDocument.Parse(await DarlingMcpPgPlanTools.AnalyzePgPlan(
                 postgres, ServerName, WantedQueryId.ToString(CultureInfo.InvariantCulture))).RootElement;
@@ -259,6 +260,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, 3, 'Seeded', $8)",
         foreach (var id in new[] { ServerId, SqlServerId })
         {
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_plan_capture WHERE server_id = $1", id);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", id);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_plan_capture_readiness WHERE server_id = $1", id);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", id);
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config_monitored_servers WHERE server_id = $1", id);

@@ -49,7 +49,7 @@ public sealed class AdminPendingNotesTests
         Assert.Equal("the 02:00 ETL blocks", rows[0].GetProperty("note_text").GetString());
         Assert.Equal("agent:agent-a", rows[0].GetProperty("author").GetString());
         Assert.Equal("2026-12-30T00:00:00Z", rows[0].GetProperty("expires_at_utc").GetString());
-        Assert.Equal("Fleet", rows[1].GetProperty("server_name").GetString());
+        Assert.Equal("All servers", rows[1].GetProperty("server_name").GetString());
         Assert.Equal(JsonValueKind.Null, rows[1].GetProperty("request").ValueKind);
         Assert.Empty(Pure("pendingNoteRows", JsonNode.Parse("""{"notes_returned":0,"notes":[]}""")).EnumerateArray());
         Assert.Empty(Pure("pendingNoteRows", (object?)null).EnumerateArray());
@@ -380,7 +380,7 @@ public sealed class AdminPendingNotesTests
     public void ACutList_TellsTheOperatorThatDecidingTheOldestRevealsMore_Pure()
     {
         var cut = Pure("pendingNotesTruncatedNotice", JsonNode.Parse("""{"notes_returned":200,"truncated":true,"notes":[]}"""));
-        Assert.Equal("This list shows the oldest 200 pending notes and more are waiting. Approve or reject some and the next ones appear.", cut.GetString());
+        Assert.Equal("This list shows 200 notes, pending first, and there are more.", cut.GetString());
         Assert.Equal(JsonValueKind.Null, Pure("pendingNotesTruncatedNotice", JsonNode.Parse("""{"notes_returned":200,"truncated":false,"notes":[]}""")).ValueKind);
         Assert.Equal(JsonValueKind.Null, Pure("pendingNotesTruncatedNotice", (object?)null).ValueKind);
     }
@@ -446,4 +446,55 @@ public sealed class AdminPendingNotesTests
     [InlineData(false, "GET", "/api/investigation-notes/pending", true)]
     public void TheWriteGate_RefusesAReadOnlySeatTheDecisions_AndLetsItList(bool canEdit, string method, string path, bool expected) =>
         Assert.Equal(expected, DarlingWebSeat.IsRequestAllowed(new DarlingWebSeat("who", canEdit), method, path));
+
+    // #12974: a picked server that left the list, or a list that cannot be read, never turns a note for one server into one for every server.
+    [Theory]
+    [InlineData("removed")]
+    [InlineData("unreadable")]
+    public void ANoteForAServerTheListNoLongerHas_IsRefused_UntilThePersonPicks(string kind)
+    {
+        var page = AdminServerEditBehaviourTests.Run("noteWrite:" + kind);
+
+        var refused = page.GetProperty("refused");
+        Assert.Equal("Server 5, not in the list", Assert.Single(refused.GetProperty("choice").EnumerateArray()).GetString());
+        Assert.Equal("5", refused.GetProperty("picked").GetString());
+        Assert.Empty(refused.GetProperty("writes").EnumerateArray());
+        Assert.Equal("The note was not written. About: server 5 is not in the list of servers now, so pick a server or All servers.", refused.GetProperty("status").GetString());
+        Assert.Equal("the import runs at night", refused.GetProperty("text").GetString());
+        Assert.False(Assert.Single(page.GetProperty("writes").EnumerateArray()).TryGetProperty("server_id", out _));
+    }
+
+    [Fact]
+    public void ARedrawWhileANoteIsBeingWritten_KeepsTheButtonOff_AndTheNewFormGetsTheAnswer()
+    {
+        var page = AdminServerEditBehaviourTests.Run("noteWrite:slow");
+
+        Assert.True(page.GetProperty("disabled").GetBoolean());
+        Assert.Equal(1, page.GetProperty("during").GetInt32());
+        Assert.Equal(1, page.GetProperty("after").GetInt32());
+        Assert.StartsWith("Note 9 written.", page.GetProperty("status").GetString(), StringComparison.Ordinal);
+        Assert.True(page.GetProperty("enabled").GetBoolean());
+        Assert.Equal("", page.GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public void DaysThatAreNotANumber_AreRefusedWithTheRange_AlsoAfterARedraw()
+    {
+        var page = AdminServerEditBehaviourTests.Run("noteWrite:notNumber");
+
+        Assert.Empty(page.GetProperty("writes").EnumerateArray());
+        Assert.Equal("The note was not written. Keep for days must be a whole number from 1 to 365.", page.GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public void ANoteOverTheLimit_StaysWhole_ShowsItsCount_AndIsRefusedInWords()
+    {
+        var page = AdminServerEditBehaviourTests.Run("noteWrite:long");
+
+        Assert.False(page.GetProperty("cuts").GetBoolean());
+        Assert.Equal(2001, page.GetProperty("text").GetInt32());
+        Assert.Equal("2001 of 2000 characters", Assert.Single(page.GetProperty("count").EnumerateArray()).GetString());
+        Assert.Empty(page.GetProperty("writes").EnumerateArray());
+        Assert.Equal("The note was not written. Note has 2001 characters and the limit is 2000.", page.GetProperty("status").GetString());
+    }
 }

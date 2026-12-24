@@ -367,9 +367,7 @@ OPTION(RECOMPILE);
 {sessionPositionSql}
 
 /* #12802: nothing arrived in the same session since the last run. A NULL on either side reads, and so does a 0 (#6868). */
-IF  @execution_count = @last_execution_count
-AND @execution_count <> 0
-AND ABS(DATEDIFF_BIG(MILLISECOND, @last_created, @ring_created)) <= 1000
+IF  {XeShredGate.UnchangedSql}
     SET @skip = 1;
 
 IF @skip = 0
@@ -518,10 +516,9 @@ SELECT
             LongQuerySessionRecreate.StageWhenBelowSetting(context, observation);
 
             /* #12802: the count the next run compares. A reader with fewer columns (a test fake) stages none. */
-            if (reader.FieldCount > 9 && !reader.IsDBNull(9))
+            if (reader.FieldCount > 9)
             {
-                context.StagedItemState[XeShredGate.KeyFor(context.CurrentDatabaseName)] =
-                    XeShredGate.ToStateValue(reader.GetInt64(9));
+                XeShredGate.StageCount(context, reader.IsDBNull(9) ? null : reader.GetInt64(9), observation.Created is not null);
             }
         }
 

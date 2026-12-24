@@ -426,7 +426,7 @@ public sealed partial class DarlingCollectorRunner
 
             cache.AddPending(
                 key,
-                Convert.ToHexString(PayloadDimensions.Digest(PgCollectorRowWriter.StripEmbeddedNuls(text))),
+                Convert.ToHexString(PayloadDimensions.Digest(PgCollectorRowWriter.StorableText(text))),
                 text.Length,
                 now);
             pending.Add(key);
@@ -638,7 +638,7 @@ public sealed partial class DarlingCollectorRunner
         {
             row.QueryPlanXml = result.PlanXml;
             var digest = Convert.ToHexString(
-                PayloadDimensions.Digest(PgCollectorRowWriter.StripEmbeddedNuls(result.PlanXml)));
+                PayloadDimensions.Digest(PgCollectorRowWriter.StorableText(result.PlanXml)));
             cache.AddPending(key, digest, result.Bytes, now);
 
             /* The marker of a plan withheld for its own sake is a verdict on this one plan, not the shape's plan. */

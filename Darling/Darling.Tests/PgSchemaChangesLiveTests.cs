@@ -133,6 +133,10 @@ VALUES (912809, 'appdb', 1, 17, $1, $1)", DarlingMcpTestData.Naive(baseline));
         Assert.Equal("unavailable", never.RootElement.GetProperty("status").GetString());
 
         await CapturedAsync(connection, DateTime.UtcNow.AddMinutes(-30), ct);
+        using var unwatched = await AnswerAsync(dataSource, null, null, 50, 0, ct);
+        Assert.Equal("unavailable", unwatched.RootElement.GetProperty("status").GetString());
+
+        await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "pg_schema_changes", DateTime.UtcNow.AddMinutes(-30), DateTime.UtcNow, ct);
         using var quiet = await AnswerAsync(dataSource, null, null, 50, 0, ct);
         Assert.Equal("empty", quiet.RootElement.GetProperty("status").GetString());
         Assert.True(quiet.RootElement.GetProperty("hints").GetProperty("window_truncated").GetBoolean());

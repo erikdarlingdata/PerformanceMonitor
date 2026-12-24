@@ -38,6 +38,7 @@ public sealed class WaitTrendMissStatusLiveTests
     public Task AStoredWaitTypeWithNoRowsInTheWindow_IsEmpty_AndKeepsTheTypoHint() => RunAsync(async (connection, postgres, ct) =>
     {
         await InsertWaitStatAsync(connection, ct, CollectedWait);
+        await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "wait_stats", DateTime.UtcNow.AddHours(-25), DateTime.UtcNow.AddMinutes(-1), ct);
         Assert.DoesNotContain("CXPACKET", IgnoredWaitDefaults.All);
 
         using var doc = JsonDocument.Parse(await DarlingMcpDataTools.GetWaitTrend(postgres, "CXPACKET", ServerName, cancellationToken: ct));
@@ -84,6 +85,7 @@ VALUES ($1, $2, $3, $4, $5, 0, 0, 0, 50, 1000, 0, 60)",
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.wait_stats WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.collection_log WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collect.servers WHERE server_id = $1", ServerId);
     }
 

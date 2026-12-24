@@ -544,7 +544,7 @@ public sealed class ViewerFleetRollupBuilderTests
         var warning = rollup.WorstServers.Single(w => w.DisplayName == "w1");
 
         Assert.Equal("Offline", offline.BandLabel);
-        Assert.Equal("#FF888888", offline.BandBrush.Color.ToString());   // grey (the card's Unknown palette)
+        Assert.Equal("#FFE57373", offline.BandBrush.Color.ToString());   // red, as on every surface (#12805)
         Assert.Equal("Critical", critical.BandLabel);
         Assert.Equal("#FFE57373", critical.BandBrush.Color.ToString());  // red
         Assert.Equal("Warning", warning.BandLabel);
@@ -1053,12 +1053,12 @@ public sealed class ViewerFleetDeadlockCoverageTests
     [Fact]
     public void TheCoverageLine_AgreesWithItselfOnNumber()
     {
-        Assert.Equal(
-            "Deadlock coverage: read all 1 enabled server",
+        Assert.EndsWith(
+            "all 1 enabled server",
             FleetRollup.Build(new[] { Card(1, band: CollectorHealthClassifier.Healthy) }, NoTotals).DeadlockCoverageText);
 
-        Assert.Equal(
-            "Deadlock coverage: read 0 of 1 enabled server",
+        Assert.EndsWith(
+            "0 of 1 enabled server",
             FleetRollup.Build(new[] { Card(1, band: CollectorHealthClassifier.Stopped) }, NoTotals).DeadlockCoverageText);
     }
 

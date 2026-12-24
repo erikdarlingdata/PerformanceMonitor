@@ -105,7 +105,7 @@ public partial class DatabaseProtectionTab : UserControl
         }
     }
 
-    private void Show(ViewerDatabaseProtectionRead? read)
+    internal void Show(ViewerDatabaseProtectionRead? read)
     {
         if (read is null)
         {
@@ -119,7 +119,12 @@ public partial class DatabaseProtectionTab : UserControl
             return;
         }
 
+        PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, "", null); // takes the last read's tooltip off
         StatusLine.Text = ViewerDatabaseProtectionText.StatusLine(read);
+        if ((read.ShortMessage ?? read.Message) is { } brief)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, brief, read.ShortMessage is null ? null : read.Message);
+        }
         var errorLogNote = read.HasCapture ? ViewerDatabaseProtectionText.ErrorLogNote(read) : null;
         ErrorLogLine.Text = errorLogNote is null ? "" : "Error log: " + errorLogNote;
         ErrorLogLine.Visibility = errorLogNote is null ? Visibility.Collapsed : Visibility.Visible;
@@ -127,7 +132,7 @@ public partial class DatabaseProtectionTab : UserControl
         DatabasesDataGrid.ItemsSource = rows;
         PlatformColumn.Visibility = ViewerDatabaseProtectionText.ShowsPlatformColumn(rows) ? Visibility.Visible : Visibility.Collapsed;
         CheckDbOptionsColumn.Visibility = rows.Any(r => r.CheckDbOptions.Length > 0) ? Visibility.Visible : Visibility.Collapsed;
-        EmptyMessage.Text = ViewerDatabaseProtectionText.EmptyText(read);
+        PerformanceMonitor.Ui.EmptyState.SetMessage(EmptyMessage, ViewerDatabaseProtectionText.EmptyText(read));
         EmptyMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 

@@ -27,14 +27,14 @@
  * Servers (#5971): a rule or an assignment names its server by id, and list_servers rows carry no id, so the names come from
  * the fleet read's cards (server_id, display_name, server_name), the read the sidebar already makes each tick. A server-scoped
  * rule shows its server's display name, then its server name, then "server N" for an id the fleet no longer lists (a removed
- * server). The rule list has a server filter: "Every server" asks GET /api/query-tag-rules with no server_id, one server sends
+ * server). The rule list has a server filter: "All servers" asks GET /api/query-tag-rules with no server_id, one server sends
  * ?server_id=N and shows what the route answered (that server's rules plus the every-server rules). The filter is module scope,
  * so the 60 s repaint keeps it. The rule and assignment forms pick a server from the same list; when the fleet read failed
  * they keep the typed id, so a write is never blocked by a failed name lookup.
  */
 
 import { countWord } from "../plain-text.js";
-import { el, mount, apiGet, apiGetFleet, apiWrite, loadingStrip, errorStrip, emptyStrip } from "../util.js";
+import { el, mount, showRefusal, apiGet, apiGetFleet, apiWrite, loadingStrip, errorStrip, emptyStrip } from "../util.js";
 import { orderServers } from "../server-order.js";
 import { getSession } from "../views-api.js";
 import { PALETTE, safeColour, treeRows, subtreeIds, formToCreateBody, buildPatch } from "./manage-tags.js";
@@ -42,7 +42,7 @@ import { PALETTE, safeColour, treeRows, subtreeIds, formToCreateBody, buildPatch
 export { treeRows, subtreeIds, formToCreateBody, buildPatch };
 
 /** The rule fields the server accepts. */
-export const RULE_FIELDS = ["application", "login", "host", "database", "object", "text", "text_tag"];
+export const RULE_FIELDS = ["application", "login", "host", "database", "object", "text", "text_tag", "comment"];
 
 /** The query string of a rule test: only the fields that hold a value. A text_tag rule sends no pattern and no tag. */
 export function testQuery(values, serverId, windowHours) {
@@ -69,6 +69,13 @@ export function ruleToCreateBody(values) {
   body.enabled = !!values.enabled;
   if (values.server_id !== "" && values.server_id != null) body.server_id = Number(values.server_id);
   return body;
+}
+
+/** What to say about a priority the server would not take, or null. A blank one is refused: the server would keep or default it. */
+export function priorityRefusal(value) {
+  const text = String(value == null ? "" : value).trim();
+  const ok = /^[+-]?\d+$/.test(text) && Number(text) >= -2147483648 && Number(text) <= 2147483647;
+  return ok ? null : "Priority (lower runs first) must be a whole number from -2147483648 to 2147483647.";
 }
 
 /** The PATCH body for a rule: ONLY the fields that differ from the stored rule. A blank server is an explicit null. */
@@ -180,11 +187,11 @@ export async function renderManageQueryTags(main) {
   }
   const session = await getSession();
   const canEdit = !!session.can_edit;
-  const newRoot = canEdit ? lockButton({ class: "btn primary", type: "button", text: "New root tag", onClick: () => openForm(tagFormFor("create", null, "")) }) : null;
-  const newRule = canEdit ? lockButton({ class: "btn", type: "button", text: "New rule", onClick: () => openForm(ruleFormFor(null)) }) : null;
+  const newRoot = canEdit ? lockButton({ class: "btn primary", type: "button", text: "New Tag", onClick: () => openForm(tagFormFor("create", null, "")) }) : null;
+  const newRule = canEdit ? lockButton({ class: "btn", type: "button", text: "New Rule", onClick: () => openForm(ruleFormFor(null)) }) : null;
   const headEl = el("div", { class: "page-head" }, [
     el("h2", { text: "Manage Query Tags" }),
-    el("div", { class: "meta", text: canEdit ? "a hand assignment beats any rule" : session.probe_failed === true ? "could not check this sign-in: query tags can be viewed, not changed until you reload" : "read-only sign-in: query tags can be viewed, not changed" }),
+    el("div", { class: "meta", text: canEdit ? "Tag queries by hand or by rule. Changes show after the next tag update." : session.probe_failed === true ? "could not check this sign-in: query tags can be viewed, not changed until you reload" : "read-only sign-in: query tags can be viewed, not changed" }),
     el("div", { class: "spacer" }),
     newRoot,
     newRule,
@@ -193,7 +200,7 @@ export async function renderManageQueryTags(main) {
   const formBox = el("div", {});
   const body = el("div", {});
   mount(main, [headEl, noticeBox, formBox, body]);
-  live = { main, headEl, noticeBox, formBox, body, canEdit, tags: [], rules: [], map: null, rulesError: null, servers: [], filterSel: null };
+  live = { main, headEl, noticeBox, formBox, body, canEdit, tags: [], rules: [], map: null, rulesError: null, servers: [], registry: new Map(), checkedIds: new Set(), filterSel: null };
   if (form) mount(formBox, formNode());
   mount(body, loadingStrip("Loading query tags…"));
   await refresh(live);
@@ -213,10 +220,12 @@ async function refresh(state) {
   if (!t) return mount(state.body, errorStrip(tagRes.message || "The query tags could not be read."));
   state.tags = (Array.isArray(t.tags) ? t.tags : []).map(tagRow);
   state.map = t.map || null;
+  state.listCut = t.truncated === true ? t.assignments_returned : null;
   const r = bodyOf(ruleRes);
   state.rulesError = r ? null : ruleRes.message || "The rules could not be read.";
   if (r) state.rules = Array.isArray(r.rules) ? r.rules : [];
   state.rulesFilter = filter;
+  await checkUnlisted(state);
   if (selectedId != null && !state.tags.some((x) => x.id === selectedId)) selectedId = null;
   draw(state);
   refreshOptions(state);
@@ -234,10 +243,25 @@ async function loadServers(state) {
   state.serversLoaded = true;
 }
 
-/** A server's name for the page: its display name or server name, "server N" when the fleet does not list it. */
+/* #12805: the fleet leaves out a disabled server, and one added since it was read. An id it does not list is looked up in the registry
+   once, so only a server that is gone is called removed. A failed read is tried again on the next tick. */
+async function checkUnlisted(state) {
+  if (!state.serversLoaded) return;
+  const ids = [ruleServerFilter, ...[...state.rules, ...state.tags.flatMap((t) => t.assignments)].map((x) => x.server_id)]
+    .filter((id) => id != null && id !== "").map(Number)
+    .filter((id) => !state.checkedIds.has(id) && !state.servers.some((s) => s.id === id));
+  if (!ids.length) return;
+  const res = await apiGet("/api/admin/servers");
+  if (res.kind !== "data" || !res.data || !Array.isArray(res.data.servers)) return;
+  for (const s of res.data.servers) if (Number.isInteger(s.server_id)) state.registry.set(s.server_id, s.display_name || s.server_name);
+  ids.forEach((id) => state.checkedIds.add(id));
+}
+
+/** A server's name for the page. An id that is no longer registered reads "server N (removed)", and plain "server N" until that is known. */
 function serverLabel(state, id) {
   const known = state.servers.find((s) => s.id === Number(id));
-  return known ? known.label : "server " + id;
+  if (known) return known.label;
+  return state.registry.get(Number(id)) || "server " + id + (state.checkedIds.has(Number(id)) ? " (removed)" : "");
 }
 
 /** The options of a server pick list: the blank choice first, then every server; a value the fleet no longer lists stays selectable. */
@@ -263,13 +287,19 @@ function refreshOptions(state) {
 
 function draw(state) {
   drawNotice(state);
-  const mapLine = state.map
-    ? el("div", { class: "meta", text: state.map.current ? "The tag map is current." : "The tag map is behind (rules_version " + state.map.rules_version + ", built_version " + state.map.built_version + "): it catches up on the collector's next pass." })
+  /* With no tag there is nothing to be up to date. */
+  const mapLine = state.map && state.tags.length
+    ? el("div", { class: "meta tag-map-line", title: "Rules version " + state.map.rules_version + ", built version " + state.map.built_version,
+      text: state.map.current ? "Query tags are up to date." : "Query tags are catching up with your latest rule changes." })
     : null;
   const tagsPart = state.tags.length
     ? el("div", { class: "tags-layout" }, [treeNode(state), el("div", { class: "tags-detail" }, [detailNode(state)])])
-    : emptyStrip("No query tags are defined." + (state.canEdit ? " Use New root tag to create one." : ""));
-  mount(state.body, [mapLine, tagsPart, rulesNode(state)]);
+    : emptyStrip("No query tags yet." + (state.canEdit ? " Use New Tag to add one." : ""));
+  /* #12912: a cut list says so; each tag's own count stays complete. */
+  const cutLine = state.listCut != null
+    ? el("div", { class: "meta", text: "Only the first " + state.listCut + " hand assignments are listed. The count on each tag is complete." })
+    : null;
+  mount(state.body, [mapLine, cutLine, tagsPart, rulesNode(state)]);
 }
 
 function drawNotice(state) {
@@ -317,14 +347,14 @@ function detailNode(state) {
   if (!tag) return emptyStrip("Select a tag to see and change its hand assignments.");
   const actions = state.canEdit
     ? el("div", { class: "form-actions" }, [
-        lockButton({ class: "btn", type: "button", text: "New child tag", onClick: () => openForm(tagFormFor("create", null, String(tag.id))) }),
+        lockButton({ class: "btn", type: "button", text: "New Child Tag", onClick: () => openForm(tagFormFor("create", null, String(tag.id))) }),
         lockButton({ class: "btn", type: "button", text: "Edit", onClick: () => openForm(tagFormFor("edit", tag, tag.parent_id == null ? "" : String(tag.parent_id))) }),
         lockButton({ class: "btn", type: "button", text: "Assign a query", onClick: () => openForm(assignFormFor(tag)) }),
         el("button", { class: "btn", type: "button", text: "Delete", onClick: () => remove(tag) }),
       ])
     : null;
   const rows = tag.assignments.map((a) => el("li", { "data-assignment-id": a.assignment_id }, [
-    el("span", { text: a.kind + " " + keyText(a) + " — " + (a.server_name || (a.server_id == null ? "every server" : serverLabel(state, a.server_id))) }),
+    el("span", { text: a.kind + " " + keyText(a) + " — " + (a.server_name || (a.server_id == null ? "all servers" : serverLabel(state, a.server_id))) }),
     state.canEdit ? lockButton({ class: "btn", type: "button", text: "Remove", "aria-label": "Remove assignment " + keyText(a), onClick: () => unassign(tag, a) }) : null,
   ]));
   return el("div", {}, [
@@ -345,7 +375,7 @@ function filterNode(state) {
       refresh(state);
     });
   }
-  mount(state.filterSel, serverOptions(state, "Every server", ruleServerFilter).map((o) => el("option", { value: o.value, text: o.label })));
+  mount(state.filterSel, serverOptions(state, "All servers", ruleServerFilter).map((o) => el("option", { value: o.value, text: o.label })));
   state.filterSel.value = ruleServerFilter;
   return el("div", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Server" }), state.filterSel]);
 }
@@ -355,7 +385,7 @@ function rulesNode(state) {
   const filter = filterNode(state);
   if (state.rulesError) return el("div", { class: "tags-rules" }, [head, filter, errorStrip(state.rulesError)]);
   if (!state.rules.length) {
-    const none = state.rulesFilter ? "No rules apply to " + serverLabel(state, state.rulesFilter) + "." : "No rules are defined." + (state.canEdit ? " Use New rule to create one." : "");
+    const none = state.rulesFilter ? "No rules apply to " + serverLabel(state, state.rulesFilter) + "." : "No rules are defined." + (state.canEdit ? " Use New Rule to create one." : "");
     return el("div", { class: "tags-rules" }, [head, filter, emptyStrip(none)]);
   }
   const rows = state.rules.map((r) => el("li", { "data-rule-id": r.id }, [
@@ -504,10 +534,10 @@ function reflow() {
   if (live && form) mount(live.formBox, formNode());
 }
 
-/* A server pick list (#5971) with "every server" as the blank choice. With no fleet read to build it from, the typed id stays. */
+/* A server pick list (#5971) with "All servers" as the blank choice. With no fleet read to build it from, the typed id stays. */
 function serverField(label, field) {
   if (!live.servers.length) return input(label, field);
-  const node = el("select", { class: "tag-input", "aria-label": label, "data-field": field }, serverOptions(live, "Every server", form.values[field]).map((o) => el("option", { value: o.value, text: o.label })));
+  const node = el("select", { class: "tag-input", "aria-label": label, "data-field": field }, serverOptions(live, "All servers", form.values[field]).map((o) => el("option", { value: o.value, text: o.label })));
   node.value = form.values[field];
   node.addEventListener("change", () => { form.values[field] = node.value; });
   return el("div", { class: "tag-field" }, [el("span", { class: "mute-label", text: label }), node]);
@@ -539,9 +569,9 @@ function formNode() {
     fields = [select2("Key kind", "kind", ["hash", "object"])];
     if (v.kind === "hash") fields.push(input("Query hash", "query_hash", { placeholder: "0x..." }));
     else fields.push(input("Database", "database_name"), input("Schema", "schema_name"), input("Object", "object_name"));
-    fields.push(serverField("Server (blank for every server)", "server_id"), input("Query id (display only, optional)", "query_id"));
+    fields.push(serverField("Server (blank for all servers)", "server_id"), input("Query id (display only, optional)", "query_id"));
   } else {
-    title = form.mode === "create" ? "New rule" : "Edit rule " + form.id;
+    title = form.mode === "create" ? "New Rule" : "Edit rule " + form.id;
     const v = form.values;
     const create = form.mode === "create";
     fields = [create ? select2("Match on", "field", RULE_FIELDS) : el("div", { class: "meta", text: "Matches on " + v.field + " (a rule's field cannot change)." })];
@@ -550,7 +580,8 @@ function formNode() {
       form.tagSelect = null;
       fields.push(el("div", { class: "meta", text: "A text_tag rule reads the tag name from a /* tag:NAME */ comment in the query text." }));
     }
-    fields.push(input("Priority (lower runs first)", "priority"), serverField("Server (blank for every server)", "server_id"));
+    if (v.field === "comment") fields.push(el("div", { class: "meta", text: "PostgreSQL servers only. The pattern is key=value or key, read from the statement comment." }));
+    fields.push(input("Priority (lower runs first)", "priority"), serverField("Server (blank for all servers)", "server_id"));
     const enabled = el("input", { type: "checkbox", "data-field": "enabled", "aria-label": "Enabled" });
     enabled.checked = !!v.enabled;
     enabled.addEventListener("change", () => { form.values.enabled = enabled.checked; });
@@ -561,9 +592,10 @@ function formNode() {
   if (form.kind !== "tag" && form.kind !== "rule") form.tagSelect = null;
   const resultBox = el("div", { class: "rule-test" }, form.testResult ? testNodes(form.testResult) : []);
   form.resultBox = resultBox;
+  form.bannerNode = form.banner ? el("div", { class: "strip error", role: "alert", text: form.banner }) : null;
   return el("div", { class: "card tag-form" }, [
     el("h3", { text: title }),
-    form.banner ? el("div", { class: "strip error", role: "alert", text: form.banner }) : null,
+    form.bannerNode,
     ...fields,
     el("div", { class: "form-actions" }, actions),
     resultBox,
@@ -585,6 +617,11 @@ function testNodes(r) {
 async function runTest() {
   if (!form || form.kind !== "rule" || form.testBusy) return;
   const f = form;
+  const refusal = priorityRefusal(f.values.priority);
+  if (refusal) {
+    f.testResult = { error: refusal };
+    return mount(f.resultBox, testNodes(f.testResult));
+  }
   f.testBusy = true;
   try {
     const res = await apiGet("/api/query-tag-rules/test?" + testQuery(f.values, f.values.server_id, ""));
@@ -596,12 +633,19 @@ async function runTest() {
   }
 }
 
+/** Redraws the form after a refused save and brings the refusal into view (#13014). */
+function drawRefused() {
+  mount(live.formBox, formNode());
+  showRefusal(form.bannerNode);
+}
+
 async function submit() {
   if (busy || !form) return;
   const f = form;
   setBusy(true);
   try {
-    f.banner = null;
+    f.banner = f.kind === "rule" ? priorityRefusal(f.values.priority) : null;
+    if (f.banner) return drawRefused();
     let res;
     if (f.kind === "tag") {
       if (f.mode === "create") res = await send("POST", "/api/query-tags", formToCreateBody(f.values));
@@ -622,7 +666,7 @@ async function submit() {
     if (form !== f) return;
     if (res.kind !== "ok") {
       f.banner = res.message;
-      return mount(live.formBox, formNode());
+      return drawRefused();
     }
     if (f.kind === "tag" && f.mode === "create" && res.body.tag && res.body.tag.tag_id != null) selectedId = res.body.tag.tag_id;
     const verb = res.status === "unchanged" ? "No change." : res.status === "moved" ? "Assignment moved to this tag." : f.kind === "tag" ? (f.mode === "create" ? "Tag created." : "Tag updated.") : f.kind === "assign" ? "Assignment saved." : f.mode === "create" ? "Rule created." : "Rule updated.";

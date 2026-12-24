@@ -185,7 +185,9 @@ public sealed class JobCountWithinWorkerSizingTests
         var grantHourlySlack = 1;
         /* The pick hourly (#11213) is the same shape, a refresh and a retention job, so it leaves one more. */
         var pickHourlySlack = 1;
-        var allowedSlack = 38 + sampleCountChildren + ioDailySlack + frozenSlack + grantHourlySlack + pickHourlySlack;
+        /* The server hourly (#12860) carries a refresh and a retention job too, one more. */
+        var serverHourlySlack = 1;
+        var allowedSlack = 38 + sampleCountChildren + ioDailySlack + frozenSlack + grantHourlySlack + pickHourlySlack + serverHourlySlack;
         Assert.True(ceiling - (jobs + 1) <= allowedSlack,
             $"The worker ceiling {ceiling} is more than {allowedSlack} slots above the {jobs} jobs (+1 scheduler) a migrated store holds; "
             + "lower the per-aggregate or headroom constants so the ceiling stays a measured bound.");

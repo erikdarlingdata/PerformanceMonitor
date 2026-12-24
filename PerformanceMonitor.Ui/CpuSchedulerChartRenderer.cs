@@ -50,8 +50,13 @@ internal sealed class CpuSchedulerChartRenderer
         hover?.Clear();
         ChartStyle.ApplyThemeToChart(chart);
 
+        if (data.Count == 0)
+        {
+            _chartHelper.RefreshEmptyChart(chart, "CPU scheduler", "");
+            return;
+        }
+
         double globalMax = 0;
-        if (data.Count > 0)
         {
             var ordered = data.OrderBy(d => d.CollectionTime).ToList();
             var times = ordered.Select(d => PlotX(d.CollectionTime)).ToArray();

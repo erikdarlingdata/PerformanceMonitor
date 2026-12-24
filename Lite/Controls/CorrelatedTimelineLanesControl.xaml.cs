@@ -47,6 +47,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
            the viewport is shorter, instead of clipping the last lane under the window with no scrollbar. */
         LanesGrid.MinHeight = LanesGrid.RowDefinitions.Sum(r => r.MinHeight);
         BackCaptions();
+        ColorSeriesNames();
         /* No Unloaded → Dispose() handler: WPF fires Unloaded for transient
            reasons (tab virtualization, layout rebuilds) and Dispose() clears
            the crosshair manager's lane list, permanently breaking the crosshair
@@ -82,6 +83,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
             chart.Refresh();
             // Disable zoom/pan/drag but keep mouse events for crosshair
             chart.UserInputProcessor.UserActionResponses.Clear();
+            chart.SizeChanged += (_, _) => WrapUnwatchedLane(chart);
             SetupLaneDrillDown(chart);
         }
 
@@ -419,10 +421,19 @@ public partial class CorrelatedTimelineLanesControl : UserControl
             /* #4966: the blocking chart draws event counts, so an empty stretch reads as "nothing happened" and the chart says
                where its data starts. The note comes last, after every lane and the ghost lines are drawn and synced, and on its
                own: the probes are not part of the reads' WhenAll above, and a probe that fails costs the note, never the bars. */
+            var blockingEmpty = blockingTask.IsCompletedSuccessfully && deadlockTask.IsCompletedSuccessfully
+                && blockingTask.Result.Count == 0 && deadlockTask.Result.Count == 0;
             await ShowBlockingLaneDataStartAsync(
                 windowStartUtc, windowEndUtc,
                 blockingTask.IsCompletedSuccessfully ? blockingTask.Result : [],
-                deadlockTask.IsCompletedSuccessfully ? deadlockTask.Result : []);
+                deadlockTask.IsCompletedSuccessfully ? deadlockTask.Result : [], blockingEmpty);
+
+            /* #13021: an empty lane says "nothing here" only for a watched range. A lane whose read failed keeps its failure note. */
+            if (cpuTask.IsCompletedSuccessfully && cpuTask.Result.Count == 0) await ShowUnwatchedLaneAsync(CpuChart, "cpu_utilization", windowStartUtc, windowEndUtc, cancel);
+            if (waitTask.IsCompletedSuccessfully && waitTask.Result.Count == 0) await ShowUnwatchedLaneAsync(WaitStatsChart, "wait_stats", windowStartUtc, windowEndUtc, cancel);
+            if (blockingEmpty) await ShowUnwatchedLaneAsync(BlockingChart, null, windowStartUtc, windowEndUtc, cancel);
+            if (memoryTask.IsCompletedSuccessfully && memoryTask.Result.Count == 0) await ShowUnwatchedLaneAsync(MemoryChart, "memory_stats", windowStartUtc, windowEndUtc, cancel);
+            if (fileIoTask.IsCompletedSuccessfully && fileIoTask.Result.Count == 0) await ShowUnwatchedLaneAsync(FileIoChart, "file_io_stats", windowStartUtc, windowEndUtc, cancel);
 
             /* The reads that failed, named in lane order for the host's status line; null when every lane read. A failed baseline
                read alone is logged and is not a failed refresh: its lane drew, and only the band is missing. */
@@ -459,12 +470,13 @@ public partial class CorrelatedTimelineLanesControl : UserControl
     /// (<see cref="ServerTab.ProbeWindowFloorOrNullAsync"/>).
     /// </summary>
     private async Task ShowBlockingLaneDataStartAsync(
-        DateTime startUtc, DateTime endUtc, IReadOnlyList<TrendPoint> blockingBars, IReadOnlyList<TrendPoint> deadlockBars)
+        DateTime startUtc, DateTime endUtc, IReadOnlyList<TrendPoint> blockingBars, IReadOnlyList<TrendPoint> deadlockBars, bool laneEmpty)
     {
+        var zone = _displayZone();
         await LiteBlockingLaneDataStart.ShowAsync(
             BlockingLaneDataStartBanner,
             relation => Task.Run(() => _dataService!.GetQueryWindowFloorAsync(relation, _serverId, startUtc, endUtc)),
-            startUtc, endUtc, blockingBars, deadlockBars, _displayZone(),
+            startUtc, endUtc, blockingBars, deadlockBars, zone,
             blockingReadTookXe: () => Task.Run(() => _dataService!.HasBlockedProcessReportsInWindowAsync(_serverId, startUtc, endUtc)),
             xeOnlyBlockingFloorOf: () => Task.Run(() => _dataService!.GetQueryWindowFloorAsync(QueryWindowRelation.BlockedProcessReports, _serverId, startUtc, endUtc, includeAlsoCovered: false)),
             earliestReportOf: () => Task.Run(() => _dataService!.GetEarliestBlockedProcessReportInWindowAsync(_serverId, startUtc, endUtc)),
@@ -473,7 +485,24 @@ public partial class CorrelatedTimelineLanesControl : UserControl
                 var (on, first, zero) = await _dataService!.GetBlockedProcessThresholdOnAsync(_serverId, startUtc, endUtc);
                 return new LiteBlockingLaneDataStart.BlockedProcessThreshold(on, first, zero);
             }),
-            onStartChosen: start => DataStartFound?.Invoke(start));
+            onStartChosen: start => DataStartFound?.Invoke(start),
+            /* #13021: an empty lane carries the sentence itself, so the banner does not repeat it. */
+            judge: laneEmpty ? null : () => Task.Run(() => LiteBlockingLaneDataStart.JudgeAsync(_dataService!, _serverId, startUtc, endUtc, zone)));
+    }
+
+    /// <summary>Judges one empty lane's collector, or both of the blocking lane's series when <paramref name="collectorName"/> is null.</summary>
+    private async Task ShowUnwatchedLaneAsync(
+        ScottPlot.WPF.WpfPlot chart, string? collectorName, DateTime startUtc, DateTime endUtc, System.Threading.CancellationToken cancel)
+    {
+        if (cancel.IsCancellationRequested)
+            return;
+
+        var zone = _displayZone();
+        var watched = await Task.Run(async () => collectorName is null
+            ? await LiteBlockingLaneDataStart.JudgeAsync(_dataService!, _serverId, startUtc, endUtc, zone, overRows: false)
+            : await _dataService!.JudgeWatchedRangeAsync(_serverId, collectorName, startUtc, endUtc, t => DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss")));
+        if (!cancel.IsCancellationRequested)
+            ShowUnwatchedLane(chart, watched?.Sentence);
     }
 
     internal void UpdateBlockingLane(List<(double Time, double Value)> blockingData,
@@ -836,7 +865,7 @@ public partial class CorrelatedTimelineLanesControl : UserControl
        pixels, not its axes, so SyncXAxes leaves it where it is. */
     private void MarkFailed(ScottPlot.WPF.WpfPlot chart)
     {
-        foreach (var empty in chart.Plot.GetPlottables<ScottPlot.Plottables.Annotation>().Where(a => a.LabelText == EmptySentence(chart)).ToList())
+        foreach (var empty in EmptyNotes(chart))
             chart.Plot.Remove(empty);
         var note = chart.Plot.Add.Annotation("read failed", ScottPlot.Alignment.MiddleCenter);
         note.LabelFontColor = ChartStyle.GetThemeColors().Text;
@@ -859,6 +888,38 @@ public partial class CorrelatedTimelineLanesControl : UserControl
 
     /// <summary>The sentence an empty lane shows, the one the other charts use.</summary>
     private string EmptySentence(ScottPlot.WPF.WpfPlot chart) => $"No {LaneName(chart)} data in this window";
+
+    /// <summary>The empty lanes whose range was not watched, with the whole sentence each one shows (#13021).</summary>
+    private readonly Dictionary<ScottPlot.WPF.WpfPlot, (ScottPlot.Plottables.Annotation Note, string Sentence)> _unwatchedLanes = [];
+
+    /// <summary>Puts <paramref name="unwatched"/> in place of the lane's empty sentence. Null keeps the empty sentence (#13021).</summary>
+    internal void ShowUnwatchedLane(ScottPlot.WPF.WpfPlot chart, string? unwatched)
+    {
+        if (unwatched is null || EmptyNotes(chart).FirstOrDefault() is not { } note)
+            return;
+
+        note.LabelFontSize = UnwatchedFontSize;
+        _unwatchedLanes[chart] = (note, unwatched);
+        WrapUnwatchedLane(chart);
+    }
+
+    /* A lane is short, so the sentence takes a smaller size than the empty one and breaks to the lane's width. */
+    private const float UnwatchedFontSize = 12;
+
+    private void WrapUnwatchedLane(ScottPlot.WPF.WpfPlot chart)
+    {
+        if (!_unwatchedLanes.TryGetValue(chart, out var lane) || !chart.Plot.PlottableList.Contains(lane.Note))
+            return;
+
+        lane.Note.LabelText = ChartCaption.Wrap(lane.Sentence, chart.ActualWidth > 0 ? chart.ActualWidth : 650, UnwatchedFontSize);
+        chart.Refresh();
+    }
+
+    /// <summary>The lane's note that claims an empty window: the empty sentence, or the one that says the range was not watched.</summary>
+    private List<ScottPlot.Plottables.Annotation> EmptyNotes(ScottPlot.WPF.WpfPlot chart) =>
+        chart.Plot.GetPlottables<ScottPlot.Plottables.Annotation>()
+            .Where(a => a.LabelText == EmptySentence(chart) || (_unwatchedLanes.TryGetValue(chart, out var lane) && ReferenceEquals(lane.Note, a)))
+            .ToList();
 
     /// <summary>The lane's name in its empty sentence, the one Initialize uses before the first read.</summary>
     private string LaneName(ScottPlot.WPF.WpfPlot chart) =>
@@ -904,6 +965,23 @@ public partial class CorrelatedTimelineLanesControl : UserControl
             caption.Background = brush;
             caption.Padding = new Thickness(4, 0, 4, 0);
         }
+    }
+
+    /// <summary>#12805: a two-series lane has no legend, so each name in its caption takes its series' own color.</summary>
+    private void ColorSeriesNames()
+    {
+        CpuCaptionSql.Foreground = SeriesBrush("SqlCpu");
+        CpuCaptionTotal.Foreground = SeriesBrush("TotalCpu");
+        BlockingCaptionBlocking.Foreground = SeriesBrush("Blocking");
+        BlockingCaptionDeadlocks.Foreground = SeriesBrush("Deadlocks");
+    }
+
+    private static System.Windows.Media.SolidColorBrush SeriesBrush(string series)
+    {
+        var c = ScottPlot.Color.FromHex(ChartPalette.SeriesColor(series));
+        var brush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(c.R, c.G, c.B));
+        brush.Freeze();
+        return brush;
     }
 
     /// <summary>#8162: the height a lane that shows no X labels keeps under its plot: its tick marks.</summary>

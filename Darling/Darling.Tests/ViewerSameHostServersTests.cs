@@ -64,7 +64,8 @@ public sealed class ViewerSameHostServersTests : IDisposable
                 sourceStore.AddServer(entry, null, null);
             }
 
-            return target.ImportServersFromFile(source);
+            var (imported, skipped, _) = target.ImportServersFromFile(source);
+            return (imported, skipped);
         }
         finally
         {

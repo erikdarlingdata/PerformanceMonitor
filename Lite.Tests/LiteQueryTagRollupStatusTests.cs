@@ -116,9 +116,58 @@ public sealed class LiteQueryTagRollupStatusTests : IDisposable
         Assert.NotEqual("unavailable", sections["plan_cache"].GetProperty("status").GetString());
     }
 
+    /// <summary>#12948: "no resource use" needs every section's collector to have watched the range.</summary>
+    [Theory]
+    [InlineData(null, "SUCCESS", 0, "all_clear", null)]
+    [InlineData("deadlocks", "SUCCESS", 35, "partly_watched", " was watched, and nothing was found in it.")]
+    [InlineData("query_stats", "ERROR", 0, "every_run_failed", "The query_stats collector ran 12 times in this range and no run succeeded")]
+    /* Blocking has two sources, so one of them failing leaves the range watched. */
+    [InlineData("blocked_process_report", "ERROR", 0, "all_clear", null)]
+    public async Task EmptyRollup_SaysHowMuchOfTheRangeWasWatched(string? odd, string oddStatus, int oddNewest, string state, string? sentence)
+    {
+        var now = DateTime.UtcNow;
+        var id = 1L;
+        foreach (var collector in new[] { "query_stats", "query_store", "procedure_stats", "blocked_process_report", "dmv_blocking_snapshot", "deadlocks" })
+        {
+            for (var minutes = 59; minutes >= (collector == odd ? oddNewest : 0); minutes -= 5)
+            {
+                await ExecAsync(
+                    "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected) VALUES ($1, $2, 'x', $3, $4, $5, 0)",
+                    id++, _serverId, collector, now.AddMinutes(-minutes), collector == odd ? oddStatus : "SUCCESS");
+            }
+        }
+
+        using var doc = JsonDocument.Parse(await McpQueryTagUsageTools.GetResourceUseByTag(_service, _serverManager, ServerName, 1));
+        var root = doc.RootElement;
+
+        Assert.Equal(state is "all_clear" or "partly_watched" ? "empty" : "unavailable", root.GetProperty("status").GetString());
+        var message = root.GetProperty("message").GetString()!;
+        Assert.StartsWith("No resource use was collected in the window on this server.", message, StringComparison.Ordinal);
+        Assert.Equal(state, root.GetProperty("hints").GetProperty("window_state").GetString());
+        var deadlocks = root.GetProperty("sections").EnumerateArray().Single(s => s.GetProperty("section").GetString() == "deadlocks");
+        Assert.Equal(odd == "deadlocks", deadlocks.TryGetProperty("window_state", out _));
+        Assert.StartsWith(odd == "deadlocks" ? "Only " : "No deadlock graphs in the window.", deadlocks.GetProperty("message").GetString(), StringComparison.Ordinal);
+        if (sentence is null)
+        {
+            Assert.Equal("No resource use was collected in the window on this server.", message);
+        }
+        else
+        {
+            Assert.Contains(sentence, message, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>#12948: good runs of every section's collector over the last day, so an empty answer is an all-clear.</summary>
+    private Task WatchedAsync() => ExecAsync("""
+        INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected)
+        SELECT 700000 + row_number() OVER (), $1, 'x', c.name, $2 - to_minutes(CAST(m.range AS BIGINT)), 'SUCCESS', 0
+        FROM (VALUES ('query_stats'), ('query_store'), ('procedure_stats'), ('blocked_process_report'), ('dmv_blocking_snapshot'), ('deadlocks')) AS c (name), range(0, 1445, 5) AS m
+        """, _serverId, DateTime.UtcNow);
+
     [Fact]
     public async Task OneSectionUnavailable_OthersEmpty_IsEmptyAndStillCarriesTheSections()
     {
+        await WatchedAsync();
         await DropDeadlocksAsync();
 
         var json = await McpQueryTagUsageTools.GetResourceUseByTag(_service, _serverManager, ServerName, 24);

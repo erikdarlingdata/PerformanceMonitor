@@ -29,19 +29,19 @@ public static class DarlingPgConnectionStatsReader
 
     /// <param name="LatestTimeUtc">The newest capture in the window.</param>
     /// <param name="LatestTotal">Its connection count.</param>
-    /// <param name="LatestGroups">The distinct state, database, user, application and client groups it saw, "others" included.</param>
     /// <param name="StateIsRedacted">True when it held a session the monitoring login may not see.</param>
     /// <param name="PeakTotal">The most connections any capture in the window saw, at <paramref name="PeakTimeUtc"/>.</param>
     public sealed record PgConnectionTotals(
-        DateTime LatestTimeUtc, long LatestTotal, long LatestGroups, bool StateIsRedacted, long PeakTotal, DateTime PeakTimeUtc, long Captures);
+        DateTime LatestTimeUtc, long LatestTotal, bool StateIsRedacted, long PeakTotal, DateTime PeakTimeUtc, long Captures);
 
     /// <param name="Name">The group_by value. "(others)" is the groups past the collector's cap, "(local socket)" a client with no address,
     /// "(hidden)" a client or state the login may not see.</param>
     /// <param name="Connections">In the newest capture, 0 when the group was only seen earlier.</param>
     /// <param name="MaxStateSeconds">In the newest capture, null when the group is not in it or the state age is hidden.</param>
+    /// <param name="GroupsTotal">The groups the group_by has over the window, before the limit (#12834). The same on every row.</param>
     public sealed record PgConnectionGroup(
         string Name, long Connections, long NewConnections, long LongIdleConnections, long? MaxStateSeconds, long PeakConnections,
-        DateTime PeakTimeUtc);
+        DateTime PeakTimeUtc, long GroupsTotal = 0);
 
     /// <param name="CollectionTimeUtc">The bucket's start. Its counts are those of the capture in it with the most connections.</param>
     /// <param name="NewSessionsPerMinute">From the server's session counter over the bucket's rated intervals. Null when it has none.</param>
@@ -62,13 +62,13 @@ public static class DarlingPgConnectionStatsReader
 
     public static readonly string TotalsSql = $"""
         WITH captures AS (
-            SELECT collection_time, total_connections, groups_total, state_is_redacted
+            SELECT collection_time, total_connections, state_is_redacted
             FROM pg_connection_stats
             WHERE {Window}
             AND   is_total
         )
         SELECT
-            l.collection_time, l.total_connections, l.groups_total, l.state_is_redacted,
+            l.collection_time, l.total_connections, l.state_is_redacted,
             p.total_connections, p.collection_time,
             (SELECT count(*) FROM captures)
         FROM (SELECT * FROM captures ORDER BY collection_time DESC LIMIT 1) AS l
@@ -102,7 +102,8 @@ public static class DarlingPgConnectionStatsReader
             coalesce(sum(p.long_idle_connections) FILTER (WHERE p.collection_time = l.capture_time), 0)::bigint,
             max(p.max_state_seconds) FILTER (WHERE p.collection_time = l.capture_time),
             max(p.connections),
-            (array_agg(p.collection_time ORDER BY p.connections DESC, p.collection_time DESC))[1]
+            (array_agg(p.collection_time ORDER BY p.connections DESC, p.collection_time DESC))[1],
+            count(*) OVER ()
         FROM per_capture AS p
         CROSS JOIN latest AS l
         GROUP BY p.name
@@ -266,8 +267,8 @@ public static class DarlingPgConnectionStatsReader
         }
 
         return new PgConnectionTotals(
-            Utc(reader.GetDateTime(0)), reader.GetInt64(1), reader.GetInt64(2), !reader.IsDBNull(3) && reader.GetBoolean(3),
-            reader.GetInt64(4), Utc(reader.GetDateTime(5)), reader.GetInt64(6));
+            Utc(reader.GetDateTime(0)), reader.GetInt64(1), !reader.IsDBNull(2) && reader.GetBoolean(2),
+            reader.GetInt64(3), Utc(reader.GetDateTime(4)), reader.GetInt64(5));
     }
 
     /// <summary>The window's connections by <paramref name="groupBy"/> (one of <see cref="GroupByWords"/>), newest count first.</summary>
@@ -293,7 +294,8 @@ public static class DarlingPgConnectionStatsReader
         {
             groups.Add(new PgConnectionGroup(
                 reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3),
-                reader.IsDBNull(4) ? null : reader.GetInt64(4), reader.GetInt64(5), Utc(reader.GetDateTime(6))));
+                reader.IsDBNull(4) ? null : reader.GetInt64(4), reader.GetInt64(5), Utc(reader.GetDateTime(6)),
+                reader.GetInt64(7)));
         }
 
         return groups;

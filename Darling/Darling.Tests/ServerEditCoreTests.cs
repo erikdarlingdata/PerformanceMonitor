@@ -182,6 +182,18 @@ public sealed class ServerEditCoreTests : IDisposable
 
     private static string Status(string answer) => JsonNode.Parse(answer)!["status"]!.GetValue<string>();
 
+    [Theory]
+    [InlineData("pg1", """{"host":"pg1,pg2"}""", false)]
+    [InlineData("pg1,pg2", """{"display_name":"renamed"}""", true)]
+    [InlineData("pg1,pg2", """{"host":"pg1,pg2","display_name":"renamed"}""", true)]
+    public void AnEdit_HoldsOnlyAChangedPostgresHostToTheCommaRule(string stored, string changes, bool accepted)
+    {
+        var (plan, error) = Plan(SqlRow(host: stored, engine: "postgres"), changes);
+
+        Assert.Equal(accepted, plan is not null);
+        Assert.Equal(accepted ? null : PerformanceMonitor.Darling.Storage.PostgresHostSetting.OneServerMessage, error);
+    }
+
     /* ---------------- parse ---------------- */
 
     [Theory]

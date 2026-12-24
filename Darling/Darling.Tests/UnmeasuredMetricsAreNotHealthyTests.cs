@@ -89,7 +89,7 @@ public sealed class UnmeasuredMetricsAreNotHealthyTests
             default,
             default,
             default,
-            memoryPressure ? new DarlingFleetReader.MemoryPressureRow(3, 0, 0, 128) : default,
+            new DarlingFleetReader.MemoryPressureRow(memoryPressure ? 3 : 0, 0, 0, 128, Now.AddMinutes(-1)),
             default,
             new DarlingFleetReader.BlockingRow(blocking, maxBlockingWaitMs, 0, 0),
             new DarlingFleetReader.DeadlockRow(deadlocks, deadlocks > 0 ? Now.AddMinutes(-5) : null),

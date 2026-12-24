@@ -213,7 +213,7 @@ export function collectorRunBar(server) {
       ["Run all collectors now"]
     );
     const note = el("span", { class: "muted" }, [
-      " Runs every enabled collector once. This puts extra load on the monitored server; pick one collector in the table below to run just that one.",
+      " Puts extra load on the monitored server. To run one collector, use the table below.",
     ]);
     track(server, button);
     mount(slot, [el("div", { class: "run-row" }, [button, note]), status, output]);

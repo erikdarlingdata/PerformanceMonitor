@@ -198,7 +198,7 @@ public sealed class QueryStatsPlanShapeReuseLiveTests
                 {
                     row.QueryPlanXml = PlanFor(row);
                     row.QueryPlanXmlBytes = row.QueryPlanXml.Length * 2L;
-                    var digest = Convert.ToHexString(PayloadDimensions.Digest(PgCollectorRowWriter.StripEmbeddedNuls(row.QueryPlanXml)));
+                    var digest = Convert.ToHexString(PayloadDimensions.Digest(PgCollectorRowWriter.StorableText(row.QueryPlanXml)));
                     identities.AddPending(key, digest, row.QueryPlanXmlBytes, now);
                     pending.Add(key);
                     DarlingCollectorRunner.RecordFetchedShape(ServerId, row, digest, shapes, pendingShapes, fetchedByShape, now);

@@ -78,8 +78,15 @@ public partial class ViewerServerTab
         ClientStep(timer, "CPU scheduler grid build", () => CpuSchedulerGrid.ItemsSource = CpuSchedulerGridRow.Build(snapshotTask.Result));
 
         var gap = CpuSchedulerGapNote(_server.DisplayName, _server.EngineEdition, _server.EngineKind);
-        CpuSchedulerNoDataMessage.Text = gap ?? "";
-        CpuSchedulerNoDataMessage.Visibility = gap is null ? Visibility.Collapsed : Visibility.Visible;
+        PerformanceMonitor.Ui.CpuSchedulerPageState.Show(CpuSchedulerGrid, CpuSchedulerNoDataMessage, CpuSchedulerPage,
+            gap, trendTask.Result.Count > 0, "No CPU scheduler data in this window.");
+        if (gap is not null && trendTask.Result.Count == 0)
+        {
+            /* The note says why, so the chart says nothing of its own. */
+            ClearChart(CpuSchedulerChart);
+            ApplyTheme(CpuSchedulerChart);
+            CpuSchedulerChart.Refresh();
+        }
     }
 
     /// <summary>The CPU Scheduler tab's note where the cpu_scheduler_stats collector cannot run (Azure SQL Database),
@@ -96,6 +103,7 @@ public partial class ViewerServerTab
         var (startUtc, endUtc) = GetWindowUtc();
         CpuSchedRenderer.Render(CpuSchedulerChart, _cpuSchedulerHover, data,
             ChartXStart(startUtc, endUtc), endUtc.ToOADate());
+        if (data.Count == 0) return;
         ViewerChartCards.SetUnit(CpuSchedulerChart, "count"); // #8151: the shared renderer names the axis; the card carries the name
         KeepPlottedInView(CpuSchedulerChart, startUtc, endUtc);
     }

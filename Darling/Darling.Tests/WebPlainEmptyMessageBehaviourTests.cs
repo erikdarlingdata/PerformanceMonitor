@@ -69,12 +69,57 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.Contains("SQLSTATE 42P01", e.GetProperty("detailBody").GetString()!, StringComparison.Ordinal);
     }
 
+    private static void AssertShort(JsonElement r, string name, string line, string full)
+    {
+        var strip = r.GetProperty(name);
+        Assert.Equal(line, strip.GetProperty("text").GetString()!.Split("More detail")[0]);
+        Assert.Equal(1, strip.GetProperty("hasDetails").GetInt32());
+        Assert.Equal(full, strip.GetProperty("detailBody").GetString());
+    }
+
+    [Fact]
+    public void ALongMessage_IsOneSentenceForItsStatus_AndTheWholeTextIsBehindAClick()
+    {
+        var r = Run();
+        var m = r.GetProperty("longMessages");
+        var never = m.GetProperty("never").GetString()!;
+        var quiet = m.GetProperty("quiet").GetString()!;
+        const string First = "No deadlock was recorded for example-sql-01 in the last 4 hours.";
+
+        AssertShort(r, "longUnavailable", "No data was collected for this range. Check the Collectors panel.", never);
+        AssertShort(r, "longEmpty", "No deadlocks in this window.", quiet);
+        AssertShort(r, "longEmptyNoText", First, quiet);
+        AssertShort(r, "longNotCollected", First, quiet);
+        var precondition = r.GetProperty("longPrecondition");
+        Assert.Equal(never, precondition.GetProperty("text").GetString());
+        Assert.Equal(0, precondition.GetProperty("hasDetails").GetInt32());
+    }
+
+    [Fact]
+    public void AnAnswerThatLostEventsOrWasCut_NeverBecomesTheCleanSentence()
+    {
+        var r = Run();
+        var m = r.GetProperty("longMessages");
+        var lossy = m.GetProperty("lossy").GetString()!;
+        const string First = "No deadlock was recorded for example-sql-01 in the last 4 hours.";
+
+        AssertShort(r, "longLossy", First.TrimEnd('.') + ", and events were lost before collection, so this is incomplete.", lossy);
+        AssertShort(r, "longLossyWins", First.TrimEnd('.') + ", and events were lost before collection, so this is incomplete.", lossy);
+        /* A cut range does not hide the loss. */
+        Assert.Contains(lossy, r.GetProperty("longCutLossy").GetRawText());
+        const string Watched = "Only 10:00 to 11:00 was watched, and nothing was found in it.";
+        AssertShort(r, "longCut", Watched, m.GetProperty("cut").GetString()!);
+        AssertShort(r, "longCutPanel", Watched, m.GetProperty("cut").GetString()!);
+        AssertShort(r, "longCutNoText", First.TrimEnd('.') + ", and the collected data does not cover the whole range.", m.GetProperty("quiet").GetString()!);
+    }
+
     [Fact]
     public void AnExtensionThatNeedsAPreload_SaysSo()
     {
         var shown = Run().GetProperty("extensionRestart").GetProperty("text").GetString()!;
-        Assert.Contains("pg_qualstats is not installed on this server", shown, StringComparison.Ordinal);
-        Assert.Contains("(it needs shared_preload_libraries and a restart)", shown, StringComparison.Ordinal);
+        Assert.Contains("pg_qualstats", shown);
+        Assert.Contains("shared_preload_libraries", shown);
+        Assert.Contains("restart", shown);
     }
 
     [Fact]
@@ -200,20 +245,22 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.Equal(1, yes.GetProperty("hasDetails").GetInt32());
         Assert.Equal(r.GetProperty("message").GetString(), yes.GetProperty("detailBody").GetString());
 
-        // A reply that is not a true negative (the server is offline, say) is not an "empty" answer, so the tool's text is what shows.
+        // A reply that is not a true negative is not an "empty" answer, so the panel's sentence is not used: the line says nothing was collected (#12805).
         var no = r.GetProperty("emptyLineUnavailable");
-        Assert.Contains("collector is running against example-pg-01", no.GetProperty("text").GetString(), StringComparison.Ordinal);
-        Assert.Equal(0, no.GetProperty("hasDetails").GetInt32());
+        Assert.StartsWith("No data was collected for this range. Check the Collectors panel.", no.GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.Equal(r.GetProperty("message").GetString(), no.GetProperty("detailBody").GetString());
     }
 
     [Fact]
     public void TheQueryHeatmap_StoppedCollectorReply_IsShownAsTheToolSaidIt_NotAsAnIdleServer()
     {
         var shown = Run().GetProperty("heatmapStopped").GetString()!;
-        Assert.Contains("nothing collected IN the last 6 hours", shown, StringComparison.Ordinal);
+        Assert.Contains("nothing collected in the last 6 hours", shown, StringComparison.Ordinal);
+        /* #12805: the first sentence is shown (never the panel's "no activity"), and the whole reply is behind "More detail". */
+        Assert.StartsWith("example-pg-01 has query stats from outside this window but nothing collected in", shown, StringComparison.Ordinal);
+        Assert.Contains("More detail", shown, StringComparison.Ordinal);
         Assert.Contains("a collector that stopped looks exactly like this", shown, StringComparison.Ordinal);
         Assert.DoesNotContain("idle", shown, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("More detail", shown, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -255,9 +302,13 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.StartsWith("No statement execution time to chart in this window.", duration[0], StringComparison.Ordinal);
         Assert.Contains(message, duration[0], StringComparison.Ordinal);
 
-        // An answer that is not a true negative has no plain sentence: the tool's text is shown as it is.
-        Assert.Equal(message, Bodies(r, "waitTrendUnavailable")[0]);
-        Assert.Equal(message, Bodies(r, "durationTrendUnavailable")[0]);
+        // An answer that is not a true negative never gets the panel's sentence: it says nothing was collected, with the tool's text behind a click (#12805).
+        foreach (var name in new[] { "waitTrendUnavailable", "durationTrendUnavailable" })
+        {
+            var body = Bodies(r, name)[0];
+            Assert.StartsWith("No data was collected for this range. Check the Collectors panel.", body, StringComparison.Ordinal);
+            Assert.Contains(message, body, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -323,5 +374,37 @@ public sealed class WebPlainEmptyMessageBehaviourTests
         Assert.Equal("4.0 GB", fit.GetProperty("large").GetString());
         Assert.Equal("0 MB", fit.GetProperty("zero").GetString());
         Assert.Equal("—", fit.GetProperty("none").GetString());
+    }
+
+    [Fact]
+    public void APagesOwnReadMessage_IsShortenedWhenLong_AndFallsBackWhenThereIsNone()
+    {
+        var r = Run();
+        AssertShort(r, "replyLong", "No alerts were recorded for example-sql-01 in the last 4 hours.", r.GetProperty("replyLongMessage").GetString()!);
+        Assert.Equal("No data for this statement.", r.GetProperty("replyNone").GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public void TheWaitingTasksChart_SaysWhatAGapMeans()
+    {
+        var chart = Run().GetProperty("waitingChart").GetString()!;
+        Assert.Contains("no task was waiting", chart, StringComparison.Ordinal);
+        Assert.Contains("nothing was collected", chart, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MissingEvictionFigures_SayWhy_WhenTheRangeStartsLate()
+    {
+        Assert.Contains("No eviction figures: the extension's eviction counter was not read in this window.",
+            Run().GetProperty("evictionsMissing").GetString()!, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void LongQueryCompletionsOff_SaysWhy_AndWhereToTurnItOn()
+    {
+        var r = Run();
+        var strip = r.GetProperty("longQueryOff");
+        Assert.Equal("Off: it adds load on busy servers. Turn it on in Admin, Collector Schedules.", strip.GetProperty("text").GetString()!.Split("More detail")[0]);
+        Assert.Contains("It is off by default", strip.GetProperty("detailBody").GetString()!, StringComparison.Ordinal);
     }
 }

@@ -71,8 +71,8 @@ public sealed class WebBlockingSourceBehaviourTests
             .ToArray();
 
     [Theory]
-    [InlineData("xe", "Source: blocked-process-report", "Blocked process report trend")]
-    [InlineData("dmv", "Source: DMV snapshot", "Blocking snapshot trend")]
+    [InlineData("xe", "Source: blocked process reports", "Blocked Process Report Trend")]
+    [InlineData("dmv", "Source: DMV snapshots", "Blocking Snapshot Trend")]
     public void BlockingEventsAndSeverity_NameTheCollectorThatAnswered(string scenario, string expected, string trendTitle)
     {
         var r = Run(scenario);
@@ -82,11 +82,11 @@ public sealed class WebBlockingSourceBehaviourTests
         var events = Lines(r, trendTitle);
         Assert.Single(events);
         Assert.Empty(events[0].Rows);
-        Assert.Equal(new[] { " last 24 hours", " " + expected }, events[0].Subtitles);
+        Assert.Equal(new[] { " " + expected }, events[0].Subtitles);
         var severity = Lines(r, "Blocking Severity");
         Assert.Single(severity);
         Assert.Empty(severity[0].Rows);
-        Assert.Equal(new[] { " last 24 hours", " " + expected }, severity[0].Subtitles);
+        Assert.Equal(new[] { " " + expected }, severity[0].Subtitles);
     }
 
     [Theory]
@@ -130,18 +130,32 @@ public sealed class WebBlockingSourceBehaviourTests
             .ToArray();
 
     /// <summary>#5644 W16: each deadlock read answers its own empty message (the trend's carries the collector-run count, the table's says
-    /// "specified time range"), and only the Deadlock Severity panel showed the page's sentence. Every deadlock empty state on the
-    /// Blocking tab now says that one sentence, whatever the read said.</summary>
+    /// "specified time range"). The trend and the table say one sentence, whatever the read said.</summary>
     [Fact]
-    public void EveryDeadlockEmptyState_OnTheBlockingTab_SaysTheOneSentence()
+    public void TheDeadlockEmptyStates_OnTheBlockingTab_SayThePagesSentence()
     {
         var r = Run("deadlockEmpty");
         const string One = "No deadlocks in this window.";
 
-        /* The Blocking tab: the chart (titled Deadlock trend), the Deadlocks grid and the Deadlock Severity panel. */
-        Assert.Equal(new[] { One }, Assert.Single(Empties(r, "blocking", "Deadlock trend")));
+        /* The chart is titled Deadlock Trend. */
+        Assert.Equal(new[] { One }, Assert.Single(Empties(r, "blocking", "Deadlock Trend")));
         Assert.Equal(new[] { One }, Assert.Single(Empties(r, "blocking", "Deadlocks")));
-        Assert.Equal(new[] { One }, Assert.Single(Empties(r, "blocking", "Deadlock Severity")));
+        /* Severity charts wait times, and a stored deadlock can carry none, so "no deadlocks" would be false there (#12805). */
+        Assert.Equal(new[] { "No deadlock wait times in this window." }, Assert.Single(Empties(r, "blocking", "Deadlock Severity")));
+    }
+
+    /// <summary>#13034: a deadlock read that left a span uncounted shows its own message, once, in the grid and in the trend beside it.</summary>
+    [Fact]
+    public void ADeadlockReadWithAnUncountedSpan_ShowsItsOwnMessage_Once()
+    {
+        var watched = Run("deadlockLoss");
+        Assert.Contains("a span was not counted", Assert.Single(Assert.Single(Empties(watched, "blocking", "Deadlocks"))));
+        Assert.Contains("a span was not counted", Assert.Single(Assert.Single(Empties(watched, "blocking", "Deadlock Trend"))));
+
+        var cut = Run("deadlockLossCut");
+        Assert.Contains(
+            "a span was not counted",
+            Assert.Single(Assert.Single(Empties(cut, "blocking", "Deadlocks"))));
     }
 
     /// <summary>#5644 W16: the panels that are NOT deadlock states keep the read's own message (the sentence is a per-panel opt-in).</summary>
@@ -164,13 +178,13 @@ public sealed class WebBlockingSourceBehaviourTests
 
         Assert.DoesNotContain("\"Blocking Events\"", tabs);
         Assert.DoesNotContain("\"Blocking Events\"", templates);
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(tabs, "linePanel\\(\"Blocked process report trend\", \"get_blocking_trend\""));
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(tabs, "linePanel\\(\"Blocked Process Report Trend\", \"get_blocking_trend\""));
         Assert.Contains("const BLOCKING_REPORT_SERIES = [{ key: \"count\", label: \"Reports\" }];", tabs);
         Assert.DoesNotContain("No blocking events in this window — an empty trend", tabs);
         /* The starter dashboard panel has no collector tag to follow, so it words itself for both sources. */
         Assert.Contains("title: \"Blocking trend (reports or snapshot rows)\"", templates);
         Assert.Contains("label: \"Reports or snapshot rows\"", templates);
-        Assert.DoesNotContain("title: \"Blocked process report trend\"", templates);
+        Assert.DoesNotContain("title: \"Blocked Process Report Trend\"", templates);
         /* The axis caption says it too: the Blocking tab chart and the starter dashboard panel carry unit "reports". */
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(tabs, "unit: \"reports\","));
         Assert.Contains("unit: \"reports or snapshot rows\",", templates);
@@ -183,7 +197,7 @@ public sealed class WebBlockingSourceBehaviourTests
     {
         var r = Run("deadlockNotCollected");
         const string One = "No deadlocks in this window.";
-        var trend = Assert.Single(Empties(r, "blocking", "Deadlock trend"));
+        var trend = Assert.Single(Empties(r, "blocking", "Deadlock Trend"));
         var table = Assert.Single(Empties(r, "blocking", "Deadlocks"));
         var severity = Assert.Single(Empties(r, "blocking", "Deadlock Severity"));
         Assert.All(new[] { trend, table, severity }, e => { Assert.Single(e); Assert.NotEqual(One, e[0]); Assert.False(string.IsNullOrWhiteSpace(e[0])); });
@@ -193,8 +207,8 @@ public sealed class WebBlockingSourceBehaviourTests
     /// <summary>#5644 W16 review: when get_blocking_trend falls back to the DMV snapshot its points are snapshot rows, not blocked process
     /// reports, so the title, legend and axis caption follow the answer's collector tag.</summary>
     [Theory]
-    [InlineData("xe", "Blocked process report trend", "Reports", "reports")]
-    [InlineData("dmv", "Blocking snapshot trend", "Snapshot rows", "snapshot rows")]
+    [InlineData("xe", "Blocked Process Report Trend", "Reports", "reports")]
+    [InlineData("dmv", "Blocking Snapshot Trend", "Snapshot rows", "snapshot rows")]
     public void TheBlockingTrendChart_WordsItselfByTheCollectorThatAnswered(string scenario, string title, string label, string unit)
     {
         var r = Run(scenario);
@@ -218,6 +232,6 @@ public sealed class WebBlockingSourceBehaviourTests
             .Where(p => p.GetProperty("subtitles").EnumerateArray().Any(s => s.GetString()!.Contains("Source:", System.StringComparison.Ordinal)))
             .Select(p => p.GetProperty("title").GetString())
             .ToArray();
-        Assert.Equal(new[] { "Blocking snapshot trend", "Blocking Severity" }, titles);
+        Assert.Equal(new[] { "Blocking Snapshot Trend", "Blocking Severity" }, titles);
     }
 }

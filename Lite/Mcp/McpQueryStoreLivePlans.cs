@@ -16,11 +16,13 @@ namespace PerformanceMonitorLite.Mcp;
 
 /// <summary>
 /// #10842: what a live Query Store plan fetch brought back: the plan XML by (database, plan_id), and why a database gave none (a
-/// database is named here only when at least one of its plans did not come back).
+/// database is named here only when at least one of its plans did not come back). <see cref="Slow"/> (#12908) names the databases
+/// that did not answer in time, which <see cref="LivePlanHoldOff"/> leaves alone for a while.
 /// </summary>
 internal sealed record LiveQueryStorePlans(
     IReadOnlyDictionary<(string DatabaseName, long PlanId), string> Plans,
-    IReadOnlyDictionary<string, string> Problems);
+    IReadOnlyDictionary<string, string> Problems,
+    IReadOnlySet<string>? Slow = null);
 
 /// <summary>
 /// #10842: the live Query Store plan fetch behind <c>get_query_store_regressions</c> (the seam a test replaces). The tool cancels
@@ -179,11 +181,14 @@ internal static class McpQueryStoreLivePlans
     /// Fills in the compiled values of every entry with no plan text, first from <paramref name="cache"/> (#11245, keyed by
     /// <paramref name="serverKey"/>, database, plan_id and the stored plan hash), then from one live fetch inside
     /// <paramref name="budget"/> through the statement filter. A plan the filter judged is cached. A plan it withheld whole is not,
-    /// because it may only have run out of time. Returns the note saying why some rows have no values, or null. Never throws.
+    /// because it may only have run out of time. #12908: a database <paramref name="holdOff"/> holds is not asked, unless it is
+    /// <paramref name="namedDatabase"/>, which the caller asked for by name. Returns the note saying why some rows have no values, or
+    /// null. Never throws.
     /// </summary>
     internal static async Task<string?> FillMissingAsync(
         Dictionary<(string DatabaseName, long QueryId), LocalDataService.RecentQueryStorePlan> recentPlans,
-        LiveQueryStorePlanFetch fetch, TimeSpan budget, LivePlanValueCache cache, string serverKey)
+        LiveQueryStorePlanFetch fetch, TimeSpan budget, LivePlanValueCache cache, string serverKey,
+        LivePlanHoldOff holdOff, string? namedDatabase)
     {
         var missing = recentPlans.Where(kv => string.IsNullOrEmpty(kv.Value.PlanXml)).ToList();
 
@@ -201,24 +206,48 @@ internal static class McpQueryStoreLivePlans
         if (missing.Count == 0)
             return null;
 
+        var held = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var database in missing.Select(kv => kv.Key.DatabaseName).Distinct(StringComparer.Ordinal))
+        {
+            if (!string.Equals(database, namedDatabase, StringComparison.OrdinalIgnoreCase) && holdOff.TryGet(serverKey, database, out var hold))
+                held[database] = "not asked in this call, because its last try at " + Stamp(hold.LastTry) +
+                    " did not answer in time. The next try is from " + NextStamp(hold.NextTry) + ", or now with database_name set to it";
+        }
+
         var planIds = missing
+            .Where(kv => !held.ContainsKey(kv.Key.DatabaseName))
             .GroupBy(kv => kv.Key.DatabaseName, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => (IReadOnlyList<long>)g.Select(kv => kv.Value.PlanId).Distinct().ToList(), StringComparer.Ordinal);
 
         LiveQueryStorePlans? fetched = null;
         string? failure = null;
+        var holdsStarted = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
         using var deadline = new CancellationTokenSource(budget);
         try
         {
-            fetched = await fetch(planIds, budget, deadline.Token);
+            if (planIds.Count > 0)
+                fetched = await fetch(planIds, budget, deadline.Token);
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested)
         {
+            /* #12925: the reads catch their own cancel, so this one means the connection did not open in time. That says nothing about
+               the databases, and the open goes on into the pool, so no database is held and the next call asks again. */
             failure = "the " + BudgetWords(budget) + " budget ran out";
         }
         catch (Exception ex)
         {
             failure = "the monitored instance could not be read (" + Short(ex.Message) + ")";
+        }
+
+        if (fetched is not null)
+        {
+            foreach (var database in planIds.Keys)
+            {
+                if (fetched.Slow?.Contains(database) == true)
+                    holdsStarted[database] = holdOff.Hold(serverKey, database);
+                else if (!fetched.Problems.ContainsKey(database))
+                    holdOff.Clear(serverKey, database);
+            }
         }
 
         var unfetched = new SortedDictionary<string, string>(StringComparer.Ordinal);
@@ -229,8 +258,8 @@ internal static class McpQueryStoreLivePlans
         {
             if (fetched is not null && fetched.Plans.TryGetValue((key.DatabaseName, plan.PlanId), out var xml) && !string.IsNullOrEmpty(xml))
             {
-                /* The values the response reads, from the statement-filtered plan, as before. Only a plan the fetch returned is kept: a
-                   database it could not read, a purged plan and a failed or late fetch cache nothing, so the next call asks again. The
+                /* The values the response reads, from the statement-filtered plan, as before. Only a plan the fetch returned is kept, a cut
+                   fetch's finished plans among them (#12908). A plan that did not come back caches nothing and is asked for again. The
                    filter answers the withheld-plan marker when it runs out of its time (or fails) as well as when it names the plan, and
                    the two look alike, so a withheld plan gives this call no values and is not kept: a large plan on a busy machine
                    would otherwise lose its values for the life of the process. */
@@ -249,27 +278,58 @@ internal static class McpQueryStoreLivePlans
             }
 
             rowsWithout++;
-            unfetched[key.DatabaseName] = failure
-                ?? (fetched!.Problems.TryGetValue(key.DatabaseName, out var why)
-                    ? why
-                    : "the plan was not returned (Query Store is off there, or the plan was purged)");
+            unfetched[key.DatabaseName] = held.GetValueOrDefault(key.DatabaseName)
+                ?? (failure
+                    ?? (fetched!.Problems.TryGetValue(key.DatabaseName, out var why)
+                        ? why
+                        : "the plan was not returned (Query Store is off there, or the plan was purged)"))
+                + (holdsStarted.TryGetValue(key.DatabaseName, out var nextTry)
+                    ? ". The next try is from " + NextStamp(nextTry) + ", or now with database_name set to it"
+                    : "");
         }
 
         if (rowsWithout == 0)
             return null;
 
         return
-            "compiled_parameters is null on " + rowsWithout.ToString(CultureInfo.InvariantCulture) + " row(s): Lite keeps no Query Store plan text, and the live fetch from the monitored instance " +
+            RowsWithoutPrefix + rowsWithout.ToString(CultureInfo.InvariantCulture) + " row(s): Lite keeps no Query Store plan text, and the live fetch from the monitored instance " +
             $"(one {BudgetWords(budget)} budget for the whole call) did not return those plans: " +
             string.Join("; ", unfetched.Take(5).Select(kv => $"{kv.Key}: {kv.Value}")) +
             (unfetched.Count > 5 ? "; and " + (unfetched.Count - 5).ToString(CultureInfo.InvariantCulture) + " more database(s)" : "") +
             ". compiled_parameters_plan_id still names the plan each row's values belong to.";
     }
 
+    /// <summary>
+    /// #12930: <paramref name="note"/> for a page cut to <paramref name="rows"/>. The count of the live fetch's note is the rows of the
+    /// page still without their plan; any other note is returned as it is.
+    /// </summary>
+    internal static string? NoteFor(
+        string? note, IEnumerable<QueryStoreRegressionRow> rows,
+        Dictionary<(string DatabaseName, long QueryId), LocalDataService.RecentQueryStorePlan>? recentPlans)
+    {
+        if (note is null || recentPlans is null || !note.StartsWith(RowsWithoutPrefix, StringComparison.Ordinal))
+            return note;
+
+        var without = rows.Count(r => recentPlans.TryGetValue((r.DatabaseName, r.QueryId), out var plan)
+            && string.IsNullOrEmpty(plan.PlanXml) && plan.CompiledValues is null);
+        return without == 0
+            ? null
+            : RowsWithoutPrefix + without.ToString(CultureInfo.InvariantCulture) + note[note.IndexOf(" row(s)", StringComparison.Ordinal)..];
+    }
+
+    private const string RowsWithoutPrefix = "compiled_parameters is null on ";
+
     /// <summary>The note for a call that did no live fetch because <c>mcp.dataDetail</c> is <c>metadataOnly</c>, which withholds the values.</summary>
     internal const string SkippedNote =
         "compiled_parameters is null: mcp.dataDetail is metadataOnly, which withholds parameter values, so no live fetch was made. " +
         "compiled_parameters_plan_id names the plan each row's values would belong to.";
+
+    private static string Stamp(DateTimeOffset time) =>
+        time.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+
+    /// <summary>Rounded up to the whole second, so the printed time is never before the hold ends.</summary>
+    private static string NextStamp(DateTimeOffset time) =>
+        Stamp(time.AddTicks((TimeSpan.TicksPerSecond - time.UtcTicks % TimeSpan.TicksPerSecond) % TimeSpan.TicksPerSecond));
 
     private static string BudgetWords(TimeSpan budget) =>
         budget.TotalSeconds >= 1

@@ -915,8 +915,9 @@ internal static class DarlingStoredPlanReader
             McpCommandDeadlines.ReadSeconds, ReadScope.Current?.Logger, QueryStoreIntervalWide.LegacyRows.Allow, cancellationToken,
             splitAtLiteralEnd: true, inTransaction: true);
         await transaction.RollbackAsync(gateSavepoint, CancellationToken.None);
-        if (gate.DecisionFailed)
+        if (gate.DecisionError is { } decisionError)
         {
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, postgres, [serverId], windowEndUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
             ReadScope.Note(ReadFallback.GateFailed);
         }
 

@@ -233,7 +233,8 @@ public static class ForcePlanBotPolicy
     /// <para><c>apc_names_this_plan_as_regressed</c>: the newest APC row is <c>Active</c> and names the target's plan
     /// (#4736).</para>
     /// <para><c>state_unavailable</c> fails closed: unknown is "no". It applies to a null state (read failed or no row)
-    /// and to an empty one with no enablement row, since APC cannot then be judged.</para>
+    /// and to an empty one with no enablement row, since APC cannot then be judged. It also applies when the forced-plan
+    /// capture could not be read (#13012), because a stats row that says "not forced" can be older than a force.</para>
     /// <para>Order: shared blockers first. The journal keeps them all.</para>
     /// </summary>
     /// <param name="state">What the store knows about the target, or null when the read failed or returned nothing.</param>
@@ -277,7 +278,7 @@ public static class ForcePlanBotPolicy
                     ? $"the forcing and automatic-plan-correction state read returned no row for plan {target.PlanId} of query {target.QueryId} in {target.Database}; an unattended force cannot proceed on an unknown engine state"
                     : $"{stateUnavailableReason.Trim()}. An unattended force cannot proceed on an unknown engine state"));
         }
-        else if (state.IsEmpty)
+        else if (state.IsEmpty || state.OnlyACaptureSaysUnforced)
         {
             blockers.Add(new ForcePlanBlocker(
                 ReasonStateUnavailable,
@@ -293,6 +294,14 @@ public static class ForcePlanBotPolicy
             blockers.Add(new ForcePlanBlocker(
                 ReasonApcEnablementUnknown,
                 $"plan_correction: no force_last_good_plan_actual_state row for {target.Database} in the last {ForcePlanTargetState.Lookback.TotalHours:0} hours, so whether automatic plan correction owns plan forcing on this database is unknown (its captures skipped it, or the collector is off), and an unattended force cannot proceed on unknown"));
+        }
+
+        /* Last, and in the failed read's own sentence: the journal's audit read keeps no other text on a state_unavailable line. */
+        if (state is { IsEmpty: false, ForcedPlansCaptureFailure: { } captureFailure })
+        {
+            blockers.Add(new ForcePlanBlocker(
+                ReasonStateUnavailable,
+                $"the forcing and automatic-plan-correction state read failed ({captureFailure}). An unattended force cannot proceed on an unknown engine state"));
         }
 
         return blockers;

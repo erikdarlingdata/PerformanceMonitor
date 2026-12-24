@@ -50,6 +50,53 @@ public sealed class ViewerMuteRuleActionTests
         });
     }
 
+    [Fact]
+    public void TheDialog_KeepsABoxThatHoldsAStoredPatternOnScreen()
+    {
+        StaTestThread.Run(() =>
+        {
+            var dialog = new MuteRuleEditDialog(new MuteRule { MetricName = "High CPU", WaitTypePattern = "LCK" });
+
+            Assert.Equal(System.Windows.Visibility.Visible, ((TextBox)dialog.FindName("WaitTypePatternBox")).Visibility);
+            Assert.Equal(System.Windows.Visibility.Collapsed, ((TextBox)dialog.FindName("JobNamePatternBox")).Visibility);
+        });
+    }
+
+    [Fact]
+    public async Task Live_TheViewerDoesNotAddTheSameRuleTwice()
+    {
+        var baseConnectionString = BaseConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the viewer's duplicate mute rule check.");
+
+        var ct = TestContext.Current.CancellationToken;
+        var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var bodySucceeded = false;
+        try
+        {
+            await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+            await connection.OpenAsync(ct);
+            await PgMigrations.MigrateAsync(connection, ct);
+            await ExecAsync(connection, "INSERT INTO config.config_service (id) VALUES (1) ON CONFLICT (id) DO NOTHING", ct);
+
+            await using (var viewer = new ViewerDataService(scratch.ConnectionString))
+            {
+                var first = Rule(MuteRuleActions.Mute);
+                Assert.Null(await viewer.InsertMuteRuleUnlessDuplicateAsync(first, ct));
+                var repeat = await viewer.InsertMuteRuleUnlessDuplicateAsync(Rule(MuteRuleActions.Mute), ct);
+
+                Assert.Equal(first.Id, repeat?.Id);
+                Assert.Single(await viewer.GetMuteRulesAsync(ct));
+            }
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(scratch.ConnectionString, bodySucceeded, async (_, _) => await Task.CompletedTask);
+            await scratch.DisposeAsync();
+        }
+    }
+
     [Theory]
     [InlineData("mute")]
     [InlineData("digest")]
@@ -95,17 +142,17 @@ public sealed class ViewerMuteRuleActionTests
             var intro = (TextBlock)dialog.FindName("IntroText");
             var window = (TextBlock)dialog.FindName("WindowText");
 
-            Assert.Contains("suppressed", intro.Text);
+            Assert.Contains("muted", intro.Text);
             Assert.StartsWith("Mute only", window.Text);
 
             combo.SelectedIndex = 1;
             Assert.Contains("Daily Digest", intro.Text);
-            Assert.DoesNotContain("suppress", intro.Text);
+            Assert.DoesNotContain("muted", intro.Text);
             Assert.StartsWith("Send to the daily digest only", window.Text);
             Assert.DoesNotContain("Mute", window.Text);
 
             combo.SelectedIndex = 0;
-            Assert.Contains("suppressed", intro.Text);
+            Assert.Contains("muted", intro.Text);
             Assert.StartsWith("Mute only", window.Text);
 
             /* A stored digest rule opens on its own text. */

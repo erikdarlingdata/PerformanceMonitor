@@ -389,6 +389,14 @@ public static class FactAdvice
 
     private sealed record StoryAdvice(string? h, string? i, string? r);
 
+    /// <summary>
+    /// A stored story for a person to read: headline, explanation and action as paragraphs. Plain text is returned as stored.
+    /// </summary>
+    public static string ReadableStoryText(string? storyText) =>
+        TryReadStoryText(storyText) is { } advice
+            ? string.Join("\n\n", new[] { advice.Headline, advice.Investigation, advice.Remediation }.Where(part => !string.IsNullOrEmpty(part)))
+            : storyText ?? string.Empty;
+
     // ── Value readers: the fact's RAW collected value (the setting/metric), not its severity ──
 
     /// <summary>The fact's raw collected value rounded to a whole number, or null when the fact is absent.</summary>
@@ -2860,7 +2868,7 @@ public static class FactAdvice
         var reads = f.Metadata.GetValueOrDefault("avg_reads");
         var db = f.DatabaseName;
 
-        var inv = new StringBuilder($"A single query{(string.IsNullOrEmpty(db) ? string.Empty : $" in {db}")} took an outsized share of the server's work this window");
+        var inv = new StringBuilder($"A query{(string.IsNullOrEmpty(db) ? string.Empty : $" in {db}")} ranked among the costliest on this server this window");
         if (exec > 0)
             inv.Append($": {Plural(exec, "execution")}");
         if (cpu > 0)
@@ -2889,8 +2897,8 @@ public static class FactAdvice
         return fallback with
         {
             Headline = frequent
-                ? "One frequently-run query dominated the server's work this window"
-                : "One expensive query dominated the server's work this window",
+                ? "A frequently-run query ranked among the costliest on this server this window"
+                : "An expensive query ranked among the costliest on this server this window",
             Investigation = inv.ToString(),
             Remediation = rem
         };
@@ -3634,7 +3642,7 @@ public static class FactAdvice
 
         t["BAD_ACTOR"] = new AdviceBlock(
             Headline:
-                "One query is dominating workload cost: its frequency × per-execution impact rank it as the top offender",
+                "A query ranked among this workload's top offenders by frequency × per-execution impact",
             Investigation:
                 "The offending query is attached with its database, text, execution count, and per-execution CPU, elapsed, reads, spills, and DOP, plus a live plan analysis carrying the warnings and missing-index suggestions the optimizer generated. Shape matters: a query running 100,000 times at 5 ms is a parameterisation or caching opportunity; one running once at 30 seconds is a single-query tuning project. Open Queries → Top Queries by Duration in-app and search for the query for its full plan history.",
             Remediation:

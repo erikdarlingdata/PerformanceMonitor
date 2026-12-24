@@ -125,7 +125,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
         var bodySucceeded = false;
         try
         {
-            await SeedAsync(cs!, new string?[] { "PerformanceMonitorDarling" }, ct);
+            await SeedAsync(cs!, new string?[] { "PerformanceMonitorDarling" }, ct, ranBefore: true);
 
             using var def = JsonDocument.Parse(await DarlingMcpLongQueryTools.GetLongQueryCompletions(postgres, ServerName, 24, 30, cancellationToken: ct));
             Assert.Equal("empty", def.RootElement.GetProperty("status").GetString());
@@ -170,7 +170,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
                 Assert.DoesNotContain("opt-in", ranFoundNothing.RootElement.GetProperty("message").GetString()!, StringComparison.Ordinal);
             }
 
-            await SeedAsync(cs!, new string?[] { null }, ct);
+            await SeedAsync(cs!, new string?[] { null }, ct, ranBefore: true);
             using var otherRows = JsonDocument.Parse(await DarlingMcpLongQueryTools.GetLongQueryCompletions(postgres, ServerName, 24, 30, database_name: "OtherDb", cancellationToken: ct));
             Assert.Equal("empty", otherRows.RootElement.GetProperty("status").GetString());
             Assert.DoesNotContain("opt-in", otherRows.RootElement.GetProperty("message").GetString()!, StringComparison.Ordinal);

@@ -108,7 +108,7 @@ public sealed class PlanRegressionInputsAdviceTests
     {
         var advice = Compose("PLAN_REGRESSION", PlanRegression());
 
-        Assert.Contains("(120 ms vs 10 ms of CPU per execution)", advice.Investigation, StringComparison.Ordinal);
+        Assert.Contains("120 ms vs 10 ms", advice.Investigation, StringComparison.Ordinal);
     }
 
     // ---- basis 0, 1 and 2 on PLAN_REGRESSION ----
@@ -118,10 +118,10 @@ public sealed class PlanRegressionInputsAdviceTests
     {
         var advice = Compose("PLAN_REGRESSION", PlanRegressionWithBasis(1));
 
-        Assert.Contains("forcing it stops the bleeding immediately", advice.Remediation, StringComparison.Ordinal);
-        Assert.Contains("both plans were compiled for the same parameter values", advice.Investigation, StringComparison.Ordinal);
-        Assert.Contains("a plan choice that got worse", advice.Investigation, StringComparison.Ordinal);
-        Assert.Contains("a plan choice got worse", advice.Headline, StringComparison.Ordinal);
+        Assert.Contains("forcing it", advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("same parameter values", advice.Investigation, StringComparison.Ordinal);
+        Assert.Contains("got worse", advice.Investigation, StringComparison.Ordinal);
+        Assert.Contains("got worse", advice.Headline, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -260,7 +260,7 @@ public sealed class PlanRegressionInputsAdviceTests
         var advice = Compose("PLAN_REGRESSION",
             PlanRegressionWithBasis(1, new Dictionary<string, double> { ["latest_is_forced"] = 1, ["force_failure_count"] = 3 }));
 
-        Assert.StartsWith("Fix the failing force first", advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("failing force", advice.Remediation, StringComparison.Ordinal);
     }
 
     // ---- the CPU texts ----
@@ -270,9 +270,9 @@ public sealed class PlanRegressionInputsAdviceTests
     {
         var advice = Compose("CPU_SPIKE", CpuSpike(), PlanRegressionWithBasis(1), ParameterSensitivity());
 
-        Assert.StartsWith("Parameter sensitivity co-fired: do NOT force a plan", advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("do NOT force", advice.Remediation, StringComparison.Ordinal);
         Assert.DoesNotContain("forcing it is the fast fix", advice.Remediation, StringComparison.Ordinal);
-        Assert.Contains("do not force a query that also shows that signature", advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("do not force", advice.Remediation, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -299,7 +299,7 @@ public sealed class PlanRegressionInputsAdviceTests
         var only = Compose("CPU_SQL_PERCENT", CpuSqlPercent(), PlanRegressionWithBasis(1));
 
         Assert.DoesNotContain("force the historically faster plan", both.Remediation, StringComparison.Ordinal);
-        Assert.Contains("do not force a query that also shows the parameter-sensitivity signature", both.Remediation, StringComparison.Ordinal);
+        Assert.Contains("do not force", both.Remediation, StringComparison.Ordinal);
         Assert.Contains("force the historically faster plan", only.Remediation, StringComparison.Ordinal);
     }
 

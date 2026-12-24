@@ -66,8 +66,12 @@ public sealed class DarlingMcpPgWaitTools
                    below is reached in exactly two states — an Aurora target with no rows in the window, or
                    a row whose engine_kind is NULL — and it names those rather than repeating the two the
                    capability answer has already ruled out. */
+                var emptyStart = now.AddHours(-hours_back);
                 return await DarlingEngineCapability.NotCollectedStatusAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_wait_stats", cancellationToken)
+                    /* #12963: rows were stored in the window and purged, which is no setup fault. */
+                    ?? await DarlingMcpWindowNotice.NotHeldStatusAsync(
+                        postgres, "get_pg_wait_stats", resolved, "pg_wait_stats", emptyStart, now, "wait", "no wait can be ranked", logger, cancellationToken)
                     ?? await DarlingServerOfflineNote.UnavailableAsync(
                         postgres, resolved.ServerId, resolved.DisplayName,
                         "No PostgreSQL wait data for this server and window. If the server is offline, nothing "
@@ -77,7 +81,7 @@ public sealed class DarlingMcpPgWaitTools
             }
 
             /* #4966: where the store's coverage of the window starts. The probe is the web's source for this read (WebDataStartNote), the
-               rows are windowed on collection_time over [start, now], the probe's own column. The empty answer above is unavailable and
+               rows are windowed on collection_time over [start, now], the probe's own column. The unavailable answer above
                stays bare. A data answer over 90 minutes or less starts no probe; a failed probe costs the notice, never the rows. */
             var windowStart = now.AddHours(-hours_back);
             var notice = await DarlingMcpWindowNotice.ReadForToolAsync(

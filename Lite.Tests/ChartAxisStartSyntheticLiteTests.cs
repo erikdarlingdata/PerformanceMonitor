@@ -89,7 +89,11 @@ public sealed class ChartAxisStartSyntheticLiteTests
 
     public enum TabChart { LockWait, BlockingTrend, DeadlockTrend, BlockingDuration }
 
-    private static double BlockingChartLeft(TabChart which, DateTime? firstPoint)
+    [Fact]
+    public void ADrawWithRows_TakesThePlotBack_FromTheUnwatchedSentence() =>
+        BlockingChartLeft(TabChart.BlockingTrend, null, duckDb => { AssertRowsGiveThePlotBack(duckDb); return 0; });
+
+    private static double BlockingChartLeft(TabChart which, DateTime? firstPoint, Func<DuckDbInitializer, double>? run = null)
     {
         var dir = Path.Combine(Path.GetTempPath(), "ChartAxisStartSyn_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(dir);
@@ -108,7 +112,7 @@ public sealed class ChartAxisStartSyntheticLiteTests
 
                 try
                 {
-                    return DrawAndRead(which, firstPoint, duckDb);
+                    return run is null ? DrawAndRead(which, firstPoint, duckDb) : run(duckDb);
                 }
                 finally
                 {
@@ -122,6 +126,34 @@ public sealed class ChartAxisStartSyntheticLiteTests
         finally
         {
             try { Directory.Delete(dir, recursive: true); } catch { /* best-effort cleanup */ }
+        }
+    }
+
+    /// <summary>#12948: a chart that said its range was not watched takes its plot back in the draw that has rows.</summary>
+    private static void AssertRowsGiveThePlotBack(DuckDbInitializer duckDb)
+    {
+        var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = "axis-start-test", DisplayName = "axis-start-test", IsEnabled = true };
+        var tab = new ServerTab(server, duckDb, new CredentialResolver(new CredentialService(), null));
+        try
+        {
+            var at = DateTime.UtcNow.AddHours(-1);
+            foreach (var (chart, draw) in new (ScottPlot.WPF.WpfPlot, Action)[]
+            {
+                (tab.BlockingTrendChart, () => tab.UpdateBlockingTrendChart([new TrendPoint { Time = at, Count = 2 }], 24, null, null)),
+                (tab.DeadlockTrendChart, () => tab.UpdateDeadlockTrendChart([new TrendPoint { Time = at, Count = 1 }], 24, null, null)),
+                (tab.BlockingDurationChart, () => tab.UpdateBlockingDurationChart([new BlockingDurationStatsPoint(at, 1, 10, 10, 10)], 24, null, null)),
+            })
+            {
+                var card = Assert.IsType<PerformanceMonitor.Ui.ChartPanel>(chart.Parent);
+                PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(chart, "Nothing was watched.");
+                Assert.True(card.IsEmpty);
+                draw();
+                Assert.False(card.IsEmpty, chart.Name);
+            }
+        }
+        finally
+        {
+            tab.StopRefresh();
         }
     }
 

@@ -7,6 +7,7 @@
  */
 
 using System;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
 
@@ -237,6 +238,32 @@ public sealed class QueryStoreIntervalWideGateTests
     [Fact]
     public void Clause5_WindowShorterThanTheMinimum_ReadsRaw() =>
         Assert.False(Rule(windowStart: WindowEnd.AddHours(-1)));
+
+    /// <summary>#12998: a short window reads the table only when raw no longer holds its start. The floor is given in
+    /// minutes after the window's start.</summary>
+    [Theory]
+    [InlineData(120, true)] /* raw dropped all of it */
+    [InlineData(30, true)] /* raw dropped its start */
+    [InlineData(0, false)] /* raw holds its start */
+    [InlineData(-1440, false)]
+    public void Clause5_ShortWindow_ReadsTheTableOnlyForWhatRawDropped(int rawFloorAfterStart, bool expected)
+    {
+        var start = WindowEnd.AddHours(-1);
+        Assert.Equal(expected, Rule(windowStart: start, rawFloor: start.AddMinutes(rawFloorAfterStart)));
+    }
+
+    /// <summary>#12998: a live short window never asks the gate. A long one, or one that starts before raw's retention, does.</summary>
+    [Fact]
+    public void TheTopRead_AsksForALongWindow_OrAnOldStart()
+    {
+        var now = DateTime.UtcNow;
+        bool May(DateTime start, double hours) => DarlingDataReader.QueryStoreTopMayReadTable(start, start.AddHours(hours));
+
+        Assert.True(May(now.AddHours(-24), 24));
+        Assert.False(May(now.AddHours(-1), 1));
+        Assert.False(May(now - TimescaleSupport.RawRetentionSpan + TimeSpan.FromHours(1), 23));
+        Assert.True(May(now - TimescaleSupport.RawRetentionSpan - TimeSpan.FromHours(1), 1));
+    }
 
     [Fact]
     public void Clause5_WindowAtExactlyTheMinimum_ReadsTheTable() =>

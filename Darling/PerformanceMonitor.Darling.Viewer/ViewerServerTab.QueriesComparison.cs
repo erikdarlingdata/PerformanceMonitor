@@ -115,12 +115,49 @@ public partial class ViewerServerTab
         normalGrid.Visibility = active ? Visibility.Collapsed : Visibility.Visible;
         comparisonGrid.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
         banner.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+        _comparisonLoads[comparisonGrid] = new object();
+        ShowComparisonEmptyText(comparisonGrid, null);
 
         if (active && baselineRange.HasValue)
         {
             var from = ViewerTimeHelper.FormatForDisplay(baselineRange.Value.From, "yyyy-MM-dd HH:mm");
             var to = ViewerTimeHelper.FormatForDisplay(baselineRange.Value.To, "yyyy-MM-dd HH:mm");
             banner.Text = $"Comparing against baseline: {from} → {to}";
+        }
+    }
+
+    /* #13021: the newest load of each comparison grid, so a note that lands late never words a newer load's rows. */
+    private readonly Dictionary<DataGrid, object> _comparisonLoads = [];
+
+    private void ShowComparisonEmptyText(DataGrid comparisonGrid, string? text, bool hasRows = false)
+    {
+        var (message, stripMessage, stripNote) =
+            ReferenceEquals(comparisonGrid, QueryStatsComparisonGrid) ? (QueryStatsComparisonEmptyText, QueryStatsEmptyMessage, QueryStatsComparisonStripNote)
+            : ReferenceEquals(comparisonGrid, ProcStatsComparisonGrid) ? (ProcStatsComparisonEmptyText, ProcStatsEmptyMessage, ProcStatsComparisonStripNote)
+            : (QueryStoreComparisonEmptyText, QueryStoreEmptyMessage, QueryStoreComparisonStripNote);
+        ComparisonBaselineNote.ShowEmpty(message, stripMessage, stripNote, text, hasRows);
+    }
+
+    /// <summary>
+    /// #13021: a comparison with no row in either period says how much of the current window was watched, or that neither period has a
+    /// row. The note the strip above read for the same window is used again. Call it right after the rows are bound.
+    /// </summary>
+    private async Task WordEmptyComparisonAsync<T>(ComparisonRead<T> comparison, DataGrid comparisonGrid, int rows, string collectorName, bool readRaw)
+    {
+        if (rows > 0)
+        {
+            ShowComparisonEmptyText(comparisonGrid, null, hasRows: true);
+            return;
+        }
+
+        var load = _comparisonLoads[comparisonGrid];
+        ShowComparisonEmptyText(comparisonGrid, " ");
+        var note = _stripRangeNote is { } read && read.Collector == collectorName && read.StartUtc == comparison.CurrentStart && read.EndUtc == comparison.CurrentEnd
+            ? read.Sentence
+            : await ReadRangeNoteAsync(collectorName, comparison.CurrentStart, comparison.CurrentEnd, readRaw, timer: null);
+        if (ReferenceEquals(_comparisonLoads[comparisonGrid], load))
+        {
+            ShowComparisonEmptyText(comparisonGrid, note ?? ComparisonBaselineNote.NoRowsInEither);
         }
     }
 
@@ -140,8 +177,11 @@ public partial class ViewerServerTab
     /// #11493: a comparison read already under way, with the baseline it was started for. The Compare choice and the window are read
     /// once, when the read starts, so the rows and the banner that follow name the same baseline even if the combo moves meanwhile.
     /// </summary>
-    internal sealed record ComparisonRead<T>(DateTime BaselineFrom, DateTime BaselineTo, Task<List<T>> Read)
+    internal sealed record ComparisonRead<T>(DateTime CurrentStart, DateTime CurrentEnd, DateTime BaselineFrom, DateTime BaselineTo, Task<List<T>> Read)
     {
+        /// <summary>#13010: where raw starts, once <see cref="Read"/> is done, when raw answered windows it holds only part of.</summary>
+        public Func<DateTime?>? RawStart { get; init; }
+
         /// <summary>Awaits the read for its fault only, so a read nobody will apply (the grid beside it threw) is not left unobserved.</summary>
         public Task Observe() => ViewerDataService.ObserveAsync(Read);
     }
@@ -158,14 +198,20 @@ public partial class ViewerServerTab
         }
 
         var databases = SelectedDatabaseFilter;
-        return new ComparisonRead<QueryStatsComparisonItem>(baseline.From, baseline.To, WithWindowLengths(currentStart, currentEnd, baseline, Timed(timer, "comparison read",
+        return new ComparisonRead<QueryStatsComparisonItem>(currentStart, currentEnd, baseline.From, baseline.To, WithWindowLengths(currentStart, currentEnd, baseline, Timed(timer, "comparison read",
             QueriesReadsOverride?.QueryStatsComparison?.Invoke(currentStart, currentEnd, baseline.From, baseline.To)
             ?? _dataService.GetQueryStatsComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases,
                 sourceNote: note => timer?.NotePhase("comparison read", note)))));
     }
 
-    private async Task ApplyQueryStatsComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison)
+    private async Task ApplyQueryStatsComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison, StripGridReads.Ticket mine)
     {
+        if (!mine.IsNewest)
+        {
+            _ = comparison?.Observe();
+            return;
+        }
+
         if (comparison == null)
         {
             SetComparisonMode(QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsComparisonBanner, active: false, null);
@@ -174,8 +220,8 @@ public partial class ViewerServerTab
 
         SetComparisonMode(QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsComparisonBanner, active: true, (comparison.BaselineFrom, comparison.BaselineTo));
 
-        var items = await AwaitComparisonAsync(comparison, QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsComparisonBanner);
-        if (items is null)
+        var items = await AwaitComparisonAsync(comparison, QueryStatsGrid, QueryStatsComparisonGrid, QueryStatsComparisonBanner, mine);
+        if (items is null || !mine.IsNewest)
         {
             return;
         }
@@ -186,14 +232,16 @@ public partial class ViewerServerTab
             .OrderBy(x => x.SortGroup)
             .ThenByDescending(x => x.SortableDurationDelta)
             .ToList();
+        await WordEmptyComparisonAsync(comparison, QueryStatsComparisonGrid, items.Count, "query_stats", readRaw: !_queryStatsSlicerReadsRollup);
     }
 
     /// <summary>
     /// #11952: awaits a comparison read. A read that ran past its time limit leaves comparison mode, so the grid beside it shows the
     /// rows it was read with, the status line says the comparison timed out and how to ask again, and the result is null. Any other
-    /// failure propagates to the loader's own "did not load" line.
+    /// failure leaves comparison mode too and propagates to the loader's own "did not load" line. When <paramref name="mine"/> says a
+    /// newer read has the grids, a failure leaves them alone (#13010).
     /// </summary>
-    private async Task<List<T>?> AwaitComparisonAsync<T>(ComparisonRead<T> comparison, DataGrid normalGrid, DataGrid comparisonGrid, TextBlock banner)
+    private async Task<List<T>?> AwaitComparisonAsync<T>(ComparisonRead<T> comparison, DataGrid normalGrid, DataGrid comparisonGrid, TextBlock banner, StripGridReads.Ticket mine)
     {
         try
         {
@@ -202,12 +250,29 @@ public partial class ViewerServerTab
         catch (Exception ex) when (ViewerRefreshFailure.IsReadTimeout(ex))
         {
             var seconds = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
-            SetComparisonMode(normalGrid, comparisonGrid, banner, active: false, null);
             _ = ViewerRefreshFailure.Report($"{_server.DisplayName}: Queries", "comparison read", seconds * 1000L, ex, hasRange: true);
+            if (!mine.IsNewest)
+            {
+                return null;
+            }
+
+            DropComparison(normalGrid, comparisonGrid, banner);
             _partialFailureText = $"The comparison timed out after {seconds} s, pick it again to retry.";
             StatusChanged?.Invoke(RefreshedStatus(_server.DisplayName, _partialFailureText, ViewerTimeHelper.RefreshedStamp()));
             return null;
         }
+        catch (Exception ex) when (ex is not OperationCanceledException && mine.IsNewest)
+        {
+            DropComparison(normalGrid, comparisonGrid, banner);
+            throw;
+        }
+    }
+
+    /// <summary>#13010: leaves comparison mode after a failed read and drops the rows, so an earlier comparison never stands under a later banner.</summary>
+    private void DropComparison(DataGrid normalGrid, DataGrid comparisonGrid, TextBlock banner)
+    {
+        SetComparisonMode(normalGrid, comparisonGrid, banner, active: false, null);
+        comparisonGrid.ItemsSource = null;
     }
 
     /// <summary>#11493: <see cref="StartQueryStatsComparison"/> for the Top Procedures grid.</summary>
@@ -219,14 +284,20 @@ public partial class ViewerServerTab
         }
 
         var databases = SelectedDatabaseFilter;
-        return new ComparisonRead<ProcedureStatsComparisonItem>(baseline.From, baseline.To, WithWindowLengths(currentStart, currentEnd, baseline, Timed(timer, "comparison read",
+        return new ComparisonRead<ProcedureStatsComparisonItem>(currentStart, currentEnd, baseline.From, baseline.To, WithWindowLengths(currentStart, currentEnd, baseline, Timed(timer, "comparison read",
             QueriesReadsOverride?.ProcStatsComparison?.Invoke(currentStart, currentEnd, baseline.From, baseline.To)
             ?? _dataService.GetProcedureStatsComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases,
                 sourceNote: note => timer?.NotePhase("comparison read", note)))));
     }
 
-    private async Task ApplyProcStatsComparisonAsync(ComparisonRead<ProcedureStatsComparisonItem>? comparison)
+    private async Task ApplyProcStatsComparisonAsync(ComparisonRead<ProcedureStatsComparisonItem>? comparison, StripGridReads.Ticket mine)
     {
+        if (!mine.IsNewest)
+        {
+            _ = comparison?.Observe();
+            return;
+        }
+
         if (comparison == null)
         {
             SetComparisonMode(ProcedureStatsGrid, ProcStatsComparisonGrid, ProcStatsComparisonBanner, active: false, null);
@@ -235,8 +306,8 @@ public partial class ViewerServerTab
 
         SetComparisonMode(ProcedureStatsGrid, ProcStatsComparisonGrid, ProcStatsComparisonBanner, active: true, (comparison.BaselineFrom, comparison.BaselineTo));
 
-        var items = await AwaitComparisonAsync(comparison, ProcedureStatsGrid, ProcStatsComparisonGrid, ProcStatsComparisonBanner);
-        if (items is null)
+        var items = await AwaitComparisonAsync(comparison, ProcedureStatsGrid, ProcStatsComparisonGrid, ProcStatsComparisonBanner, mine);
+        if (items is null || !mine.IsNewest)
         {
             return;
         }
@@ -247,6 +318,7 @@ public partial class ViewerServerTab
             .OrderBy(x => x.SortGroup)
             .ThenByDescending(x => x.SortableDurationDelta)
             .ToList();
+        await WordEmptyComparisonAsync(comparison, ProcStatsComparisonGrid, items.Count, "procedure_stats", readRaw: !_procStatsSlicerReadsRollup);
     }
 
     /// <summary>#11493: <see cref="StartQueryStatsComparison"/> for the Query Store grid.</summary>
@@ -258,13 +330,23 @@ public partial class ViewerServerTab
         }
 
         var databases = SelectedDatabaseFilter;
-        return new ComparisonRead<QueryStatsComparisonItem>(baseline.From, baseline.To, WithWindowLengths(currentStart, currentEnd, baseline, Timed(timer, "comparison read",
+        DateTime? rawStart = null;
+        return new ComparisonRead<QueryStatsComparisonItem>(currentStart, currentEnd, baseline.From, baseline.To, WithWindowLengths(currentStart, currentEnd, baseline, Timed(timer, "comparison read",
             QueriesReadsOverride?.QueryStoreComparison?.Invoke(currentStart, currentEnd, baseline.From, baseline.To)
-            ?? _dataService.GetQueryStoreComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databaseNames: databases))));
+            ?? _dataService.GetQueryStoreComparisonAsync(_server.ServerId, currentStart, currentEnd, baseline.From, baseline.To, databases, at => rawStart = at, default))))
+        {
+            RawStart = () => rawStart,
+        };
     }
 
-    private async Task ApplyQueryStoreComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison)
+    private async Task ApplyQueryStoreComparisonAsync(ComparisonRead<QueryStatsComparisonItem>? comparison, StripGridReads.Ticket mine)
     {
+        if (!mine.IsNewest)
+        {
+            _ = comparison?.Observe();
+            return;
+        }
+
         if (comparison == null)
         {
             SetComparisonMode(QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner, active: false, null);
@@ -273,18 +355,24 @@ public partial class ViewerServerTab
 
         SetComparisonMode(QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner, active: true, (comparison.BaselineFrom, comparison.BaselineTo));
 
-        var items = await AwaitComparisonAsync(comparison, QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner);
-        if (items is null)
+        var items = await AwaitComparisonAsync(comparison, QueryStoreGrid, QueryStoreComparisonGrid, QueryStoreComparisonBanner, mine);
+        if (items is null || !mine.IsNewest)
         {
             return;
         }
 
         /* Release walk V12d: a baseline period the store holds nothing for (Yesterday on a store a few hours old) says so. */
         QueryStoreComparisonBanner.Text = ComparisonBaselineNote.Banner(QueryStoreComparisonBanner.Text, items);
+        if (comparison.RawStart?.Invoke() is { } since)
+        {
+            QueryStoreComparisonBanner.Text += $" · Showing since {BannerTime(since)}";
+        }
+
         QueryStoreComparisonGrid.ItemsSource = items
             .OrderBy(x => x.SortGroup)
             .ThenByDescending(x => x.SortableDurationDelta)
             .ToList();
+        await WordEmptyComparisonAsync(comparison, QueryStoreComparisonGrid, items.Count, "query_store", readRaw: _queryStoreSlicerPlan is null);
     }
 
     /// <summary>

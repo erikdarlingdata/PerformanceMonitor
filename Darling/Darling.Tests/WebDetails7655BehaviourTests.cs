@@ -91,7 +91,7 @@ public sealed class WebDetails7655BehaviourTests
         var labels = Strings(axis, "labels");
         Assert.Contains("3,000", labels);
         Assert.DoesNotContain(labels, l => l.Length > 3 && !l.Contains(','));
-        Assert.Equal(new[] { "ms/s" }, Strings(axis, "caption"));
+        Assert.Equal(new[] { "ms/sec" }, Strings(axis, "caption"));
     }
 
     /// <summary>
@@ -111,7 +111,7 @@ public sealed class WebDetails7655BehaviourTests
         Assert.Equal(labels.Length, labels.Distinct().Count());
         var decimals = labels.Select(l => l.Contains('.') ? l.Length - l.IndexOf('.') - 1 : 0).Distinct().ToArray();
         Assert.True(decimals.Length == 1 && decimals[0] >= 1, "the ticks read " + string.Join(", ", labels) + ": one axis, one precision, taken from its step");
-        Assert.Equal(new[] { "ms/s" }, Strings(axis, "caption"));
+        Assert.Equal(new[] { "ms/sec" }, Strings(axis, "caption"));
     }
 
     /// <summary>
@@ -124,6 +124,7 @@ public sealed class WebDetails7655BehaviourTests
     [InlineData("wraparoundCritical", "Critical: failsafe range")]
     [InlineData("autovacuumWarning", "Warning: past threshold and growing")]
     [InlineData("autovacuumCritical", "Critical: far past threshold")]
+    [InlineData("slotsWal", "Warning: retaining WAL")]
     [InlineData("slotsWarning", "Warning: inactive and growing")]
     [InlineData("slotsPlainWarning", "Warning")]
     public void TheSeverityTile_PrintsAPlainWord_NotTheReadsToken(string tile, string expected)

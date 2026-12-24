@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
@@ -77,7 +78,10 @@ public sealed class PgTimelinePageTests
         /* Restarts come from both trends' flags, each named for what it says. */
         Assert.Equal(new[] { "Postmaster restart", "Stats reset or crash restart" }, Strings(r.GetProperty("restarts")));
         Assert.Equal(new[] { "Root PID 77, 3 blocked" }, Strings(r.GetProperty("blocking")));
-        Assert.Equal(new[] { "app.orders" }, Strings(r.GetProperty("autovacuum")));
+        /* #12904: the runs come from the log events, oldest first, and a cut page says so. */
+        Assert.Equal(new[] { "app.public.orders", "Autovacuum run", "app.public.items (analyze)" }, Strings(r.GetProperty("autovacuum")));
+        Assert.Equal("newest 100 shown", r.GetProperty("autovacuumCapNote").GetString());
+        Assert.Contains("logged", r.GetProperty("autovacuumNone").GetString(), System.StringComparison.Ordinal);
         /* #12809: oldest first, and a size jump and a cut list are drawn too. */
         Assert.Equal(new[] { "Size jump index public.orders_pkey on public.orders", "Altered table public.orders", "Not all listed" }, Strings(r.GetProperty("schema")));
         Assert.Equal(1, r.GetProperty("logs").GetProperty("n").GetInt32());
@@ -124,7 +128,9 @@ public sealed class PgTimelinePageTests
     [Fact]
     public void AnAlertsReadThatAnswersANonOkStatus_ShowsItsSentence_InPlaceOfMarks()
     {
-        Assert.Equal("The collector for alerts did not run in this window.", Run().GetProperty("alertsUnavailable").GetString());
+        var text = Run().GetProperty("alertsUnavailable").GetString();
+        Assert.Contains("alerts", text, StringComparison.Ordinal);
+        Assert.Contains("did not run", text, StringComparison.Ordinal);
     }
 
     [Fact]

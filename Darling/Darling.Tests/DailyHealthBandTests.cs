@@ -55,6 +55,75 @@ public class DailyHealthBandTests
         Assert.Equal(DailyHealthBand.Healthy, DailyHealthBandCalculator.Classify(Signals()));
     }
 
+    /// <summary>#13018: a quiet day is Healthy only when an hour of it was watched, and a day not watched whole says which part was.</summary>
+    [Theory]
+    [InlineData(24.0, 24.0, 0, DailyHealthBand.Healthy, false)]
+    [InlineData(0.17, 0.17, 0, DailyHealthBand.NoData, true)]
+    [InlineData(8.0, 8.0, 0, DailyHealthBand.Healthy, true)]
+    [InlineData(0.17, 0.17, 480, DailyHealthBand.Critical, true)]
+    [InlineData(24.0, null, 0, DailyHealthBand.Healthy, true)]
+    public void ADayIsHealthy_OnlyWhenAnHourOfItWasWatched(double blockingHours, double? deadlockHours, long deadlocks, DailyHealthBand band, bool saysSo)
+    {
+        var start = new DateTime(2026, 7, 1, 0, 0, 0, DateTimeKind.Utc);
+        WatchVerdict Verdict(double? hours) => hours switch
+        {
+            null => new(WatchKind.EveryRunFailed, "No run succeeded."),
+            >= 24 => new(WatchKind.AllClear, null, start, start.AddDays(1)),
+            { } h => new(WatchKind.PartlyWatched, "Only a part was watched.", start, start.AddHours(h)),
+        };
+        var watch = new DailySummaryWatch(Verdict(blockingHours), Verdict(deadlockHours));
+        var signals = Signals(deadlocks: deadlocks, window: Day) with { TooLittleWatched = watch.TooShortForVerdict };
+
+        Assert.Equal(band, DailyHealthBandCalculator.Classify(signals));
+        Assert.Equal(saysSo, watch.Sentence is not null);
+        Assert.Equal(saysSo ? DailySummaryDataState.PartlyWatched : DailySummaryDataState.Collected,
+            DailySummaryRetention.WithWatch(DailySummaryDataState.Collected, watch));
+
+        /* The longest gap is no watched time. */
+        DailySummaryWatch WithGap(TimeSpan gap)
+        {
+            var verdict = new WatchVerdict(WatchKind.PartlyWatched, "Only a part was watched.", start, start.AddDays(1)) { LongestGap = gap };
+            return new DailySummaryWatch(verdict, verdict);
+        }
+
+        Assert.True(WithGap(new TimeSpan(23, 40, 0)).TooShortForVerdict);
+        Assert.False(WithGap(TimeSpan.FromHours(20)).TooShortForVerdict);
+
+        /* A count is a rate over the hours that were watched. */
+        var twoHours = WithGap(TimeSpan.FromHours(22));
+        foreach (var counted in new[] { Signals(deadlocks: 60, window: Day), Signals(blocking: 60, window: Day) })
+        {
+            var watched = counted with { BlockingWatched = twoHours.BlockingWatched, DeadlocksWatched = twoHours.DeadlocksWatched };
+            Assert.Equal(DailyHealthBand.Healthy, DailyHealthBandCalculator.Classify(counted));
+            Assert.Equal(DailyHealthBand.Critical, DailyHealthBandCalculator.Classify(watched));
+            Assert.Contains("30.0", Assert.Single(DailyHealthBandCalculator.BuildReasons(watched)), StringComparison.Ordinal);
+        }
+
+        /* Under an hour there is no rate, and a count that is Critical over the whole day stays Critical. */
+        var fortyMinutes = TimeSpan.FromMinutes(40);
+        foreach (var (count, expected) in new[] { (3, DailyHealthBand.Warning), (2400, DailyHealthBand.Critical) })
+        {
+            Assert.Equal(expected, DailyHealthBandCalculator.Classify(Signals(deadlocks: count, window: Day) with { DeadlocksWatched = fortyMinutes }));
+            Assert.Equal(expected, DailyHealthBandCalculator.Classify(Signals(blocking: count, window: Day) with { BlockingWatched = fortyMinutes }));
+        }
+    }
+
+    /// <summary>#12805: a day whose only gap is a collector that the engine does not run blames the engine, not a part of the day.</summary>
+    [Fact]
+    public void ADayWhoseOnlyGapIsTheEngine_NamesTheEngine_NotAPartOfTheDay()
+    {
+        var start = new DateTime(2026, 7, 1, 0, 0, 0, DateTimeKind.Utc);
+        var whole = new WatchVerdict(WatchKind.AllClear, null, start, start.AddDays(1));
+        var part = new WatchVerdict(WatchKind.PartlyWatched, "Only a part was watched.", start, start.AddHours(8));
+        var gap = WatchVerdict.NotRunByEngine("deadlocks");
+        string Said(WatchVerdict blocking) =>
+            DailySummaryRetention.ShortNote(DailySummaryDataState.PartlyWatched, new DailySummaryWatch(blocking, gap))!;
+
+        Assert.Contains("engine does not run", Said(whole), StringComparison.Ordinal);
+        Assert.DoesNotContain("part of", Said(whole), StringComparison.Ordinal);
+        Assert.Contains("part of", Said(part), StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// Each remaining Critical trigger alone, over a finished 24-hour day (#3539 A2 made every count
     /// trigger window-aware, so the window is declared): severe memory pressure on presence; sustained

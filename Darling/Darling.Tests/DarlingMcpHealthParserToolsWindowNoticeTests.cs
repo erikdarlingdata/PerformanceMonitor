@@ -333,7 +333,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7)",
             Assert.Equal(McpHelpers.FormatEffectiveStart(added), cut.GetProperty("hints").GetProperty("effective_start").GetString());
             var message = cut.GetProperty("message").GetString()!;
             Assert.StartsWith($"No {eventType} events were captured for {HealthName("rung2-" + tool)} in the 168 hours ending at {end:yyyy-MM-dd HH:mm} UTC. This server has captured them before", message, StringComparison.Ordinal);
-            Assert.EndsWith(". " + McpHelpers.CutWindowNothingMessage, message, StringComparison.Ordinal);
+            Assert.EndsWith(" was watched, and nothing was found in it.", message, StringComparison.Ordinal);
             Assert.DoesNotContain("nothing happened in this window", message, StringComparison.Ordinal);
         });
 
@@ -350,7 +350,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7)",
 
             Assert.True(cut.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
             Assert.Equal(JsonValueKind.Null, cut.GetProperty("hints").GetProperty("effective_start").ValueKind);
-            Assert.EndsWith(". " + McpHelpers.CutWindowNothingReadMessage, cut.GetProperty("message").GetString()!, StringComparison.Ordinal);
+            Assert.Equal($"The {Collector} collector did not run in this range, so nothing was watched.", cut.GetProperty("message").GetString());
         });
 
     /* #6441, the Lite twin is McpWindowNoticeSystemHealthToolTests.ATruncatedRingBuffer_OnTheNewestRun_IsNotCalledQuiet: the same
@@ -602,13 +602,12 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0, $6)",
 
             var root = WindowFloorLiveHarness.Parse(await CallHealthAsync(tool, ds, "rbstale-" + tool, 1, end));
 
-            Assert.Equal("empty", root.GetProperty("status").GetString());
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
             var message = root.GetProperty("message").GetString()!;
             Assert.DoesNotContain("NOT an all-clear", message, StringComparison.Ordinal);
             var hints = root.GetProperty("hints");
             Assert.True(hints.GetProperty("window_truncated").GetBoolean());
-            var start = hints.TryGetProperty("effective_start", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
-            Assert.Contains(McpHelpers.CutWindowClaim(start), message, StringComparison.Ordinal);
+            Assert.Equal($"The {Collector} collector did not run in this range, so nothing was watched.", message);
         });
 
     /* #6650: events of the tool's type WERE read in the window and its gate dropped them. The truncation answer must say
@@ -657,7 +656,7 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0, 'ring_buffer_truncated=1 ring_buff
         var scenario = "efread-" + tool + "-" + (note ?? "none").Replace(' ', '_').Replace('=', '-') + "-" + status;
         await RunHealthAsync(scenario, async (c, ds, end) =>
         {
-            await SeedHealthServerAsync(c, scenario, end.AddDays(-30), null, end);
+            await SeedHealthServerAsync(c, scenario, end.AddDays(-30), end.AddDays(-8), end.AddMinutes(-30));
             var name = HealthName(scenario);
             await DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken,
                 @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected, error_message)

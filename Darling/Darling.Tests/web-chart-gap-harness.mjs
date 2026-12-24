@@ -274,6 +274,8 @@ out.stripNoHole = shape(slicer.stripPaths(stripAt(seq(0, 115, 5)), stripWin, nul
 /* a burst, then nothing for hours, then a lone mark (the Blocking strip's day): per-minute buckets, so a 3 hour step breaks it */
 out.stripBurst = shape(slicer.stripPaths(stripAt([0, 1, 2, 3, 4, 5, 240]), stripWin, null, MIN));
 out.stripOne = shape(slicer.stripPaths(stripAt([30]), stripWin, null, MIN));
+/* #13035: one bucket that starts before the strip's window and reaches into it is the same mark, at the window's start */
+out.stripReachesIn = slicer.stripPaths(stripAt([-5]), stripWin, null, MIN).dots.map((d) => d.x);
 out.stripNever = shape(slicer.stripPaths(stripAt(holey), stripWin, null, Infinity));
 /* the seam of a two-grain strip (Query Store): hourly points, then minute points */
 const twoGrains = seq(0, 3 * 60, 60).concat(seq(4 * 60, 4 * 60 + 30));
@@ -340,8 +342,8 @@ out.pageWiring = {
   queryDuration: panelRuns("Query Duration Trend"),
   executionsPerSecond: panelRuns("Executions per Second"),
   procedureDuration: panelRuns("Procedure Duration Trend"),
-  queryStrip: stripRuns("Query duration"),
-  procedureStrip: stripRuns("Procedure duration"),
+  queryStrip: stripRuns("Query Duration"),
+  procedureStrip: stripRuns("Procedure Duration"),
 };
 
 out.split = charts.splitAtGaps([0, 1, 2, 3, 4], [0, 1, 2, 100, 101], 10).map((r) => r.join(","));

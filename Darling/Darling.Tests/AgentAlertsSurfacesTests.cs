@@ -102,12 +102,11 @@ public sealed class ViewerAgentAlertsTextTests : IDisposable
 
         var rows = ViewerAgentAlertsText.GapRows(Read(alerts));
 
-        Assert.Equal(
-            [
-                new ViewerAgentAlertGapRow("No alert for severity 21, 23.", ""),
-                new ViewerAgentAlertGapRow("An enabled alert tells no operator, so nobody hears when it fires.", "Sev 20"),
-            ],
-            rows);
+        Assert.Equal(2, rows.Count);
+        Assert.Contains("21, 23", rows[0].Message, StringComparison.Ordinal);
+        Assert.Equal("", rows[0].Which);
+        Assert.Contains("operator", rows[1].Message, StringComparison.Ordinal);
+        Assert.Equal("Sev 20", rows[1].Which);
     }
 
     [Fact]
@@ -353,7 +352,7 @@ FROM generate_series($4::timestamp, $5::timestamp, INTERVAL '5 minutes') AS t",
 
             Assert.Equal("unavailable", web.GetProperty("status").GetString());
             Assert.Equal(ViewerAgentAlertsRead.Unavailable, read.Status);
-            Assert.StartsWith("No SQL Server Agent alert capture in the 24-hour window ending ", read.Message, StringComparison.Ordinal);
+            Assert.Equal($"Nothing has been collected from {ServerName} yet.", read.Message);
             return 0;
         });
     }

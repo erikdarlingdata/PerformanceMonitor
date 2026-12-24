@@ -469,7 +469,18 @@ public sealed class DarlingMcpQueryTagRuleTools
 
             var since = clock.GetUtcNow().AddHours(-windowHours);
             // One row more than the bound: the extra row is how a cut is observed (a window of exactly the bound is not cut).
-            var fetched = await store.ReadSightingsAsync(serverId, since, TestSightingRows + 1, ct);
+            IReadOnlyList<QueryTagSightingRow> fetched;
+            try
+            {
+                fetched = await store.ReadSightingsAsync(serverId, since, TestSightingRows + 1, ct);
+            }
+            catch (Exception ex) when (McpHelpers.IsClientTimeout(ex))
+            {
+                // #12832: the driver's own message reads as a dropped connection and names no way to narrow the read.
+                return McpHelpers.FormatError("test_query_tag_rule", new TimeoutException(
+                    "the sightings read took too long. Pass a smaller window_hours (7 is the least it reads), or a server_id to read one server.", ex));
+            }
+
             var truncated = fetched.Count > TestSightingRows;
             var rows = truncated ? CutAtKeyBoundary(fetched) : fetched;
             var assignments = await store.ReadAssignmentsAsync(ct);
@@ -610,8 +621,9 @@ public sealed class DarlingMcpQueryTagRuleTools
             return new Refused(UnknownServer(server));
         }
 
-        /* #12363: a comment rule reads a tag parsed from a PostgreSQL statement comment, so a SQL Server server never sees the field. */
-        if (field == QueryTagRuleField.Comment && serverId is int sqlServer && !MonitoredEngineKind.IsPostgres(await store.ReadEngineKindAsync(sqlServer, ct)))
+        /* #12363: a comment rule reads a tag parsed from a PostgreSQL statement comment, so a SQL Server server never sees the field.
+           An edit that leaves the server alone is not checked: a removed server has no engine to read (#12968). */
+        if (checkServer && field == QueryTagRuleField.Comment && serverId is int sqlServer && !MonitoredEngineKind.IsPostgres(await store.ReadEngineKindAsync(sqlServer, ct)))
         {
             return new Refused(CommentIsPostgresOnly());
         }

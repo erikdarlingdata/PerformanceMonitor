@@ -353,7 +353,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,'Regular',$8,$9,$9,$10,$11,5000,7000,1,$12,0)",
             var asOf = AsOf.ToString("o", CultureInfo.InvariantCulture);
 
             /* Query 2's forced plan 21 never ran: the old read had no row for it and answered "empty". */
-            using (var never = JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(rig.Postgres, "StateDb", 2, ServerName, 24, asOf, ct)))
+            using (var never = JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(rig.Postgres, "StateDb", 2, ServerName, 24, asOf, cancellationToken: ct)))
             {
                 var plan = Assert.Single(never.RootElement.GetProperty("plans").EnumerateArray());
                 Assert.Equal(21, plan.GetProperty("plan_id").GetInt64());
@@ -364,7 +364,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,'Regular',$8,$9,$9,$10,$11,5000,7000,1,$12,0)",
             }
 
             /* Query 3: both its plans ran, and the forced one carries its state. */
-            using (var ignored = JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(rig.Postgres, "StateDb", 3, ServerName, 24, asOf, ct)))
+            using (var ignored = JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(rig.Postgres, "StateDb", 3, ServerName, 24, asOf, cancellationToken: ct)))
             {
                 var byPlan = ignored.RootElement.GetProperty("plans").EnumerateArray().ToDictionary(e => e.GetProperty("plan_id").GetInt64());
                 Assert.Equal("IGNORED", byPlan[31].GetProperty("forced_state").GetString());
@@ -372,7 +372,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,'Regular',$8,$9,$9,$10,$11,5000,7000,1,$12,0)",
             }
 
             /* Query 5 (#6598): plan 51 was forced when sampled and its force was removed. It says so: forced, state REMOVED, and the force is listed. */
-            using (var removed = JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(rig.Postgres, "StateDb", 5, ServerName, 24, asOf, ct)))
+            using (var removed = JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(rig.Postgres, "StateDb", 5, ServerName, 24, asOf, cancellationToken: ct)))
             {
                 var plan = Assert.Single(removed.RootElement.GetProperty("plans").EnumerateArray());
                 Assert.True(plan.GetProperty("is_forced_plan").GetBoolean());
@@ -459,14 +459,14 @@ VALUES ($1,$2,$3,$4,$5)", CollectionIdGenerator.Next(), at, ServerId, ServerName
 
             /* The Query Store history tool lists the same force with its variant and its guide. */
             var asOf = AsOf.ToString("o", CultureInfo.InvariantCulture);
-            using (var history = JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(rig.Postgres, db, 1, ServerName, 24, asOf, ct)))
+            using (var history = JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(rig.Postgres, db, 1, ServerName, 24, asOf, cancellationToken: ct)))
             {
                 var forced = Assert.Single(history.RootElement.GetProperty("forced_plans").EnumerateArray());
                 Assert.Equal("WORKING", forced.GetProperty("state").GetString());
                 Assert.Equal(12, Assert.Single(forced.GetProperty("variant_plans").EnumerateArray()).GetProperty("plan_id").GetInt64());
             }
 
-            using (var history = JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(rig.Postgres, db, 2, ServerName, 24, asOf, ct)))
+            using (var history = JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(rig.Postgres, db, 2, ServerName, 24, asOf, cancellationToken: ct)))
             {
                 var forced = Assert.Single(history.RootElement.GetProperty("forced_plans").EnumerateArray());
                 Assert.Equal("FAILING", forced.GetProperty("state").GetString());

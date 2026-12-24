@@ -78,14 +78,14 @@ export function pgQueryDurationTrendSpecs(ctx) {
     {
       ...common,
       title: "Query Duration Trend",
-      subtitle: ctx.label + ", the statement with the most execution time in this window; a step that persists is a plan or index change",
+      subtitle: "the statement with the most execution time",
       /* #7428: names the statement the read followed. */
       subtitleFrom: (data) => {
         const subject = trendSubject(data && data.queryid ? "query ID " + data.queryid : null, data && data.queryid_source);
-        return subject ? ctx.label + ", " + subject + "; a step that persists is a plan or index change" : null;
+        return subject ? subject : null;
       },
       series: [
-        { key: "mean_exec_ms", label: "Mean ms/exec" },
+        { key: "mean_exec_ms", label: "Avg ms/exec" },
         /* #3960: a point is a bucket of intervals, so its costliest single interval rides beside the pooled mean. */
         { key: "peak_mean_exec_ms", label: "Peak ms/exec", color: PEAK_COLOR },
       ],
@@ -99,8 +99,8 @@ export function pgQueryDurationTrendSpecs(ctx) {
       ...common,
       hideWhenNoRows: true,
       title: "Statement Calls per Second",
-      subtitle: ctx.label + ", the same statement",
-      subtitleFrom: (data) => (data && data.queryid ? ctx.label + ", query ID " + data.queryid : null),
+      subtitle: "the same statement",
+      subtitleFrom: (data) => (data && data.queryid ? "query ID " + data.queryid : null),
       series: [{ key: "calls_per_second", label: "Calls/sec" }],
       format: "num2",
       unit: "calls/s",
@@ -128,7 +128,9 @@ export const PG_CONNECTION_NO_RATE =
 export function pgConnectionStatePoints(data) {
   const points = (data && data.points) || [];
   const ceiling = data ? data.usable_ceiling : null;
-  return ceiling == null ? points : points.map((p) => ({ ...p, usable_ceiling: ceiling }));
+  /* #12836: the ceiling shares the states' axis, so its line is drawn only when use reaches half of it. */
+  const inUse = (p) => ["active", "idle", "idle_in_transaction", "hidden", "other"].reduce((sum, k) => sum + (Number(p[k]) || 0), 0);
+  return ceiling == null || !points.some((p) => inUse(p) >= ceiling / 2) ? points : points.map((p) => ({ ...p, usable_ceiling: ceiling }));
 }
 
 export function pgConnectionTrendSpecs(ctx) {
@@ -138,7 +140,10 @@ export function pgConnectionTrendSpecs(ctx) {
     {
       ...common,
       title: "Connections by State",
-      subtitle: ctx.label + ", one capture a minute; the ceiling is max_connections less the reserved slots",
+      subtitle: "one capture a minute, ceiling is max_connections less reserved slots",
+      subtitleFrom: (data) =>
+        data && data.usable_ceiling != null ? "one capture a minute, usable ceiling is " + fmtInt(data.usable_ceiling) : null,
+      dataStartNote: true,
       pointsFrom: pgConnectionStatePoints,
       series: [
         { key: "active", label: "Active" },
@@ -155,7 +160,8 @@ export function pgConnectionTrendSpecs(ctx) {
     {
       ...common,
       title: "New Sessions per Minute",
-      subtitle: ctx.label + ", from the server's session counter",
+      dataStartNote: true,
+      subtitle: "",
       series: [{ key: "new_sessions_per_minute", label: "New sessions/min" }],
       format: "num2",
       unit: "sessions/min",
@@ -173,7 +179,7 @@ export function pgConnectionColumns(groupBy) {
     { key: "connections", label: "Connections", format: "int" },
     { key: "new_connections", label: "New", format: "int" },
     { key: "long_idle_connections", label: "Idle 10 min+", format: "int" },
-    { key: "max_state_seconds", label: "Longest in State (s)", format: "int" },
+    { key: "max_state_seconds", label: "Longest in State", align: "right", hint: "A filter on this column compares seconds.", display: (row) => (row.max_state_seconds == null ? "—" : fmtMs(row.max_state_seconds * 1000)), sortValue: (row) => row.max_state_seconds },
     { key: "peak_connections", label: "Peak", format: "int" },
     { key: "peak_time", label: "Peak Time", format: "time" },
   ];
@@ -209,7 +215,7 @@ export function pgConnectionBreakdownPanel(read, server, ctx) {
       { server, hours: ctx.hours, group_by: pgConnectionGroupBy, limit: 25 },
       "groups",
       pgConnectionColumns(pgConnectionGroupBy),
-      "newest capture, peak over " + ctx.label,
+      "newest sample, peak over the range",
       "No connections were captured in this window.",
       2,
       null,
@@ -238,6 +244,15 @@ export const PG_SESSION_ENDING_COLUMNS = [
   { key: "sessions_killed", label: "Killed", format: "int" },
 ];
 
+/* #12898: why the grid is all dashes. tup_returned is filled on every version once two counter samples are in the window, so
+   it tells a missing sample apart from a server with no session counters. */
+export function pgSessionEndingNote(data) {
+  const rows = data && Array.isArray(data.databases) ? data.databases : [];
+  if (!rows.length || rows.some((r) => PG_SESSION_ENDING_COLUMNS.slice(1).some((c) => r[c.key] != null))) return null;
+  if (rows.some((r) => r.tup_returned != null)) return "No session figures: PostgreSQL 14 and later count them.";
+  return "No session figures: this range does not hold two counter samples (one is stored every 15 minutes).";
+}
+
 /* Temp FILES beside temp BYTES, because the split is the finding: many small spill files is a work_mem
    slightly under what a constant plan needs, a few enormous ones is a plan or index problem no work_mem
    makes acceptable. Deadlocks stay a count - they are discrete events, and a per-second rate would render
@@ -253,11 +268,11 @@ export function pgDatabaseTrendSpecs(ctx) {
     {
       ...common,
       title: "Database Trend",
-      subtitle: ctx.label + ", the biggest temp-file spiller in this window, or the busiest by block access when nothing spilled; each point's hit ratio covers only its own interval, and Worst Hit % is its worst single interval",
+      subtitle: "biggest temp-file spiller, or the busiest database",
       /* #7428: names the database the read followed. */
       subtitleFrom: (data) => {
         const subject = trendSubject(data && data.database, data && data.database_source);
-        return subject ? ctx.label + ", " + subject + "; each point's hit ratio covers only its own interval, and Worst Hit % is its worst single interval" : null;
+        return subject ? subject : null;
       },
       series: [
         { key: "cache_hit_pct", label: "Cache Hit %" },
@@ -269,13 +284,12 @@ export function pgDatabaseTrendSpecs(ctx) {
       unit: "%",
       emptyText: empty,
     },
-    { ...common, hideWhenNoRows: true, title: "Database Transactions per Second", subtitle: ctx.label, series: [{ key: "transactions_per_second", label: "Xact/sec" }], format: "num2", unit: "xact/s", emptyText: empty },
-    { ...common, hideWhenNoRows: true, title: "Database Temp Bytes", subtitle: ctx.label, series: [{ key: "temp_bytes", label: "Temp Bytes" }], format: "bytes", emptyText: empty, allZeroText: "No temp bytes were written in this window." },
+    { ...common, hideWhenNoRows: true, title: "Database Transactions per Second", series: [{ key: "transactions_per_second", label: "Transactions/sec" }], format: "num2", unit: "tx/sec", emptyText: empty },
+    { ...common, hideWhenNoRows: true, title: "Database Temp Bytes", series: [{ key: "temp_bytes", label: "Temp Bytes" }], format: "bytes", emptyText: empty, allZeroText: "No temp bytes were written in this window." },
     {
       ...common,
       hideWhenNoRows: true,
       title: "Database Temp Files and Deadlocks",
-      subtitle: ctx.label,
       series: [
         { key: "temp_files", label: "Temp Files" },
         { key: "deadlocks", label: "Deadlocks" },
@@ -291,7 +305,7 @@ export function pgDatabaseTrendSpecs(ctx) {
 export const PG_DEADLOCK_GRAPH_COLUMNS = [
   { key: "occurred_at", label: "When", format: "time" },
   { key: "victim_pid", label: "Victim PID", format: "id" },
-  { key: "graph", label: "Graph" },
+  { key: "graph", label: "Graph", hint: "The whole wait graph, including every participant's statement." },
 ];
 
 export const PG_DEADLOCK_COLUMNS = [
@@ -309,7 +323,7 @@ export const PG_DEADLOCK_COLUMNS = [
 export const PG_LOG_EVENT_COLUMNS = [
   { key: "occurred_at", label: "When", format: "time" },
   { key: "family", label: "Family", small: true },
-  { key: "severity", label: "Severity", small: true },
+  { key: "severity", label: "Severity", format: "status", small: true },
   { key: "sqlstate", label: "SQLSTATE", small: true },
   { key: "database_name", label: "Database" },
   { key: "user_name", label: "User" },
@@ -419,9 +433,9 @@ export const PG_AUTOVACUUM_WORKER_COLUMNS = [
   { key: "operation", label: "Operation" },
   { key: "phase", label: "Phase" },
   { key: "percent_scanned", label: "% Scanned", format: "num1" },
-  { key: "index_vacuum_count", label: "Index Passes" },
-  { key: "running_seconds", label: "Running Seconds" },
-  { key: "to_prevent_wraparound", label: "Anti-Wraparound" },
+  { key: "index_vacuum_count", label: "Index Passes", format: "int" },
+  { key: "running_seconds", label: "Running Seconds", format: "int" },
+  { key: "to_prevent_wraparound", label: "Anti-Wraparound", format: "bool" },
 ];
 
 /* A phase with no counter has no figure, and a byte count reads as a size. */
@@ -466,7 +480,7 @@ export function pgCapacityRows(data) {
   if (disk.volumes.length) disk.volumes.forEach((v) => add("Disk", "bytes", v.name, v));
   else add("Disk", "bytes", null, disk);
   if (disk.volumes_left_out) rows.push(leftOut("Disk", disk.volumes_left_out, "volume"));
-  for (const [word, w] of [["Transaction IDs", data.transaction_ids], ["MultiXacts", data.multixacts]]) {
+  for (const [word, w] of [["XIDs", data.transaction_ids], ["MultiXacts", data.multixacts]]) {
     add(word, "ids", w.oldest_database, {
       ...w, used: w.oldest_age, growth_per_day: w.burn_per_day,
       limit: w.oldest_age == null || w.ids_remaining == null ? null : w.oldest_age + w.ids_remaining,
@@ -514,15 +528,18 @@ function capacityAmount(key) {
   };
 }
 
+/* The forecast's dates are calendar days with no time, so each prints as that day in the page's date format in every time zone. */
+const localDays = (text) => (text == null ? null : String(text).replace(/\b(\d{4})-(\d\d)-(\d\d)\b/g, (m, y, mo, d) => new Date(+y, mo - 1, +d).toLocaleDateString()));
+
 export const PG_CAPACITY_COLUMNS = [
   { key: "resource", label: "Resource" },
   { key: "name", label: "Name" },
-  { key: "runs_out", label: "Runs Out" },
+  { key: "runs_out", label: "Runs Out", display: (row) => localDays(row.runs_out) },
   { key: "days_left", label: "Days Left", format: "num1" },
   { key: "used", label: "Used", display: capacityAmount("used"), sortValue: (row) => row.used },
   { key: "limit", label: "Limit", display: capacityAmount("limit"), sortValue: (row) => row.limit },
   { key: "growth_per_day", label: "Growth per Day", display: capacityAmount("growth_per_day"), sortValue: (row) => row.growth_per_day },
-  { key: "says", label: "What It Says", wrap: true },
+  { key: "says", label: "What It Says", wrap: true, display: (row) => localDays(row.says) },
 ];
 
 const bytesCell = (key) => ({ display: (row) => (row[key] == null ? "\u2014" : fmtBytes(row[key])), sortValue: (row) => row[key] });
@@ -652,13 +669,13 @@ export const PG_LOGGING_AUDIT_COLUMNS = [
   },
   /* #7539: reload or restart is one word, so it takes the width of that word and wraps the rest ("reload; applies to connections opened after it")
      instead of holding the widest column; the width goes to the three text columns. */
-  { key: "change_needs", label: "Change needs", small: true, cellClass: () => "change-cell" },
+  { key: "change_needs", label: "Change needs", small: true, wrapHead: true, cellClass: () => "change-cell" },
   /* #7539: Recommended and Unlocks show their first sentence and open the whole text on a click, as Cost and remedy does, and all three run the text
      through plainText: the service words these for an MCP client ("through get_pg_top_queries"), and a web reader has no tool to call. */
   detailColumn("recommended", "Recommended", (text) => firstSentence(plainText(text), 70) || null,
     "The first sentence of what to set. Click for the full text.", { wrap: true, detailMax: 70, cellClass: () => "flow-cell flow-narrow" }),
   detailColumn("unlocks", "Unlocks", (text) => firstSentence(plainText(text), 70) || null,
-    "The first sentence of what this setting makes visible. Click for the full text.", { wrap: true, detailMax: 70, cellClass: () => "flow-cell flow-narrow" }),
+    "The first sentence of what this setting makes visible. Click for the full text.", { wrap: true, detailMax: 70, cellClass: () => "flow-cell flow-mid" }),
   {
     key: "remedy",
     label: "Cost and remedy",
@@ -766,8 +783,11 @@ export const PG_TOP_FINGERPRINT_COLUMNS = [
 /* #12757: the Top Functions grid (get_pg_top_functions). One row per function and overload, so the name carries its arguments. */
 const pgFunctionName = (row) => (row.schema ? row.schema + "." : "") + row.function + "(" + (row.identity_arguments || "") + ")";
 
+/* The name with a break offered after each dot, bracket and comma, so a long one does not break inside a word. */
+const pgFunctionCell = (row) => el("span", {}, pgFunctionName(row).split(/(?<=[.(,])/).flatMap((part, i) => (i ? [el("wbr"), part] : [part])));
+
 export const PG_TOP_FUNCTION_COLUMNS = [
-  { key: "function", label: "Function", mono: true, wrap: true, render: pgFunctionName, sortValue: pgFunctionName, copyValue: pgFunctionName },
+  { key: "function", label: "Function", mono: true, wrap: true, cellClass: () => "fn-cell", render: pgFunctionCell, sortValue: pgFunctionName, copyValue: pgFunctionName },
   { key: "database", label: "Database" },
   { key: "language", label: "Language" },
   { key: "calls", label: "Calls", format: "int" },
@@ -815,15 +835,16 @@ export function pgTopQueryPanels(read, server, ctx) {
       {
         title: "Statement Evictions",
         emptyLine: "No query statistics were stored for this server in this window.",
-        subtitle: ctx.label + ", pg_stat_statements passes",
+        subtitle: "pg_stat_statements passes",
         viz: "stat",
         stats: PG_EVICTION_STATS,
         span: 1,
         emptyText: "No eviction figures: the extension's eviction counter was not read in this window.",
+        emptyStands: true,
       },
       {
         title: "Top Query Shapes",
-        subtitle: ctx.label + (byStatement ? ", by total execution time, one row per statement across databases" : ", by total execution time"),
+        subtitle: (byStatement ? "by total execution time, one row per statement" : "by total execution time"),
         viz: "table",
         rowsKey: "queries",
         /* #12273: the Query ID opens the statement's own page. The by-statement grid has no Query ID column. */
@@ -865,7 +886,7 @@ export const PG_BLOCKING_CHAIN_COLUMNS = [
      reason in samples_as_root_note, which is why this renders as "—" rather than as 1. */
   { key: "samples_as_root", label: "Samples as Root", format: "int" },
   { key: "root_query", label: "Root Query", wrap: true, valueList: false, render: (row) => codeDisclosure(row.root_query) },
-  { key: "recommended_action", label: "Action", wrap: true },
+  { key: "recommended_action", label: "Action", clamp: true },
 ];
 
 /** #12276: the Blocking Chains grid with its row action, which opens every blocking tree of the capture the row came from. */

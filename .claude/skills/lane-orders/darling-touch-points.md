@@ -16,6 +16,7 @@ Find your change kind, edit every file it names, grep the test names to see what
 
 ### 2. A new PostgreSQL collector and table (#12063)
 - Copy from: a PR that added a collector, table, MCP read, alert and fact together is the fastest template. The current example is PR #12107 (WAL archiving and disk use), merged as `3bd3ddb505`. List its changed files with `git diff --stat 3bd3ddb505^1 3bd3ddb505` and copy their shapes instead of exploring.
+- Choose a plain table or a hypertable before you build, and name the choice in the PR body. Take a plain table with a `(server_id, collection_time)` index unless each run writes many rows per server. The compression band holds three hypertables a minute (`CompressionPhaseBandMinutes`), so the hypertable that takes `HypertableCount` past a multiple of three makes the band a minute wider and moves the whole refresh schedule. Never re-lay that schedule to fit a new table: make the table plain, or ask whoever gave you the work. `PgCronJobRunsCollector` is the plain example.
 - Collectors project: the new `Pg<Name>Collector` (`StaysPlainTable => true` for a plain table, `IsDarlingOnly => true` when Lite has none), then `CollectorCatalog.All`, `CollectorScheduleDefaults` (minutes and retention days), `CollectorEngineCapability` (the source named in the empty-read text).
 - `Darling.Service/DarlingWorker.Targets.cs`: the `RunAsync` dispatch entry.
 - Storage: `Pg<Name>Table.cs` (`Version`, `TableName`, `MigrationSql` equal to what `PgSchemaGenerator` emits), the `Migration`, `StorageVersion`.
@@ -67,7 +68,7 @@ Only a pre-approved lane adds one. The version bump obligations are in `migratio
 Copy the eviction fact: grep `ConfigStatStatementsEviction` and `EvictionFinding` and add your own beside each hit.
 - `PerformanceMonitor.Analysis`: `<Name>Finding.cs`, `PgTargetFactKeys` (const, setting name switch, `ConfigAdvisoryRoots`), `PgTargetScorer.Config.cs`, `PgTargetAdvice.Config.cs`.
 - `Darling.Analysis`: `PgTarget<Name>Read.cs` and its `Named(Read...)` entry in `PgTargetFactCollector`. A read of a collect table takes a lower bound on `collection_time` (`PgTargetConfigSnapshotBoundTests`).
-- `Darling.Service/Mcp`: `PgConfigAuditText.cs`, `PgTargetToolRecommendations.cs` (tools that exist), the value display in `DarlingMcpTools.cs`.
+- `Darling.Service/Mcp`: `PgConfigAuditRows.cs` and `PgConfigAuditText.cs` (in `Darling.Analysis`), `PgTargetToolRecommendations.cs` (tools that exist), the value display in `DarlingMcpTools.cs`.
 - Pins: `PgConfigAuditTextTests` (add a `Case` with a healthy and a fired fact), `AnalysisTextPunctuationTests`, `PgTargetConfigSnapshotBoundTests`. Model your own tests on `PgStatementsEvictionFindingTests`.
 - A key that starts `CONFIG_PG_` also appears as a setting row in `audit_config`. A fact that is not a setting takes a `PG_` key on its source.
 - `ConfigAdvisoryRoots` has a census that allows only convention and posture keys. Score a new advisory above the 0.5 line instead of listing it there.
@@ -76,6 +77,7 @@ Copy the eviction fact: grep `ConfigStatStatementsEviction` and `EvictionFinding
 - First run: `PgConfigAuditTextTests`, `AnalysisTextPunctuationTests`, your finding class.
 
 ### 7. Web and Viewer panels (#12063)
+- The text and layout rules for every screen are in `CONTRIBUTING.md`, "Screen Text and Layout" (#12805).
 - `Darling.Service`: `DarlingWebEndpoints.WebReads.cs` (dispatch lambda), `DarlingWebEndpoints.ServerScope.cs` (the `/api/read/<tool>` route), `DarlingWebEndpoints.Views.cs` (Custom Views catalog), `WebReadReach.cs`.
 - Storage: `CustomViewValidation.cs` and `CustomViewValidation.ReadParams.cs` (`DarlingCustomViewsTests`, `ReadToolRegistrationTests`).
 - `wwwroot/js/pages`: the panel in `server-tabs.js`, its columns in `server-tabs/pg-activity.js`, the read name in `server-tab-reach.js`. `ServerPageTabsTests` checks each named read exists.

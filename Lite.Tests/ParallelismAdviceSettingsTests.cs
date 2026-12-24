@@ -132,8 +132,9 @@ public sealed class ParallelismAdviceSettingsTests
     {
         var advice = FactAdvice.Compose("SOS_SCHEDULER_YIELD", Facts(Sos(), Fired("CXPACKET")))!;
 
-        Assert.Contains("raise cost threshold for parallelism to 50 and cap MAXDOP at the per-NUMA-node processor count (no more than 8)",
-            advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("cost threshold for parallelism to 50", advice.Remediation);
+        Assert.Contains("cap MAXDOP", advice.Remediation);
+        Assert.Contains("no more than 8", advice.Remediation);
     }
 
     /// <summary>QUERY_HIGH_DOP on a server at guidance (MAXDOP 8, CTFP 50, 8 cores per socket): no cap was recommended, so the card

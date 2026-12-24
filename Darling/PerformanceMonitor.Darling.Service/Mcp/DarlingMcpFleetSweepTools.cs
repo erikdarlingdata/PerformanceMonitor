@@ -78,7 +78,7 @@ public sealed class DarlingMcpFleetSweepTools
         "worklist view is open plus carried, because open lasts exactly one sweep by design - ask for a named " +
         "state (pending, open, carried, closed) with watch_state. A stored read over the monitoring store; no " +
         "monitored server is touched.")]
-    public static async Task<string> GetSweepReports(
+    public static Task<string> GetSweepReports(
         NpgsqlDataSource postgres,
         /* DI-resolved like postgres (no [Description], so it never reaches the advertised schema): the
            MCP host registers ITS logger — the service host's, with real providers — so a child-read
@@ -95,7 +95,19 @@ public sealed class DarlingMcpFleetSweepTools
             "sweep in full and nothing else; unparseable or unknown ids are refused/reported, never rounded.")] string? sweep_id = null,
         [Description("Watch-item state filter: pending, open, carried, or closed. Omit for the default view " +
             "(open + carried - what is standing right now).")] string? watch_state = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetSweepReports(postgres, logger, hours_back, as_of, sweep_id, watch_state, McpResponseBudget.DefaultBytes, cancellationToken);
+
+    /// <summary>The same read under a caller's reply budget. The web passes null and keeps every row it asked for.</summary>
+    internal static async Task<string> GetSweepReports(
+        NpgsqlDataSource postgres,
+        ILogger? logger,
+        int hours_back,
+        string? as_of,
+        string? sweep_id,
+        string? watch_state,
+        int? responseByteBudget,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -269,6 +281,11 @@ public sealed class DarlingMcpFleetSweepTools
                standing (itemKeepOrder). count and watch_items.count still count the whole window and the whole
                worklist. latest is never cut, so a reply can be over the budget at the floor, and then the note
                says so rather than claiming a fit. */
+            if (responseByteBudget is null)
+            {
+                return Serialize(entries.Count, itemNodes.Count, overAtFloor: false);
+            }
+
             var sweepsFit = McpResponseBudget.FitPrefix(entries.Count, kept => Serialize(kept, itemNodes.Count, overAtFloor: false));
             if (FitsBudget(sweepsFit.Json))
             {

@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System.Linq;
 using System;
 using System.Threading.Tasks;
 using System.Windows;
@@ -137,6 +138,22 @@ public sealed class ViewerInvestigationsValidationTests
             () => viewer.RecordInvestigationFeedbackAsync(Guid.NewGuid(), "fine", null, null, null, "erik"));
         Assert.StartsWith("The feedback was not recorded. verdict:", feedbackVerdict.Message, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void TheReportPane_ShowsEveryReport_WithItsQueriesAndFamily()
+    {
+        var family = Guid.NewGuid();
+        var text = InvestigationsWindow.FormatReports(
+        [
+            new InvestigationReportViewRow { RootCause = "newest cause", QueriesRunJson = "[\"select 1\",\"select 2\"]", FamilyOf = family },
+            new InvestigationReportViewRow { RootCause = "older cause" },
+        ]);
+
+        Assert.True(text.IndexOf("newest cause", StringComparison.Ordinal) < text.IndexOf("older cause", StringComparison.Ordinal));
+        Assert.Contains("Queries run (2):" + Environment.NewLine + "select 1" + Environment.NewLine + "select 2", text, StringComparison.Ordinal);
+        Assert.Contains("Family of: " + family, text, StringComparison.Ordinal);
+        Assert.Equal("No report yet.", InvestigationsWindow.FormatReports([]));
+    }
 }
 
 /// <summary>
@@ -169,7 +186,7 @@ public sealed class InvestigationsWindowStaTests
         OnWindow(false, async window =>
         {
             await window.CloseRequestCommandAsync();
-            Assert.Equal("Select a request to close.", window.StatusText.Text);
+            Assert.Contains("Select a request", window.StatusText.Text);
         });
     }
 
@@ -224,7 +241,60 @@ public sealed class InvestigationsWindowStaTests
             Assert.Null(fleet.TagId);
             window.ProfileTextBox.Text = new string('p', 4001);
             await window.SaveProfileCommandAsync();
-            Assert.Equal("A profile must be 4,000 characters or fewer.", window.StatusText.Text);
+            Assert.Equal("Profile has 4001 characters and the limit is 4000.", window.StatusText.Text);
+        });
+    }
+
+    /// <summary>#12805: a click on a profile row picks its scope, and asks first while the editor holds unsaved text.</summary>
+    [Fact]
+    public void AProfileRow_PicksItsScope_AndUnsavedTextIsKept()
+    {
+        OnWindow(false, async window =>
+        {
+            var fleet = (InvestigationsWindow.ScopeChoice)window.ProfileScopeBox.SelectedItem;
+            var server = new InvestigationsWindow.ScopeChoice("Server: one", 1, null);
+            window.ProfileScopeBox.ItemsSource = new[] { fleet, server };
+            window.ProfileScopeBox.SelectedItem = fleet;
+            var item = new InvestigationsWindow.ProfileListItem(1, null, "Server: one", "text", DateTime.UtcNow, "erik");
+
+            var answer = System.Windows.MessageBoxResult.Cancel;
+            var asked = 0;
+            window.AskUnsavedProfile = () =>
+            {
+                asked++;
+                return answer;
+            };
+
+            window.ProfileTextBox.Text = "not saved";
+            window.PickProfile(item);
+            Assert.Same(fleet, window.ProfileScopeBox.SelectedItem);
+            Assert.Equal("not saved", window.ProfileTextBox.Text);
+            Assert.Equal(1, asked);
+
+            answer = System.Windows.MessageBoxResult.No;
+            window.PickProfile(item);
+            Assert.Same(server, window.ProfileScopeBox.SelectedItem);
+            await Task.CompletedTask;
+        });
+    }
+
+    /// <summary>The combos show words, and the store gets the codes it always got.</summary>
+    [Fact]
+    public void ComboItems_ShowWords_AndCarryTheStoredCodes()
+    {
+        OnWindow(false, window =>
+        {
+            static string?[] Codes(System.Windows.Controls.ComboBox box) =>
+                box.Items.OfType<System.Windows.Controls.ComboBoxItem>().Select(i => i.Tag as string).ToArray();
+
+            Assert.Equal(new[] { null, "open", "claimed", "reported", "closed", "expired" }, Codes(window.RequestStateFilter));
+            Assert.Equal(new[] { "right", "partly", "wrong" }, Codes(window.FeedbackVerdictBox));
+            Assert.Equal(new[] { null, "real", "false_positive", "needs_person" }, Codes(window.FeedbackCorrectedBox));
+
+            Assert.Null(window.SelectedStateFilter);
+            window.RequestStateFilter.SelectedIndex = 1;
+            Assert.Equal("open", window.SelectedStateFilter);
+            return Task.CompletedTask;
         });
     }
 
@@ -237,7 +307,7 @@ public sealed class InvestigationsWindowStaTests
             Assert.Equal("Select a report to give feedback on.", window.StatusText.Text);
 
             /* The first choice of each box is "right" and "keep the report's verdict" (no correction). */
-            Assert.Null(InvestigationsWindow.CorrectedVerdictOf(((System.Windows.Controls.ComboBoxItem)window.FeedbackCorrectedBox.SelectedItem).Content as string));
+            Assert.Null(InvestigationsWindow.CorrectedVerdictOf(((System.Windows.Controls.ComboBoxItem)window.FeedbackCorrectedBox.SelectedItem).Tag as string));
             Assert.Equal("false_positive", InvestigationsWindow.CorrectedVerdictOf("false_positive"));
 
             var item = new InvestigationsWindow.FeedbackReportItem(new PerformanceMonitor.Common.InvestigationFeedbackListRow(
@@ -245,14 +315,14 @@ public sealed class InvestigationsWindowStaTests
                 Array.Empty<PerformanceMonitor.Common.InvestigationFeedbackRow>()));
             Assert.Null(InvestigationsWindow.FeedbackError(item, "wrong", "false_positive", "", ""));
             Assert.StartsWith("The feedback was not recorded. verdict:", InvestigationsWindow.FeedbackError(item, "", null, null, null), StringComparison.Ordinal);
-            Assert.Contains("comment: 4001 characters", InvestigationsWindow.FeedbackError(item, "wrong", null, null, new string('c', 4001)), StringComparison.Ordinal);
+            Assert.Equal("Comment has 4001 characters and the limit is 4000.", InvestigationsWindow.FeedbackError(item, "wrong", null, null, new string('c', 4001)));
             Assert.Equal("none", item.FeedbackSummary);
 
             /* The tab says what its counts are taken over, and the rule that settles a request's verdict (#5913). */
             Assert.Equal(30, window.FeedbackDays);
             var label = InvestigationsWindow.FeedbackWindowLabel(window.FeedbackDays);
             Assert.Contains("last 30 days", label, StringComparison.Ordinal);
-            Assert.Contains("a later one that gives none does not displace it", label, StringComparison.Ordinal);
+            Assert.Contains("A later one that gives none does not displace it", InvestigationsWindow.FeedbackRuleTooltip, StringComparison.Ordinal);
             Assert.Equal(item.Row.ReportedAtUtc, item.ReportedAtUtc);
         });
     }

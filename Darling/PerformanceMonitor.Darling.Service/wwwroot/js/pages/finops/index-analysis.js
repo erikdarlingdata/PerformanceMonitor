@@ -197,7 +197,7 @@ export const tab = {
           ]));
         }
         parts.push(el("h3", { text: "Reclaimable Space (overall + per database)" }));
-        parts.push(VIZ.table({ rows: rollups }, { rowsKey: "rows", columns: ROLLUP_COLUMNS, emptyText: "No index statistics collected yet." }));
+        parts.push(VIZ.table({ rows: rollups }, { rowsKey: "rows", columns: ROLLUP_COLUMNS, emptyText: "No analyzable index statistics collected yet for this server." }));
         parts.push(el("h3", { text: "Recommendations" }));
         parts.push(VIZ.table({ rows: recs }, { rowsKey: "rows", columns: RECOMMENDATION_COLUMNS, emptyText: "No cleanup recommendations: indexes look clean." }));
         mount(content, parts);

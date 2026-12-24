@@ -108,6 +108,31 @@ internal static class TempDbLogHolderLine
         return sb.ToString();
     }
 
+    /// <summary>The caption's one line: <see cref="Build"/> without login, program and holdup reason, which the caller puts in a tooltip.</summary>
+    public static string? BuildShort(TempDbLogHolder? holder)
+    {
+        if (holder is null || (holder.SessionId is null && holder.BeginTimeUtc is null && holder.LogBytesUsed is null))
+        {
+            return null;
+        }
+
+        var sb = new StringBuilder(holder.SessionId is { } session
+            ? string.Create(CultureInfo.InvariantCulture, $"Oldest tempdb log transaction: session {session}")
+            : "Oldest open tempdb transaction has no session");
+
+        if (holder.BeginTimeUtc is { } begin)
+        {
+            sb.Append(", open ").Append(Age(holder.AsOfUtc > begin ? holder.AsOfUtc - begin : TimeSpan.Zero));
+        }
+
+        if (holder.LogBytesUsed is { } bytes)
+        {
+            sb.Append(", ").Append(Size(bytes)).Append(" of log used");
+        }
+
+        return sb.Append('.').ToString();
+    }
+
     /// <summary>
     /// Past-tense, timestamped wording for a historical <c>peak_in_window</c> holder (#10350) when pressure has cleared by
     /// the newest collection, so it does not contradict a current <c>log_reuse_wait_desc = NOTHING</c>. The login is left

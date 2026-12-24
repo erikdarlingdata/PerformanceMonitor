@@ -48,7 +48,7 @@ public sealed partial class ViewerDataService
     /// <summary>
     /// The state of a source that returned no rows, worded as the service words it: <c>not_collected</c> (engine gate), then
     /// <c>precondition</c> (named skip or failed run), then <c>empty</c> (a clean run in the window), else <c>unavailable</c>
-    /// (#12336). A failed read makes no claim, so the source falls to <c>unavailable</c>, never an all-clear.
+    /// (#12336). Rows stored in the window and purged since are <c>unavailable</c> (#12963). A failed read makes no claim, so the source falls to <c>unavailable</c>, never an all-clear.
     /// </summary>
     internal static async Task<PgIndexCandidateComposition.SourceResult> PgIndexSourceMissAsync(
         NpgsqlDataSource postgres, int serverId, string serverName, string source, string collector, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken)
@@ -109,6 +109,24 @@ public sealed partial class ViewerDataService
                 }
             }
 
+            /* #12963: rows were stored in the window and none is kept, so a clean run there proves nothing now. The service's tool says the same. */
+            await using (var command = postgres.CreateCommand(CollectorOutcomeStatements.RunsOfAWindowWithRowsSql))
+            {
+                command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+                command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+                command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = collector });
+                command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
+                command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
+                if (await command.ExecuteScalarAsync(ViewerReadScope.Effective(cancellationToken)) is long
+                    && await DataWindowFloor.ReadForServerAsync(
+                        postgres, DataWindowFloor.Source.ForCollectorTable(collector), serverId, startUtc, endUtc,
+                        ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken)) is null)
+                {
+                    return new PgIndexCandidateComposition.SourceResult(
+                        source, "unavailable", $"The store no longer holds the {collector} rows of this window, so this source rules nothing out.", 0);
+                }
+            }
+
             await using (var command = postgres.CreateCommand(CollectorOutcomeStatements.CleanRunInWindowSql))
             {
                 command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
@@ -131,7 +149,7 @@ public sealed partial class ViewerDataService
 
         return new PgIndexCandidateComposition.SourceResult(
             source, "unavailable",
-            $"No {collector} row in the window and no clean run of the {collector} collector is logged in it, so this is NOT an all-clear. The Collection Log shows its runs.", 0);
+            "Nothing was collected for it in this window. Check Collection Health.", 0);
     }
 
     /// <summary>

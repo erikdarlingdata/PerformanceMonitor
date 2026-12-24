@@ -58,10 +58,10 @@ public partial class ExcludedDatabasesDialog : Window
         {
             Title = "Databases for Extended Events Sessions";
             HeaderText.Text = $"Databases for Extended Events Sessions: {server.DisplayNameWithIntent}";
-            DescriptionText.Text = "Applies to Azure SQL Database only. Azure caps database-scoped Extended Events sessions per pool, and Lite makes up to four per database "
-                + "(deadlock, blocked process, client timeout, long query completions). Check the databases that should get sessions. "
-                + "Leave every box clear to give every database a session. Excluded Databases still apply and win. "
-                + "Sessions that already exist in unchecked databases are left in place; drop them yourself if you no longer need them. The old long query session from before sessions were named per install is still removed everywhere.";
+            DescriptionText.Text = "Azure SQL Database only. Checked databases get Extended Events sessions. With none checked, every database does. "
+                + "Excluded databases still win. Unchecked databases keep their sessions until you drop them.";
+            DescriptionText.ToolTip = "Azure caps database-scoped Extended Events sessions per pool, and Lite makes up to four per database "
+                + "(deadlock, blocked process, client timeout, long query completions). The old long query session is still removed everywhere.";
         }
         else
         {
@@ -227,6 +227,7 @@ ORDER BY d.name;", connection);
     /// </summary>
     internal static void PersistSelection(ServerManager serverManager, ServerConnection server, List<string> checkedNames, bool xeSessionsMode)
     {
+        var (excluded, xeSessions) = (server.ExcludedDatabases, server.XeSessionDatabases);
         if (xeSessionsMode)
         {
             server.XeSessionDatabases = checkedNames;
@@ -236,7 +237,16 @@ ORDER BY d.name;", connection);
             server.ExcludedDatabases = checkedNames;
         }
 
-        serverManager.UpdateServerSettings(server);
+        try
+        {
+            serverManager.UpdateServerSettings(server);
+        }
+        catch
+        {
+            /* Collection reads these lists from this object, so a list that was not saved must not stay on it (#12972). */
+            (server.ExcludedDatabases, server.XeSessionDatabases) = (excluded, xeSessions);
+            throw;
+        }
     }
 
     private void Save_Click(object sender, RoutedEventArgs e)
