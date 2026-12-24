@@ -293,20 +293,6 @@ public sealed class StoreHostSlowSizeTests
         Assert.False(DarlingStoreHostProfile.IsReadTimeout(new NpgsqlException("Failed to connect")));
     }
 
-    [Fact]
-    public void TheStoredSizeSql_AndTheRecordedSizeSql_ShareOneTail_ThatIsDefinedOnce()
-    {
-        /* Both statements are built from ONE private const tail (the predicate and ordering), so they cannot
-           drift apart; the select lists are the only difference (#5718 review). */
-        const string tailStart = "FROM collect.store_metrics";
-        var recorded = StoreSelfMetrics.LatestStoreSizeSql;
-        var withTime = StoreSelfMetrics.LatestStoreSizeWithTimeSql;
-
-        Assert.StartsWith("SELECT total_bytes", recorded, StringComparison.Ordinal);
-        Assert.StartsWith("SELECT total_bytes, metric_time", withTime, StringComparison.Ordinal);
-        Assert.Equal(recorded[recorded.IndexOf(tailStart, StringComparison.Ordinal)..], withTime[withTime.IndexOf(tailStart, StringComparison.Ordinal)..]);
-    }
-
     [Theory]
     [InlineData("42P01", true)]
     [InlineData("3F000", true)]

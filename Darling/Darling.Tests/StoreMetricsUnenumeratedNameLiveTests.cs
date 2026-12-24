@@ -65,7 +65,7 @@ INSERT INTO collect.store_metrics (metric_time, object_name, object_kind, total_
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #8817 test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var dataSource = await SeededStoreAsync(scratch, ct);
 
         using var document = JsonDocument.Parse(await DarlingMcpStoreMetricsTools.GetStoreMetrics(dataSource, object_name: objectName));
@@ -98,7 +98,7 @@ INSERT INTO collect.store_metrics (metric_time, object_name, object_kind, total_
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #8817 test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var dataSource = await SeededStoreAsync(scratch, ct);
 
         /* A second table whose name contains the first one's: an exact name must still answer with the one table, a partial name with both. */
@@ -136,7 +136,7 @@ INSERT INTO collect.store_metrics (metric_time, object_name, object_kind, total_
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #8817 test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var dataSource = await SeededStoreAsync(scratch, ct);
 
         string[] named;
@@ -163,7 +163,7 @@ INSERT INTO collect.store_metrics (metric_time, object_name, object_kind, total_
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #8817 test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var dataSource = await SeededStoreAsync(scratch, ct);
 
         /* The percent sign is a literal character, not a pattern: the name does not match the relation. */

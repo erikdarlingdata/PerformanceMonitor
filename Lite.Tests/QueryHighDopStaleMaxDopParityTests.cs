@@ -17,10 +17,8 @@ using Xunit;
 namespace Lite.Tests;
 
 /// <summary>
-/// Lite's half of the cross-SKU parity guard for the QUERY_HIGH_DOP staleness cross-check. The exact
-/// counterpart of <c>Darling.Tests.QueryHighDopStaleMaxDopParityTests</c>, deliberately built to the
-/// same shape — and to the shape <c>ParameterSensitivityFiringSignatureParityTests</c> established in
-/// #2998 — so the two apps are guarded the same way rather than one being guarded and the other trusted.
+/// Lite's guard for the QUERY_HIGH_DOP staleness cross-check, built to the shape
+/// <c>ParameterSensitivityFiringSignatureParityTests</c> established in #2998.
 ///
 /// <para><b>The cross-check.</b> <c>max_dop</c> on <c>v_query_stats</c> is
 /// <c>sys.dm_exec_query_stats</c>' LIFETIME max for the plan's time in cache, so a plan compiled before
@@ -42,15 +40,6 @@ namespace Lite.Tests;
 /// surfaces it — hence <see cref="EveryHighDopCount_CarriesTheStalenessCrossCheck"/> and
 /// <see cref="TheNullSafeJoin_IsPinned"/>.</para>
 ///
-/// <para><b>Why the pair, and not one scan.</b> Darling's twin does the cross-STORE comparison, because
-/// <c>build.yml</c>'s <c>darling</c> path filter covers every Lite <c>.cs</c> file as well as the whole
-/// Darling tree, so it runs on an edit to either analysis tree. This file owns Lite's own census and
-/// meta-pins Darling's declared numbers, and the <c>lite</c> filter covers Darling's test tree — so an
-/// edit that weakens Darling's guard runs this one. Raising a count or retuning a literal in one guard
-/// without the other fails:
-/// <see cref="DarlingsTwinGuard_PinsTheSameCanonicalCrossCheck_SoNeitherSideCanFallBehind"/> reads
-/// Darling's guard as source and compares the two declarations.</para>
-///
 /// <para><b>Read from source, not from a constant.</b> Lite's analysis SQL is inline
 /// <c>cmd.CommandText</c> where Darling's is a named constant. The asymmetry does not matter here,
 /// because no test project references both SKUs' assemblies — whichever suite hosts a cross-SKU claim has
@@ -61,8 +50,8 @@ namespace Lite.Tests;
 public sealed class QueryHighDopStaleMaxDopParityTests
 {
     /// <summary>
-    /// The cross-check, normalized: runs of whitespace collapsed to single spaces. Byte-identical to the
-    /// literal Darling's twin declares, and the meta-pin below compares the two.
+    /// The cross-check, normalized: runs of whitespace collapsed to single spaces. Both stores
+    /// splice <c>QueryHighDopSignature.HighDopQueriesCountSql</c>, which reduces to this.
     /// </summary>
     internal const string CanonicalStaleMaxDopGuard =
         "COUNT(DISTINCT CASE WHEN v.max_dop > 8 " +
@@ -70,8 +59,7 @@ public sealed class QueryHighDopStaleMaxDopParityTests
         "THEN COALESCE(v.database_name, '') || '/' || COALESCE(v.query_hash, '') END) AS high_dop_queries";
 
     /// <summary>
-    /// Copies of the cross-check in Lite's analysis tree. Darling's twin declares this same number as its
-    /// <c>LiteGuardCopies</c> and the meta-pin below reads it back, so neither side can be raised alone.
+    /// Copies of the cross-check in Lite's analysis tree.
     /// </summary>
     internal const int ExpectedGuardCopies = 1;
 

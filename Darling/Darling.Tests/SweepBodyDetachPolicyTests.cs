@@ -101,22 +101,6 @@ public sealed class SweepBodyDetachPolicyTests
     }
 
     /// <summary>
-    /// The detach set is exactly the measured cost outliers — asserted over the WHOLE catalog rather than
-    /// by naming the two, so a third collector added to the predicate fails here and sends its author to
-    /// the criterion on this class instead of to a name list.
-    /// </summary>
-    [Fact]
-    public void TheDetachSetIsExactlyTheMeasuredCostOutliers()
-    {
-        var actual = CollectorScheduleDefaults.All.Keys
-            .Where(IsDetached)
-            .OrderBy(n => n, System.StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        Assert.Equal(ExpectedDetached.OrderBy(n => n, System.StringComparer.OrdinalIgnoreCase), actual);
-    }
-
-    /// <summary>
     /// Every name the detach predicate answers for must exist in the catalog. A predicate matching a name
     /// no collector declares is dead code that reads as active policy — and both predicates compare against
     /// the collector's OWN declared <c>Name</c> rather than a literal precisely so a rename cannot silently

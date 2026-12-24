@@ -20,8 +20,7 @@ namespace Darling.Tests;
 /// "limit of 8 exceeded" and "out of background workers" with nothing wrong in the code under test.</para>
 ///
 /// <para><b>Why the sweep is allowed to drop anything.</b> It is aimed at whatever <c>DARLING_TEST_PG</c> names, so
-/// the rules that keep it from touching anything but its own debris are the whole design, and every one is pinned by
-/// <see cref="ScratchDatabaseSweepTests"/>:
+/// the rules that keep it from touching anything but its own debris are the whole design:
 /// <list type="bullet">
 /// <item>The name must match the factory's exact pattern, anchored at both ends: the prefix, a 14-digit UTC creation
 /// stamp, and 12 lowercase hex characters. A near miss (another prefix, a different suffix length, uppercase hex, a

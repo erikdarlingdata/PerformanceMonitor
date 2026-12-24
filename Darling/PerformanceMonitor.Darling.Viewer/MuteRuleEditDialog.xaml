@@ -214,7 +214,7 @@
                  multi-field entry form, where Enter-to-submit is a surprise (#1828/#1859). Matches the
                  Lite twin, MuteRuleDialog. -->
             <Button x:Name="SaveButton" Content="_Save" Width="80" Height="30" Margin="0,0,8,0" Click="Save_Click"/>
-            <Button Content="_Cancel" Width="80" Height="30" Click="Cancel_Click" IsCancel="True"/>
+            <Button AutomationProperties.AutomationId="CancelButton" Content="_Cancel" Width="80" Height="30" Click="Cancel_Click" IsCancel="True"/>
         </StackPanel>
     </Grid>
 </Window>

@@ -105,7 +105,7 @@ public sealed class DarlingPlanCorrectionLiveMigrationTests
                persisted finding drill-down), V53 (#2068 store self-metrics), V54 (#2069 plan-dim gzip), and
                V55 (#2107 self-alert knobs). If the applier had stumbled over the permanent V45 gap it would
                either re-run everything above 1 or nothing at all, and both show up right here. Version-agnostic
-               on purpose: the ladder-top pin lives in ScaffoldTests, and this count just tracks it. */
+               on purpose: the ladder-top pin lives in MigrationLadderPins, and this count just tracks it. */
             Assert.Equal(PgMigrations.Scripts.Count(m => m.Version > 44), applied);
             Assert.Equal(StorageVersion.SchemaVersion, await CurrentVersionAsync(connection, cancellationToken));
 

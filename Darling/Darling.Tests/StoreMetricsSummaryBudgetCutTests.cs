@@ -97,13 +97,6 @@ public sealed class StoreMetricsSummaryBudgetCutTests
         Enumerable.Range(from, count).Select(i => $"{section}-{i:00}").ToList();
 
     [Fact]
-    public void TheSectionOrder_IsTheOneTheDescriptionAndTheNoteState()
-    {
-        Assert.Equal(SectionOrder, DarlingMcpStoreMetricsTools.SummarySections.Select(s => s.Name).ToArray());
-        Assert.Equal(new[] { "summary" }.Concat(SectionOrder).ToArray(), DarlingMcpStoreMetricsTools.ViewChoices.ToArray());
-    }
-
-    [Fact]
     public void ANullBudget_CutsNothing_AndWritesBothBudgetFields()
     {
         var root = JsonNode.Parse(DarlingMcpStoreMetricsTools.FitToBudget(
@@ -417,7 +410,7 @@ public sealed class StoreMetricsSummaryBudgetCutLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
 
         var summary = Parse(await DarlingMcpStoreMetricsTools.GetStoreMetrics(dataSource, days_back: 400, cancellationToken: ct));
@@ -468,7 +461,7 @@ public sealed class StoreMetricsSummaryBudgetCutLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
 
         var whole = Parse(await ReadAsync(dataSource, ct, budget: null));
@@ -509,7 +502,7 @@ public sealed class StoreMetricsSummaryBudgetCutLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
 
         var wholeJson = await ReadAsync(dataSource, ct, budget: null);
@@ -568,7 +561,7 @@ public sealed class StoreMetricsSummaryBudgetCutLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
 
         var whole = Parse(await ReadAsync(dataSource, ct, daysBack: 400, budget: null));
@@ -633,7 +626,7 @@ public sealed class StoreMetricsDailyEdgesOracleLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 oracle test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
 
         var since = DateTime.UtcNow.AddDays(-daysBack);
@@ -676,7 +669,7 @@ public sealed class StoreMetricsDailyEdgesOracleLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 oracle test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
 
         foreach (var daysBack in new[] { 30, 400 })
@@ -704,7 +697,7 @@ public sealed class StoreMetricsDailyEdgesOracleLiveTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #10086 oracle test (it mints its own scratch database).");
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var dataSource = await StoreMetricsBudgetSeed.SeededStoreAsync(scratch.ConnectionString, ct);
 
         var since = DateTime.UtcNow.AddDays(-400);

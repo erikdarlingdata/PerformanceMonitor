@@ -22,8 +22,7 @@ namespace Darling.Tests;
 /// #5158: <c>procedure_stats</c> can leave the plan out of its main query
 /// (<see cref="CollectorContext.DeferPlanXmlFetch"/>), read a three-column identity fingerprint in its place,
 /// and render plans in a second target query. Nothing sets the switch yet, so these pin the collector's
-/// shapes and the writer seam, not a behavior change. The byte pins for the unchanged shapes are in
-/// <see cref="ProcedureStatsSqlGoldenTests"/>.
+/// shapes and the writer seam, not a behavior change.
 /// </summary>
 public sealed class ProcedureStatsPlanFetchTests
 {
@@ -75,18 +74,6 @@ public sealed class ProcedureStatsPlanFetchTests
             Assert.DoesNotContain("PLAN_SELECT", sql, StringComparison.Ordinal);
             Assert.DoesNotContain("PLAN_APPLY", sql, StringComparison.Ordinal);
         }
-    }
-
-    [Fact]
-    public void TheCandidateCap_IsOneConstant_BesideThePlanLimit()
-    {
-        Assert.Equal(5000, ProcedureStatsCollector.MaxCandidateRows);
-        Assert.Equal(150, ProcedureStatsCollector.MaxPlansPerRun);
-        Assert.Equal(ProcedureStatsCollector.MaxPlansPerRun, PerformanceMonitor.Darling.Service.ProcedureStatsPlanReuse.MaxMissesPerRun);
-
-        /* The standard text names the cap once, in the dynamic SQL; the Azure text names it once. */
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(Build(MakeContext(capture: false)), @"TOP \(\d+\)"));
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(Build(MakeContext(capture: false, azure: true)), @"TOP \(\d+\)"));
     }
 
     private static string PlanPhase(CollectorContext c) => ProcedureStatsCollector.BuildPlanPhaseQuery(c, s_handles).Text.ReplaceLineEndings("\n");

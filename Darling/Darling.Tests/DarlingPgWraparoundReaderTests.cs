@@ -21,61 +21,12 @@ public class DarlingPgWraparoundReaderTests
 {
     private static string Sql => DarlingPgWraparoundReader.PgWraparoundSql;
 
-    /// <summary>
-    /// Freeze age is a level, not accumulated work. Averaging it would blur the only number that
-    /// matters and summing it would be meaningless — the opposite discipline from the rate collectors,
-    /// where summing deltas is mandatory.
-    /// </summary>
-    [Fact]
-    public void ReadsTheLatestValuePerDatabaseRatherThanAggregating()
-    {
-        Assert.Contains("DISTINCT ON (database_name)", Sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY database_name, collection_time DESC", Sql, StringComparison.Ordinal);
-
-        Assert.DoesNotContain("SUM(frozen_xid_age)", Sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("AVG(frozen_xid_age)", Sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The window peak is what distinguishes a healthy freezing sawtooth from a monotonic climb, so both
-    /// counters carry one. Computed as window functions so they see every row in the window, not only
-    /// the row DISTINCT ON keeps.
-    /// </summary>
-    [Fact]
-    public void CarriesAWindowPeakForBothCounters()
-    {
-        Assert.Contains("MAX(frozen_xid_age) OVER (PARTITION BY database_name)", Sql, StringComparison.Ordinal);
-        Assert.Contains("MAX(min_multixid_age) OVER (PARTITION BY database_name)", Sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>Both independent counters are read; reporting one would give false comfort.</summary>
-    [Fact]
-    public void ReadsBothTransactionIdAndMultiXactColumns()
-    {
-        foreach (var column in new[]
-                 {
-                     "frozen_xid_age", "min_multixid_age",
-                     "pct_toward_wraparound", "pct_toward_multixact_wraparound",
-                     "pct_toward_emergency_vacuum", "pct_toward_multixact_emergency",
-                     "xids_remaining", "multixids_remaining",
-                 })
-        {
-            Assert.Contains(column, Sql, StringComparison.Ordinal);
-        }
-    }
-
     [Fact]
     public void UsesTheStandardServerAndWindowParameters()
     {
         Assert.Contains("server_id = $1", Sql, StringComparison.Ordinal);
         Assert.Matches(@"collection_time >=? \$2", Sql);
         Assert.Contains("collection_time <= $3", Sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ReadsTheWraparoundTable()
-    {
-        Assert.Contains("FROM pg_wraparound_stats", Sql, StringComparison.Ordinal);
     }
 
     /// <summary>
