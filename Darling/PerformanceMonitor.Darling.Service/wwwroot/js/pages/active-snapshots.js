@@ -17,7 +17,7 @@
  */
 
 import { el, mount, readToolWithinKeptHistory, loadingStrip, localTime, parseUtc } from "../util.js";
-import { getPanelSignal, setPanelSignal } from "../panels.js";
+import { getPanelSignal, setPanelSignal, drawController } from "../panels.js";
 import { SNAPSHOT_LATEST, SNAPSHOT_ALL, snapshotPick, setSnapshotPick } from "../snapshot-pick.js";
 import { windowParams } from "../time-slicer.js";
 
@@ -130,10 +130,9 @@ export function activeQueriesSnapshotSlot(server, ctx, wait, extraParams, drawTa
 
   const draw = async () => {
     if (drawing) drawing.abort();
-    const mine = new AbortController();
-    drawing = mine;
     const outer = getPanelSignal();
-    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
+    const mine = drawController(outer);
+    drawing = mine;
     if (list === null) {
       /* #11930: while the snapshot list is read the slot holds a panel of the grid's reserved size (`placeholder`, from the caller), not a one-line strip, so the grid that replaces it does not push the page down. */
       mount(slot, [placeholder ? placeholder() : loadingStrip("Loading active-query snapshots…")]);

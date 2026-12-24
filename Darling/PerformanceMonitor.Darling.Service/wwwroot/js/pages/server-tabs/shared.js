@@ -8,6 +8,7 @@
 
 import { el, ticksCarryUnit, noteStrip, readTool, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, chartStartNotes, markPartialSubtitle, leftOutStrip, applyDataSubtitle, mount, clear, tagPill, truncate, loadingStrip, errorStrip, readErrorStrip, emptyStrip, dataClaimStrip, disclosure, noticeStrip, captionStrip, chartNote, getPath, localTime, parseUtc, windowFromHours, dbScopeChip, sourceSpan, applySourceSubtitle, setQueryWaitFilter, waitIsLinked, fmtPlain, fmtMs } from "../../util.js";
 import { renderPanel, panelEmptyStrip, emptyHeadline, emptyHeadlineStrip, saysClaim, setPanelSignal, getPanelSignal, drawController, loadingBodyClass, loadingClass, holdBodyClass, filledBodyClass, isEmptyLine, VIZ } from "../../panels.js";
+import { panelSlot } from "../../refresh-in-place.js";
 import { estimatedPlotPx } from "../../trend-points.js";
 import { SNAPSHOT_LIST_CAP, snapshotTruncatedNote } from "../active-snapshots.js";
 import { skippedCycleCause, skippedCyclesNote } from "./skipped-cycles.js";
@@ -457,10 +458,7 @@ export function compareDrawn(kind, cmp, ranking, title, picker, signal, plain) {
  * server draws its grid again for it; the strip itself is not redrawn, so a sort pick or a slice never reads the strip's activity again.
  */
 export function rankedCard(kind, build, cmp) {
-  const slot = el("div", {}, []);
-  slot.style.display = "contents";
-  const gridSlot = el("div", {}, []);
-  gridSlot.style.display = "contents";
+  const slot = panelSlot();
   const slicer = rankedSlicer(kind, cmp);
   let drawing = null;
   const draw = () => {
@@ -481,7 +479,7 @@ export function rankedCard(kind, build, cmp) {
         ranking
       ),
       tagFilterPicker(kind, draw),
-      compareControl(draw, gridSlot),
+      compareControl(draw, slot.inner),
     ]);
     setPanelSignal(mine.signal);
     const onRow = slicer ? slicer.onRow(ranking) : null;
@@ -490,19 +488,19 @@ export function rankedCard(kind, build, cmp) {
         ? compareDrawn(kind, { server: cmp.server, ctx: w }, ranking, (kind === "queries" ? "Top Queries by " : "Top Procedures by ") + topRankingLabel(ranking), picker, mine.signal, () => build(ranking, picker, w, onRow))
         : build(ranking, picker, w, onRow);
     setPanelSignal(outer);
-    mount(gridSlot, [card]);
+    slot.show([card]);
   };
-  mountSliced(slot, gridSlot, slicer, cmp, draw);
+  mountSliced(slot, slicer, cmp, draw);
   draw();
-  return slot;
+  return slot.outer;
 }
 
 /* The slicer panel over a card's grid slot, and the card drawing again when ANY card narrows the page for this server (#6301). */
-function mountSliced(slot, gridSlot, slicer, cmp, draw, follow = false) {
+function mountSliced(slot, slicer, cmp, draw, follow = false) {
   /* `follow`: a grid with no strip of its own (a slicer for another grid narrows it too) still draws again when the page narrows. */
   if ((slicer && slicer.node) || (follow && cmp)) {
     const off = onSliceChange((server) => {
-      if (gridSlot.isConnected === false) return off(); /* A refresh moves gridSlot to the page and leaves slot behind (swapUnit). */
+      if (slot.inner.isConnected === false) return off();
       if (server !== cmp.server) return;
       if (slicer) slicer.follow();
       draw();
@@ -515,15 +513,12 @@ function mountSliced(slot, gridSlot, slicer, cmp, draw, follow = false) {
       else outer.addEventListener("abort", off, { once: true });
     }
   }
-  mount(slot, slicer && slicer.node ? [el("div", { class: "panel card span-2 slicer-panel" }, [slicer.node]), gridSlot] : [gridSlot]);
+  if (slicer && slicer.node) mount(slot.outer, [el("div", { class: "panel card span-2 slicer-panel" }, [slicer.node]), slot.inner]);
 }
 
 /* The slot every sliced grid shares: the strip (when `strip`) over a grid slot that draws again, aborting the draw before it, whenever the page narrows. */
 export function slicedSlot(kind, cmp, strip, drawCard) {
-  const slot = el("div", {}, []);
-  slot.style.display = "contents";
-  const gridSlot = el("div", {}, []);
-  gridSlot.style.display = "contents";
+  const slot = panelSlot();
   const slicer = strip ? rankedSlicer(kind, cmp) : null;
   let drawing = null;
   const draw = () => {
@@ -535,11 +530,11 @@ export function slicedSlot(kind, cmp, strip, drawCard) {
     setPanelSignal(mine.signal);
     const card = drawCard(w, slicer);
     setPanelSignal(outer);
-    mount(gridSlot, [card]);
+    slot.show([card]);
   };
-  mountSliced(slot, gridSlot, slicer, cmp, draw, true);
+  mountSliced(slot, slicer, cmp, draw, true);
   draw();
-  return slot;
+  return slot.outer;
 }
 
 /* ─────────── #6301: the time slicer over the Top Queries and Top Procedures cards ─────────── */
