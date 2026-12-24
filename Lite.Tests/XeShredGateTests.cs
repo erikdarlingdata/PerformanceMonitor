@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Lite.Tests.Helpers;
@@ -39,9 +40,103 @@ public sealed class XeShredGateTests
     [InlineData(0L, null, true, "#6868: a current count of 0 with no prior shreds")]
     [InlineData(0L, 100L, true, "#6868: a current count of 0 against a non-zero prior shreds (session recreated)")]
     [InlineData(5L, 5L, false, "a non-zero count that has not moved still skips the cast+shred")]
-    public void ShouldShred_MatchesTheFiveGateShapes(long? current, long? last, bool expected, string because)
+    public void ShouldShred_CountShapes_InTheSameSession(long? current, long? last, bool expected, string because)
     {
-        Assert.True(expected == XeShredGate.ShouldShred(current, last), because);
+        Assert.True(expected == XeShredGate.ShouldShred(current, last, Created, Created), because);
+    }
+
+    private static readonly DateTime Created = new(2026, 9, 1, 8, 30, 0, DateTimeKind.Unspecified);
+
+    [Theory]
+    [InlineData(0, 900, false, "within a second of the stored create time: the same session")]
+    [InlineData(0, -900, false, "the create time moves a few milliseconds either way")]
+    [InlineData(0, 1100, true, "#12812: the same count in a session created at another time")]
+    [InlineData(1, 0, true, "no stored create time")]
+    [InlineData(2, 0, true, "the server gave no create time")]
+    public void ShouldShred_SameCount_SkipsOnlyInTheSameSession(int missing, int offsetMs, bool expected, string because)
+    {
+        DateTime? current = missing == 2 ? null : Created.AddMilliseconds(offsetMs);
+        DateTime? stored = missing == 1 ? null : Created;
+        Assert.True(expected == XeShredGate.ShouldShred(7, 7, current, stored), because);
+    }
+
+    /* The gate row: execution_count, gated, three truncation columns, then the six position columns. */
+    private static object[] GateRow(object count, object created)
+        => new object[] { count, false, false, 0L, 0L, 10L, 10L, created, 0L, 1000L, new DateTime(2026, 9, 24, 12, 0, 0) };
+
+    private static async Task<CollectorContext> ReadBlockedAsync(object count, object created)
+    {
+        var context = MakeContext();
+        using var reader = FakeCollectorDataReader.WithResultSets(Array.Empty<object[]>(), new[] { GateRow(count, created) });
+        await BlockedProcessReportCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+        return context;
+    }
+
+    private static async Task<CollectorContext> ReadDeadlocksAsync(object count, object created, bool logicalServer = false)
+    {
+        var context = new CollectorContext
+        {
+            ServerId = 42,
+            ServerName = "test-server",
+            CollectionTime = new DateTime(2026, 9, 24, 12, 0, 0, DateTimeKind.Utc),
+            Deltas = null!,
+            Target = new CollectorTargetInfo { IsAzureSqlDb = logicalServer },
+            State = CollectorContext.NoState,
+            AzureRegistrationIsLogicalServer = logicalServer,
+            CurrentDatabaseName = logicalServer ? "ringdb" : null,
+        };
+        using var reader = FakeCollectorDataReader.WithResultSets(Array.Empty<object[]>(), new[] { GateRow(count, created) });
+        await DeadlocksCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+        return context;
+    }
+
+    private static void AssertPasses(CollectorQuery plan, long? count, DateTime? created)
+    {
+        Assert.Equal(count, plan.Parameters.Single(p => p.Name == "@last_execution_count").Value);
+        var lastCreated = plan.Parameters.Single(p => p.Name == "@last_created");
+        Assert.Equal(CollectorParameterType.DateTime2, lastCreated.Type);
+        Assert.Equal(created, lastCreated.Value);
+    }
+
+    [Fact]
+    public async Task TheNextRun_PassesTheCountAndCreateTimeThisRunStored()
+    {
+        var blocked = await ReadBlockedAsync(31L, Created);
+        AssertPasses(BlockedProcessReportCollector.Instance.BuildQuery(MakeContext(state: blocked.StagedItemState)), 31L, Created);
+
+        var deadlocks = await ReadDeadlocksAsync(32L, Created);
+        AssertPasses(DeadlocksCollector.Instance.BuildQuery(MakeContext(state: deadlocks.StagedItemState)), 32L, Created);
+    }
+
+    [Fact]
+    public async Task LogicalServerDeadlocks_KeepTheCreateTimeUnderItsOwnKey()
+    {
+        var context = await ReadDeadlocksAsync(33L, Created, logicalServer: true);
+
+        Assert.DoesNotContain(RingBufferLossAccounting.KeyFor("ringdb"), context.StagedItemState.Keys);
+        var next = DeadlocksCollector.Instance.BuildQuery(new CollectorContext
+        {
+            ServerId = 42,
+            ServerName = "test-server",
+            CollectionTime = new DateTime(2026, 9, 24, 12, 1, 0, DateTimeKind.Utc),
+            Deltas = null!,
+            Target = new CollectorTargetInfo { IsAzureSqlDb = true },
+            State = context.StagedItemState,
+            AzureRegistrationIsLogicalServer = true,
+            CurrentDatabaseName = "ringdb",
+        });
+        AssertPasses(next, 33L, Created);
+    }
+
+    [Fact]
+    public async Task ARunThatStoresACreateTimeButNoCount_BlanksTheStoredCount()
+    {
+        /* A read the target gave no text for: the next run must not compare an older count beside this create time. */
+        foreach (var context in new[] { await ReadBlockedAsync(DBNull.Value, Created), await ReadDeadlocksAsync(DBNull.Value, Created) })
+        {
+            Assert.Null(XeShredGate.ReadLast(context.StagedItemState, null));
+            Assert.True(context.StagedItemState.ContainsKey(XeShredGate.StateKey));
+        }
     }
 
     /* ── KeyFor / ReadLast ── */

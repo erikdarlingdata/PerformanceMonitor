@@ -384,7 +384,23 @@ WHERE id = $1";
         AddNullableText(command, rule.RecurTimeZone);
     }
 
-    /// <summary>Inserts a new mute rule (the Add dialog's Save).</summary>
+    /// <summary>
+    /// The Add dialog's Save (#12952): inserts <paramref name="rule"/> unless an enabled, unexpired rule already holds the same scope,
+    /// patterns and expiry. Returns that rule and inserts nothing, or null once it has inserted.
+    /// </summary>
+    public async Task<MuteRule?> InsertMuteRuleUnlessDuplicateAsync(MuteRule rule, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(rule);
+        var existing = MuteRuleDuplicates.Find(await GetMuteRulesAsync(cancellationToken), rule, DateTime.UtcNow);
+        if (existing is null)
+        {
+            await InsertMuteRuleAsync(rule, cancellationToken);
+        }
+
+        return existing;
+    }
+
+    /// <summary>Inserts a new mute rule.</summary>
     public async Task InsertMuteRuleAsync(MuteRule rule, CancellationToken cancellationToken = default)
     {
         if (rule is null)

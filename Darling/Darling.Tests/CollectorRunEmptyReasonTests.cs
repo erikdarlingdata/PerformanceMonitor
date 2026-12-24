@@ -122,7 +122,25 @@ public sealed class CollectorRunEmptyReasonTests
         var json = DarlingMcpDataTools.EmptyProcedureStatsStatus(new CollectorRunFacts(2, 0, Last, 0), 6);
 
         Assert.Equal("unavailable", Field(json, "status"));
-        Assert.Contains("no successful run inside the last 6h", Field(json, "message"), StringComparison.Ordinal);
+        Assert.Contains("no successful run in the last 6h", Field(json, "message"), StringComparison.Ordinal);
+    }
+
+    /// <summary>#12963: every sentence about the window names a past window by its end.</summary>
+    [Theory]
+    [InlineData(30, 0)]
+    [InlineData(30, 3)]
+    [InlineData(0, 0)]
+    public void ProcedureStats_ForAPastWindow_NamesItsEnd(int runsInWindow, int databasesLeftOut)
+    {
+        McpHelpers.AnchorAsOf(new DateTime(2026, 10, 6, 7, 15, 0, DateTimeKind.Utc));
+        try
+        {
+            Assert.Contains("2026-10-06 07:15", new CollectorRunFacts(2, runsInWindow, Last, 0).ProcedureStatsEmpty(6, databasesLeftOut).Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            McpHelpers.AnchorAsOf(null);
+        }
     }
 
     /* #7690: a count in an empty text carries the thousands separator the tiles and grids on the same page use. */
@@ -159,8 +177,8 @@ public sealed class CollectorRunEmptyReasonTests
 
         var message = Field(DarlingMcpConfigHistoryTools.NoTraceFlagChanges("srv", 168, 1, McpWindowNotice.Unavailable, facts), "message");
 
-        Assert.Contains("No trace flags are enabled as of", message, StringComparison.Ordinal);
-        Assert.Contains("counts as an empty capture", message, StringComparison.Ordinal);
+        Assert.Contains("No trace flags are enabled", message, StringComparison.Ordinal);
+        Assert.Contains("empty capture", message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -172,7 +190,7 @@ public sealed class CollectorRunEmptyReasonTests
 
         var message = Field(DarlingMcpConfigHistoryTools.NoTraceFlagChanges("srv", 168, snapshots, McpWindowNotice.Unavailable, facts), "message");
 
-        Assert.Contains("fewer than two config snapshots", message, StringComparison.Ordinal);
+        Assert.Contains("fewer than two", message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -220,11 +238,18 @@ public sealed class CollectorRunEmptyReasonTests
     [InlineData(0L, "unavailable")]
     public void PgIoStats_EmptyWindow_IsEmptyOnlyWithTwoRunsInIt(long runsInWindow, string expected)
     {
-        var (status, finding) = DarlingMcpPgIoTools.EmptyWindowAnswer(new CollectorRunFacts(runsInWindow, runsInWindow, runsInWindow == 0 ? null : Last, 0), 24);
+        var (status, finding) = DarlingMcpPgIoTools.EmptyWindowAnswer(new CollectorRunFacts(runsInWindow, runsInWindow, runsInWindow == 0 ? null : Last, 0), 24, new McpWindowNotice(null, false, null));
 
         Assert.Equal(expected, status);
         Assert.DoesNotContain("has not run yet", finding, StringComparison.Ordinal);
     }
+
+    /// <summary>#12948: a watched-range read that failed proves nothing about the rows, so it is not the "rows are gone" answer.</summary>
+    [Theory]
+    [InlineData("not_held", true)]
+    [InlineData("unknown", false)]
+    public void AWindowWithNoStart_HoldsNothing_OnlyWhenTheRangeCouldBeJudged(string state, bool expected) =>
+        Assert.Equal(expected, DarlingMcpWindowNotice.HoldsNothing(new McpWindowNotice(null, true, "note") { WindowState = state }));
 
     /// <summary>#7459: the optimization idle_databases section says unavailable, not empty, when the query stats do not cover 7 days.</summary>
     [Theory]

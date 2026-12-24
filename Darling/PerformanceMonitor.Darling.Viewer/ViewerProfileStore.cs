@@ -36,6 +36,7 @@ public sealed class ViewerProfileStore
     private readonly IViewerServerSecretStore _secrets;
     private readonly ViewerServerStore _serverStore;
     private readonly List<ViewerCredentialProfile> _profiles;
+    private bool _fileWritten;
 
     /// <summary>Builds the Credential Manager key for a profile's secret (<c>profile_{id}</c>).</summary>
     public static string ProfileCredentialId(string profileId) => $"{ProfileKeyPrefix}{profileId}";
@@ -98,17 +99,16 @@ public sealed class ViewerProfileStore
         _profiles.Add(profile);
         try
         {
-            Save();
+            SaveWithSecret(profile, username, secret);
         }
         catch
         {
             /* Not on disk, so not in the list: a retry must not trip the duplicate check on a profile that
                was never written. */
             _profiles.Remove(profile);
+            PutFileBack();
             throw;
         }
-
-        StoreSecretIfNeeded(profile, username, secret);
     }
 
     /// <summary>
@@ -131,11 +131,12 @@ public sealed class ViewerProfileStore
         _profiles[index] = profile;
         try
         {
-            Save();
+            SaveWithSecret(profile, username, secret);
         }
         catch
         {
             _profiles[index] = existing;
+            PutFileBack();
             throw;
         }
 
@@ -143,11 +144,6 @@ public sealed class ViewerProfileStore
         {
             /* MI never has a secret; clear any stale one (e.g. profile retyped from SP -> MI). */
             _secrets.Delete(ProfileCredentialId(profile.Id));
-        }
-        else if (!string.IsNullOrEmpty(username) && secret is not null)
-        {
-            /* Only re-store when a fresh secret was supplied (a blank PasswordBox on edit means "leave it"). */
-            _secrets.Save(ProfileCredentialId(profile.Id), username, secret);
         }
     }
 
@@ -185,6 +181,57 @@ public sealed class ViewerProfileStore
         }
     }
 
+    /// <summary>
+    /// Imports the profiles of another viewer's viewer-profiles.json by Lite's rule (<c>ProfileManager.ImportProfilesFromFile</c>):
+    /// a profile whose id or name is already here is skipped, and an empty entry or one whose sign-in type a profile cannot have is
+    /// refused. Secrets are not importable. When the save fails, the list is what it was before (#12973).
+    /// </summary>
+    public (int Imported, int Skipped, int Refused) ImportProfilesFromFile(string path)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+
+        var incoming = JsonSerializer.Deserialize<List<ViewerCredentialProfile?>>(File.ReadAllText(path), s_jsonOptions) ?? [];
+        var imported = 0;
+        var skipped = 0;
+        var refused = 0;
+        var before = _profiles.Count;
+        foreach (var profile in incoming)
+        {
+            if (profile is null || string.IsNullOrEmpty(profile.Id)
+                || profile.AuthType is not (AuthenticationTypes.SqlServer or AuthenticationTypes.ServicePrincipal or AuthenticationTypes.ManagedIdentity))
+            {
+                refused++;
+                ViewerLogger.Warn(LogSource, $"Import Settings did not import credential profile '{ServerFieldText.Escape(profile?.Name ?? "")}': "
+                    + "it is empty, or its sign-in type is not one a profile can have.");
+                continue;
+            }
+
+            if (_profiles.Any(p => p.Id == profile.Id || string.Equals(p.Name, profile.Name, StringComparison.OrdinalIgnoreCase)))
+            {
+                skipped++;
+                continue;
+            }
+
+            _profiles.Add(profile);
+            imported++;
+        }
+
+        if (imported > 0)
+        {
+            try
+            {
+                Save();
+            }
+            catch
+            {
+                _profiles.RemoveRange(before, _profiles.Count - before);
+                throw;
+            }
+        }
+
+        return (imported, skipped, refused);
+    }
+
     /// <summary>The servers (in the registry) that reference the given profile id.</summary>
     public int CountServersUsingProfile(string profileId)
     {
@@ -214,16 +261,43 @@ public sealed class ViewerProfileStore
     public (string Username, string Password)? GetSecret(string profileId) =>
         _secrets.Find(ProfileCredentialId(profileId));
 
-    private void StoreSecretIfNeeded(ViewerCredentialProfile profile, string? username, string? secret)
+    /// <summary>
+    /// Writes the file, then the secret when a fresh one is given. The secret store reports no failure, so the secret is read
+    /// back. When it is not there, the earlier secret goes back and this throws (#12972).
+    /// </summary>
+    private void SaveWithSecret(ViewerCredentialProfile profile, string? username, string? secret)
     {
-        if (profile.AuthType == AuthenticationTypes.ManagedIdentity)
+        _fileWritten = false;
+        Save();
+        _fileWritten = true;
+
+        if (profile.AuthType == AuthenticationTypes.ManagedIdentity || string.IsNullOrEmpty(username) || secret is null)
         {
-            return; // no secret
+            return;
         }
 
-        if (!string.IsNullOrEmpty(username) && secret is not null)
+        var key = ProfileCredentialId(profile.Id);
+        var earlier = _secrets.Find(key);
+        _secrets.Save(key, username, secret);
+        if (_secrets.Find(key) == (username, secret))
         {
-            _secrets.Save(ProfileCredentialId(profile.Id), username, secret);
+            return;
+        }
+
+        if (earlier is { } kept)
+        {
+            _secrets.Save(key, kept.Username, kept.Password);
+        }
+
+        throw new InvalidOperationException("The secret could not be saved to Windows Credential Manager. Nothing was changed.");
+    }
+
+    /// <summary>Writes the list again after a save that failed once the file was written.</summary>
+    private void PutFileBack()
+    {
+        if (_fileWritten)
+        {
+            ViewerSettingsFile.Save(_filePath, _profiles, LogSource, s_jsonOptions);
         }
     }
 

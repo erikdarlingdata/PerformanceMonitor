@@ -246,7 +246,7 @@ public sealed class AggregateRecompressDrainLiveTests
             await ExecAsync(reader, $"LOCK TABLE {held} IN ACCESS SHARE MODE", ct);
 
             var logger = new CapturingTestLogger();
-            var drain = NewDrain(scratch.ConnectionString, logger, statementTimeoutSeconds: TimescaleSupport.PerfmonRegroupStatementTimeoutSeconds, lockTimeoutOverride: null);
+            var drain = NewDrain(scratch.ConnectionString, logger);
             var first = await drain.RunAggregatesDetailedAsync(ct);
             Assert.Equal(before.Count - 1, first.Done);
             Assert.Equal(PerfmonRegroupRunEnd.AllSkipped, first.End);
@@ -305,7 +305,7 @@ public sealed class AggregateRecompressDrainLiveTests
             await ExecAsync(reader, $"LOCK TABLE {held} IN ROW EXCLUSIVE MODE", ct);
 
             var logger = new CapturingTestLogger();
-            var drain = NewDrain(scratch.ConnectionString, logger, statementTimeoutSeconds: 2, lockTimeoutOverride: PerfmonRegroupLiveSupport.LockTimeoutFarAboveTheCap);
+            var drain = NewDrain(scratch.ConnectionString, logger, PerfmonRegroupLiveSupport.TwoSecondCapOn(held), lockTimeoutOverride: PerfmonRegroupLiveSupport.LockTimeoutFarAboveTheCap);
             var first = await drain.RunAggregatesDetailedAsync(ct);
             Assert.Equal(before.Count - 1, first.Done);
             Assert.Single(logger.Lines, line => line.Contains("could not be decompressed within 2 s", StringComparison.Ordinal) && line.Contains(held, StringComparison.Ordinal));
@@ -561,7 +561,7 @@ public sealed class AggregateRecompressDrainLiveTests
 
             var before = await ChunkSettingsAsync(connection, View, ct);
             var logger = new CapturingTestLogger();
-            var drain = NewDrain(scratch.ConnectionString, logger, TimescaleSupport.PerfmonRegroupStatementTimeoutSeconds, null);
+            var drain = NewDrain(scratch.ConnectionString, logger);
             Assert.Equal(before.Count, (await drain.RunAggregatesDetailedAsync(ct)).Done);
 
             var operatorChunk = (await ChunkSettingsAsync(connection, View, ct))[0].Chunk;
@@ -689,7 +689,7 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{View}' AND format('%I.%I',
             Assert.Equal(3L, Convert.ToInt64(await ScalarAsync(connection, MarkerCountSql, ct), System.Globalization.CultureInfo.InvariantCulture));
 
             var logger = new CapturingTestLogger();
-            var drain = NewDrain(scratch.ConnectionString, logger, TimescaleSupport.PerfmonRegroupStatementTimeoutSeconds, null);
+            var drain = NewDrain(scratch.ConnectionString, logger);
             var run = await drain.RunAggregatesDetailedAsync(ct);
 
             Assert.Equal(0, run.Done);
@@ -909,7 +909,7 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{View}' AND format('%I.%I',
                     pauses.Add((pause, CompressedAgainLines(logger), logger.Lines.Count(line => line.Contains("could not be compressed again", StringComparison.Ordinal))));
                     return Task.CompletedTask;
                 },
-                statementTimeoutSeconds: 2, lockTimeoutOverride: PerfmonRegroupLiveSupport.LockTimeoutFarAboveTheCap);
+                statementTimeoutSecondsFor: PerfmonRegroupLiveSupport.TwoSecondCapOn(held), lockTimeoutOverride: PerfmonRegroupLiveSupport.LockTimeoutFarAboveTheCap);
 
             var first = await drain.RunAggregatesDetailedAsync(ct);
 
@@ -935,7 +935,7 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{View}' AND format('%I.%I',
             Assert.Equal(left.Count - 1, pauses.Count);
 
             /* A drain started afresh has no memory of the failure and compresses the chunk. */
-            var afresh = NewDrain(scratch.ConnectionString, logger, 2, PerfmonRegroupLiveSupport.LockTimeoutFarAboveTheCap);
+            var afresh = NewDrain(scratch.ConnectionString, logger, lockTimeoutOverride: PerfmonRegroupLiveSupport.LockTimeoutFarAboveTheCap);
             await afresh.RunAggregatesDetailedAsync(ct);
             Assert.True(await IsCompressedAsync(connection, held, ct));
             Assert.Single(logger.Lines, line => line.StartsWith("Information:", StringComparison.Ordinal) && line.Contains(LeftUncompressedLine, StringComparison.Ordinal) && line.Contains(held, StringComparison.Ordinal));
@@ -982,7 +982,7 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{View}' AND format('%I.%I',
     private static PerfmonRegroupDrain NewPacedDrain(
         string connectionString, CapturingTestLogger logger, TimeSpan minPause, Func<TimeSpan, CancellationToken, Task> delay,
         Func<NpgsqlConnection, Microsoft.Extensions.Logging.ILogger?, int, CancellationToken, Task<TimescaleSupport.PerfmonRegroupRead>>? readCandidates = null,
-        int statementTimeoutSeconds = TimescaleSupport.PerfmonRegroupStatementTimeoutSeconds, string? lockTimeoutOverride = null)
+        Func<string, int>? statementTimeoutSecondsFor = null, string? lockTimeoutOverride = null)
         => new(
             openConnection: async token =>
             {
@@ -991,7 +991,7 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{View}' AND format('%I.%I',
                 return drainConnection;
             },
             logger: logger, reachDays: TimescaleSupport.PerfmonRegroupReachDays, minPause: minPause, delay: delay,
-            statementTimeoutSeconds: statementTimeoutSeconds, readCandidates: readCandidates, lockTimeoutOverride: lockTimeoutOverride);
+            statementTimeoutSecondsFor: statementTimeoutSecondsFor, readCandidates: readCandidates, lockTimeoutOverride: lockTimeoutOverride);
 
     /// <summary>A drain whose hook holds each chunk <paramref name="holds"/> picks (ROW EXCLUSIVE on <paramref name="holder"/>, in one transaction that stays
     /// open until the test rolls it back) from the end of its decompress, so the compress half finds it busy, and records every chunk whose decompress
@@ -1010,7 +1010,7 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{View}' AND format('%I.%I',
                 return drainConnection;
             },
             logger: logger, reachDays: TimescaleSupport.PerfmonRegroupReachDays, minPause: minPause ?? TimeSpan.Zero, delay: delay ?? ((_, _) => Task.CompletedTask),
-            statementTimeoutSeconds: TimescaleSupport.PerfmonRegroupStatementTimeoutSeconds, readCandidates: null, lostWorkThreshold: null,
+            readCandidates: null, lostWorkThreshold: null,
             lockTimeoutOverride: lockTimeout, readAggregateCandidates: readAggregateCandidates,
             afterDecompress: async chunk =>
             {
@@ -1031,7 +1031,7 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{View}' AND format('%I.%I',
         => (bool)(await ScalarAsync(connection,
             $"SELECT is_compressed FROM timescaledb_information.chunks WHERE format('%I.%I', chunk_schema, chunk_name) = '{chunk.Replace("'", "''", StringComparison.Ordinal)}'", ct))!;
 
-    private static PerfmonRegroupDrain NewDrain(string connectionString, CapturingTestLogger logger, int statementTimeoutSeconds, string? lockTimeoutOverride)
+    private static PerfmonRegroupDrain NewDrain(string connectionString, CapturingTestLogger logger, Func<string, int>? statementTimeoutSecondsFor = null, string? lockTimeoutOverride = null)
         => new(
             async token =>
             {
@@ -1040,7 +1040,7 @@ WHERE ca.view_schema = 'collect' AND ca.view_name = '{View}' AND format('%I.%I',
                 return drainConnection;
             },
             logger, TimescaleSupport.PerfmonRegroupReachDays, TimeSpan.Zero, (_, _) => Task.CompletedTask,
-            statementTimeoutSeconds, null, null, lockTimeoutOverride);
+            statementTimeoutSecondsFor, null, null, lockTimeoutOverride);
 
     /// <summary>Builds the plan cache daily in the old order with two seeds (20 and 50 days back), then moves it to the hash order with an applied row, as V324
     /// does. Null when TimescaleDB is not there. Returns the materialization relation.</summary>

@@ -380,6 +380,19 @@ WHERE t.server_id = $1;";
         int commandTimeoutSeconds,
         ILogger? logger,
         CancellationToken cancellationToken)
+        => (await ResolveSourceAsync(connection, serverId, rawBound, commandTimeoutSeconds, logger, cancellationToken)).UseTable;
+
+    /// <summary>
+    /// <see cref="ReadsTableAsync"/> with the fault that picked raw, for a reader that asks
+    /// <see cref="QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync"/> before it reads raw (#13010).
+    /// </summary>
+    public static async Task<(bool UseTable, Exception? DecisionError)> ResolveSourceAsync(
+        NpgsqlConnection connection,
+        int serverId,
+        DateTime rawBound,
+        int commandTimeoutSeconds,
+        ILogger? logger,
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -398,7 +411,7 @@ WHERE t.server_id = $1;";
 
             if (filledSince is null || hasPending)
             {
-                return false;
+                return (false, null);
             }
 
             DateTime? rawFloor = null;
@@ -419,12 +432,12 @@ WHERE t.server_id = $1;";
             logger?.LogDebug(
                 "PLAN_REGRESSION source for server {ServerId}: {Source} (coverage since {FilledSince:o}; raw floor {RawFloor:o}; raw bound {RawBound:o}; table floor {TableFloor:o})",
                 serverId, useTable ? "interval table" : "raw", filledSince, rawFloor, rawBound, tableFloor);
-            return useTable;
+            return (useTable, null);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger?.LogWarning(ex, "PLAN_REGRESSION source decision failed for server {ServerId}; reading raw", serverId);
-            return false;
+            return (false, ex);
         }
     }
 

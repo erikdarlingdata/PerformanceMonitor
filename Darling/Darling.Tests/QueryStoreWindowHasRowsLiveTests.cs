@@ -397,16 +397,13 @@ FROM generate_series({firstQuery}, {firstQuery + queries - 1}) AS q", connection
             await AssertAnswersAsTopOneAsync(source, 5, start, End, all, true, table, "own, WAITFOR and one ordinary statement, keys not ready", ct);
             await AssertAnswersAsTopOneAsync(source, 6, start, End, all, true, table, "the monitor's own by key alone, keys not ready", ct);
 
-            /* A fault after the gate chose the table: the probe notes the fallback and answers from raw, which holds nothing
-               here, as the top-1 read does. */
+            /* #13010: a fault after the gate chose the table. Raw holds nothing of this old window, so the probe throws it, as the top-1
+               read does. */
             DarlingDataReader.TestOnlyTableReadFault.Value = () => new InvalidOperationException("injected table read fault");
             try
             {
-                var (any, probeSource, fallback) = await ProbeAsync(source, 1, start, End, all, ct);
-                Assert.False(any);
-                Assert.Equal(ReadScope.SourceRaw, probeSource);
-                Assert.Equal(ReadFallback.FallbackRaw, fallback);
-                Assert.Empty(await DarlingDataReader.GetQueryStoreTopAsync(source, 1, start, End, 1, all, ct));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => ProbeAsync(source, 1, start, End, all, ct));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => DarlingDataReader.GetQueryStoreTopAsync(source, 1, start, End, 1, all, ct));
             }
             finally
             {
@@ -551,6 +548,7 @@ VALUES (@collected, {serverId}, '{database}', {queryId}, {queryId}, 'Regular', @
             await AssertAnswersAsTopOneAsync(source, 2, start, End, DatabaseFilter.All, true, ReadScope.SourceRaw, "one WAITFOR group fewer than candidates", ct);
 
             /* The tool's empty answer for that window: no run ended in an exception, and the window holds runs. */
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, "srv1", "query_store", End.AddHours(-24), End, ct);
             var answer = await TopToolAsync(source, "srv1", DatabaseFilter.All, "Exception", null, ct);
             Assert.Equal("empty", answer.GetProperty("status").GetString());
             Assert.Contains(MeasuredZero, Message(answer), StringComparison.Ordinal);
@@ -565,6 +563,23 @@ VALUES (@collected, {serverId}, '{database}', {queryId}, {queryId}, 'Regular', @
             await RegisterServerAsync(connection, 1, tableCoverage: false, ct);
             await RegisterServerAsync(connection, 2, tableCoverage: false, ct);
             await SeedRawAsync(connection, 1, "db0", 1, 3, End.AddHours(-2), ct);
+
+            /* #12948: the rows cover a part of the window that no logged run watched, so the filter's zero is not measured. */
+            var unwatched = await TopToolAsync(source, "srv1", DatabaseFilter.All, "Exception", null, ct);
+            Assert.Equal("unavailable", unwatched.GetProperty("status").GetString());
+            Assert.Equal("not_held", unwatched.GetProperty("hints").GetProperty("window_state").GetString());
+            Assert.DoesNotContain(MeasuredZero, Message(unwatched), StringComparison.Ordinal);
+
+            /* Runs over the older half of the window only: the zero holds for that half, and the reply says where it ends. The tool asks for 6 hours,
+               and another collector's runs keep the server from being offline. */
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, "srv1", "wait_stats", End.AddHours(-24), End, ct);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, "srv1", "query_store", End.AddHours(-24), End.AddHours(-3), ct);
+            var half = await TopToolAsync(source, "srv1", DatabaseFilter.All, null, "dbo.nothing_matches_this", ct);
+            Assert.Equal("empty", half.GetProperty("status").GetString());
+            Assert.Equal("partly_watched", half.GetProperty("hints").GetProperty("window_state").GetString());
+            Assert.Equal(JsonValueKind.String, half.GetProperty("hints").GetProperty("effective_end").ValueKind);
+            Assert.Contains("only over what was watched", Message(half), StringComparison.Ordinal);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, "srv1", "query_store", End.AddHours(-3), End, ct);
 
             /* Runs in the window, none matching the filter: a measured zero. */
             var outcome = await TopToolAsync(source, "srv1", DatabaseFilter.All, "Exception", null, ct);
@@ -589,6 +604,60 @@ VALUES (@collected, {serverId}, '{database}', {queryId}, {queryId}, 'Regular', @
             var noAborts = await AbortsToolAsync(source, "srv2", ct);
             Assert.NotEqual("ok", noAborts.GetProperty("status").GetString());
             Assert.DoesNotContain(MeasuredZero, Message(noAborts), StringComparison.Ordinal);
+        });
+    }
+
+    /// <summary>#12948: the interval table holds the 72 hours, so raw's newer floor cuts nothing, and only the collector's runs can.</summary>
+    [Fact]
+    public async Task AMissServedByTheIntervalTable_IsJudgedOnTheRuns_NotOnTheRawFloor()
+    {
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            await RegisterServerAsync(connection, 1, tableCoverage: true, ct);
+            await SeedWideAsync(connection, 1, "db0", 1, 3, 0, LastSeedHour, ct);
+            await SeedRawAsync(connection, 1, "db0", 1, 3, End.AddHours(-2), ct);
+            await FillSelfKeysAsync(connection, ct);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, "srv1", "query_store", End.AddHours(-80), End, ct);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, "srv1", "wait_stats", End.AddHours(-80), End, ct);
+            await ExecAsync(connection, "UPDATE collect.collection_log SET rows_collected = 5", ct);
+
+            async Task<(string Name, JsonElement Answer)[]> MissesAsync() =>
+            [
+                ("top", JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(source, "srv1", 72, 10, database_name: "dbnone", as_of: AsOf, cancellationToken: ct)).RootElement.Clone()),
+                ("tag", JsonDocument.Parse(await DarlingMcpDataTools.GetQueryStoreTop(source, "srv1", 72, 10, database_name: "dbnone", as_of: AsOf, tag: "untagged", cancellationToken: ct)).RootElement.Clone()),
+                ("history", JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(source, "db0", 999, "srv1", 72, AsOf, cancellationToken: ct)).RootElement.Clone()),
+            ];
+
+            foreach (var (name, answer) in await MissesAsync())
+            {
+                Assert.True(answer.GetProperty("status").GetString() == "empty", name + ": " + answer);
+                Assert.False(Message(answer).Contains("was watched", StringComparison.Ordinal), name + ": " + answer);
+            }
+
+            await ExecAsync(connection, "UPDATE collect.collection_log SET status = 'ERROR' WHERE collector_name = 'query_store' AND collection_time > TIMESTAMP '2026-01-12 18:00:00'", ct);
+            foreach (var (name, answer) in await MissesAsync())
+            {
+                Assert.True(Message(answer).Contains("Only 2026-01-11 06:00:00 UTC to 2026-01-12 18:00:00 UTC was watched", StringComparison.Ordinal), name + ": " + answer);
+                Assert.Equal("partly_watched", answer.GetProperty("hints").GetProperty("window_state").GetString());
+            }
+        });
+    }
+
+    /// <summary>#12948: an interval table whose history starts after the window read none of it, so there is no zero to report.</summary>
+    [Fact]
+    public async Task Aborts_OverAWindowBeforeTheTablesHistory_AreUnavailable_NotEmpty()
+    {
+        await RunLiveAsync(async (connection, source, ct) =>
+        {
+            await RegisterServerAsync(connection, 1, tableCoverage: true, ct);
+            await ExecAsync(connection, "UPDATE collect.query_store_interval_wide_coverage SET filled_since = TIMESTAMP '2026-01-14 12:00:00', applied_through = TIMESTAMP '2026-01-14 12:00:00'", ct);
+            await SeedWideAsync(connection, 1, "db0", 1, 3, 230, 250, ct);
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, "srv1", "query_store", End.AddHours(-24), End, ct);
+            await ExecAsync(connection, "UPDATE collect.collection_log SET rows_collected = 5", ct);
+
+            var answer = await AbortsToolAsync(source, "srv1", ct);
+            Assert.True(answer.GetProperty("status").GetString() == "unavailable", answer.ToString());
+            Assert.Equal("not_held", answer.GetProperty("hints").GetProperty("window_state").GetString());
         });
     }
 }

@@ -133,6 +133,22 @@ const BODIES = {
     deadlocks: { status: "empty", message: "No deadlocks found in this window." },
   },
 };
+/* #13034: watched to the end, and one run met another capture session. The cut form has the loss after the window sentence. */
+const LOSS_HINTS = { window_truncated: false, window_state: "all_clear", truncation_note: null, ring_buffer_loss: { unknown_runs: 1 } };
+const CUT_NOTE = "Nothing was collected after the first hour.";
+BODIES.deadlockLoss = {
+  ...BODIES.deadlockEmpty,
+  deadlockTrend: { status: "empty", message: "No deadlock was recorded, but a span was not counted.", hints: LOSS_HINTS },
+  deadlocks: { status: "empty", message: "No deadlocks found in this window, but a span was not counted.", hints: LOSS_HINTS },
+};
+BODIES.deadlockLossCut = {
+  ...BODIES.deadlockEmpty,
+  deadlocks: {
+    status: "empty",
+    message: "No deadlocks found in this window. " + CUT_NOTE + " Also, a span was not counted.",
+    hints: { ...LOSS_HINTS, window_truncated: true, window_state: "partly_watched", effective_start: "2026-01-01T00:00:00Z", truncation_note: CUT_NOTE },
+  },
+};
 
 /* #7682: the CPU tab's CPU Utilization chart. A server that cannot report host CPU (SQL Server on Linux before 2025 CU1) answers null Other and Total on
    every sample plus a host_cpu_note; a server that can answers numbers and no note. */

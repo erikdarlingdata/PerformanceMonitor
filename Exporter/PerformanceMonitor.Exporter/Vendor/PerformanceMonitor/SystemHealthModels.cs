@@ -373,7 +373,8 @@ namespace PerformanceMonitor.Exporter.Vendor.PerformanceMonitor
     /// <summary>
     /// One CPU-task-details snapshot, shredded from the QUERY_PROCESSING component of an
     /// <c>sp_server_diagnostics_component_result</c> event. Mirrors sp_HealthParser's <c>*_CPUTasks</c> table.
-    /// <see cref="DidBlockingOccur"/> is sp_HealthParser's <c>.exist()</c> over the <c>blockingTasks/blocked-process-report</c> nodes.
+    /// <see cref="DidBlockingOccur"/> is true when a
+    /// <c>blocked-process-report</c> names another session as blocker, or names none and waits on a lock.
     /// </summary>
     public sealed record CpuTasksRecord
     {

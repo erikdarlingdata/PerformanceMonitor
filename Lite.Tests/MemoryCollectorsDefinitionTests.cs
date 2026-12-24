@@ -782,4 +782,48 @@ public sealed class MemoryPressureEventsCollectorDefinitionTests
         var row = Assert.Single(rows);
         Assert.Equal("RESOURCE_MEMPHYSICAL_LOW", row.MemoryNotification);
     }
+
+    /// <summary>
+    /// #13026: a restart empties the ring buffer, so the first run that lands after one says so, once. A run whose write failed lands
+    /// nothing, and the next one still says it.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReadAsync_ReportsAServerRestart_OnceOnTheFirstRunThatLands(bool ringHasRows)
+    {
+        var state = new Dictionary<string, string>();
+        var server = NewServer();
+        var restart = s_startTime.AddDays(3);
+
+        Assert.False(await RunAsync(s_startTime));
+        Assert.False(await RunAsync(s_startTime));
+        Assert.False(await RunAsync(restart, writeFails: true));
+        Assert.True(await RunAsync(restart));
+        Assert.False(await RunAsync(restart));
+
+        async Task<bool> RunAsync(DateTime startTime, bool writeFails = false)
+        {
+            var context = CollectorTestContext.Make(
+                s_deltas, watermark: s_held, serverId: server, state: new Dictionary<string, string>(state));
+            var ring = ringHasRows
+                ? new[] { Rec(s_held.AddMinutes(30), "RESOURCE_MEMPHYSICAL_LOW", 2, 0, startTime: startTime) }
+                : Array.Empty<object[]>();
+            using var reader = FakeCollectorDataReader.WithResultSets(ring, new[] { new object[] { startTime } });
+            await MemoryPressureEventsCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+            if (writeFails)
+            {
+                context.DropStagedItemState();
+                return context.Measurements.Count > 0;
+            }
+
+            context.LandStagedItemState();
+            foreach (var (key, value) in context.PendingState)
+            {
+                state[key] = value;
+            }
+
+            return context.Measurements.Any(m => m.Label == "sql_server_restarted" && m.Value == 1);
+        }
+    }
 }

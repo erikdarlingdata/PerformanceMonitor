@@ -230,8 +230,7 @@ public sealed partial class DarlingMcpDataTools
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, await DarlingDataReader.HasAnyWaitStatAsync(postgres, resolved.ServerId, cancellationToken)
                     ? McpHelpers.Status(
                         "empty",
-                        McpHelpers.QuietUnlessCut(
-                            emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                        emptyNotice.QuietUnlessCut(
                             factual: $"No wait types recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                             coveredClaim: ". This server has collected wait stats before, so this window was quiet: widen hours_back to find the most recent samples."),
                         emptyNotice.AsHints())
@@ -315,12 +314,13 @@ public sealed partial class DarlingMcpDataTools
                     return precondition;
                 }
 
-                /* #6446: the collector skips the ignored (benign) waits, so only those are never collected; a wait type it would
-                   store that had no waiting in the window is empty, not not_collected. The hint stays for a typo. */
-                var miss = TrendPayloads.WaitTrendMiss(wait_type, hours_back, IgnoredWaitDefaults.All, collected);
                 /* #7010: an empty or unavailable miss over a window the store does not reach back to is not a true negative, so it carries
                    the window floor under hints (merged into the collected_wait_types hint); not_collected is permanent and carries none. */
                 var missNotice = await TableNoticeAsync(postgres, "wait_stats", resolved.ServerName, start, now, emptyAnswer: true, cancellationToken);
+                /* #6446: the collector skips the ignored (benign) waits, so only those are never collected; a wait type it would
+                   store that had no waiting in the window is empty, not not_collected. The hint stays for a typo. */
+                var miss = TrendPayloads.WaitTrendMiss(wait_type, hours_back, IgnoredWaitDefaults.All, collected,
+                    missNotice.WatchSentence, missNotice.WindowState == "not_held");
                 /* #7167: an empty miss from an offline server answers unavailable, as the get_pg_* reads do. */
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, WithWindowHints(miss, missNotice), cancellationToken, start);
             }
@@ -381,20 +381,20 @@ public sealed partial class DarlingMcpDataTools
     /// <see cref="CollectorRunFacts.RanFoundNothing"/>, shared with Lite. Names the database when the read was scoped to one.</summary>
     internal static string? EmptyCollectorRan(
         CollectorRunFacts facts, string collectorName, int hoursBack, string found, DatabaseFilter databases, bool requireDeltaBaseline = false,
-        string? storedRowsExplanation = null)
+        string? storedRowsExplanation = null, WatchVerdict? watched = null)
     {
         var chosen = databases.Describe();
         var scope = chosen is null ? null : chosen == DatabaseFilter.ManyDatabasesDescription ? chosen : $"database '{chosen}'";
-        var message = facts.RanFoundNothing(collectorName, hoursBack, found, scope, requireDeltaBaseline, storedRowsExplanation);
+        var message = facts.RanFoundNothing(collectorName, hoursBack, found, scope, requireDeltaBaseline, storedRowsExplanation, watched);
         /* #9341: when the runs stored rows, the count beside the run count says what the sentence rests on. */
         return message is null ? null : McpHelpers.Status("empty", message, new { successful_runs_in_window = facts.SuccessfulRunsInWindow, rows_collected_in_window = facts.RowsCollectedInWindow });
     }
 
     /// <summary>#5633 item 3: the empty-page envelope of the procedure tools, from the collector's own run history. Two cycles only while
     /// the collector is new; <c>empty</c> once it has run and found no procedure in the window. Words in <see cref="CollectorRunFacts"/>.</summary>
-    internal static string EmptyProcedureStatsStatus(CollectorRunFacts facts, int hoursBack, int databasesLeftOut = 0)
+    internal static string EmptyProcedureStatsStatus(CollectorRunFacts facts, int hoursBack, int databasesLeftOut = 0, WatchVerdict? watched = null)
     {
-        var (status, message) = facts.ProcedureStatsEmpty(hoursBack, databasesLeftOut);
+        var (status, message) = facts.ProcedureStatsEmpty(hoursBack, databasesLeftOut, watched);
         return McpHelpers.Status(status, message);
     }
 

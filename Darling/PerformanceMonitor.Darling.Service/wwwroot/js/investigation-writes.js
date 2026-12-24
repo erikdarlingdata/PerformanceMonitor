@@ -12,12 +12,30 @@
    and the plain-words answer. The service checks every value again, and a store login without the admin role answers 403 with
    the sentence that says what to do. */
 
-import { apiWrite } from "./util.js";
+import { apiWrite, el } from "./util.js";
 
 export const NOTE_MAX_LENGTH = 2000;
 export const CLOSE_REASON_MAX_LENGTH = 500;
 export const NOTE_DEFAULT_DAYS = 90;
 export const NOTE_MAX_DAYS = 365;
+export const FEEDBACK_MAX_LENGTH = 4000;
+
+/** #12974: the sentence that refuses text over its limit, naming the box, or null. */
+export function overLimit(label, text, max) {
+  const length = typeof text === "string" ? text.length : 0;
+  return length > max ? label + " has " + length + " characters and the limit is " + max + "." : null;
+}
+
+/** #12974: a line beside a text box that shows the count once the text is over the limit. The caller runs `sync` when the box changes. */
+export function limitLine(box, max) {
+  const node = el("span", { class: "mute-label", "data-over-limit": "1" });
+  const sync = () => {
+    const length = String(box.value || "").length;
+    node.textContent = length > max ? length + " of " + max + " characters" : "";
+  };
+  sync();
+  return { node, sync };
+}
 
 /** What the web says when a change needs a signed-in admin: a dashboard with no sign-in configured has no caller to name. The service
     answers a change with the same sentence (403) and writes nothing. */
@@ -49,6 +67,8 @@ export function writeOutcome(res, expected, success, failed) {
 }
 
 export async function closeRequest(requestId, reason) {
+  const over = overLimit("The reason", reason, CLOSE_REASON_MAX_LENGTH);
+  if (over) return { ok: false, message: "The request was not closed. " + over };
   const res = await apiWrite("PUT", "/api/investigation-requests/" + encodeURIComponent(requestId) + "/close", { reason });
   return writeOutcome(res, "closed", () => "Request closed.", "The request was not closed.");
 }
@@ -62,11 +82,17 @@ export function buildNoteBody(values) {
   return body;
 }
 
-/** What is missing from a note before the service is asked, or null: the same sentence the service answers a blank note with, so an
-    empty submit shows it at once instead of after a request that is refused (and logs a 400 in the console). */
+/** What is wrong with a note before the service is asked, or null. A blank note gets the sentence the service answers it with. #12974:
+    `server_missing` says the picked server is not in the list, and `days_bad` that the days box holds something the browser cannot read
+    as a number and gives as blank. */
 export function noteMissing(values) {
   const text = values && typeof values.note_text === "string" ? values.note_text : "";
-  return text.trim() === "" ? "Enter the note's text." : null;
+  if (text.trim() === "") return "Enter the note's text.";
+  const over = overLimit("Note", text, NOTE_MAX_LENGTH);
+  if (over) return over;
+  if (values.server_missing === true) return "About: server " + values.server_id + " is not in the list of servers now, so pick a server or All servers.";
+  if (values.days_bad === true) return "Keep for days must be a whole number from 1 to " + NOTE_MAX_DAYS + ".";
+  return null;
 }
 
 export async function writeNote(values) {

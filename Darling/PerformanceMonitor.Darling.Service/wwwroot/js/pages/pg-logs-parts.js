@@ -9,7 +9,7 @@
 /* #12817: the body of the PostgreSQL log page, drawn from get_pg_log_summary and get_pg_log_events. It takes its reads and colors
    through `deps`, so it draws without the chart module. Log text reaches the page as text only. */
 
-import { el, mount, errorStrip, emptyStrip, noticeStrip, loadingStrip, windowFloorStrip, fmtInt, fmtMs, fmtBytes, localTime, parseUtc } from "../util.js";
+import { el, mount, errorStrip, emptyStrip, replyStrip, claimBlockedBy, claimStrip, noticeStrip, loadingStrip, windowFloorStrip, fmtInt, fmtMs, fmtBytes, localTime, parseUtc } from "../util.js";
 import { PG_LOG_FILTERS, pgLogsHref, pgLogsReadParams } from "./pg-logs-link.js";
 
 const CHIP_LABELS = { family: "Family", sqlstate: "SQLSTATE", application: "Application", user: "User", database: "Database" };
@@ -66,7 +66,7 @@ export function buildChart(d, route, deps) {
     el("span", { style: "margin-right:1rem" }, [el("span", { style: "display:inline-block;width:0.7rem;height:0.7rem;margin-right:0.3rem;background:" + deps.color(i) }), filterLink(route, { family: f }, f, "Show only " + f + " events")])
   );
   return el("section", { class: "card", "data-part": "chart" }, [
-    el("h3", { class: "section-title", text: "Events over time" }),
+    el("h3", { class: "section-title", text: "Events Over Time" }),
     el("div", { style: "display:flex;align-items:flex-end;gap:1px" }, bars),
     el("div", {}, key),
   ]);
@@ -103,7 +103,7 @@ function listSpecs(d, route) {
     named("databases", "database", "Database"),
     {
       key: "failed_sign_ins",
-      title: "Failed sign-ins",
+      title: "Failed Sign-Ins",
       columns: [
         {
           label: "User",
@@ -117,7 +117,7 @@ function listSpecs(d, route) {
     },
     {
       key: "lock_waits",
-      title: "Lock waits",
+      title: "Lock Waits",
       columns: [
         { label: "Relation", cell: (r) => node(txt(r.relation_name)) },
         { label: "Events", cell: (r) => node(fmtInt(r.count)) },
@@ -125,7 +125,7 @@ function listSpecs(d, route) {
     },
     {
       key: "temp_files",
-      title: "Temp files",
+      title: "Temp Files",
       columns: [
         { label: "Statement", cell: (r) => node(r.statement) },
         { label: "Database", cell: (r) => linkCell(route, { database: r.database }, r.database, "Filter to database " + r.database, inLine(r.database)) },
@@ -177,9 +177,12 @@ export function buildLists(d, route) {
 function statusStrip(res, route) {
   if (res.kind === "error") return errorStrip(res.message);
   const filtered = route.from || route.to || PG_LOG_FILTERS.some((k) => route[k]);
-  if (res.status === "empty" && filtered) return emptyStrip("No event matches the filters.");
+  if (res.status === "empty" && filtered) {
+    const claim = claimBlockedBy(res);
+    return claim ? claimStrip(claim) : emptyStrip("No event matches the filters.");
+  }
   if (res.status === "precondition" || res.status === "unavailable") return noticeStrip(res.message);
-  return emptyStrip(res.message || "No log event in this window.");
+  return replyStrip(res, "No log event in this window.");
 }
 
 export function buildSummary(res, route, deps) {

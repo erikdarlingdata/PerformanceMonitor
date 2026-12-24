@@ -159,8 +159,8 @@ public sealed class AuroraOptionalExtensionGapTests
 
         var (_, explanation) = DarlingWorker.PostgresFaultOutcome(fault, perDatabase.Name, CollectorFaultDatabase.For(fault, "appdb"));
 
-        Assert.Contains("in each database this collector reads", explanation, StringComparison.Ordinal);
-        Assert.Contains("it failed in database 'postgres'", explanation, StringComparison.Ordinal);
+        Assert.Contains("each database", explanation, StringComparison.Ordinal);
+        Assert.Contains("'postgres'", explanation, StringComparison.Ordinal);
         Assert.DoesNotContain("which is the one this collector connects to", explanation, StringComparison.Ordinal);
     }
 

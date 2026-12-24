@@ -35,8 +35,6 @@ export const PG_HOST_STATS = [
   { key: "latest.load.load_per_cpu", label: "Load per CPU", format: "num2" },
   { key: "latest.data_dir.free_bytes", label: "Data directory free", format: "bytes", hint: "Free space on the mount that holds data_directory." },
   { key: "latest.data_dir.free_percent", label: "Data directory free %", format: "pct" },
-  { key: "latest.data_dir.mount", label: "Data directory mount", format: "text", small: true, hideWhenEmpty: true },
-  { key: "latest.collected_at", label: "Measured", format: "time", small: true },
 ];
 
 export const PG_HOST_SERIES = [

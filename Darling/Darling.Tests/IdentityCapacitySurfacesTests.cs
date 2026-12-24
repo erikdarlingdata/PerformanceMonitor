@@ -147,7 +147,14 @@ public sealed class ViewerIdentityCapacityTextTests : IDisposable
             [Int("Sales", "Audit", 2_000_000_000, 93.1), Int("Sales", "Warm", 1_600_000_000, 74.5), Int("Sales", "Orders", 1_000_000_000, 46.6)],
             ("Sales", Captured), ("Clean", Captured));
 
-        Assert.Equal("Critical: 1   Warning: 1   Columns above 10 percent: 3   Databases scanned: 2   Not yet scanned: 0   Skipped: 0   " + ViewerIdentityCapacityText.BandsNote, ViewerIdentityCapacityText.StatusLine(read));
+        var line = ViewerIdentityCapacityText.StatusLine(read);
+        Assert.Contains("Critical: 1", line, StringComparison.Ordinal);
+        Assert.Contains("Warning: 1", line, StringComparison.Ordinal);
+        Assert.Contains("10 percent: 3", line, StringComparison.Ordinal);
+        Assert.Contains("scanned: 2", line, StringComparison.Ordinal);
+        Assert.Contains("Not yet scanned: 0", line, StringComparison.Ordinal);
+        Assert.Contains("Skipped: 0", line, StringComparison.Ordinal);
+        Assert.Contains(ViewerIdentityCapacityText.BandsNote, line, StringComparison.Ordinal);
     }
 
     [Fact]

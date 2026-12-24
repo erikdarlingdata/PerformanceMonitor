@@ -291,15 +291,26 @@ public sealed class DarlingMcpPgIndexUsageTools
         + "missing objects, and for indexes too large for get_pg_index_bloat to measure this is the only "
         + "collector carrying their size over time. This is what bounds the page - read truncated to know "
         + "whether the server held more indexes than were returned; it is observed by fetching one row past "
-        + "this cap, never inferred from a full page.")]
-    public static async Task<string> GetPgIndexUsage(
+        + "this cap, never inferred from a full page. A page over the 32 KB reply budget is cut to its "
+        + "highest ranked rows, and budget_note says so.")]
+    public static Task<string> GetPgIndexUsage(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Hours of history to analyze. Default 168 (seven days). Widen this to the longest interval any scheduled job runs on before calling an index unused.")] int hours_back = 168,
         [Description("Maximum indexes to return, biggest unscanned first. Default 25. See the tool's reading guide.")] int limit = 25,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         ILogger? logger = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetPgIndexUsageCore(postgres, server_name, hours_back, limit, as_of, logger, McpResponseBudget.DefaultBytes, cancellationToken);
+
+    /// <summary>get_pg_index_usage with every row of the page (#12829): the web mirror draws them all.</summary>
+    internal static Task<string> GetPgIndexUsageUncapped(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, int limit, string? as_of, CancellationToken cancellationToken) =>
+        GetPgIndexUsageCore(postgres, server_name, hours_back, limit, as_of, null, null, cancellationToken);
+
+    private static async Task<string> GetPgIndexUsageCore(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, int limit, string? as_of, ILogger? logger,
+        int? responseByteBudget, CancellationToken cancellationToken)
     {
         var (resolved, error) = await DarlingServerResolver.ResolveOrErrorForAnswerAsync(postgres, server_name, cancellationToken);
         if (error != null) return error;
@@ -414,7 +425,10 @@ public sealed class DarlingMcpPgIndexUsageTools
             })
             .ToList();
 
-            var json = JsonSerializer.Serialize(new
+            string Reply(int kept, bool truncated)
+            {
+                var budgetCut = kept < indexes.Count;
+                var json = JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
                 hours_back,
@@ -423,9 +437,9 @@ public sealed class DarlingMcpPgIndexUsageTools
                 truncation_note = notice.TruncationNote,
                 status = "index_usage",
                 /* The page's count under the page's name (#3594). */
-                indexes_returned = indexes.Count,
+                indexes_returned = kept,
                 /* Every index the window held (#7551), so a cut page can say how much of the server it shows: the totals read's count on a cut page. */
-                indexes_in_window = truncated ? totals.IndexCount : indexes.Count,
+                indexes_in_window = totals.IndexCount,
                 /* Deliberately NOT called "droppable". These are the indexes with no scans in the window
                    and no structural blocker - which is a shortlist to investigate, not a work queue. The
                    field name has to survive being read by something that will act on it. */
@@ -436,6 +450,11 @@ public sealed class DarlingMcpPgIndexUsageTools
                 statistics_were_reset_in_window = resetSeen,
                 /* The tiles above cover the whole window (#7575), not the rows the LIMIT let through; this says the grid below is cut. */
                 truncated,
+                budget_truncated = budgetCut,
+                budget_note = budgetCut
+                    ? McpResponseBudget.PageCutNote(indexes.Count, kept, "invalid first, then the answer's order", "indexes",
+                        "The totals still cover every index in the window. There is no offset: a lower limit asks for only the highest ranked rows.")
+                    : null,
                 note = "An index with no scans is a CANDIDATE, never a conclusion. Three things this data "
                      + "cannot see, in the order they bite: an index backing a constraint enforces it "
                      + "without ever registering a scan; a query that runs less often than "
@@ -454,15 +473,20 @@ public sealed class DarlingMcpPgIndexUsageTools
                          + "failed CREATE INDEX CONCURRENTLY leftovers, maintained by writes and used by "
                          + "nobody."
                          : string.Empty)
-                     + (truncated
+                     + (truncated && !budgetCut
                          ? $" TRUNCATED: the server held more indexes than the {limit} returned. The totals cover every "
                          + "index in the window, but the indexes list is cut. Raise limit to see the rest."
                          : string.Empty),
-                indexes,
+                indexes = indexes.Take(kept),
             }, McpHelpers.JsonOptions);
 
-            /* A failed probe costs the notice, never the rows (see DarlingMcpWindowNotice.ReadAsync). */
-            return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+                /* A failed probe costs the notice, never the rows (see DarlingMcpWindowNotice.ReadAsync). */
+                return notice.IsUnavailable ? DarlingMcpWindowNotice.WithoutKeys(json) : json;
+            }
+
+            return responseByteBudget is int budget
+                ? McpResponseBudget.FitPrefix(indexes.Count, kept => Reply(kept, truncated || kept < indexes.Count), budget).Json
+                : Reply(indexes.Count, truncated);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -491,7 +515,8 @@ public sealed class DarlingMcpPgIndexUsageTools
            "nothing happened" otherwise); not_collected, decided above, stays bare. */
         var notice = await DarlingMcpWindowNotice.ReadAsync(
             () => DarlingMcpWindowNotice.Probe(postgres, UsageTable, serverName, start, end, cancellationToken),
-            start, end, UsageTable, emptyAnswer: true, logger: logger, cancellationToken: cancellationToken);
+            start, end, UsageTable, emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
+            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, UsageTable, serverName, start, end, logger, cancellationToken));
 
         var hints = new Dictionary<string, object?>
         {
@@ -507,6 +532,11 @@ public sealed class DarlingMcpPgIndexUsageTools
             hints["effective_start"] = notice.EffectiveStart;
             hints["window_truncated"] = notice.WindowTruncated;
             hints["truncation_note"] = notice.TruncationNote;
+            if (notice.WindowState is { } state)
+            {
+                hints["effective_end"] = notice.EffectiveEnd;
+                hints["window_state"] = state;
+            }
         }
 
         /* This "empty" branch cannot be reached today: snapshots are counted from the same rows the read walks, so two or more
@@ -515,8 +545,7 @@ public sealed class DarlingMcpPgIndexUsageTools
         {
             return await DarlingServerOfflineNote.EmptyAsync(postgres, serverId, displayName, end, McpHelpers.Status(
                 "empty",
-                McpHelpers.QuietUnlessCut(
-                    notice is { IsUnavailable: false, WindowTruncated: true }, notice.EffectiveStart,
+                notice.QuietUnlessCut(
                     factual: $"No indexes were recorded for {displayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} even though "
                         + "collection ran - at least two snapshots exist. Every index on every collected database is "
                         + "under the collector's 64 KB size floor, which is the state of a schema whose indexes are "

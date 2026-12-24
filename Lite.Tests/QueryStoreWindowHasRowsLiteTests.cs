@@ -117,6 +117,7 @@ public sealed class QueryStoreWindowHasRowsLiteTests : IClassFixture<SharedDuckD
     public async Task AnExecutionTypeThatMatchesNothing_UnderAHundredShells_IsAMeasuredZero()
     {
         await SeedShellsAboveAsync("TestDb", ordinary: true);
+        await PerformanceMonitorLite.Tests.WatchedRuns.SeedAsync(_duckDb, _serverId, "TestServer", "query_store", 25);
 
         var answer = JsonDocument.Parse(await McpQueryTools.GetQueryStoreTop(_dataService, _serverManager, execution_type: "Aborted")).RootElement;
 
@@ -124,6 +125,24 @@ public sealed class QueryStoreWindowHasRowsLiteTests : IClassFixture<SharedDuckD
         var message = answer.GetProperty("message").GetString()!;
         Assert.Contains("No Aborted executions", message, StringComparison.Ordinal);
         Assert.Contains("measured zero", message, StringComparison.Ordinal);
+    }
+
+    /// <summary>#12948: a filtered miss over a range no Query Store run read is not a measured zero.</summary>
+    [Fact]
+    public async Task AFilteredMiss_OverARangeWithNoRun_IsUnavailable_AndNotWatched()
+    {
+        /* The store holds a row the filter leaves out. Another collector ran a minute ago, which keeps the server from being offline. */
+        await SeedStoreKeyAsync("TestDb", 1, 1000, "SELECT 1 FROM dbo.t1", Collected);
+        await ExecAsync(@"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+VALUES ($1, $2, $3, 'wait_stats', $4, 10, 'SUCCESS', 0)",
+            _nextId++, _serverId, ServerName, DateTime.SpecifyKind(DateTime.UtcNow.AddMinutes(-1), DateTimeKind.Unspecified));
+
+        var answer = JsonDocument.Parse(await McpQueryTools.GetQueryStoreTop(_dataService, _serverManager, execution_type: "Aborted")).RootElement;
+
+        Assert.Equal("unavailable", answer.GetProperty("status").GetString());
+        Assert.Equal("not_watched", answer.GetProperty("hints").GetProperty("window_state").GetString());
+        Assert.DoesNotContain("measured zero", answer.GetProperty("message").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]

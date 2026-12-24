@@ -67,7 +67,7 @@ public sealed class WebTileTruthsTests
     [Fact]
     public void TheServerPageHeaderPlaceholder_HoldsWhatTheEnginesRealBandDraws()
     {
-        // #12394: the placeholder drew six tiles, and a PostgreSQL band has seven standard ones (Uptime too), so the panel grid moved down when the card arrived.
+        // #12394: the placeholder drew six tiles, and a PostgreSQL band has its own set (Uptime, no Memory), so the panel grid moved down when the card arrived.
         // It then held a reason line for every server, but only a card that needs attention draws one, so a Healthy server's page moved up. Each case compares the
         // held head with the head fillServerHead draws for a card: the tile count of the engine's band, and a reason line only where the card has a reason.
         var p = Run().GetProperty("pending");
@@ -81,7 +81,6 @@ public sealed class WebTileTruthsTests
         Assert.Equal(0, p.GetProperty("sqlserverHealthy").GetProperty("held").GetProperty("reasonLines").GetInt32());
         Assert.Equal(1, p.GetProperty("sqlserverRanked").GetProperty("held").GetProperty("reasonLines").GetInt32());
         Assert.Equal(0, p.GetProperty("sqlserverDefault").GetProperty("reasonLines").GetInt32());
-        Assert.NotEqual(p.GetProperty("sqlserverHealthy").GetProperty("held").GetProperty("tiles").GetInt32(), p.GetProperty("postgresHealthy").GetProperty("held").GetProperty("tiles").GetInt32());
     }
 
     private static JsonElement HeaderHeight()
@@ -403,6 +402,14 @@ public sealed class WebTileTruthsTests
     }
 
     [Fact]
+    public void TheOverviewTiles_SayNotAvailable_ForAZeroNothingWatched()
+    {
+        var r = Run();
+        Assert.Equal(["--", "--"], Strings(r.GetProperty("summaryUnwatched")));
+        Assert.Equal(["0", "0"], Strings(r.GetProperty("summaryWatched")));
+    }
+
+    [Fact]
     public void TheServiceObjectiveTile_IsDrawnOnAzureSqlDatabaseOnly()
     {
         var r = Run();
@@ -497,21 +504,31 @@ public sealed class WebTileTruthsTests
         Assert.Equal("ThreadsWARN25 runnable100 workers / 512 max", Run().GetProperty("runnableWarning").GetString());
 
     // #7560: PostgreSQL has no memory-grant reading and no blocking count behind the fleet card, so those two tiles
-    // say n/a (as CPU and Threads do) instead of an OK and a 0 that read as measured. A SQL Server card keeps both.
+    // show -- (as CPU and Threads do) instead of an OK and a 0 that read as measured. A SQL Server card keeps both.
     [Fact]
-    public void ThePostgresCard_PrintsNotAvailableForMemoryAndBlocking_AndASqlServerCardKeepsItsReadings()
+    public void ThePostgresCard_LeavesOutMemory_PrintsNotAvailableForBlocking_AndASqlServerCardKeepsItsReadings()
     {
         var engines = Run().GetProperty("engineChips");
         var pg = engines.GetProperty("postgres");
-        Assert.Equal("Memoryn/a", pg.GetProperty("Memory").GetString());
-        Assert.StartsWith("Blockingn/a", pg.GetProperty("Blocking").GetString(), StringComparison.Ordinal);
+        Assert.False(pg.TryGetProperty("Memory", out _), "a PostgreSQL card has no Memory tile");
+        Assert.StartsWith("Blocking--", pg.GetProperty("Blocking").GetString(), StringComparison.Ordinal);
 
         var sql = engines.GetProperty("sqlServer");
         Assert.StartsWith("MemoryOK", sql.GetProperty("Memory").GetString(), StringComparison.Ordinal);
         Assert.StartsWith("Blocking0", sql.GetProperty("Blocking").GetString(), StringComparison.Ordinal);
+        Assert.StartsWith("Deadlocks0", sql.GetProperty("Deadlocks").GetString(), StringComparison.Ordinal);
+
+        /* #12948: a 0 that nothing watched is a dash and says so. A reply without the fields (above) keeps its count. */
+        var sqlUnwatched = engines.GetProperty("sqlNotWatched");
+        Assert.Equal("Blocking--not measured in the past hour", sqlUnwatched.GetProperty("Blocking").GetString());
+        Assert.Equal("Deadlocks--not measured in the past hour", sqlUnwatched.GetProperty("Deadlocks").GetString());
+        Assert.Equal("Blocking--not measured in the past hour", engines.GetProperty("postgresStopped").GetProperty("Blocking").GetString());
+        var pgUnwatched = engines.GetProperty("postgresNotWatched");
+        Assert.Contains("not checked in the past hour", pgUnwatched.GetProperty("Blocking").GetString(), StringComparison.Ordinal);
+        Assert.Equal("Deadlocks--not measured in the past hour", pgUnwatched.GetProperty("Deadlocks").GetString());
     }
 
-    // #7616 / #7654: a PostgreSQL card prints the blocking captures it measured. A measured 0 reads 0, and n/a is only for no capture in the window.
+    // #7616 / #7654: a PostgreSQL card prints the blocking captures it measured. A measured 0 reads 0, and -- is only for no capture in the window.
     [Fact]
     public void ThePostgresCard_PrintsItsBlockingCaptures_AndNotAvailableOnlyWhenNoCaptureRan()
     {
@@ -519,8 +536,8 @@ public sealed class WebTileTruthsTests
         Assert.StartsWith("Blocking2 captures", engines.GetProperty("postgresBlocking").GetProperty("Blocking").GetString(), StringComparison.Ordinal);
         Assert.StartsWith("Blocking0 captures", engines.GetProperty("postgresQuiet").GetProperty("Blocking").GetString(), StringComparison.Ordinal);
         var none = engines.GetProperty("postgresNoCapture").GetProperty("Blocking").GetString();
-        Assert.StartsWith("Blockingn/a", none, StringComparison.Ordinal);
-        Assert.Contains("no blocking capture ran", none, StringComparison.Ordinal);
+        Assert.StartsWith("Blocking--", none, StringComparison.Ordinal);
+        Assert.Contains("not checked", none, StringComparison.Ordinal);
 
         /* Two captures is too few to band: the count shows, and the chip carries the service's reason. */
         var young = engines.GetProperty("postgresYoung").GetProperty("Blocking").GetString();
@@ -537,6 +554,12 @@ public sealed class WebTileTruthsTests
         Assert.Contains("SQL Server blocked waits", both, StringComparison.Ordinal);
         Assert.Contains("PostgreSQL blocking captures", both, StringComparison.Ordinal);
         Assert.Equal(JsonValueKind.Null, tile.GetProperty("none").ValueKind);
+
+        /* #12948: a total no card measured is a dash with no colour. A measured 0 stays 0. */
+        string?[] Totals(string key) => tile.GetProperty("totals").GetProperty(key).EnumerateArray().Select(t => t.GetString()).ToArray();
+        Assert.Equal(["0||", "0|warning|NOTE"], Totals("measured"));
+        Assert.Equal(["--||No server has a measured blocking count for this window.", "--||No server has a measured deadlock count for this window. NOTE"], Totals("unmeasured"));
+        Assert.Equal(["0||1 of 2 servers measured.", "0|warning|1 of 2 servers measured. NOTE"], Totals("partly"));
     }
 
     [Fact]

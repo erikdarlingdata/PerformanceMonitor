@@ -20,6 +20,7 @@
 import { el, mount, apiGet, currentStore, setStore, setFrontDoor, frontDoor, storeHash, splitStoreHash, networkErrorText } from "./util.js";
 import { setStoreScope } from "./viewer-local.js";
 import { peekSession, getSession, onFirstGoodSession } from "./views-api.js";
+import { askBeforeLeaving } from "./unsaved-edits.js";
 
 const REMEMBER_KEY = "darling.frontDoor.store";
 
@@ -189,7 +190,7 @@ function paintPicker() {
     })
   );
   if (currentStore()) select.value = currentStore();
-  select.addEventListener("change", () => switchStore(select.value));
+  select.addEventListener("change", () => switchStore(select.value, () => { select.value = currentStore(); }));
   mount(pickerHost, [
     el("label", { class: "store-picker-label", for: "store-picker-select", text: "Store" }),
     select,
@@ -199,8 +200,10 @@ function paintPicker() {
 
 /** Picks another store and reloads the page on the same route inside it. A full reload, because the views list, the alert
     counts and the other things the shell holds for the page all belong to the store that was left. */
-export function switchStore(name) {
+export function switchStore(name, onStay) {
   if (!name || name === currentStore()) return;
+  /* Asked before the store changes: an editor that stays must still save to its own store. */
+  if (askBeforeLeaving(() => switchStore(name), onStay)) return;
   const route = splitStoreHash(location.hash).hash || "#/fleet";
   chooseStore(name);
   location.hash = storeHash(route, name);

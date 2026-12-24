@@ -83,7 +83,8 @@ public sealed class DarlingMcpQueryStoreRegressionsBudgetLiveTests
             Assert.Equal(3, smallParsed.RootElement.GetProperty("regressions").GetArrayLength());
             Assert.True(smallParsed.RootElement.GetProperty("truncated").GetBoolean());
 
-            var wideJson = await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(postgres, ServerName, limit: 50);
+            var wideJson = await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(
+                postgres, ServerName, 24, DatabaseFilter.One(null), 50, false, null, null, ct);
             using var wideParsed = JsonDocument.Parse(wideJson);
             Assert.Equal(RegressedQueryCount, wideParsed.RootElement.GetProperty("regression_count").GetInt32());
             Assert.Equal(RegressedQueryCount, wideParsed.RootElement.GetProperty("returned_count").GetInt32());

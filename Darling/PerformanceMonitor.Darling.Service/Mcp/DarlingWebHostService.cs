@@ -1297,6 +1297,9 @@ public sealed class DarlingWebHostService : BackgroundService
                this is a method the live-HTTP test calls too rather than a block copied into it. */
             ConfigureResponseCompression(builder.Services);
 
+            /* #12805: the tolerance the web's PerfCast read reports, as the MCP host registers it. */
+            builder.Services.AddSingleton(new PerfCastGuardrailSetting(config.PerfCast.GuardrailToleranceCpuPoints));
+
             _app = builder.Build();
             /* #4214 part 2 / round-1 review Low 3: trimmed copy, not config.Postgres itself — see the
                matching comment at DarlingMcpHostService.cs's AddSingleton(PostgresConfig) registration. */

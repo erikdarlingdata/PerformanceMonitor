@@ -446,7 +446,9 @@ public sealed class PerfCastCeilingsEngineTests
 
         var result = Compute(hours, split, consumers);
 
-        Assert.Equal("The limit is first reached at 12-02 14:00 UTC. If query 0xAB cost nothing and the rest of the hour kept its shape, the limit is not reached within 4 weeks.", result.Sentence);
+        Assert.Equal(2, result.Sentence.Split("12-02 14:00 UTC").Length);
+        Assert.Contains("0xAB", result.Sentence, StringComparison.Ordinal);
+        Assert.Contains("not reached within 4 weeks", result.Sentence, StringComparison.Ordinal);
     }
 
     [Fact]

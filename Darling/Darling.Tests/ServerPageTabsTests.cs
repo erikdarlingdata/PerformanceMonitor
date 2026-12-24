@@ -882,8 +882,8 @@ public sealed class ServerPageTabsTests
     {
         var js = ServerTabsJs;
 
-        Assert.Contains("are in the desktop viewer, not on this page", js, StringComparison.Ordinal);
-        Assert.Contains("Plan analysis, cached-plan retrieval", js, StringComparison.Ordinal);
+        Assert.Contains("are in the desktop viewer.", js, StringComparison.Ordinal);
+        Assert.Contains("Fetching a plan from the server", js, StringComparison.Ordinal);
 
         /* The note renders — a `note` field with no renderer is the same silence in a different place. */
         Assert.Contains("const strip = captionStrip(note);", js, StringComparison.Ordinal);
@@ -936,19 +936,8 @@ public sealed class ServerPageTabsTests
         var panels = ReadRepoFileLf(Path.Combine(
             "Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "panels.js"));
         Assert.Contains("desc.emptyText || \"No rows in this window.\"", panels, StringComparison.Ordinal);
-        Assert.Contains("if (!points.length && desc.emptyText) return emptyStrip(desc.emptyText);", panels, StringComparison.Ordinal);
+        Assert.Contains("if (!points.length && desc.emptyText) return dataClaimStrip(data, desc) || emptyStrip(desc.emptyText);", panels, StringComparison.Ordinal);
 
-        /* And vizStat's twin of that guard (#2530). Several PostgreSQL reads answer their HEALTHY case with a
-           data body carrying prose under `finding` and NONE of the summary keys — get_pg_xmin_horizon's
-           {status:"empty", finding} is the type. That is not the {status,message} envelope, so
-           classifyResponse calls it data, it reaches a viz, and a tile set over keys the body does not have
-           renders as a row of em-dashes that says nothing. All-null is the only state where the descriptor's
-           sentence beats the tiles, so that is exactly when it wins; a descriptor with no emptyText — every
-           stored view, and every SQL Server tile on this page — falls through unchanged. */
-        Assert.Contains(
-            "if (desc.emptyText && stats.every((s) => getPath(data, s.key) == null)) return emptyStrip(desc.emptyText);",
-            panels,
-            StringComparison.Ordinal);
         Assert.Contains("function stat(title, read, params, stats, subtitle, span = 1, emptyText, extra = null) {", js, StringComparison.Ordinal);
     }
 
@@ -1043,7 +1032,7 @@ public sealed class ServerPageTabsTests
 
         var problems = new List<string>();
 
-        /* The one duplicate with an argument: registry/tab -> the read, and the parameter that makes the
+        /* The duplicates with an argument: registry/tab -> the read, and the parameter or key that makes the
            second fetch a different question. Keyed on both halves because a read duplicated on some OTHER
            tab is not what this argument was made about. */
         var parameterisedTwice = new Dictionary<string, (string Read, string Distinguisher)>(StringComparer.Ordinal)
@@ -1051,6 +1040,8 @@ public sealed class ServerPageTabsTests
             ["POSTGRES_TABS/storage"] = ("get_pg_index_bloat", "answered_only: true"),
             /* #6158: the system_health CPU chart reads the whole window as time buckets, the entries table the newest rows. */
             ["SERVER_TABS/events"] = ("get_health_parser_system_health", "chart: true"),
+            /* #12904: the log row asks for errors, the vacuum row for the autovacuum family (TIMELINE_READ_PARAMS in pg-timeline-model.js). */
+            ["POSTGRES_TABS/timeline"] = ("get_pg_log_events", "vacuum: \"get_pg_log_events\""),
         };
 
         var exemptionsUsed = new HashSet<string>(StringComparer.Ordinal);

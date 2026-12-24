@@ -114,7 +114,7 @@ try {
   // column position moves with the grid's leading columns (and with whether the seat can edit).
   const metricIndex = (main) => {
     const t = main.all("table")[0];
-    const i = t ? t.children[0].children[0].children.findIndex((th) => th.textContent.trim().startsWith("Metric")) : -1;
+    const i = t ? t.children[0].children[0].children.findIndex((th) => th.textContent.trim().startsWith("Alert Type")) : -1;
     if (i < 0) throw new Error("the Alert History grid has no Metric header");
     return i;
   };

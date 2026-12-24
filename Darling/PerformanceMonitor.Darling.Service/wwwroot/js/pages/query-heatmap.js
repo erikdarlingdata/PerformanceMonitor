@@ -218,7 +218,8 @@ export function renderHeatmapBody(data, opts) {
     for (let s = 1; s <= HEATMAP_SHADES; s++) swatches.push(el("span", { class: "qh-cell qh-swatch qh-band-" + s, "aria-hidden": "true" }));
     const legend = el("div", { class: "qh-legend muted" }, [
       el("span", { class: "qh-cell qh-swatch qh-empty", "aria-hidden": "true" }),
-      el("span", { text: " none   1 " }),
+      el("span", { text: " none " }),
+      el("span", { text: " 1 " }),
       ...swatches,
       el("span", { text: " " + grid.max.toLocaleString("en-US") + " queries (log scale). Each column is " + grid.binMinutes + " minutes; " + metric.top + " are at the top." }),
     ]);
@@ -290,8 +291,8 @@ export function queryHeatmapCard({ server, hours, label, columns, emptyText, emp
       params,
       /* viz stays "table": the page's window note, source wording and database chip key off it. `render` draws the grid in its place. */
       viz: "table",
-      /* #9116: the cut-window strip says where the heat map starts, from effective_start to the window's end. */
-      floorSpan: { subject: "The heat map", endKey: "window_end" },
+      /* #9116: the cut-window strip says where the heatmap starts, from effective_start to the window's end. */
+      floorSpan: { subject: "The heatmap", endKey: "window_end" },
       render: (data, desc) => renderHeatmapBody(data, { server, columns, desc, signal: mine.signal }),
       /* #11981: while it loads, and when it ends empty or failed, the body holds the height of the grid it draws (app.css `.loading-heatmap`). */
       loadingViz: "heatmap",

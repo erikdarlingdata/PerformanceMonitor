@@ -357,6 +357,21 @@ try {
     reasonKept: reasonBox() ? reasonBox().value : null,
   };
 
+  /* #12974: a reason over the limit stays whole in the box, shows its count, and is refused in words with nothing sent. */
+  closes.length = 0;
+  const long = "x".repeat(501);
+  reasonBox().value = long;
+  reasonBox().handlers.input({ type: "input" });
+  out.longReason = {
+    cuts: "maxlength" in reasonBox().attrs,
+    count: all(main, "span").filter((n) => n.attrs["data-over-limit"] === "1").map((n) => n.textContent),
+  };
+  closeButton().handlers.click({ type: "click" });
+  await settle();
+  out.longReason.puts = closes.length;
+  out.longReason.kept = reasonBox().value === long;
+  out.longReason.status = all(main, "div").find((d) => d.attrs["data-close-status"] === "1").textContent;
+
   /* #7987: the service refuses the close (a 409 with its sentence) after the poll has redrawn the form: the rebuilt button is enabled
      again, the sentence is shown under it, the reason stays in the box, and the list is not re-read. */
   reasonBox().value = "The CPU spike was one report run by hand";

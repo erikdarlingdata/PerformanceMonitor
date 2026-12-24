@@ -477,6 +477,12 @@
       "expect": {}
     },
     {
+      "name": "perfcast",
+      "hash": "#/perfcast",
+      "nav": "perfcast",
+      "expect": {}
+    },
+    {
       "name": "sweeps",
       "hash": "#/sweeps",
       "nav": "sweeps",

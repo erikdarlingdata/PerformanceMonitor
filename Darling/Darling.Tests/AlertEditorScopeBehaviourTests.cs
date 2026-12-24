@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
@@ -56,6 +57,67 @@ public sealed class AlertEditorScopeBehaviourTests
     }
 
     private static string[] Strings(JsonElement e) => e.EnumerateArray().Select(x => x.GetString()!).ToArray();
+
+    [Theory]
+    [InlineData("breach", "Samples to fire must be at least 1.")]
+    [InlineData("clear", "Samples to resolve must be at least 1.")]
+    [InlineData("interval", "The evaluation interval must be at least 30 seconds.")]
+    public void TextThatIsNotAWholeNumberInRange_BlocksTheSaveAndThePreview(string box, string message)
+    {
+        // #12950: the typed text is refused, not replaced by another number. A box the browser cannot read is not blank.
+        foreach (var r in Run().GetProperty(box).EnumerateArray())
+        {
+            Assert.Equal(message, r.GetProperty("blocker").GetString());
+            Assert.False(r.GetProperty("previews").GetBoolean());
+        }
+    }
+
+    [Fact]
+    public void AWholeNumberInRange_AndABlankInterval_AreSaved()
+    {
+        var good = Run().GetProperty("good");
+        Assert.All(good.EnumerateArray(), r => Assert.Equal(JsonValueKind.Null, r.GetProperty("blocker").ValueKind));
+        Assert.Equal(3, good[0].GetProperty("hysteresis").GetProperty("breachSamples").GetInt32());
+        Assert.Equal(90, good[1].GetProperty("interval").GetInt32());
+        Assert.Equal(JsonValueKind.Null, good[2].GetProperty("interval").ValueKind);
+    }
+
+    [Fact]
+    public void AnUnreadableThresholdBox_BlocksTheSave()
+    {
+        // #12950: the browser gives "" for text it cannot read, which would save the rule with no critical threshold.
+        Assert.Contains("critical threshold", Run().GetProperty("critical").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AGroupedRule_SavesItsStoredDefinition_UntilASettingChanges()
+    {
+        var shape = Run();
+        Assert.True(JsonElement.DeepEquals(shape.GetProperty("groupedStored"), shape.GetProperty("groupedUnchanged")));
+
+        var changed = shape.GetProperty("groupedChanged");
+        Assert.False(changed.GetProperty("metric").TryGetProperty("groupBy", out _));
+        Assert.Equal(2000, changed.GetProperty("predicate").GetProperty("warnThreshold").GetInt32());
+
+        // The preview tests the unchanged rule by its id, because a sent definition with a groupBy is refused.
+        var preview = shape.GetProperty("groupedPreviewUnchanged");
+        Assert.Equal(12, preview.GetProperty("rule_id").GetInt32());
+        Assert.False(preview.TryGetProperty("definition", out _));
+        Assert.True(shape.GetProperty("groupedPreviewChanged").TryGetProperty("definition", out _));
+    }
+
+    [Fact]
+    public void ANewRule_StartsWithTheViewersValues_AndAStoredRuleKeepsItsOwn()
+    {
+        var shape = Run();
+        double[] Starts(string key) => shape.GetProperty(key).EnumerateArray().Select(v => v.GetDouble()).ToArray();
+
+        Assert.Equal(new[] { 0.25, 3, 2 }, Starts("startsNew"));
+        Assert.Equal(new[] { 0.25, 3, 2 }, Starts("startsSeeded"));
+        Assert.Equal(new double[] { 6, 5, 4 }, Starts("startsStored"));
+        // A definition that leaves them out runs with the backend's defaults, so the editor shows those.
+        Assert.Equal(new double[] { 1, 1, 1 }, Starts("startsStoredBare"));
+    }
 
     [Fact]
     public void AServersListWithNoMode_LoadsAsServers_AndSavesThatMode()

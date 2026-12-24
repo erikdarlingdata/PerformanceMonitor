@@ -151,6 +151,20 @@ const scenarios = {
     answer = () => data({ server: "SRV1", hours_back: 6, events: [ev(at(1, 5), 1, 0), ev(at(2, 5), 0, 1)] });
     return modules.tabs.memoryPressurePanels("SRV1", { hours: 6, label: "last 6 hours" });
   },
+  // #13021: only normal samples, over a range that was watched in part.
+  quietpartly: () => {
+    answer = () => data({
+      server: "SRV1", hours_back: 6, window_truncated: true, window_state: "partly_watched", effective_start: "2026-01-02T12:30:00Z",
+      truncation_note: "Only 2026-01-02 12:30 to 2026-01-02 14:00 was watched.", events: [ev(at(1, 5), 1, 0)],
+    });
+    return modules.tabs.memoryPressurePanels("SRV1", { hours: 6, label: "last 6 hours" });
+  },
+  // #13021: nothing stored, over a range nobody watched.
+  unwatched: () => {
+    const said = "The memory_pressure_events collector did not run in this range, so nothing was watched.";
+    answer = () => data({ status: "unavailable", message: "No memory pressure events found in the requested time range. " + said, hints: { window_truncated: true, window_state: "not_watched", truncation_note: said } });
+    return modules.tabs.memoryPressurePanels("SRV1", { hours: 6, label: "last 6 hours" });
+  },
   // A data answer the server stamped with a partial-window note (#4966): the grid draws it once, the chart draws none.
   floor: () => {
     answer = () => data({
@@ -165,6 +179,11 @@ const scenarios = {
     answer = (url) => data(tool(url) === "get_memory_pressure_events" ? { events: [] } : {});
     const tab = modules.tabs.SERVER_TABS.find((t) => t.id === "memory");
     return tab.build("SRV1", { hours: 24, label: "last 24 hours" });
+  },
+  // Nothing was collected for the range: neither panel may say the server had no pressure.
+  unavailable: () => {
+    answer = () => data({ status: "unavailable", message: "Nothing was collected in this window, so it says nothing about memory pressure." });
+    return modules.tabs.memoryPressurePanels("SRV1", { hours: 6, label: "last 6 hours" });
   },
   empty: () => {
     answer = () => data({ status: "empty", message: "No memory pressure events found in the requested time range." });
@@ -197,7 +216,7 @@ console.log(JSON.stringify({
   notices: all(root, "div").filter((n) => n.className === "strip notice").map((n) => n.textContent),
   /* #7558: the chart's note on what a 0 hour means only explains the chart, so it is the quiet caption, not the yellow notice. */
   captions: all(root, "div").filter((n) => n.className === "strip source").map((n) => n.textContent),
-  empties: all(root, "div").filter((n) => n.className === "strip empty").map((n) => n.textContent),
+  empties: all(root, "div").filter((n) => /^strip empty( |$)/.test(n.className || "")).map((n) => n.textContent),
   errors: all(root, "div").filter((n) => n.className === "strip error").map((n) => n.textContent),
   fetches,
   rejections,

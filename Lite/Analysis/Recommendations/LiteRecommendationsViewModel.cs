@@ -110,8 +110,8 @@ public sealed class LiteRecommendationCardViewModel
     /// <summary>Whether a database line should be shown at all.</summary>
     public bool HasDatabase => Core.HasDatabase;
 
-    /// <summary>The operator-facing advice prose.</summary>
-    public string? AdviceText => Core.AdviceText;
+    /// <summary>The operator-facing advice prose, shown without the markdown backticks that the stored text keeps (#12805).</summary>
+    public string? AdviceText => Core.AdviceText?.Replace("`", "", StringComparison.Ordinal);
 
     /// <summary>Whether there is advice prose to render.</summary>
     public bool HasAdvice => Core.HasAdvice;
@@ -322,6 +322,21 @@ public sealed class LiteRecommendationsViewModel
             return new(Array.Empty<LiteRecommendationSectionViewModel>(), LiteRecommendationsState.Empty, string.Empty);
 
         return new(GroupByIncident(list, serverClock ?? ServerClock.Utc), LiteRecommendationsState.Loaded, string.Empty);
+    }
+
+    /// <summary>
+    /// The view-model of a pass that just ran (#12948). <paramref name="notAllClear"/> says why its empty result is not "All clear"
+    /// (<see cref="WindowCoverage.NotAllClearNote"/>): with no card it takes the all-clear's place, and with cards it joins the note above them.
+    /// </summary>
+    public static LiteRecommendationsViewModel FromGenerated(
+        IReadOnlyList<LiteRecommendationItem> items, ServerClock? serverClock, string? notAllClear, string? replicaNote)
+    {
+        if (notAllClear is not null && items.Count == 0)
+        {
+            return WindowEmpty(string.IsNullOrWhiteSpace(replicaNote) ? notAllClear : notAllClear + " " + replicaNote);
+        }
+
+        return FromItems(items, serverClock).WithReplicaNote(string.Join(" ", new[] { notAllClear, replicaNote }.Where(n => !string.IsNullOrWhiteSpace(n))));
     }
 
     /// <summary>

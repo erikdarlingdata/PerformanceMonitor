@@ -119,6 +119,11 @@ public sealed class DarlingPgDatabaseStatsLiveTests
             await SeedAsync(connection, ct, MinutesAgo(60 * 24 * 10), "idledb", 1_000, 10, 100, 9_900, 0, 0, 0, null);
             var t1 = t0.AddSeconds(60);
             await SeedAsync(connection, ct, t1, "idledb", 1_000, 10, 100, 9_900, 0, 0, 0, null);
+            /* #12948: the claim also needs the collector's runs from one end of the window to the other. */
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected) "
+                + "SELECT row_number() OVER (), $1, $2, 'pg_database_stats', t, 12, 'SUCCESS', 0 FROM generate_series($3::timestamp, $4::timestamp, interval '10 minutes') AS t",
+                ServerId, ServerName, DarlingMcpTestData.Naive(MinutesAgo(250)), DarlingMcpTestData.Naive(MinutesAgo(0)));
 
             var quiet = JsonDocument.Parse(
                 await DarlingMcpPgDatabaseTools.GetPgDatabaseStats(dataSource, ServerName, 4)).RootElement;
@@ -402,6 +407,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM pg_database_stats WHERE server_id = $1", ServerId);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", ServerId);
         await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM config_monitored_servers WHERE server_id = $1", ServerId);
     }

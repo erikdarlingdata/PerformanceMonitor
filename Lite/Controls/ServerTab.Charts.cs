@@ -91,13 +91,15 @@ public partial class ServerTab : UserControl
     /// constant "Available", not a reading, so it reads n/a there.
     /// </summary>
     internal static string SystemMemoryStateText(string storedState, bool isAzureSqlDatabase) =>
-        isAzureSqlDatabase ? ServerHardwareScope.NotApplicable : storedState;
+        isAzureSqlDatabase ? ServerHardwareScope.NotApplicable
+            : string.IsNullOrWhiteSpace(storedState) ? "--" : storedState;
 
     /// <summary>
     /// The Memory Overview's SQL memory model. An Azure SQL Database stores "N/A", shown as n/a like the other figures it cannot read.
     /// </summary>
     internal static string? MemoryModelText(string? model) =>
-        string.Equals(model, "N/A", StringComparison.OrdinalIgnoreCase) ? ServerHardwareScope.NotApplicable : model;
+        string.IsNullOrWhiteSpace(model) ? "--"
+            : string.Equals(model, "N/A", StringComparison.OrdinalIgnoreCase) ? ServerHardwareScope.NotApplicable : model;
 
 
     /// <summary>
@@ -159,6 +161,13 @@ public partial class ServerTab : UserControl
             otherPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("OtherCpu"));
             ChartStyle.StyleScatter(otherPlot);
             _cpuHover?.Add(otherPlot, "Other");
+
+            var totalCpu = data.Select(d => d.TotalCpu.HasValue ? (double)d.TotalCpu.Value : double.NaN).ToArray();
+            var totalPlot = CpuChart.Plot.Add.TimeSeries(times, totalCpu);
+            totalPlot.LegendText = "Total";
+            totalPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("TotalCpu"));
+            ChartStyle.StyleScatter(totalPlot);
+            _cpuHover?.Add(totalPlot, "Total");
         }
 
         /* A point whose stored wall time names two instants sits at the first of them, so the hover words it
@@ -219,6 +228,13 @@ public partial class ServerTab : UserControl
         ChartStyle.StyleScatter(bpPlot);
         _memoryHover?.Add(bpPlot, "Buffer Pool");
 
+        var planCache = data.Select(d => d.PlanCacheMb / 1024.0).ToArray();
+        var planCachePlot = MemoryChart.Plot.Add.TimeSeries(times, planCache);
+        planCachePlot.LegendText = "Plan Cache";
+        planCachePlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("PlanCache"));
+        ChartStyle.StyleScatter(planCachePlot);
+        _memoryHover?.Add(planCachePlot, "Plan Cache");
+
         /* Memory grants trend line — show zero line when no grant data */
         double[] grantTimes, grantMb;
         if (grantData.Count > 0)
@@ -243,7 +259,7 @@ public partial class ServerTab : UserControl
         ReapplyAxisColors(MemoryChart);
         MemoryChart.Plot.YLabel("GB");
 
-        var maxVal = MemoryOverviewYMax(totalMem, targetMem, bufferPool, grantMb);
+        var maxVal = MemoryOverviewYMax(totalMem, targetMem, bufferPool, planCache, grantMb);
         SetChartYLimitsWithLegendPadding(MemoryChart, 0, maxVal);
 
         ShowChartLegend(MemoryChart);
@@ -478,6 +494,10 @@ public partial class ServerTab : UserControl
 
         MemoryPressureEventsChart.Refresh();
         ShowEngineGap(MemoryPressureEventsNoDataMessage, "memory_pressure_events", pressureRows.Count, keepsOwnEmptyText: true);
+        /* #12805: the text stands in the plot's place, as on every other empty card, not over its gridlines. */
+        MemoryPressureEventsChart.Visibility = MemoryPressureEventsNoDataMessage.Visibility == System.Windows.Visibility.Visible
+            ? System.Windows.Visibility.Hidden
+            : System.Windows.Visibility.Visible;
     }
 
     private void UpdateTempDbChart(List<TempDbRow> data, int hoursBack, DateTime? fromDate, DateTime? toDate)
@@ -831,6 +851,7 @@ public partial class ServerTab : UserControl
     {
         ClearChart(LockWaitTrendChart);
         ApplyTheme(LockWaitTrendChart);
+        GivePlotBack(LockWaitTrendChart, data.Count > 0);
 
         DateTime rangeStart, rangeEnd;
         if (fromDate.HasValue && toDate.HasValue)
@@ -893,6 +914,7 @@ public partial class ServerTab : UserControl
     {
         ClearChart(BlockingTrendChart);
         ApplyTheme(BlockingTrendChart);
+        GivePlotBack(BlockingTrendChart, data.Count > 0);
 
         /* Calculate X-axis range based on selected time window */
         DateTime rangeStart, rangeEnd;
@@ -978,6 +1000,7 @@ public partial class ServerTab : UserControl
     {
         ClearChart(DeadlockTrendChart);
         ApplyTheme(DeadlockTrendChart);
+        GivePlotBack(DeadlockTrendChart, data.Count > 0);
 
         /* Calculate X-axis range based on selected time window */
         DateTime rangeStart, rangeEnd;
@@ -992,7 +1015,7 @@ public partial class ServerTab : UserControl
         }
 
         _deadlockTrendHover?.Clear();
-        EmptyState.Show(DeadlockTrendChart, data.Count == 0, "No deadlocks in the selected time window.", clearOfBaseline: true);
+        EmptyState.Show(DeadlockTrendChart, data.Count == 0, NoDeadlocksText, clearOfBaseline: true);
         if (data.Count == 0)
         {
             /* No deadlocks — show a flat line at zero so the chart looks active */
@@ -1073,6 +1096,7 @@ public partial class ServerTab : UserControl
     {
         ClearChart(CurrentWaitsDurationChart);
         ApplyTheme(CurrentWaitsDurationChart);
+        GivePlotBack(CurrentWaitsDurationChart, data.Count > 0);
 
         DateTime rangeStart, rangeEnd;
         if (fromDate.HasValue && toDate.HasValue)
@@ -1120,6 +1144,7 @@ public partial class ServerTab : UserControl
     {
         ClearChart(CurrentWaitsBlockedChart);
         ApplyTheme(CurrentWaitsBlockedChart);
+        GivePlotBack(CurrentWaitsBlockedChart, data.Count > 0);
 
         DateTime rangeStart, rangeEnd;
         if (fromDate.HasValue && toDate.HasValue)
@@ -1280,7 +1305,7 @@ public partial class ServerTab : UserControl
         MarkDiscontinuities(QueryStoreDurationTrendChart, discontinuities);
 
         QueryStoreDurationTrendChart.Plot.Axes.DateTimeTicksBottomUtc(GetPickerZone);
-        QueryStoreDurationTrendChart.Plot.Axes.SetLimitsX(ChartXStart(QueryStoreDurationTrendChart.Plot, xMin, xMax), xMax);
+        QueryStoreDurationTrendChart.Plot.Axes.SetLimitsX(PerformanceMonitor.Ui.ChartAxisStart.CoverFirstInterval(QueryStoreDurationTrendChart.Plot, ChartXStart(QueryStoreDurationTrendChart.Plot, xMin, xMax), xMin, xMax), xMax);
         ReapplyAxisColors(QueryStoreDurationTrendChart);
         QueryStoreDurationTrendChart.Plot.YLabel("ms/sec");
         SetChartYLimitsWithLegendPadding(QueryStoreDurationTrendChart, 0, values.Max());
@@ -1512,6 +1537,20 @@ public partial class ServerTab : UserControl
         MarkAllZero(chart); // #8144: a cleared chart has drawn nothing, so the card stops saying "0 throughout"
     }
 
+    /* While the note's box is over the charts, they say nothing of their own. The note shows only with no rows. */
+    private void SilenceChartsUnder(System.Windows.Controls.TextBlock note, params ScottPlot.WPF.WpfPlot[] charts)
+    {
+        if (note.Visibility != Visibility.Visible)
+            return;
+
+        foreach (var chart in charts)
+        {
+            ClearChart(chart);
+            ApplyTheme(chart);
+            chart.Refresh();
+        }
+    }
+
     /// <summary>
     /// Sets up an empty chart with dark theme, Y-axis label, legend, and "No Data" annotation.
     /// Matches Full Dashboard behavior for consistent UX.
@@ -1554,7 +1593,7 @@ public partial class ServerTab : UserControl
         var allZero = true;
         foreach (var plottable in chart.Plot.PlottableList)
         {
-            if (!plottable.LegendItems.Any()) continue;
+            if (!plottable.LegendItems.Any() || PerformanceMonitor.Ui.ChartAxisStart.IsBaseline(plottable)) continue;
             var limits = plottable.GetAxisLimits();
             if (!double.IsFinite(limits.Bottom) || !double.IsFinite(limits.Top)) continue;
             seen = true;
@@ -1577,9 +1616,11 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>One plain line in the chart card's subtitle, as the tempdb chart's log holder line (#8881); null or empty clears it and the card takes no room for it.</summary>
-    private static void SetCardNote(ScottPlot.WPF.WpfPlot chart, string? text)
+    private static void SetCardNote(ScottPlot.WPF.WpfPlot chart, string? text, string? detail = null)
     {
-        if (CardOf(chart) is { } card) card.Subtitle = text ?? string.Empty;
+        if (CardOf(chart) is not { } card) return;
+        card.Subtitle = text ?? string.Empty;
+        card.SubtitleDetail = detail;
     }
 
     /// <summary>The blocking charts name the collector that answered ("blocked-process-report" or "DMV snapshot") in their card's subtitle; null or no recognised source clears it.</summary>
@@ -1647,7 +1688,14 @@ public partial class ServerTab : UserControl
            is this tab. */
         var (hoursBack, fromDate, toDate) = GetCurrentWindowUtc();
         var (rangeStart, rangeEnd) = GetChartWindow(hoursBack, fromDate, toDate);
-        chart.Plot.Axes.SetLimitsX(ChartXStart(chart.Plot, rangeStart, rangeEnd), rangeEnd.ToOADate());
+        var axisStart = ChartXStart(chart.Plot, rangeStart, rangeEnd);
+        /* #13035: the Query Store trend's first interval can begin before the range, and a reset keeps it in view. */
+        if (ReferenceEquals(chart, QueryStoreDurationTrendChart))
+        {
+            axisStart = PerformanceMonitor.Ui.ChartAxisStart.CoverFirstInterval(chart.Plot, axisStart, rangeStart.ToOADate(), rangeEnd.ToOADate());
+        }
+
+        chart.Plot.Axes.SetLimitsX(axisStart, rangeEnd.ToOADate());
         chart.Plot.Axes.AutoScaleY();
         chart.Refresh();
         _chartHelper.ResetUserView(chart); // #10090: the reset view is the one a refresh keeps
@@ -1746,7 +1794,13 @@ public partial class ServerTab : UserControl
         double xMax = rangeEnd.ToOADate();
 
         /* #8644: a window with no rows is the one empty look, not an empty plot on the default -10 to 10 axes. */
-        if (data.Count == 0) { RefreshEmptyChart(CollectorDurationChart, "Collector Duration", ""); return; }
+        /* #12805: the chart keeps only successful runs, so the Collection Log beside it can list runs while this is empty. */
+        if (data.Count == 0)
+        {
+            _chartHelper.RefreshSentenceChart(CollectorDurationChart, "No successful run in this window.", "");
+            MarkAllZero(CollectorDurationChart);
+            return;
+        }
 
         /* One series per collector, each point a bucket's slowest successful run (the read keeps only the runs the chart
            has always drawn: SUCCESS with a duration). */

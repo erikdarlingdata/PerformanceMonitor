@@ -162,13 +162,13 @@ VALUES ($1,$2,$3,$4,$5,'Data File Auto Grow',1500000,256)",
         });
 
     [Fact]
-    public async Task AServerWithNoCollectionAtAll_IsEmptyWithTheNotice_AgainstDevPostgres() =>
+    public async Task AServerWithNoCollectionAtAll_IsUnavailableWithTheNotice_AgainstDevPostgres() =>
         await RunTraceAsync("none", async (c, ds, end) =>
         {
             await SeedTraceServerAsync(c, "none", end.AddDays(-30), null, end);
             await DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken, "DELETE FROM server_properties WHERE server_id = $1", ServerIdHelper.GetDeterministicHashCode(TraceName("none")));
 
-            /* #10250: empty means the collector ran, so the store holds one run of it, twenty days before the window (a store with no run answers unavailable, in the next test). */
+            /* #10250: the collector ran once, twenty days before the window (a store with no run at all answers with no notice, in the next test). */
             await DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken,
                 @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
 VALUES ($1,$2,$3,$4,$5,12,'SUCCESS',0)",
@@ -181,10 +181,10 @@ VALUES ($1,$2,$3,'wait_stats',$4,12,'SUCCESS',0)",
 
             var json = await CallTraceAsync(ds, "none", 168, end);
 
-            /* No engine edition is on record, so there is no capability verdict: the answer is `empty`, and an empty answer over a
+            /* No engine edition is on record, so there is no capability verdict: nothing was watched, so the answer is `unavailable` (#12948), and an answer over a
                window nothing covers always carries the not-covered notice under hints. */
             var root = WindowFloorLiveHarness.Parse(json);
-            Assert.Equal("empty", root.GetProperty("status").GetString());
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
             Assert.True(root.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
             Assert.False(root.TryGetProperty("window_truncated", out _));
         });

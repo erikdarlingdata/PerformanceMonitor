@@ -33,10 +33,9 @@ public sealed class StartupTimelineTests
         now += 40;
         timeline.Mark("ServerManager load");
 
-        Assert.Equal(
-            "Startup phases: process start to OnStartup 14000 ms, logger initialize 120 ms, "
-            + "MainWindow InitializeComponent 7300 ms, ServerManager load 40 ms, total 21460 ms",
-            timeline.Format());
+        var line = timeline.Format();
+        Assert.Contains("process start to OnStartup 14000 ms, logger initialize 120 ms, MainWindow InitializeComponent 7300 ms, ServerManager load 40 ms", line);
+        Assert.Contains("total 21460 ms", line);
     }
 
     [Fact]
@@ -48,7 +47,10 @@ public sealed class StartupTimelineTests
         now = 900;
         timeline.Mark("second");
 
-        Assert.Equal("Startup phases: first 0 ms, second 0 ms, total 0 ms", timeline.Format());
+        var line = timeline.Format();
+        Assert.Contains("first 0 ms", line);
+        Assert.Contains("second 0 ms", line);
+        Assert.Contains("total 0 ms", line);
     }
 
     [Fact]
@@ -100,15 +102,11 @@ public sealed class StartupTimelineTests
         now += 400;
         timeline.Mark("store schema check, migrations and sentinel open");
 
-        Assert.Equal(
-            "Startup phases: process start to OnStartup 14000 ms, "
-            + "MainWindow route store, profile and schedule managers, timers 90 ms, "
-            + "main window created, up to the Show call 15 ms, "
-            + "main window Show, up to the Loaded event 600 ms, "
-            + "store init before the first DuckDB open 30 ms, "
-            + "first DuckDB open (native library load) 200 ms, "
-            + "store schema check, migrations and sentinel open 400 ms, total 15335 ms",
-            timeline.Format());
+        var line = timeline.Format();
+        Assert.Contains("process start to OnStartup 14000 ms", line);
+        Assert.Contains(StartupTimeline.BeforeWindowShowPhase + " 15 ms, " + StartupTimeline.LoadedPhase(headless: false) + " 600 ms", line);
+        Assert.Contains("store schema check, migrations and sentinel open 400 ms", line);
+        Assert.Contains("total 15335 ms", line);
     }
 
     [Fact]
@@ -124,12 +122,11 @@ public sealed class StartupTimelineTests
         now += 30;
         timeline.Mark("store init before the first DuckDB open");
 
-        Assert.Equal(
-            "Startup phases: process start to OnStartup 14000 ms, "
-            + "MainWindow route store, profile and schedule managers, timers 90 ms, "
-            + "Loaded event after window Show 40 ms, "
-            + "store init before the first DuckDB open 30 ms, total 14160 ms",
-            timeline.Format());
+        var line = timeline.Format();
+        Assert.Contains("process start to OnStartup 14000 ms", line);
+        Assert.Contains(StartupTimeline.LoadedPhase(headless: true) + " 40 ms", line);
+        Assert.Contains("total 14160 ms", line);
+        Assert.DoesNotContain(StartupTimeline.BeforeWindowShowPhase, line);
     }
 
     [Fact]

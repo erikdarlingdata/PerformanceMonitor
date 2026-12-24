@@ -736,8 +736,10 @@ try {
       await typeInto(pw, "SECRET-PW");
       const typed = pw.value;
       if (path === "cancel") await clickText(main, "Cancel");
-      else if (path === "another") await clickEdit(1);
-      else await mountPage("routes");
+      else if (path === "another") {
+        await clickEdit(1);
+        await clickText(main, "Leave without saving");
+      } else await mountPage("routes");
       await settle();
       const secret = (n) => n.value === "SECRET-PW" || n.textContent.includes("SECRET-PW") || Object.values(n.attrs).some((v) => String(v).includes("SECRET-PW"));
       const open = formSnapshot();
@@ -1190,7 +1192,7 @@ try {
         gone: () => ({ status: 404, body: { error: "No investigation request has that id." } }),
       };
       state.responder = (method, url, sent) => {
-        if (method === "GET" && url === "/api/investigation-feedback") {
+        if (method === "GET" && url.split("?")[0] === "/api/investigation-feedback") {
           return { status: 200, body: { hours_back: 168, can_record: !kind.startsWith("nostore"), requests_returned: 1, truncated: false,
             families: [{ family: "blocking", reported: 1, with_feedback: held.length, marked_wrong: 0, agent_false_positives: 0, false_positives: 0 }], requests: [report()] } };
         }
@@ -1199,7 +1201,7 @@ try {
       };
       await mountPage("feedback");
       const field = (name) => byAttr(main, "data-fb-field", name)[0] || null;
-      const reads = () => requests.filter((r) => r.method === "GET" && r.url === "/api/investigation-feedback").length;
+      const reads = () => requests.filter((r) => r.method === "GET" && r.url.split("?")[0] === "/api/investigation-feedback").length;
       const formsBefore = byAttr(main, "data-fb-form").length;
       const readsBefore = reads();
       const result = {
@@ -1239,14 +1241,14 @@ try {
         feedback: stored ? [{ verdict: "wrong", corrected_verdict: null, missed_step: null, comment: "never a real block", author: "web", recorded_at_utc: "2026-10-01T01:00:00Z" }] : [],
       });
       state.responder = (method, url) => {
-        if (method === "GET" && url === "/api/investigation-feedback") {
+        if (method === "GET" && url.split("?")[0] === "/api/investigation-feedback") {
           return { status: 200, body: { hours_back: 168, can_record: true, requests_returned: 1, truncated: false,
             families: [{ family: "blocking", reported: 1, with_feedback: stored ? 1 : 0, marked_wrong: 0, agent_false_positives: 0, false_positives: 0 }], requests: [report()] } };
         }
         if (method === "PUT" && url === "/api/investigation-feedback/" + id) { stored = true; return { status: 200, body: { status: "recorded", request_id: id, author: "web" } }; }
         return { status: 404, body: { error: "no such request " + url } };
       };
-      const reads = () => requests.filter((r) => r.method === "GET" && r.url === "/api/investigation-feedback").length;
+      const reads = () => requests.filter((r) => r.method === "GET" && r.url.split("?")[0] === "/api/investigation-feedback").length;
       const lines = () => byAttr(main, "data-fb-line").map((n) => n.textContent);
       await mountPage("feedback");
       const field = (name) => byAttr(main, "data-fb-field", name)[0];
@@ -1274,6 +1276,109 @@ try {
         writes: requests.filter((r) => r.method === "PUT").length,
       };
     },
+    /* #12974: the feedback form's start and its limit. "own": another person's answer and this person's own (`mine`) are on the report.
+       "other": only the other person's. "long": a comment one character over the limit, then Record. Returns the boxes, the PUTs and the status. */
+    feedbackStart: async (kind) => {
+      state.canEdit = true;
+      const id = "11111111-1111-1111-1111-111111111111";
+      const line = (author, mine, verdict, comment) => ({ verdict, corrected_verdict: "false_positive", missed_step: "step of " + author, comment, author, mine, recorded_at_utc: "2026-10-01T01:00:00Z" });
+      const held = [line("bob", false, "wrong", "bob says")].concat(kind === "own" ? [line("ann", true, "partly", "ann says")] : []);
+      state.responder = (method, url) => {
+        if (method === "GET" && url.split("?")[0] === "/api/investigation-feedback") {
+          return { status: 200, body: { hours_back: 168, can_record: true, requests_returned: 1, truncated: false, families: [], requests: [{
+            request_id: id, server_name: "alpha", family: "blocking", first_metric: "Blocking", opened_at_utc: "2026-10-01T00:00:00Z",
+            reported_at_utc: "2026-10-01T00:10:00Z", agent_id: "agent-a", report_verdict: "real", root_cause: "the nightly load blocks", summary: null, feedback: held }] } };
+        }
+        if (method === "PUT") return { status: 200, body: { status: "recorded", request_id: id, author: "ann" } };
+        return { status: 404, body: { error: "no such request " + url } };
+      };
+      await mountPage("feedback");
+      const box = (name) => byAttr(main, "data-fb-field", name)[0];
+      const boxes = ["verdict", "corrected_verdict", "missed_step", "comment"].map((n) => box(n).value);
+      let count = null;
+      if (kind === "long") {
+        await typeInto(box("comment"), "x".repeat(4001));
+        count = byAttr(main, "data-over-limit").map(text).filter(Boolean);
+        await fire(byAttr(main, "data-fb-save", id)[0], "click");
+      }
+      return { boxes, count, cuts: "maxlength" in box("comment").attrs, typed: box("comment").value.length,
+        writes: requests.filter((r) => r.method === "PUT").length, status: byAttr(main, "data-fb-status").map(text) };
+    },
+    /* #12974: the Write a note form. "removed" and "unreadable": server 5 is picked, the poll redraws with a list that lacks it or cannot be
+       read, then Write note, then All servers is picked and Write note again. "slow": the poll redraws while the write is out and the new button is
+       pressed. "notNumber": the days box holds text the browser gives as blank, the poll redraws, then Write note. "long": a note over the limit. */
+    noteWrite: async (kind) => {
+      state.canEdit = true;
+      state.servers = [server(1, "Alpha"), server(5, "Echo")];
+      state.responder = (method, url) => {
+        if (method === "GET" && url === "/api/investigation-notes/pending?all=true") return { status: 200, body: { notes_returned: 0, truncated: false, notes: [] } };
+        if (method === "PUT" && url === "/api/investigation-notes") return { status: 200, body: { status: "approved", note_id: 9 } };
+        return { status: 404, body: { error: "no such request " + url } };
+      };
+      await mountPage("pending");
+      const box = (name) => byAttr(main, "data-note-field", name)[0];
+      const save = () => byAttr(main, "data-action", "write-note")[0];
+      const status = () => byAttr(main, "data-note-write-status", "1").map(text).join("|");
+      const writes = () => requests.filter((r) => r.method === "PUT").map((r) => r.body);
+      const redraw = async () => {
+        const before = save();
+        if (activeElement) activeElement.blur();
+        page.renderAdmin(main, "pending", { poll: true });
+        await settle(30);
+        if (save() === before) throw new Error("the poll did not redraw the form");
+      };
+      await typeInto(box("note_text"), kind === "long" ? "x".repeat(2001) : "the import runs at night");
+      if (kind === "removed" || kind === "unreadable") {
+        await typeInto(box("server_id"), "5");
+        if (kind === "removed") state.servers = [server(1, "Alpha")];
+        else state.listReply = () => ({ status: 500, body: { error: "The store did not answer." } });
+        await redraw();
+        const choice = box("server_id").children.filter((o) => o.attrs.value === "5").map(text);
+        await fire(save(), "click");
+        const refused = { choice, picked: box("server_id").value, status: status(), writes: writes(), text: box("note_text").value };
+        await typeInto(box("server_id"), "");
+        await fire(save(), "click");
+        return { refused, writes: writes() };
+      }
+      if (kind === "slow") {
+        let release;
+        state.gate = new Promise((r) => { release = r; });
+        const first = fire(save(), "click");
+        await settle(30);
+        state.gate = null;
+        await redraw();
+        const disabled = save().disabled;
+        await forceClick(save());
+        await settle(30);
+        const during = writes().length;
+        release();
+        await first;
+        await settle(30);
+        return { disabled, during, after: writes().length, status: status(), enabled: !save().disabled, text: box("note_text").value };
+      }
+      if (kind === "notNumber") {
+        box("days").validity = { badInput: true };
+        await typeInto(box("days"), "");
+        await redraw();
+      }
+      const count = byAttr(main, "data-over-limit").map(text).filter(Boolean);
+      await fire(save(), "click");
+      return { count, cuts: "maxlength" in box("note_text").attrs, status: status(), writes: writes(), text: box("note_text").value.length };
+    },
+    /* #12974: the agent changes switch turned off, with the connection lost during the write. Returns the strips and the list reads after it. */
+    agentSwitchLost: async () => {
+      state.canEdit = true;
+      let enabled = true;
+      state.responder = (method, url) => {
+        if (method === "GET" && url === "/api/agent-changes") return { status: 200, body: { enabled, can_decide: true, refusals: [], changes: [] } };
+        if (method === "PUT") { enabled = false; throw new Error("connection reset"); }
+        return { status: 404, body: { error: "no such request " + url } };
+      };
+      await mountPage("agent-changes");
+      await clickText(main, "Turn off agent changes");
+      await settle(30);
+      return { text: main.textContent, reads: requests.filter((r) => r.method === "GET" && r.url === "/api/agent-changes").length };
+    },
     /* #5903: Approve on the Pending Notes tab. The page acts on the answer's reread flag: it reads the list again after an
        approval or a 404 (the list is stale) and does NOT after a 403 refusal or a 500 (the list is right, the person is told why). */
     decide: async (kind) => {
@@ -1291,12 +1396,12 @@ try {
         broken: () => ({ status: 500, body: { error: "The store did not answer." } }),
       };
       state.responder = (method, url) => {
-        if (method === "GET" && url === "/api/investigation-notes/pending") return { status: 200, body: { notes_returned: pending.length, truncated: false, notes: pending } };
+        if (method === "GET" && url === "/api/investigation-notes/pending?all=true") return { status: 200, body: { notes_returned: pending.length, truncated: false, notes: pending } };
         if (method === "PUT" && url === "/api/investigation-notes/7/approve") return answers[kind]();
         return { status: 404, body: { error: "no such request " + url } };
       };
       await mountPage("pending");
-      const listReads = () => requests.filter((r) => r.method === "GET" && r.url === "/api/investigation-notes/pending").length;
+      const listReads = () => requests.filter((r) => r.method === "GET" && r.url === "/api/investigation-notes/pending?all=true").length;
       const approveIds = () => byAttr(main, "data-note-id").filter((b) => b.textContent === "Approve").map((b) => b.attrs["data-note-id"]);
       const before = listReads();
       const rowsBefore = approveIds();
@@ -1371,7 +1476,7 @@ try {
     feedbackEmpty: async (hours) => {
       state.canEdit = false;
       state.responder = (method, url) => {
-        if (method === "GET" && url === "/api/investigation-feedback") {
+        if (method === "GET" && url.split("?")[0] === "/api/investigation-feedback") {
           return { status: 200, body: { hours_back: Number(hours), can_record: false, requests_returned: 0, truncated: false, families: [], requests: [] } };
         }
         return { status: 404, body: { error: "no such request " + url } };
@@ -1387,8 +1492,8 @@ try {
       const note = { note_id: 7, server_id: 1, server_name: "alpha", metric_name: "Blocking", family: "blocking", story_path_hash: "ABCDEF0123456789",
         note_text: "note 7", author: "agent:a", source_request_id: null, proposed_at_utc: "2026-10-01T00:00:00Z", expires_at_utc: "2026-12-30T00:00:00Z" };
       state.responder = (method, url) => {
-        if (method === "GET" && url === "/api/investigation-notes/pending") return { status: 200, body: { notes_returned: 1, truncated: false, notes: [note] } };
-        if (method === "GET" && url === "/api/investigation-practice-scores") return { status: 200, body: { hours_back: 720, agents: [] } };
+        if (method === "GET" && url === "/api/investigation-notes/pending?all=true") return { status: 200, body: { notes_returned: 1, truncated: false, notes: [note] } };
+        if (method === "GET" && url.split("?")[0] === "/api/investigation-practice-scores") return { status: 200, body: { hours_back: 720, agents: [] } };
         return { status: 404, body: { error: "no such request " + url } };
       };
       await mountPage(tab);
@@ -1617,6 +1722,36 @@ try {
       }
       return { rowTexts, form: before !== null, before, labels, after, writes: requests.filter((r) => r.method === "PUT").map((r) => ({ url: r.url, body: r.body })) };
     },
+    /* #12805: editing a settings section in place. Edit, type one value, let the poll repaint, then Save twice: the first answer
+       refuses, the second saves. */
+    settingsEdit: async () => {
+      state.canEdit = true;
+      state.sessionReply = () => ({ status: 200, body: { can_edit: true, signed_in_admin: true, managed_store: false, admin_writes_off: false } });
+      const settings = { alerts_enabled: true, cpu: { enabled: true, threshold_percent: 80, mode: "sql" } };
+      let refuse = true;
+      state.responder = (method, url) => {
+        if (method === "GET" && url === "/api/read/get_alert_settings") return { status: 200, body: settings };
+        if (method === "GET" && url === "/api/service-flags") return { status: 200, body: { status: "ok", flags: { paused: false, max_concurrent_sweeps: 4 } } };
+        if (method === "PUT" && url === "/api/alert-settings") {
+          if (refuse) { refuse = false; return { status: 400, body: { error: "The service refused that." } }; }
+          return { status: 200, body: { status: "updated" } };
+        }
+        return { status: 404, body: { error: "no such request " + url } };
+      };
+      await mountPage("settings");
+      const box = () => byAttr(main, "data-setting", "cpu.threshold_percent")[0] || null;
+      const press = async (action) => { await fire(byAttr(main, "data-action", action)[0], "click"); await settle(30); };
+      await press("edit-settings");
+      await typeInto(box(), "90");
+      activeElement = null;
+      page.renderAdmin(main, "settings", { poll: true });
+      await settle(30);
+      const afterPoll = box().value;
+      await press("save-settings");
+      const refused = { box: box() && box().value, status: all(main, (n) => n.attrs && n.attrs["data-field"] === "settings-status").map(text) };
+      await press("save-settings");
+      return { afterPoll, refused, open: box() !== null, writes: requests.filter((r) => r.method === "PUT").map((r) => ({ url: r.url, body: r.body })) };
+    },
     /* #7951: the 60 s poll's render (renderAdmin with { poll: true }) on an Admin tab that holds a form, for a signed-in admin.
        "focus": the Routes tab, the Match box focused, then the poll's render; returns whether that same box is still on the page and still
        focused. "draft": Alert Settings, text typed into the report Title, the poll's render with the focus still in the box, then "200"
@@ -1752,8 +1887,8 @@ try {
       };
       state.responder = (method, url) => {
         if (method === "GET" && url === "/api/read/get_alert_settings") return { status: 200, body: settings };
-        if (method === "GET" && url === "/api/investigation-notes/pending") return { status: 200, body: { notes_returned: 1, truncated: false, notes: [note] } };
-        if (method === "GET" && url === "/api/investigation-practice-scores") return { status: 200, body: { hours_back: 720, agents: [] } };
+        if (method === "GET" && url === "/api/investigation-notes/pending?all=true") return { status: 200, body: { notes_returned: 1, truncated: false, notes: [note] } };
+        if (method === "GET" && url.split("?")[0] === "/api/investigation-practice-scores") return { status: 200, body: { hours_back: 720, agents: [] } };
         return { status: 404, body: { error: "no such request " + url } };
       };
       await mountPage(tab);
@@ -1898,6 +2033,55 @@ try {
       const listed = all(main, (n) => n.tag === "td").map((n) => n.textContent).filter((t) => t.startsWith("Server:"));
       const notes = all(main, (n) => n.classList.contains("strip")).map((n) => n.textContent).filter((t) => /could not be read/.test(t));
       return { options, hasServer7, listed, notes, writes: requests.filter((r) => r.method === "PUT").map((r) => r.body) };
+    },
+    /* #12970: text typed for the fleet and server 7, a refused fleet save, then a second one. */
+    profileConflict: async () => {
+      let saved = { scope_server_id: null, scope_tag_id: null, profile_text: "first", modified_at_utc: "2026-01-01T00:00:00Z" };
+      scopeSetup("disabled", (method, url, sent) => {
+        if (method === "GET" && url === "/api/environment-profiles") return { status: 200, body: { can_edit: true, max_length: 4000, profiles: [saved] } };
+        if (method === "PUT" && url === "/api/environment-profiles") {
+          return sent.expected_modified_at === saved.modified_at_utc
+            ? { status: 200, body: { status: "saved" } } : { status: 409, body: { error: "changed" } };
+        }
+        return null;
+      });
+      await mountPage("profiles");
+      const text = () => byAttr(main, "data-field", "profile-text")[0].value;
+      const press = async () => { await fire(byAttr(main, "data-action", "save-profile")[0], "click"); await settle(30); };
+      await typeInto(byAttr(main, "data-field", "profile-text")[0], "mine");
+      field("profile-scope").value = "s7";
+      await fire(field("profile-scope"), "change");
+      const otherScope = text();
+      field("profile-scope").value = "";
+      await fire(field("profile-scope"), "change");
+      const back = text();
+      saved = { ...saved, profile_text: "theirs", modified_at_utc: "2026-02-02T00:00:00Z" };
+      /* A redraw reads the newer version; the typed text still belongs to the older one. */
+      await mountPage("profiles");
+      await press();
+      const kept = text();
+      const theirs = byAttr(main, "data-role", "profile-theirs-text").map((n) => n.textContent);
+      await press();
+      return { otherScope, back, kept, theirs, versions: requests.filter((r) => r.method === "PUT").map((r) => r.body.expected_modified_at) };
+    },
+    /* #12974: a pasted profile text over the limit, then one at the limit. */
+    profileOverLimit: async () => {
+      scopeSetup("disabled", (method, url) => {
+        if (url !== "/api/environment-profiles") return null;
+        return { status: 200, body: method === "GET" ? { can_edit: true, max_length: 4000, profiles: [] } : { status: "saved" } };
+      });
+      await mountPage("profiles");
+      const box = () => byAttr(main, "data-field", "profile-text")[0];
+      const count = () => byAttr(main, "data-over-limit").map(text).filter(Boolean);
+      const press = async () => { await fire(byAttr(main, "data-action", "save-profile")[0], "click"); await settle(30); };
+      await typeInto(box(), "x".repeat(4001));
+      const typed = count();
+      await press();
+      const refused = { cut: "maxlength" in box().attrs, length: box().value.length, count: count(), text: text(main), writes: requests.filter((r) => r.method === "PUT").length };
+      await typeInto(box(), "x".repeat(4000));
+      const atLimit = count();
+      await press();
+      return { typed, refused, atLimit, writes: requests.filter((r) => r.method === "PUT").length };
     },
     /* #7949: what the scope pickers (routes, profiles and the People grant box all read it) are built from. */
     scopes: async (param) => {

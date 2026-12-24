@@ -147,6 +147,7 @@ VALUES ($1, $2, $3, $4, $5, 'rpc_completed', 'DbA', $6, 'SELECT 1', $7)",
     [Fact]
     public async Task LongQueries_OnlyMonitorRows_AnswersEmptyAndSaysTheyAreLeftOut()
     {
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "long_query_completions", 24);
         await SeedLongQueryAppAsync("PerformanceMonitorDarling", 9, 5);
 
         var def = Parse(await McpLongQueryTools.GetLongQueryCompletions(_service, _serverManager, ServerName, 24, 30));
@@ -231,6 +232,7 @@ VALUES ($1, $2, $3, $4, $5, 'rpc_completed', 'DbA', $6, 'SELECT 1', $7)",
     [Fact]
     public async Task LongQueries_FilteredEmpty_SaysTheChosenDatabases_AndStaysEmpty()
     {
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "long_query_completions", 24);
         await SeedThreeDatabaseLongQueriesAsync();
 
         var root = Parse(await McpLongQueryTools.GetLongQueryCompletions(
@@ -250,7 +252,8 @@ VALUES ($1, $2, $3, $4, $5, 'rpc_completed', 'DbA', $6, 'SELECT 1', $7)",
         var root = Parse(await McpLongQueryTools.GetLongQueryCompletions(
             _service, _serverManager, ServerName, 1, 30, as_of: DateTime.UtcNow.AddDays(-3).ToString("o")));
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        /* #12948: no run read that hour, so it is no true zero. */
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         Assert.DoesNotContain("chosen databases", root.GetProperty("message").GetString());
     }
 
@@ -332,6 +335,7 @@ VALUES ($1, $2, $3, $4, $5, 'Enabled', 'Enabled', 'ok', $6, 'Active', $7, $8, 'S
     [Fact]
     public async Task PlanCorrections_FilteredEmpty_SaysTheChosenDatabases_AndStaysEmpty()
     {
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "plan_correction", 24);
         await SeedThreeDatabasePlanCorrectionsAsync();
 
         var root = Parse(await McpPlanCorrectionTools.GetPlanCorrections(
@@ -351,6 +355,7 @@ VALUES ($1, $2, $3, $4, $5, 'Enabled', 'Enabled', 'ok', $6, 'Active', $7, $8, 'S
     [Fact]
     public async Task LongQueries_EmptyAnswers_EchoTheDatabase_AndOnlyAnUnfilteredOneBlamesTheOptInSwitch()
     {
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "long_query_completions", 24);
         await SeedThreeDatabaseLongQueriesAsync();
 
         var filtered = Parse(await McpLongQueryTools.GetLongQueryCompletions(
@@ -362,6 +367,7 @@ VALUES ($1, $2, $3, $4, $5, 'Enabled', 'Enabled', 'ok', $6, 'Active', $7, $8, 'S
 
         /* An unfiltered read of a server with no completions at all: the opt-in sentence is true there. */
         await ExecuteAsync("DELETE FROM long_query_completions");
+        await ExecuteAsync("DELETE FROM collection_log WHERE collector_name = 'long_query_completions'");
         foreach (var blank in new string?[] { null, "", "   " })
         {
             var unfiltered = Parse(await McpLongQueryTools.GetLongQueryCompletions(
@@ -423,6 +429,7 @@ VALUES ($1, $2, $3, $4, $5, 'Enabled', 'Enabled', 'ok', $6, 'Active', $7, $8, 'S
         Assert.Contains("has never run for it", noRows.GetProperty("message").GetString(), StringComparison.Ordinal);
 
         await SeedLongQueryAsync("DbA", 9, 5);
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "long_query_completions", 24);
         var otherRows = Parse(await McpLongQueryTools.GetLongQueryCompletions(_service, _serverManager, ServerName, 24, 30, database_name: "DbB", runTimes: runTimes));
         Assert.Equal("empty", otherRows.GetProperty("status").GetString());
         Assert.DoesNotContain("opt-in", otherRows.GetProperty("message").GetString(), StringComparison.Ordinal);
@@ -431,6 +438,7 @@ VALUES ($1, $2, $3, $4, $5, 'Enabled', 'Enabled', 'ok', $6, 'Active', $7, $8, 'S
     [Fact]
     public async Task PlanCorrections_EmptyAnswers_EchoTheDatabase_BlankIsNull()
     {
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "plan_correction", 24);
         await SeedThreeDatabasePlanCorrectionsAsync();
 
         var filtered = Parse(await McpPlanCorrectionTools.GetPlanCorrections(

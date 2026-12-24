@@ -10,8 +10,10 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Ui;
 
@@ -20,7 +22,8 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// <summary>
 /// The add and edit form for one custom alert rule (#6390). Validate and Save build the definition through
 /// <see cref="AlertRuleEditorModel.TryBuild"/>, which ends in <see cref="CustomAlertRuleDefinition.TryParse"/>, the web's
-/// validator, and show the refusal in place. The window does the store write.
+/// validator, and show the refusal in place. The window's <c>save</c> delegate does the store write while the dialog is
+/// open, and the dialog closes only when it succeeds (#12951).
 /// </summary>
 public partial class AlertRuleEditDialog : Window
 {
@@ -28,6 +31,8 @@ public partial class AlertRuleEditDialog : Window
     private readonly string? _baseJson;
     private readonly IReadOnlyList<DarlingTag> _tags;
     private bool _loading = true;
+    private readonly Func<AlertRuleEditDialog, Task<string?>>? _save;
+    private readonly DialogSave _saver;
 
     public string RuleName { get; private set; } = "";
 
@@ -42,13 +47,19 @@ public partial class AlertRuleEditDialog : Window
     /// <summary>The rule being edited, or null for a new one. The window saves under <c>Rule.Version</c>, the version this dialog loaded.</summary>
     public CustomAlertRule? Rule => _existing;
 
+    /// <summary>Asks the service to test the rule; the argument is the body the web posts. Set by the window (#12805).</summary>
+    internal Func<string, Task<AlertRuleTestAnswer>>? TestRequest { get; set; }
+
     public AlertRuleEditDialog(
-        IReadOnlyList<string> serverNames, IReadOnlyList<DarlingTag> tags, CustomAlertRule? existing = null, CustomAlertTemplate? template = null)
+        IReadOnlyList<string> serverNames, IReadOnlyList<DarlingTag> tags, CustomAlertRule? existing = null, CustomAlertTemplate? template = null,
+        Func<AlertRuleEditDialog, Task<string?>>? save = null)
     {
         InitializeComponent();
         /* The form scrolls above its pinned buttons when it is taller than the work area of the monitor it is on (#8804). */
         SourceInitialized += (_, _) => WindowWorkArea.Clamp(this);
         SizeChanged += (_, _) => WindowWorkArea.Clamp(this);
+        _save = save;
+        _saver = new DialogSave(this, SaveButton, StatusText);
         _existing = existing;
         _tags = tags;
         _baseJson = existing?.DefinitionJson ?? template?.DefinitionJson;
@@ -85,9 +96,17 @@ public partial class AlertRuleEditDialog : Window
             FillAggregateAndUnit(null, null);
         }
 
+        GroupsNote.Visibility = AlertRuleEditorModel.HasGroups(existing?.DefinitionJson) ? Visibility.Visible : Visibility.Collapsed;
         _loading = false;
         RefreshOpFields();
+
+        /* A test answers for the form it was asked with, so the next edit clears it. */
+        FormScroll.AddHandler(TextBoxBase.TextChangedEvent, new TextChangedEventHandler((_, _) => ClearTest()));
+        FormScroll.AddHandler(Selector.SelectionChangedEvent, new SelectionChangedEventHandler((_, _) => ClearTest()));
+        FormScroll.AddHandler(ToggleButton.CheckedEvent, new RoutedEventHandler((_, _) => ClearTest()));
     }
+
+    private void ClearTest() => ShowTest(new AlertRuleTestAnswer("", Array.Empty<AlertRuleTestRow>()));
 
     private ComposeMeasure? SelectedMeasure =>
         MeasureCombo.SelectedIndex >= 0 ? AlertRuleEditorModel.Measures[MeasureCombo.SelectedIndex] : null;
@@ -107,6 +126,7 @@ public partial class AlertRuleEditDialog : Window
         CriticalUpperBox.Text = form.CriticalUpper;
         BreachBox.Text = form.BreachSamples;
         ClearBox.Text = form.ClearSamples;
+        IntervalBox.Text = form.IntervalSeconds;
         switch (form.Scope)
         {
             case AlertRuleScopeKind.Servers:
@@ -139,7 +159,7 @@ public partial class AlertRuleEditDialog : Window
         var choices = AlertRuleEditorModel.AggregateChoicesFor(measure);
         AggregateCombo.ItemsSource = choices;
         AggregateCombo.IsEnabled = aggregates.Count > 0;
-        AggregateCombo.SelectedItem = aggregates.Count == 0 ? choices[0] : aggregates.Contains(aggregate ?? "") ? aggregate : AlertRuleEditorModel.DefaultAggregateFor(measure);
+        AggregateCombo.SelectedItem = AlertRuleEditorModel.ShownAggregate(measure, aggregate) ?? choices[0];
         FillUnits(measure, unit);
     }
 
@@ -154,7 +174,7 @@ public partial class AlertRuleEditDialog : Window
         var real = AlertRuleEditorModel.IsChoice(units[0]);
         UnitCombo.ItemsSource = units;
         UnitCombo.IsEnabled = real;
-        UnitCombo.SelectedItem = !real ? units[0] : unit is not null && units.Contains(unit) ? unit : units.Contains(measure.DefaultUnit) ? measure.DefaultUnit : units[0];
+        UnitCombo.SelectedItem = AlertRuleEditorModel.ShownUnit(measure, ChosenAggregate, unit) ?? units[0];
     }
 
     private void MeasureCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -215,7 +235,8 @@ public partial class AlertRuleEditDialog : Window
         ClearBox.Text,
         ScopeServers.IsChecked == true ? AlertRuleScopeKind.Servers : ScopeTag.IsChecked == true ? AlertRuleScopeKind.Tag : AlertRuleScopeKind.All,
         ServerList.SelectedItems.Cast<string>().ToList(),
-        (TagCombo.SelectedItem as DarlingTag)?.Id);
+        (TagCombo.SelectedItem as DarlingTag)?.Id,
+        IntervalBox.Text);
 
     /// <summary>Builds and validates the whole form; null when it is acceptable, else the text to show.</summary>
     private string? Check(out string definitionJson, out DateTime? expiry)
@@ -245,6 +266,81 @@ public partial class AlertRuleEditDialog : Window
         StatusText.Foreground = (System.Windows.Media.Brush)FindResource(refusal is null ? "ForegroundMutedBrush" : "WarningTextBrush");
     }
 
+    private async void Test_Click(object sender, RoutedEventArgs e)
+    {
+        if (TestRequest is not { } request)
+        {
+            return;
+        }
+
+        var (args, refusal) = AlertRuleTest.BuildRequest(_existing?.Id, _existing?.DefinitionJson, _baseJson, ReadForm());
+        if (refusal is not null)
+        {
+            ShowTest(new AlertRuleTestAnswer(refusal, Array.Empty<AlertRuleTestRow>()));
+            return;
+        }
+
+        var unit = ChosenUnit;
+        TestButton.IsEnabled = false;
+        ShowTest(new AlertRuleTestAnswer(AlertRuleTest.TestingText, Array.Empty<AlertRuleTestRow>()));
+        try
+        {
+            var answer = await request(args);
+            ShowTest(answer with { Rows = answer.Rows.Select(r => r.WithUnit(unit)).ToList() });
+        }
+        catch (ViewerReadOnlyException)
+        {
+            ShowTest(new AlertRuleTestAnswer(AlertRuleTest.NeedEditText, Array.Empty<AlertRuleTestRow>()));
+        }
+        catch (Exception)
+        {
+            ShowTest(new AlertRuleTestAnswer(AlertRuleTest.FailedText, Array.Empty<AlertRuleTestRow>()));
+        }
+        finally
+        {
+            TestButton.IsEnabled = true;
+        }
+    }
+
+    private void ShowTest(AlertRuleTestAnswer answer)
+    {
+        TestText.Text = answer.Text;
+        TestText.Visibility = answer.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _testFilters ??= new DataGridFilterManager<AlertRuleTestRow>(TestGrid);
+        _testFilters.UpdateData(answer.Rows.ToList());
+        TestGrid.Visibility = answer.Rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /* #12805: the test result grid's column filter, as the other grids have it. */
+    private DataGridFilterManager<AlertRuleTestRow>? _testFilters;
+    private Popup? _testFilterPopup;
+    private ColumnFilterPopup? _testFilterContent;
+
+    private void TestFilter_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string column } button || _testFilters is null)
+        {
+            return;
+        }
+
+        if (_testFilterPopup is null)
+        {
+            _testFilterContent = new ColumnFilterPopup();
+            _testFilterContent.FilterApplied += (_, args) =>
+            {
+                _testFilterPopup!.IsOpen = false;
+                _testFilters.SetFilter(args.FilterState);
+            };
+            _testFilterContent.FilterCleared += (_, _) => _testFilterPopup!.IsOpen = false;
+            _testFilterPopup = new Popup { Child = _testFilterContent, StaysOpen = false, Placement = PlacementMode.Bottom, AllowsTransparency = true };
+        }
+
+        _testFilters.Filters.TryGetValue(column, out var existing);
+        _testFilterContent!.Initialize(column, existing, columnHeader: ColumnFilterPopup.ColumnHeaderFor(button));
+        _testFilterPopup.PlacementTarget = button;
+        _testFilterPopup.IsOpen = true;
+    }
+
     private void Save_Click(object sender, RoutedEventArgs e)
     {
         var refusal = Check(out var definitionJson, out var expiry);
@@ -259,7 +355,7 @@ public partial class AlertRuleEditDialog : Window
         RuleEnabled = EnabledCheck.IsChecked == true;
         DefinitionJson = definitionJson;
         ExpiresAtUtc = expiry;
-        DialogResult = true;
+        _saver.Run(_save is null ? null : () => _save(this));
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e) => DialogResult = false;

@@ -99,6 +99,15 @@ public sealed class PgLogsPageBehaviourTests
     }
 
     [Fact]
+    public void AFilteredEmptyAnswer_SaysTheRangeWasNotWatched_WhenItWasNot()
+    {
+        var r = Run("unwatched");
+        Assert.Contains("filters", Str(r, "held"));
+        Assert.Contains("01:00", Str(r, "cut"));
+        Assert.DoesNotContain("filters", Str(r, "cut"));
+    }
+
+    [Fact]
     public void AnOlderAnswer_NeverDrawsOverANewerOne()
     {
         var r = Run("stale");

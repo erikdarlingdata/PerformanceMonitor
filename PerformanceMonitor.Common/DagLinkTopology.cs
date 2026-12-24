@@ -201,12 +201,12 @@ public static class DagLinkTopology
         var warning = views.Count(v => v.Severity == HealthSeverity.Warning);
         if (critical > 0)
         {
-            text += $" · {critical} critical";
+            text += $", {critical} critical";
         }
 
         if (warning > 0)
         {
-            text += $" · {warning} warning";
+            text += $", {warning} warning";
         }
 
         return text;

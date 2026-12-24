@@ -199,13 +199,17 @@ export function readParams(w = currentWindow()) {
   return p;
 }
 
+const NO_RUNS_TEXT = "No job runs recorded in this window";
+
 /** The notice for a window that reaches past the retained history, or null. */
 export function retainedNote(data) {
   if (!data || data.window_truncated !== true) return null;
+  /* #13018: a range that was not watched is no cut history. The answer's own sentence says which part was missed. */
+  if (data.window_state && data.window_state !== "all_clear" && data.cut_by_retention !== true) return null;
   const from = typeof data.effective_start === "string" && data.effective_start ? localTime(data.effective_start) : null;
   return from
-    ? "Partial window: the store keeps job history from " + from + ", after the window's start, so earlier runs are not shown."
-    : "Partial window: the store keeps less job history than the window asks for, so earlier runs are not shown.";
+    ? "Showing since " + from
+    : "Data starts after the start of this range";
 }
 
 /** The notice for a list the row limit cut, or null. `server` is the Server pick ("" for All servers): a list already scoped to one server is not told to pick one. */
@@ -273,13 +277,13 @@ export function renderJobHistory(main) {
   const rangePicker = pageRangePicker({
     read: "get_job_history",
     spec: state.spec,
-    label: "Window",
+    label: "Time Range",
     onChange: (spec) => {
       state.spec = spec;
       reload();
     },
   }).picker;
-  const win = { label: el("div", { class: "range-control" }, [el("span", { text: "Window" }), rangePicker.node]) };
+  const win = { label: el("div", { class: "range-control" }, [el("span", { text: "Time Range" }), rangePicker.node]) };
   const server = select("Server", serverOptions(), state.server, (v) => {
     state.server = v;
     /* A category picked for the last server may not exist on this one; the new server starts on all of its categories. */
@@ -372,7 +376,7 @@ export function renderJobHistory(main) {
       if (res.kind === "empty") {
         /* An answer with no runs (an Azure SQL Database has no SQL Agent) offers only the categories this server has been seen to have. */
         fill(category.sel, categoryOptions(), state.category);
-        return mount(body, [kept, noticeFor(retainedNote(res.hints)), emptyStrip(noAgentLine(res, state.server) || res.message)]);
+        return mount(body, [kept, noticeFor(retainedNote(res.hints)), emptyStrip(noAgentLine(res, state.server) || (res.status === "empty" ? NO_RUNS_TEXT : res.message))]);
       }
       for (const r of data.runs || []) if (r.category) seenFor(state.server).add(r.category);
       fill(category.sel, categoryOptions(), state.category);
@@ -390,7 +394,7 @@ export function renderJobHistory(main) {
             el("strong", { text: "Job run: " + [r.job_name, r.step].filter(Boolean).join(" / ") + (r.server ? " on " + r.server : "") }),
             el("button", { type: "button", class: "jh-detail-close", text: "Close", onClick: closeDetail }),
           ]),
-          el("div", { class: "muted", text: parts.join(" · ") }),
+          el("div", { class: "muted", text: parts.join(", ") }),
           el("pre", { class: "jh-detail-message", text: r.message ? String(r.message) : "No message was recorded for this run." }),
         ]);
       };
@@ -413,7 +417,7 @@ export function renderJobHistory(main) {
         noticeFor(limitNote(data, state.server)),
         el("div", { class: "muted", text: (data.runs || []).length + " runs shown" }),
         pane,
-        VIZ.table(data, { id: "job-history", rowsKey: "runs", columns: JOB_HISTORY_COLUMNS, rowClass: runRowClass, onRow, emptyText: "No job runs matched in the requested time range." }),
+        VIZ.table(data, { id: "job-history", rowsKey: "runs", columns: JOB_HISTORY_COLUMNS, rowClass: runRowClass, onRow, emptyText: NO_RUNS_TEXT }),
       ]);
     } catch (e) {
       if (ticket === loadSeq && e?.name !== "AbortError") mount(body, errorStrip("Could not render job history: " + (e && e.message ? e.message : String(e))));

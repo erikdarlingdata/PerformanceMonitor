@@ -88,6 +88,29 @@ VALUES (1, $3, $1, $2, 'db', '0xE01', '0xE01', 50000000, 50000000, 10, 3600, $4,
     }
 
     [Fact]
+    public async Task APlanRiskLaterRead_AnswersWhilePlanRiskIsHeld_AndCancelStillReachesIt()
+    {
+        await WithStoreAsync(async (_, viewer, ct) =>
+        {
+            var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            viewer.PlanRiskBeforePlansReadOverride = token => held.Task.WaitAsync(token);
+
+            var read = await viewer.ReadPerfCastCpuAsync(Query() with { PlanRiskLater = true }, ct).WaitAsync(TimeSpan.FromSeconds(20), ct);
+            Assert.Equal(ViewerPerfCastRead.Data, read.Status);
+            Assert.NotNull(read.PendingPlanRisk);
+            Assert.False(read.PendingPlanRisk.IsCompleted);
+            held.SetResult();
+            Assert.Equal(PlanRiskEngine.StatePlanRisk, (await read.PendingPlanRisk).State);
+
+            using var pick = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var stopped = await viewer.ReadPerfCastCpuAsync(Query() with { PlanRiskLater = true }, pick.Token);
+            await pick.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stopped.PendingPlanRisk!.WaitAsync(TimeSpan.FromSeconds(20), ct));
+        });
+    }
+
+    [Fact]
     public async Task TheTabsRead_ListsTheQueriesTheToolsPlanRiskSectionLists()
     {
         await WithStoreAsync(async (postgres, viewer, ct) =>

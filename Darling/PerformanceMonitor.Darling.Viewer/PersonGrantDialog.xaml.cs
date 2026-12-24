@@ -6,12 +6,15 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -20,9 +23,15 @@ public partial class PersonGrantDialog : Window
 {
     private sealed record CapabilityOption(string Capability, string Label);
 
+    /// <summary>The store write, run while the dialog is open (#12961): null when it saved, else the text to show. Unset, Save only closes.</summary>
+    internal Func<Task<string?>>? Save { get; set; }
+
+    private readonly DialogSave _saver;
+
     public PersonGrantDialog(string personName, ViewerRouteScopeInputs? scopeInputs)
     {
         InitializeComponent();
+        _saver = new DialogSave(this, SaveButton, ErrorText);
         HeaderText.Text = "Add a grant for " + personName;
         CapabilityCombo.ItemsSource = PersonCapabilities.All.Select(c => new CapabilityOption(c, PeopleText.CapabilityLabel(c))).ToList();
         CapabilityCombo.SelectedIndex = 0;
@@ -64,6 +73,6 @@ public partial class PersonGrantDialog : Window
             return;
         }
 
-        DialogResult = true;
+        _saver.Run(Save);
     }
 }

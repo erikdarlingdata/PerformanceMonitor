@@ -17,9 +17,9 @@
  * draws a line of zeros for time nobody sampled. The read's own empty or unavailable answer is that sentence.
  */
 
-import { el, readToolWithinKeptHistory, keptWindowStrip, mount, loadingStrip, readErrorStrip, emptyStrip, chartNote, chartNoteText, windowFromHours, fmtPlain, dbScopeChip } from "../util.js";
+import { el, readToolWithinKeptHistory, keptWindowStrip, mount, loadingStrip, readErrorStrip, emptyStrip, dataClaimStrip, chartNote, chartNoteText, windowFromHours, fmtPlain, dbScopeChip } from "../util.js";
 import { zoomableLineChart, chartZoomScope, CATEGORICAL_COLORS } from "../charts.js";
-import { emptyHeadline } from "../panels.js";
+import { panelEmptyStrip } from "../panels.js";
 
 /* The desktop's sizing metrics. The two ceilings are the workspace-memory limit, not measured series. */
 export const GRANT_SIZING_METRICS = [
@@ -98,8 +98,8 @@ const ACTIVITY_EMPTY = "No memory grant snapshots in this window, so there is no
  * their own reads (grants[] and window[]). `ctx` is the page's `{ hours, label, signal }`.
  */
 export function memoryGrantChartPanels(server, ctx) {
-  const sizing = chartPanel("Memory Grant Sizing", ctx.label + ", every snapshot in the window, per resource pool");
-  const activity = chartPanel("Memory Grant Activity", ctx.label + ", every snapshot in the window, per resource pool");
+  const sizing = chartPanel("Memory Grant Sizing", "per resource pool");
+  const activity = chartPanel("Memory Grant Activity", "per resource pool");
   (async () => {
     const res = await readToolWithinKeptHistory("get_memory_grants", { server, hours: ctx.hours, chart: true }, ctx && ctx.signal);
     if (res.kind === "aborted") return;
@@ -115,12 +115,12 @@ export function memoryGrantChartPanels(server, ctx) {
     for (const [target, metrics, emptyText, id, unit] of drawAll) {
       const spec = { emptyText };
       if (res.kind === "empty") {
-        mount(target.body, [keptWindowStrip(res), emptyStrip(emptyHeadline(spec, res) || emptyText)]);
+        mount(target.body, [keptWindowStrip(res), panelEmptyStrip({ ...spec, emptyText: spec.emptyText || emptyText }, res)]);
         continue;
       }
       const { points, series } = grantChartSeries(res.data.entries, metrics);
       if (!points.length) {
-        mount(target.body, [keptWindowStrip(res), emptyStrip(emptyText)]);
+        mount(target.body, [keptWindowStrip(res), dataClaimStrip(res.data) || emptyStrip(emptyText)]);
         continue;
       }
       const counts = unit === "count";

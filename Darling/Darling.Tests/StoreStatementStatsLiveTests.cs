@@ -322,13 +322,14 @@ public sealed class StoreStatementStatsLiveTests
            PUBLIC cannot run them. */
         var definers = await DefinersAsync(c, ct);
         Assert.Equal(
-            new[] { StoreStatementStats.FunctionName, StoreStatementStats.InfoFunctionName, StoreStatementStats.WriteCounterFunctionName },
+            new[] { StoreStatementStats.FunctionName, StoreStatementStats.InfoFunctionName, StoreStatementStats.WriteCounterFunctionName, StoreStatementStats.TextFunctionName },
             definers.Select(d => d.Name).ToArray());
         Assert.All(definers, d => Assert.True(d.Definer, $"{d.Name} is not SECURITY DEFINER"));
         Assert.All(definers, d => Assert.Contains("search_path=pg_catalog, pg_temp", d.Config, StringComparison.Ordinal));
         Assert.All(definers, d => Assert.Contains("standard_conforming_strings=on", d.Config, StringComparison.Ordinal));
         Assert.False(await ScalarAsync<bool>(c, $"SELECT pg_catalog.has_function_privilege('public', 'config.{StoreStatementStats.FunctionName}()', 'EXECUTE')", ct));
         Assert.False(await ScalarAsync<bool>(c, $"SELECT pg_catalog.has_function_privilege('public', 'config.{StoreStatementStats.WriteCounterFunctionName}()', 'EXECUTE')", ct));
+        Assert.False(await ScalarAsync<bool>(c, $"SELECT pg_catalog.has_function_privilege('public', 'config.{StoreStatementStats.TextFunctionName}(bigint[])', 'EXECUTE')", ct));
 
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
         var result = await DarlingMcpStoreQueryStatsTools.GetStoreQueryStats(dataSource);
@@ -540,7 +541,7 @@ FROM pg_catalog.pg_proc AS p
 JOIN pg_catalog.pg_namespace AS n
   ON n.oid = p.pronamespace
 WHERE n.nspname = 'config'
-AND   p.proname LIKE 'store_statement_stats%'
+AND   p.proname LIKE 'store_statement_%'
 ORDER BY 1", connection);
         await using var rows = await cmd.ExecuteReaderAsync(ct);
         while (await rows.ReadAsync(ct))
@@ -583,7 +584,7 @@ ORDER BY 1", connection);
             Assert.SkipWhen(outcome is StoreStatementStats.SetupOutcome.NotAvailable or StoreStatementStats.SetupOutcome.NotPermitted or StoreStatementStats.SetupOutcome.Outdated,
                 $"The readers are not built here ({outcome}), so there is no grant to read.");
 
-            string[] functions = [StoreStatementStats.FunctionName, StoreStatementStats.InfoFunctionName, StoreStatementStats.WriteCounterFunctionName];
+            string[] functions = [$"{StoreStatementStats.FunctionName}()", $"{StoreStatementStats.InfoFunctionName}()", $"{StoreStatementStats.WriteCounterFunctionName}()", $"{StoreStatementStats.TextFunctionName}(bigint[])"];
             foreach (var function in functions)
             {
                 Assert.True(await CanExecuteAsync(c, withUsage, function, ct), $"{function}: the role with USAGE got no EXECUTE");
@@ -609,8 +610,86 @@ ORDER BY 1", connection);
         }
     }
 
+    /// <summary>
+    /// #12866: the ranking without text plus the text reader answer the rows, order and texts the whole-statement reader answers, a
+    /// top-level and a nested run of one statement stay two rows, and a store without the text reader still answers.
+    /// </summary>
+    [Fact]
+    public async Task TheTextReader_AnswersAsTheWholeStatementReader_AndAStoreWithoutItStillAnswers_AgainstScratchPostgres()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(baseConnectionString),
+            "Set DARLING_TEST_PG to a superuser connection string to run the #12866 proof in a scratch database.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var c = await OpenAsync(scratch.ConnectionString, ct);
+        Assert.SkipUnless(await IsPreloadedAsync(c, ct), "pg_stat_statements is not preloaded here.");
+        await ExecAsync(c, "CREATE SCHEMA IF NOT EXISTS config", ct);
+        Assert.Equal(StoreStatementStats.SetupOutcome.Ready, await StoreStatementStats.EnsureAsync(c, "config", [], NullLogger.Instance, ct));
+
+        await ExecAsync(c, "SET pg_stat_statements.track = 'all'", ct);
+        await ExecAsync(c, "SET pg_stat_statements.track_utility = off", ct);
+        await ExecAsync(c, "CREATE FUNCTION public.pgss_nested() RETURNS void LANGUAGE plpgsql AS $$ BEGIN EXECUTE 'SELECT 12866 AS pgss_twice_marker, 2, 3'; END $$", ct);
+        await ExecAsync(c, "SELECT public.pgss_nested()", ct);
+        await ExecAsync(c, "SELECT 12866 AS pgss_twice_marker, 2, 3", ct);
+        await ExecAsync(c, "SELECT 12866 AS pgss_twice_marker, 2, 3", ct);
+        await ExecAsync(c, "SELECT /* password = 'x' */ 12866 AS pgss_withheld_marker, 2, 3, 4", ct);
+        await ExecAsync(c, $"SELECT 12866 AS pgss_long_marker, 1 AS {new string('l', 63)}, 2 AS {new string('m', 63)}, 3 AS {new string('n', 63)}, 4 AS {new string('o', 63)}", ct);
+
+        var ids = new List<string>();
+        await using (var find = new NpgsqlCommand(
+            "SELECT DISTINCT s.queryid::text FROM public.pg_stat_statements AS s WHERE s.query ~ 'pgss_(twice|withheld|long)_marker' AND s.dbid = (SELECT d.oid FROM pg_catalog.pg_database AS d WHERE d.datname = pg_catalog.current_database())", c))
+        await using (var reader = await find.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                ids.Add(reader.GetString(0));
+            }
+        }
+
+        Assert.Equal(3, ids.Count);
+
+        await using var source = NpgsqlDataSource.Create(scratch.ConnectionString);
+        async Task<List<string>> ReadAsync(string orderBy, bool fullText)
+        {
+            using var doc = JsonDocument.Parse(await DarlingMcpStoreQueryStatsTools.GetStoreQueryStats(source, order_by: orderBy, top: 1000, full_text: fullText));
+            var rows = doc.RootElement.GetProperty("statements").EnumerateArray()
+                .Where(s => ids.Contains(s.GetProperty("query_id").GetString() ?? ""))
+                .Select(s => $"{s.GetProperty("query_id").GetString()}|{s.GetProperty("calls").GetInt64()}|{s.GetProperty("total_exec_ms").GetDouble()}|{s.GetProperty("mean_exec_ms").GetDouble()}|{QueryOf(s)}")
+                .ToList();
+            rows.Add("hidden " + doc.RootElement.GetProperty("hidden_text_statements").GetInt64().ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return rows;
+        }
+
+        var byReader = new[] { await ReadAsync("total_time", true), await ReadAsync("mean_time", false) };
+        Assert.Equal(2, byReader[0].Count(r => r.Contains("pgss_twice_marker", StringComparison.Ordinal)));
+        Assert.Contains(byReader[0], r => r.EndsWith(StoreStatementStats.WithheldText, StringComparison.Ordinal));
+
+        /* A role with the schema and no grant gets the precondition answer. */
+        var outsider = "pgss_notext_" + RunSuffix;
+        await ExecAsync(c, $"CREATE ROLE {outsider} NOLOGIN", ct);
+        try
+        {
+            await ExecAsync(c, $"GRANT USAGE ON SCHEMA config TO {outsider}", ct);
+            var asOutsider = new NpgsqlConnectionStringBuilder(scratch.ConnectionString) { Options = "-c role=" + outsider, Pooling = false };
+            await using var denied = NpgsqlDataSource.Create(asOutsider.ConnectionString);
+            Assert.StartsWith("{\"status\":\"precondition\"", await DarlingMcpStoreQueryStatsTools.GetStoreQueryStats(denied), StringComparison.Ordinal);
+        }
+        finally
+        {
+            await ExecAsync(c, $"DROP OWNED BY {outsider}", ct);
+            await ExecAsync(c, $"DROP ROLE {outsider}", ct);
+        }
+
+        /* The store an older service left: no text reader. */
+        await ExecAsync(c, "DROP FUNCTION config.store_statement_texts(bigint[])", ct);
+        Assert.Equal(byReader[0], await ReadAsync("total_time", true));
+        Assert.Equal(byReader[1], await ReadAsync("mean_time", false));
+    }
+
     private static Task<bool> CanExecuteAsync(NpgsqlConnection connection, string role, string function, CancellationToken ct) =>
-        ScalarAsync<bool>(connection, $"SELECT pg_catalog.has_function_privilege('{role}', 'config.{function}()', 'EXECUTE')", ct);
+        ScalarAsync<bool>(connection, $"SELECT pg_catalog.has_function_privilege('{role}', 'config.{function}', 'EXECUTE')", ct);
 
     private static async Task<NpgsqlConnection> OpenAsync(string connectionString, CancellationToken ct)
     {

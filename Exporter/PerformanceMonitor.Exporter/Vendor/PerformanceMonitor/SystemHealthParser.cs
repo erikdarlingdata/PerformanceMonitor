@@ -259,8 +259,29 @@ namespace PerformanceMonitor.Exporter.Vendor.PerformanceMonitor
                 HasUnresolvableDeadlockOccurred = ParseBool((string?)qp.Attribute("hasUnresolvableDeadlockOccurred")),
                 HasDeadlockedSchedulersOccurred = ParseBool((string?)qp.Attribute("hasDeadlockedSchedulersOccurred")),
                 // sp_HealthParser: .exist('.../blockingTasks/blocked-process-report') — a definite bit, never null.
-                DidBlockingOccur = qp.Descendants("blocked-process-report").Any(),
+                DidBlockingOccur = qp.Descendants("blocked-process-report").Any(IsRealBlocking),
             };
+        }
+
+        private static readonly string[] LockResourcePrefixes =
+        {
+            "KEY:", "PAGE:", "RID:", "OBJECT:", "DATABASE:", "FILE:", "EXTENT:", "APPLICATION:", "METADATA:", "HOBT:",
+            "ALLOCATION_UNIT:", "XACT:", "ROWGROUP:", "ROW_GROUP:", "OIB:",
+        };
+
+        /// <summary>
+        /// SQL Server also writes a blocked process report for a task that waits on nobody or on itself. It is
+        /// blocking when the blocker is another session, or there is no blocker and the wait is on a lock.
+        /// </summary>
+        private static bool IsRealBlocking(XElement report)
+        {
+            var blocked = report.Element("blocked-process")?.Element("process");
+            var blocker = (string?)report.Element("blocking-process")?.Element("process")?.Attribute("spid");
+            if (!string.IsNullOrEmpty(blocker))
+                return blocker != (string?)blocked?.Attribute("spid");
+
+            var resource = (string?)blocked?.Attribute("waitresource");
+            return resource != null && LockResourcePrefixes.Any(p => resource.StartsWith(p, StringComparison.Ordinal));
         }
 
         /// <summary>

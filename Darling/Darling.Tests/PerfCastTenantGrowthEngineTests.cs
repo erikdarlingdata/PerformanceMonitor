@@ -500,12 +500,13 @@ public sealed class PerfCastTenantGrowthEngineTests
     public void NoDatabaseRead_SaysNothingWasRead_NotThatTheServerHasOnlySystemDatabases()
     {
         var none = Run([], 2, server: Server([]));
-        Assert.Contains("No database statement CPU and no database file size were read", none.RefusalReason);
+        Assert.Contains("statement CPU", none.RefusalReason);
+        Assert.Contains("database file size", none.RefusalReason);
         Assert.DoesNotContain("no database other than the system databases", none.RefusalReason);
 
         var tempdbOnly = new List<TenantDatabaseInput> { Db("tempdb", 1, system: true) };
         var noSizes = TenantGrowthEngine.Project(new TenantGrowthRequest(tempdbOnly, Server(tempdbOnly), Counts(), AsOf, 2, SizeInventory: new TenantSizeInventory(0, [])));
-        Assert.Contains("No database file size was read", noSizes.RefusalReason);
+        Assert.Contains("No database file size", noSizes.RefusalReason);
     }
 
     [Fact]

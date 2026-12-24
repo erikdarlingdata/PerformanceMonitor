@@ -84,6 +84,24 @@ public sealed class PlanViewerBehaviourTests
         Assert.Equal(0, r.GetProperty("observersClosed").GetInt32());
     }
 
+    /* #12805 */
+    [Fact]
+    public void APlanWithATree_OpensOnTheDrawing_AndSwitchesToTheXml()
+    {
+        var r = Run("tree");
+        Assert.Equal("tree", Str(r, "view"));
+        var drawn = Str(r, "drawn");
+        Assert.Contains("Warning: <script>w</script>", drawn);
+        Assert.Contains("Impact 99.5%", drawn);
+        Assert.Contains("Actual rows", drawn);
+        Assert.Contains("--", drawn);
+        Assert.Equal(0, r.GetProperty("scriptElements").GetInt32());
+        Assert.Equal("select expensive", Str(r, "selected"));
+        Assert.Equal("select cheap", Str(r, "picked"));
+        Assert.Equal("CREATE INDEX ix ON t (a);", Str(r, "copied"));
+        Assert.StartsWith("<ShowPlanXML", Str(r, "xml"));
+    }
+
     [Fact]
     public void ThePrettyPrint_IsText_NotMarkup()
     {
@@ -197,21 +215,21 @@ public sealed class PlanViewerBehaviourTests
         Assert.Equal(new[] { "Blocked plan", "Blocking plan" }, Strs(r, "blockingLabels"));
         Assert.True(r.GetProperty("blockingHide").GetBoolean());
         Assert.Equal("/api/read/get_blocking_plan_xml", Str(r, "blockedPath"));
-        Assert.Equal("?server=srv-a&event_time=2026-03-04T05%3A06%3A07.1234567&blocked_spid=57&blocked_ecid=1&blocking_spid=61&blocking_ecid=2", Str(r, "blockedSearch"));
-        Assert.Equal("?server=srv-a&event_time=2026-03-04T05%3A06%3A07.1234567&blocked_spid=57&blocked_ecid=1&blocking_spid=61&blocking_ecid=2&side=blocking", Str(r, "blockingSearch"));
+        Assert.Equal("?server=srv-a&event_time=2026-03-04T05%3A06%3A07.1234567&blocked_spid=57&blocked_ecid=1&blocking_spid=61&blocking_ecid=2&view=tree", Str(r, "blockedSearch"));
+        Assert.Equal("?server=srv-a&event_time=2026-03-04T05%3A06%3A07.1234567&blocked_spid=57&blocked_ecid=1&blocking_spid=61&blocking_ecid=2&side=blocking&view=tree", Str(r, "blockingSearch"));
         /* The fraction keeps all seven digits, trailing zero included: the store matches the stamp for equality. */
-        Assert.Equal("?server=srv-a&event_time=2026-03-04T05%3A06%3A07.1234560&blocked_spid=57&blocked_ecid=0&blocking_spid=61&blocking_ecid=0", Str(r, "blockedNoEcidSearch"));
+        Assert.Equal("?server=srv-a&event_time=2026-03-04T05%3A06%3A07.1234560&blocked_spid=57&blocked_ecid=0&blocking_spid=61&blocking_ecid=0&view=tree", Str(r, "blockedNoEcidSearch"));
         /* The row's database_name is sent last when the row has one; the searches above, from rows without one, carry none. */
-        Assert.Equal("?server=srv-a&event_time=2026-03-04T05%3A06%3A07.1234567&blocked_spid=57&blocked_ecid=1&blocking_spid=61&blocking_ecid=2&database_name=Orders", Str(r, "blockedDbSearch"));
+        Assert.Equal("?server=srv-a&event_time=2026-03-04T05%3A06%3A07.1234567&blocked_spid=57&blocked_ecid=1&blocking_spid=61&blocking_ecid=2&database_name=Orders&view=tree", Str(r, "blockedDbSearch"));
 
         // Deadlocks (#5236): the victim's plan by the two stamps, with the victim's process id when the row has one.
         Assert.Equal("has_victim_plan", Str(r, "deadlockKey"));
         Assert.Equal("Victim plan", Str(r, "deadlockLabel"));
         Assert.True(r.GetProperty("deadlockHide").GetBoolean());
         Assert.Equal("/api/read/get_deadlock_plan_xml", Str(r, "deadlockPath"));
-        Assert.Equal("?server=srv-a&collection_time=2026-03-04T05%3A06%3A08.5000000&deadlock_time=2026-03-04T05%3A06%3A07.1230000&victim_process_id=process1a2b", Str(r, "deadlockSearch"));
-        Assert.Equal("?server=srv-a&collection_time=2026-03-04T05%3A06%3A08.5000000&deadlock_time=2026-03-04T05%3A06%3A07.1230000", Str(r, "deadlockNoVictimSearch"));
-        Assert.Equal("?server=srv-a&collection_time=2026-03-04T05%3A06%3A08.5000000&deadlock_time=2026-03-04T05%3A06%3A07.1230000&victim_process_id=process1a2b&database_name=Orders", Str(r, "deadlockDbSearch"));
+        Assert.Equal("?server=srv-a&collection_time=2026-03-04T05%3A06%3A08.5000000&deadlock_time=2026-03-04T05%3A06%3A07.1230000&victim_process_id=process1a2b&view=tree", Str(r, "deadlockSearch"));
+        Assert.Equal("?server=srv-a&collection_time=2026-03-04T05%3A06%3A08.5000000&deadlock_time=2026-03-04T05%3A06%3A07.1230000&view=tree", Str(r, "deadlockNoVictimSearch"));
+        Assert.Equal("?server=srv-a&collection_time=2026-03-04T05%3A06%3A08.5000000&deadlock_time=2026-03-04T05%3A06%3A07.1230000&victim_process_id=process1a2b&database_name=Orders&view=tree", Str(r, "deadlockDbSearch"));
 
         Assert.True(r.GetProperty("keysUnique").GetBoolean());
     }
@@ -366,10 +384,10 @@ public sealed class PlanViewerBehaviourTests
         Assert.Equal(new[] { "Blocked plan", "Blocking plan" }, Strs(r, "xeFlagged"));
         Assert.Equal(new[] { dash, dash }, Strs(r, "dmvFlagless"));
 
-        Assert.Equal("?server=srv-a&event_time=2026-03-04T05%3A06%3A07.1234567&blocked_spid=57&blocked_ecid=0&blocking_spid=61&blocking_ecid=0", Str(r, "blockedSearch"));
+        Assert.Equal("?server=srv-a&event_time=2026-03-04T05%3A06%3A07.1234567&blocked_spid=57&blocked_ecid=0&blocking_spid=61&blocking_ecid=0&view=tree", Str(r, "blockedSearch"));
         Assert.True(r.GetProperty("blockingClosed").GetBoolean(), "opening the blocked plan must not open the blocking one");
         Assert.True(r.GetProperty("blockedShows").GetBoolean());
-        Assert.Equal("?server=srv-a&event_time=2026-03-04T05%3A06%3A07.1234567&blocked_spid=57&blocked_ecid=0&blocking_spid=61&blocking_ecid=0&side=blocking", Str(r, "blockingSearch"));
+        Assert.Equal("?server=srv-a&event_time=2026-03-04T05%3A06%3A07.1234567&blocked_spid=57&blocked_ecid=0&blocking_spid=61&blocking_ecid=0&side=blocking&view=tree", Str(r, "blockingSearch"));
         Assert.True(r.GetProperty("bothShow").GetBoolean());
         Assert.Equal(2, r.GetProperty("reads").GetInt32());
         Assert.Equal(2, r.GetProperty("panels").GetInt32());
@@ -387,9 +405,9 @@ public sealed class PlanViewerBehaviourTests
         Assert.Equal(dash, Str(r, "unflagged"));
         Assert.Equal(8, r.GetProperty("looseFlags").GetArrayLength());
         Assert.All(Strs(r, "looseFlags"), cell => Assert.Equal(dash, cell));
-        Assert.EndsWith("&victim_process_id=process1a2b", Str(r, "firstSearch"));
+        Assert.EndsWith("&victim_process_id=process1a2b&view=tree", Str(r, "firstSearch"));
         Assert.True(r.GetProperty("secondClosed").GetBoolean());
-        Assert.EndsWith("&victim_process_id=process9z9z", Str(r, "secondSearch"));
+        Assert.EndsWith("&victim_process_id=process9z9z&view=tree", Str(r, "secondSearch"));
         Assert.True(r.GetProperty("bothShow").GetBoolean());
         Assert.Equal(2, r.GetProperty("panels").GetInt32());
     }

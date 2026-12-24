@@ -13,6 +13,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
+using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
@@ -48,7 +49,7 @@ public sealed class QueryStoreRegressionsAsOfRecentDaysViewerLiveTests
 
     /// <summary>
     /// #11220: the Viewer's block parameters are the ones its statement names. The read ends at the real clock, past the store's <c>applied_through</c>, so its recent arm reads whole days
-    /// (the Viewer's read is never anchored, and an end before <c>applied_through</c> would leave the recent arm no day). Each arm then takes a whole aligned block, and the read answers
+    /// (a read with no fixed end is not anchored, and an end before <c>applied_through</c> would leave the recent arm no day). Each arm then takes a whole aligned block, and the read answers
     /// from the block rows: raising one block row of an arm by 1000 executions raises that arm's count for the plan by exactly 1000, which a quiet fall back to the raw read (it reads
     /// the days) would not. With every stamp removed the same read answers row for row as it did before the raise, because the raised rows sit only in the block table.
     /// </summary>
@@ -102,5 +103,33 @@ public sealed class QueryStoreRegressionsAsOfRecentDaysViewerLiveTests
             "DELETE FROM collect.plan_regression_block_built WHERE server_id = @server_id", null, ct);
         var without = await ReadViewerAsync(viewer, rig, end, ct);
         Assert.Equal(before.Rows.Select(Describe), without.Rows.Select(Describe));
+    }
+
+    /// <summary>
+    /// #13005: over an old custom range the Viewer reads the as-of form get_query_store_regressions reads, and answers row for row as it does: with recent days from the
+    /// totals, with the first partial day cut from its whole build, and with whole blocks. Each shape adds parameters whose numbers differ between the two statements.
+    /// </summary>
+    [Theory]
+    [InlineData("recent days")]
+    [InlineData("first day cut")]
+    [InlineData("whole blocks")]
+    public async Task TheViewersOldCustomRange_AnswersAsTheMcpAsOfReadDoes(string shape)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const int serverId = QueryStoreRegressionsAsOfRecentDaysLiveTests.ServerId;
+        await using var rig = await QueryStoreRegressionsAsOfRecentDaysLiveTests.StartAsync(
+            ct, asOfTimeOfDay: shape == "first day cut" ? new TimeSpan(10, 0, 0) : null, blockAligned: shape == "whole blocks");
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+
+        var mcp = await DarlingQueryStoreRegressionReader.ReadWithSpansAsync(
+            rig.Postgres, serverId, rig.WindowStart, rig.AsOf, DatabaseFilter.All, 50, rig.BaselineStart, null, ct);
+        var grid = await viewer.GetQueryStoreRegressionsWithScopeAsync(serverId, rig.WindowStart, rig.AsOf, literalEndUtc: rig.AsOf, cancellationToken: ct);
+
+        Assert.Equal("interval_table", mcp.Source);
+        Assert.Equal("interval_table", grid.Source);
+        Assert.NotEmpty(mcp.Rows);
+        Assert.Equal(
+            mcp.Rows.Select(r => (r.DatabaseName, r.QueryId, r.BaselineExecCount, r.RecentExecCount, r.BaselineCpuMs, r.RecentCpuMs, r.RegressionReason)),
+            grid.Rows.Select(r => (r.DatabaseName, r.QueryId, r.BaselineExecCount, r.RecentExecCount, r.BaselineCpuMs, r.RecentCpuMs, r.RegressionReason)));
     }
 }

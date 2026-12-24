@@ -11,9 +11,10 @@
  * the statements it serves, where the suggestion came from and the figures the read returns. It is read-only. The hypothetical index check
  * runs SQL on the monitored server, so it stays in the Viewer: this page has no checkbox and no button, only a note that says where it is.
  *
- * Only util.js is imported, so the helpers run under Node with a small fake DOM. The table drawer is handed in (see indexCandidatesRender).
+ * Only util.js and plain-text.js are imported, so the helpers run under Node with a small fake DOM. The table drawer is handed in (see indexCandidatesRender).
  */
 import { el, captionStrip } from "../util.js";
+import { plainText, ENGINE_GATE_MARK } from "../plain-text.js";
 
 /** The sentence under the grid. It names the Viewer panel and the button, and offers nothing to click here. It is a caption (what this page leaves to the Viewer), not a caveat about the data. */
 export const PG_INDEX_CANDIDATES_VIEWER_NOTE =
@@ -28,10 +29,13 @@ const SOURCE_LABELS = {
 /** What each source state the read can answer with means, in the words of a sentence that follows the source name. "used" says nothing. */
 const SOURCE_STATE_TEXT = {
   empty: "was read clean and found nothing",
-  unavailable: "could not be read, so this is not an all-clear",
+  unavailable: "gave no answer for this range, so this is not an all-clear",
   not_collected: "is not collected on this server",
   precondition: "is waiting on a setup step on the monitored server",
 };
+
+/** The read's reason for a source with no stored samples. It repeats the state's words and names a table and a collector. */
+const NO_SAMPLES_REASON = /^No \S+ row in the window and no clean run of the /;
 
 /** Overlap with an index the table already has, as words. `none` and `unknown` are different answers: unknown means the store holds no index row for the table. */
 const OVERLAP_TEXT = {
@@ -48,6 +52,9 @@ const sourceLabel = (name) => (typeof name === "string" && SOURCE_LABELS[name]) 
 const figure = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 const text = (v) => (typeof v === "string" && v !== "" ? v : null);
+
+/** A reason as a sentence: an engine's own error text often has no period, and the next source's sentence follows it. */
+const closed = (t) => (/[.!?]$/.test(t.trimEnd()) ? t : t.trimEnd() + ".");
 
 /** The columns the read named, as one list. */
 export function columnsText(columns) {
@@ -125,12 +132,61 @@ export function sourceNotesText(data) {
   for (const s of (data && Array.isArray(data.sources) ? data.sources : [])) {
     if (!s || s.state === "used") continue;
     const words = SOURCE_STATE_TEXT[s.state] || "answered " + String(s.state);
-    lines.push(sourceLabel(s.name) + " " + words + "." + (text(s.reason) ? " " + s.reason : ""));
+    /* #12934: each reason is put into words by itself, so an engine sentence in one cannot replace the whole note. */
+    const reason = missReason(s);
+    lines.push(sourceLabel(s.name) + " " + words + "." + (reason ? " " + closed(reason) : ""), ...dailyCaptureLines(data, s));
   }
-  for (const w of (data && Array.isArray(data.warnings) ? data.warnings : [])) {
-    if (text(w)) lines.push(w);
-  }
+  lines.push(...newWarnings(data, lines));
   return lines.length ? lines.join(" ") : null;
+}
+
+/** Why a short range can hold no foreign key capture, as a list of one line, or of none when that does not explain the source's state. */
+function dailyCaptureLines(data, s) {
+  return s.name === "fk" && s.state === "unavailable" && data.hours_back <= 24 && !String(s.reason).startsWith("The stored read failed")
+    ? ["The foreign key capture runs once a day unless its schedule was changed, so a short range can hold none."]
+    : [];
+}
+
+/** The answer's warnings that the lines above do not say already. */
+function newWarnings(data, lines) {
+  const said = lines.join(" ");
+  return (data && Array.isArray(data.warnings) ? data.warnings : []).filter((w) => text(w) && !said.includes(plainText(w)) && !said.includes(w));
+}
+
+/** The reason of a source, on a page with candidates and on one without. The words before it say it is not an all-clear, so a reason does not say it again. */
+function missReason(s) {
+  const said = text(s.reason);
+  /* `empty` needs none: the read filters rows the collector stored, so "stored nothing" in its reason can be untrue. */
+  if (!said || s.state === "empty") return null;
+  if (NO_SAMPLES_REASON.test(said)) return "Nothing was collected for it in this window. Check the Collectors panel.";
+  /* An engine gap's sentence, which plainText reduces to one general line, holds the reason: the extension, or else the text before the mark. */
+  const extension = /does not offer the (.+?) extension/.exec(said);
+  if (s.state === "not_collected" && extension) return "This engine does not offer the " + extension[1] + " extension, and no setup step adds it.";
+  const gap = said.indexOf(ENGINE_GATE_MARK);
+  return plainText(gap > 0 ? said.slice(0, gap).trimEnd() : said).split(", so this is not an all-clear").join("");
+}
+
+/**
+ * #12989: what the page says for an answer with no candidate, in place of the read's message, which points an MCP reader at `sources`. Each source
+ * and its reason follow the lead. Null for an answer that names no source, so the read's own message stays.
+ */
+export function noCandidateText(data) {
+  if (!data || !Array.isArray(data.sources) || !data.sources.length) return null;
+  const lines = [data.status === "empty" ? "No index candidate in this window." : "No index candidate in this window, and this is not an all-clear."];
+  for (const s of data.sources) {
+    if (!s || s.state === "used") continue;
+    /* `unavailable` covers a range with no capture yet, a failed capture and a failed store read, so the words claim none of them. */
+    const words = s.state === "unavailable" ? "gave no answer for this range" : SOURCE_STATE_TEXT[s.state] || "answered " + String(s.state);
+    const reason = missReason(s);
+    lines.push(sourceLabel(s.name) + " " + words + "." + (reason ? " " + closed(reason) : ""), ...dailyCaptureLines(data, s));
+  }
+  lines.push(...newWarnings(data, lines));
+  return lines.join(" ");
+}
+
+/** #12989: a Custom View cell of the index candidates read, saved or in the editor's preview, words an answer with no candidate as the Storage tab does. */
+export function withEmptyText(cell) {
+  return cell && cell.read === "get_pg_index_candidates" ? { ...cell, emptyFrom: noCandidateText } : cell;
 }
 
 export const PG_INDEX_CANDIDATE_COLUMNS = [

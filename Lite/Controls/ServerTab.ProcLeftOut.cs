@@ -12,6 +12,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Helpers;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
@@ -65,12 +66,17 @@ public partial class ServerTab
     /// use. An EMPTY page says only that no procedure ran in a database the server still has, from the collector's run history, never
     /// "nothing was recorded". Collapsed when nothing was left out.
     /// </summary>
-    private async Task UpdateProcStatsLeftOutBannerAsync(int rowCount, IReadOnlyList<string>? leftOut, DateTime startUtc, DateTime endUtc)
+    private async Task UpdateProcStatsLeftOutBannerAsync(int rowCount, IReadOnlyList<string>? leftOut, DateTime startUtc, DateTime endUtc, StripGridReads.Ticket mine)
     {
         CollectorRunFacts? facts = null;
         if (rowCount == 0 && leftOut is { Count: > 0 })
         {
             facts = await Task.Run(() => _dataService.GetCollectorRunFactsAsync(_serverId, "procedure_stats", window: (startUtc, endUtc)));
+        }
+
+        if (!mine.IsNewest)
+        {
+            return;
         }
 
         var text = DatabasesLeftOut.ProcedureBanner(leftOut, rowCount, facts, (int)Math.Max(1, Math.Round((endUtc - startUtc).TotalHours)));

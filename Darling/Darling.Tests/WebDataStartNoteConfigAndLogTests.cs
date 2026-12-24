@@ -195,7 +195,8 @@ public sealed class WebDataStartNoteConfigAndLogTests : IClassFixture<ConfigAndL
     }
 
     /* not_collected, unavailable, invalid and an error keep their own message on every listed read, and so does a word that is
-       not the read's own "nothing found" one: the answer comes back as the same instance without a probe. */
+       not the read's own "nothing found" one: the answer comes back as the same instance without a probe. An unavailable answer of
+       a NotStartedReads read is the exception: it asks the store where its data starts (#12836). */
     [Fact]
     public async Task EveryOtherStatus_KeepsItsOwnMessage_AndGetsNoNote_OnEveryListedRead()
     {
@@ -211,6 +212,13 @@ public sealed class WebDataStartNoteConfigAndLogTests : IClassFixture<ConfigAndL
                 }
 
                 var envelope = Envelope(status);
+                if (status == "unavailable" && WebDataStartNote.NotStartedReads.Contains(read))
+                {
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                        () => WebDataStartNote.AddAsync(store, read, "sql01", 168, null, envelope, null, Cancelled));
+                    continue;
+                }
+
                 Assert.Same(envelope, await WebDataStartNote.AddAsync(store, read, "sql01", 168, null, envelope, null, Cancelled));
             }
         }
@@ -383,7 +391,7 @@ public sealed class ComposedPanelNoticeZoneTests
         }
 
         /* 2026-01-02 00:00 UTC is 05:30 in Kolkata, and the window's start 2025-12-26 05:30: the page's own localTime. */
-        Assert.StartsWith("Partial window: this panel's data starts at ", shown, StringComparison.Ordinal);
+        Assert.StartsWith("Data starts ", shown, StringComparison.Ordinal);
         Assert.DoesNotContain("UTC", shown, StringComparison.Ordinal);
         Assert.Contains("5:30", shown, StringComparison.Ordinal);
         Assert.EndsWith(" " + RowCapSentence, shown, StringComparison.Ordinal);

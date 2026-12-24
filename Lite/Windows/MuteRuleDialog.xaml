@@ -32,7 +32,7 @@
         <!-- Header -->
         <TextBlock Grid.Row="0" x:Name="HeaderText" Text="Create Mute Rule" FontSize="18" FontWeight="Bold"
                    Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,5"/>
-        <TextBlock Grid.Row="1" Text="Alerts matching all specified fields will be suppressed from notifications."
+        <TextBlock Grid.Row="1" Text="Matching alerts are muted."
                    Foreground="{DynamicResource ForegroundDimBrush}" TextWrapping="Wrap" Margin="0,0,0,15"/>
 
         <!-- Reason -->
@@ -43,12 +43,19 @@
         <!-- Expiration -->
         <TextBlock Grid.Row="4" Text="Expires After" FontWeight="Bold"
                    Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
-        <ComboBox Grid.Row="5" x:Name="ExpirationCombo" SelectedIndex="3" Margin="0,0,0,12">
-            <ComboBoxItem Content="1 hour"/>
-            <ComboBoxItem Content="24 hours"/>
-            <ComboBoxItem Content="7 days"/>
-            <ComboBoxItem Content="Never (permanent)"/>
-        </ComboBox>
+        <StackPanel Grid.Row="5" Margin="0,0,0,12">
+            <ComboBox x:Name="ExpirationCombo" SelectedIndex="3">
+                <ComboBoxItem Content="1 hour"/>
+                <ComboBoxItem Content="24 hours"/>
+                <ComboBoxItem Content="7 days"/>
+                <ComboBoxItem Content="Never (permanent)"/>
+                <ComboBoxItem x:Name="ExpirationCustom" Content="Custom"/>
+            </ComboBox>
+            <StackPanel x:Name="ExpirationCustomPanel" Visibility="Collapsed" Margin="0,4,0,0">
+                <TextBlock x:Name="ExpirationCustomHint" Foreground="{DynamicResource ForegroundDimBrush}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                <TextBox x:Name="ExpirationCustomBox" AutomationProperties.Name="Expires at, local time"/>
+            </StackPanel>
+        </StackPanel>
 
         <!-- Separator -->
         <Border Grid.Row="6" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource BorderBrush}" Margin="0,0,0,12"/>
@@ -56,7 +63,7 @@
         <!-- Match Criteria -->
         <TextBlock Grid.Row="7" Text="Match Criteria" FontSize="14" FontWeight="SemiBold"
                    Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
-        <TextBlock Grid.Row="8" Text="Leave fields blank to match any value. All filled fields must match (AND logic)."
+        <TextBlock Grid.Row="8" Text="A blank field matches any value. Every filled field must match."
                    Foreground="{DynamicResource ForegroundDimBrush}" TextWrapping="Wrap" Margin="0,0,0,12"/>
 
         <!-- Server Name -->
@@ -120,11 +127,13 @@
         <!-- Shown when the alert the dialog opened from has no metric name, so the rule cannot be narrowed to a type -->
         <TextBlock Grid.Row="14" x:Name="MetricScopeNote" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,0,0,8"
                    Foreground="{DynamicResource ForegroundDimBrush}"
-                   Text="This alert has no metric name, so the rule cannot be limited to one alert type. With Metric left at (any), it mutes every alert type that matches the other fields."/>
+                   Text="This alert has no metric name. With Metric at (any), every alert type can match."/>
+
+        <TextBlock Grid.Row="15" x:Name="StatusText" Foreground="{DynamicResource WarningTextBrush}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"/>
 
         <!-- Buttons -->
         <StackPanel Grid.Row="16" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
-            <Button Content="_Save" Width="80" Height="28" Margin="0,0,8,0"
+            <Button x:Name="SaveButton" Content="_Save" Width="80" Height="28" Margin="0,0,8,0"
                     Click="Save_Click" Style="{StaticResource AccentButton}"/>
             <Button Content="_Cancel" Width="80" Height="28" Click="Cancel_Click" IsCancel="True"/>
         </StackPanel>

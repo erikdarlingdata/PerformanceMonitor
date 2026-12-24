@@ -78,7 +78,7 @@ public sealed class PgInstanceEventsReadLiveTests
     }
 
     [Fact]
-    public async Task AStockPostgresTarget_AnswersNotCollected_AndAnAuroraOrRdsTargetWithNoEventsAnswersEmpty()
+    public async Task AStockPostgresTarget_AnswersNotCollected_AnRdsTargetWithARunAnswersEmpty_AndAnAuroraTargetWithNoneAnswersUnavailable()
     {
         var cs = ConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live instance events read test.");
@@ -97,11 +97,11 @@ public sealed class PgInstanceEventsReadLiveTests
             var rds = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
             Assert.Equal("empty", rds.GetProperty("status").GetString());
 
-            /* An Aurora target is never told it has no control plane. */
+            /* An Aurora target is never told it has no control plane. With no run on record nothing was watched (#12948). */
             await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
             await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'aurora-postgres' WHERE server_id = $1", ServerId);
             var aurora = Parse(await DarlingMcpPgInstanceEventsTools.GetPgInstanceEvents(postgres, ServerName, cancellationToken: ct));
-            Assert.Equal("empty", aurora.GetProperty("status").GetString());
+            Assert.Equal("unavailable", aurora.GetProperty("status").GetString());
         });
     }
 

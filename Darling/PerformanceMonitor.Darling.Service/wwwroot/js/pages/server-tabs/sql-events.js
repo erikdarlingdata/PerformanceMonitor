@@ -14,18 +14,18 @@ export const HEALTH_CPU_SERIES = [
 ];
 
 export const HEALTH_ENTRY_COLUMNS = [
-  { key: "event_time", label: "Time", format: "time" },
+  { key: "event_time", label: "Event Time", format: "time" },
   { key: "sql_cpu_utilization", label: "SQL CPU %", format: "int" },
   { key: "system_cpu_utilization", label: "System CPU %", format: "int" },
-  { key: "non_yielding_tasks_reported", label: "Non-yielding", format: "int" },
-  { key: "latch_warnings", label: "Latch warnings", format: "int" },
-  { key: "spinlock_backoffs", label: "Spinlock backoffs", format: "int" },
-  { key: "sick_spinlock_type", label: "Sick spinlock" },
-  { key: "bad_pages_detected", label: "Bad pages", format: "int" },
-  { key: "bad_pages_fixed", label: "Bad pages fixed", format: "int" },
+  { key: "non_yielding_tasks_reported", label: "Non-Yielding", format: "int" },
+  { key: "latch_warnings", label: "Latch Warnings", format: "int" },
+  { key: "spinlock_backoffs", label: "Spinlock Backoffs", format: "int" },
+  { key: "sick_spinlock_type", label: "Sick Spinlock" },
+  { key: "bad_pages_detected", label: "Bad Pages", format: "int" },
+  { key: "bad_pages_fixed", label: "Bad Pages Fixed", format: "int" },
   { key: "is_access_violation_occurred", label: "AV", format: "int" },
   { key: "total_dump_requests", label: "Dumps", format: "int" },
-  { key: "page_faults", label: "Page faults", format: "int" },
+  { key: "page_faults", label: "Page Faults", format: "int" },
 ];
 
 export const SEVERE_ERROR_COLUMNS = [
@@ -52,8 +52,8 @@ export const IO_ISSUE_COLUMNS = [
   { key: "event_time", label: "Event Time", format: "time" },
   { key: "state", label: "State" },
   { key: "io_latch_timeouts", label: "Latch Timeouts", format: "int" },
-  { key: "interval_long_ios", label: "Interval Long IOs", format: "int" },
-  { key: "total_long_ios", label: "Total Long IOs", format: "int" },
+  { key: "interval_long_ios", label: "Interval Long I/Os", format: "int" },
+  { key: "total_long_ios", label: "Total Long I/Os", format: "int" },
   { key: "longest_pending_requests_duration_ms", label: "Pending Duration ms", format: "ms" },
   { key: "longest_pending_requests_file_path", label: "File Path", name: true, path: true },
 ];
@@ -112,6 +112,13 @@ export const MEMORY_CONDITION_COLUMNS = [
    desktop grid's order in three toggles, with the process memory figures on at first. */
 export const MEMORY_CONDITION_GROUPS = { groups: ["Process memory", "Pressure flags", "Allocation detail"], defaultGroups: ["Process memory"] };
 
+/* The broker reads carry 8 KB pages; the cell, the sort, the filters and the export all use MB to one decimal. */
+const pagesAsMb = (key) => {
+  const mb = (row) => (row[key] == null ? null : Math.round((row[key] / 128) * 10) / 10);
+  const shown = (row) => (row[key] == null ? "\u2014" : mb(row).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 }));
+  return { align: "right", display: shown, sortValue: mb, copyValue: mb };
+};
+
 export const MEMORY_BROKER_COLUMNS = [
   { key: "event_time", label: "Event Time", format: "time" },
   { key: "broker_id", label: "Broker ID", format: "id" },
@@ -120,12 +127,12 @@ export const MEMORY_BROKER_COLUMNS = [
   { key: "pool_metadata_id", label: "Pool Meta ID", format: "int" },
   { key: "delta_time", label: "Delta Time", format: "int" },
   { key: "memory_ratio", label: "Mem Ratio", format: "int" },
-  { key: "new_target", label: "New Target", format: "int" },
-  { key: "overall", label: "Overall", format: "int" },
+  { key: "new_target", label: "New Target (MB)", ...pagesAsMb("new_target") },
+  { key: "overall", label: "Overall (MB)", ...pagesAsMb("overall") },
   { key: "rate", label: "Rate", format: "int" },
-  { key: "currently_predicated", label: "Predicated", format: "int" },
-  { key: "currently_allocated", label: "Allocated", format: "int" },
-  { key: "previously_allocated", label: "Prev Allocated", format: "int" },
+  { key: "currently_predicated", label: "Predicated (MB)", ...pagesAsMb("currently_predicated") },
+  { key: "currently_allocated", label: "Allocated (MB)", ...pagesAsMb("currently_allocated") },
+  { key: "previously_allocated", label: "Prev Allocated (MB)", ...pagesAsMb("previously_allocated") },
 ];
 
 /* #2484: the Significant Waits grid. Signal duration sits beside the total on purpose -- both are

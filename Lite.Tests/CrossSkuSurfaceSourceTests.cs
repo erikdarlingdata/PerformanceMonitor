@@ -160,7 +160,9 @@ public sealed class CrossSkuSurfaceSourceTests
     /// <summary>The field names inside a tool's <c>alert_read_health = new { … }</c> initializer.</summary>
     private static SortedSet<string> AlertReadFieldNames(string source)
     {
-        var at = source.IndexOf("alert_read_health = new", StringComparison.Ordinal);
+        /* #12805: Darling builds the block in a method its command shares; Lite builds it in place. */
+        var at = source.IndexOf("AlertReadHealthBlock(AlertReadFailureCounter.Reading", StringComparison.Ordinal);
+        if (at < 0) at = source.IndexOf("alert_read_health = new", StringComparison.Ordinal);
         Assert.True(at > 0, "a get_collection_health tool no longer builds an alert_read_health block");
 
         var open = source.IndexOf('{', at);
