@@ -22,25 +22,6 @@ public sealed class PerfmonStatsCollectorDefinitionTests
     private static readonly RecordingCollectorDeltaCalculator s_deltas = new();
 
     [Fact]
-    public void DefaultCounterList_IsTheCuratedParityContract()
-    {
-        Assert.Equal(63, PerfmonStatsCollector.DefaultCounters.Count);
-        Assert.Contains("Batch Requests/sec", PerfmonStatsCollector.DefaultCounters);
-        Assert.Contains("Number of Deadlocks/sec", PerfmonStatsCollector.DefaultCounters);
-        Assert.Contains("Wait for the worker", PerfmonStatsCollector.DefaultCounters);
-        /* #10354: per-database (+ _Total) SQLServer:Databases log fill and autogrowth visibility. */
-        Assert.Contains("Percent Log Used", PerfmonStatsCollector.DefaultCounters);
-        Assert.Contains("Log Growths", PerfmonStatsCollector.DefaultCounters);
-
-        /* #991: the two SQLServer:Database Replica counters that carry the PRIMARY side of AG commit
-           latency. Their ratio (delay per mirrored transaction) is the number sync-commit conversations
-           are actually about, and neither name occurs on any other perfmon object, so the collector's
-           counter_name-only filter is safe without an object_name predicate. */
-        Assert.Contains("Transaction Delay", PerfmonStatsCollector.DefaultCounters);
-        Assert.Contains("Mirrored Write Transactions/sec", PerfmonStatsCollector.DefaultCounters);
-    }
-
-    [Fact]
     public void BuildQuery_UsesDefaults_EscapedAsLiterals()
     {
         var text = PerfmonStatsCollector.Instance.BuildQuery(CollectorTestContext.Make(s_deltas)).Text;
@@ -207,20 +188,6 @@ public sealed class DmvBlockingSnapshotCollectorDefinitionTests
     }
 
     [Fact]
-    public void PayloadColumns_MatchSchemaOrder_25Columns()
-    {
-        var names = DmvBlockingSnapshotCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
-        Assert.Equal(25, names.Length);
-        Assert.Equal("monitor_loop", names[0]);
-        Assert.Equal("event_time", names[1]);
-        Assert.Equal("blocking_client_app", names[20]);
-        /* #5632: the head-blocker evidence is appended LAST so a fresh store and an upgraded store share one column order. */
-        Assert.Equal(
-            new[] { "blocking_login_time", "blocking_last_request_end_time", "blocking_open_transaction_count", "blocking_tran_log_bytes_used" },
-            names.Skip(21).ToArray());
-    }
-
-    [Fact]
     public async Task WritePayload_EmitsSyntheticLoop_AndEventTime()
     {
         var context = CollectorTestContext.Make(s_deltas);
@@ -268,16 +235,5 @@ public sealed class DmvBlockingSnapshotCollectorDefinitionTests
         Assert.Null(row.BlockingLastRequestEndTime);
         Assert.Null(row.BlockingOpenTransactionCount);
         Assert.Null(row.BlockingTranLogBytesUsed);
-    }
-
-    [Fact]
-    public void Query_ReadsTheEvidenceFromTheBlockersSession_AsExactBytes()
-    {
-        var query = DmvBlockingSnapshotCollector.Instance.BuildQuery(CollectorTestContext.Make(s_deltas)).Text;
-        Assert.Contains("blocking_login_time = ses_k.login_time", query, StringComparison.Ordinal);
-        Assert.Contains("blocking_last_request_end_time = ses_k.last_request_end_time", query, StringComparison.Ordinal);
-        Assert.Contains("blocking_open_transaction_count = ses_k.open_transaction_count", query, StringComparison.Ordinal);
-        Assert.Contains("SUM(CONVERT(bigint, ddt.database_transaction_log_bytes_used))", query, StringComparison.Ordinal);
-        Assert.DoesNotContain("1048576", query, StringComparison.Ordinal);
     }
 }

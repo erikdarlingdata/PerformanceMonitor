@@ -48,7 +48,7 @@ public sealed class DarlingCustomViewFoldersLiveTests
 
     private static async Task<ScratchPostgres> MigratedScratchAsync(CancellationToken ct)
     {
-        var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct, emptyStore: true);
+        var scratch = await ScratchPostgres.CreateAsync(ConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);

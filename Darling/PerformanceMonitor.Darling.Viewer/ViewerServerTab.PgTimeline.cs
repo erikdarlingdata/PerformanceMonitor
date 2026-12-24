@@ -64,9 +64,13 @@ public partial class ViewerServerTab
             {
                 var (rows, truncated) = Cap(
                     await data.GetPgSchemaChangesAsync(serverId, startUtc, endUtc, PgTimelineModel.SchemaLimit + 1), PgTimelineModel.SchemaLimit);
-                if (rows.Count == 0 && !PgCollectorIsGatedOff("pg_schema_changes") && !(await data.GetPgSchemaChangesCoverageAsync(serverId)).Captured)
+                if (rows.Count == 0 && !PgCollectorIsGatedOff("pg_schema_changes"))
                 {
-                    return new(rows, SchemaChangesEmptyText(captured: false, _server.DisplayName));
+                    var coverage = await data.GetPgSchemaChangesCoverageAsync(serverId, startUtc);
+                    if (!coverage.Captured || coverage.Unread.Count > 0)
+                    {
+                        return new(rows, SchemaChangesEmptyText(coverage, _server.DisplayName).Text);
+                    }
                 }
 
                 return await Answer(rows, "pg_schema_changes", truncated: truncated);

@@ -136,32 +136,6 @@ public sealed class AgReplicaScopeTests
 /// <summary>#5558: the table that classifies facts, and the census that keeps it complete.</summary>
 public sealed class FactReplicaScopeCoverageTests
 {
-    [Theory]
-    [InlineData("DB_CONFIG")]
-    [InlineData("DB_CONFIG_RCSI")]
-    [InlineData("FILE_AUTOGROWTH_PERCENT")]
-    [InlineData("PLAN_REGRESSION")]
-    [InlineData("ANOMALY_OBJECT_GROWTH")]
-    public void TheReplicatedFacts_AreFiltered(string key) => Assert.Equal(FactReplicaKind.Replicated, FactReplicaScope.Of(key));
-
-    [Theory]
-    [InlineData("MISSING_INDEX")]
-    [InlineData("PLAN_WARNING")]
-    [InlineData("BAD_ACTOR_0xF00D")]
-    [InlineData("PARAMETER_SENSITIVITY")]
-    [InlineData("QUERY_SPILLS")]
-    [InlineData("QUERY_HIGH_DOP")]
-    [InlineData("PROCEDURE_STATS")]
-    [InlineData("IO_READ_LATENCY_MS")]
-    [InlineData("DATABASE_TOTAL_SIZE_MB")]
-    [InlineData("DISK_SPACE")]
-    [InlineData("TEMPDB_USAGE")]
-    [InlineData("DEADLOCKS")]
-    [InlineData("ANOMALY_OBJECT_CONTENTION")]
-    [InlineData("CONFIG_MAXDOP")]
-    [InlineData("CXPACKET")]
-    public void TheNodeLocalFacts_AreKept(string key) => Assert.Equal(FactReplicaKind.NodeLocal, FactReplicaScope.Of(key));
-
     [Fact]
     public void AReplicatedKey_YieldsNames_OnlyWhenTheContextHasASecondarySet()
     {

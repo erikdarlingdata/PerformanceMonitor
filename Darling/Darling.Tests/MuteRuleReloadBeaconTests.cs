@@ -29,7 +29,7 @@ namespace Darling.Tests;
 /// in place while matching alerts keep being delivered.</para>
 ///
 /// <para>The "I am the top rung" claims have moved on to <see cref="BuiltinAlertPersistenceRungTests"/>
-/// (V118), the way this rung took them from <see cref="CustomAlertCoreMigrationTests"/> (V116) — the
+/// (V118), the way this rung took them from V116 — the
 /// documented hand-over when a later rung merges. What stays here is this rung's own identity and its probe
 /// arm, which must keep mapping a store migrated to EXACTLY 117 to 117 rather than letting it fall
 /// through.</para>

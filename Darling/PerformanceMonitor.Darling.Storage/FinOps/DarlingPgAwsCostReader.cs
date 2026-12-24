@@ -23,7 +23,7 @@ namespace PerformanceMonitor.Darling.Storage.FinOps;
 /// </summary>
 public static class DarlingPgAwsCostReader
 {
-    /* The newest snapshot's members, each with the newest role or class change (a NULL class is not a change). */
+    /* The newest snapshot's members, each with the newest role or class change and the newest capacity range change (a NULL is not a change). */
     public const string MembersSql = """
 WITH m AS (
     SELECT collection_time, item_id, role, instance_class, storage_type, min_acu, max_acu
@@ -35,9 +35,14 @@ roles AS (
 classes AS (
     SELECT collection_time, instance_class <> lag(instance_class) OVER (PARTITION BY item_id ORDER BY collection_time) AS changed
     FROM m
-    WHERE instance_class IS NOT NULL)
+    WHERE instance_class IS NOT NULL),
+ranges AS (
+    SELECT collection_time, (min_acu, max_acu) <> lag((min_acu, max_acu)) OVER (PARTITION BY item_id ORDER BY collection_time) AS changed
+    FROM m
+    WHERE min_acu IS NOT NULL AND max_acu IS NOT NULL)
 SELECT item_id, role, instance_class, storage_type, min_acu, max_acu,
-    GREATEST((SELECT max(collection_time) FROM roles WHERE changed), (SELECT max(collection_time) FROM classes WHERE changed)) AS changed_at
+    GREATEST((SELECT max(collection_time) FROM roles WHERE changed), (SELECT max(collection_time) FROM classes WHERE changed)) AS changed_at,
+    (SELECT max(collection_time) FROM ranges WHERE changed) AS range_changed_at
 FROM m
 WHERE collection_time = (SELECT max(collection_time) FROM m)
 ORDER BY item_id
@@ -88,7 +93,7 @@ WHERE metric_name IN ('DatabaseConnections', 'CPUUtilization') AND metric_time >
 GROUP BY source_id, metric_name
 """;
 
-    private sealed record Member(string Id, string? Role, string? Class, string? StorageType, double? MinAcu, double? MaxAcu, DateTime? ChangedAt);
+    private sealed record Member(string Id, string? Role, string? Class, string? StorageType, double? MinAcu, double? MaxAcu, DateTime? ChangedAt, DateTime? RangeChangedAt);
 
     /// <summary>
     /// The checks for an Aurora or RDS PostgreSQL target, or null for every other target. The service and the Viewer both decide here.
@@ -187,7 +192,7 @@ GROUP BY source_id, metric_name
             while (await reader.ReadAsync(cancellationToken))
             {
                 members.Add(new Member(reader.GetString(0), Text(reader, 1), Text(reader, 2), Text(reader, 3), Number(reader, 4), Number(reader, 5),
-                    reader.IsDBNull(6) ? null : reader.GetDateTime(6)));
+                    reader.IsDBNull(6) ? null : reader.GetDateTime(6), reader.IsDBNull(7) ? null : reader.GetDateTime(7)));
             }
         }
 
@@ -230,9 +235,11 @@ GROUP BY source_id, metric_name
 
         if (cluster && aurora)
         {
-            var (check, row) = PgAwsCostFigures.Io(io, instance?.StorageType, monthly);
-            checks.Add(check);
-            if (row != null) rows.Add(row);
+            checks.Add(PgAwsCostFigures.Io(io, instance?.StorageType, monthly));
+        }
+        else if (aurora)
+        {
+            checks.Add(PgAwsCostFigures.Check(PgAwsCostFigures.IoCheck, PgAwsCostFigures.Unavailable, PgAwsCostFigures.NeedsClusterText, 0, null));
         }
 
         if (instance?.Class is not string instanceClass)
@@ -242,9 +249,13 @@ GROUP BY source_id, metric_name
         }
         else
         {
-            var cpu = await ReadCpuAsync(dataSource, serverId, now, restart, windowStart, instance.MinAcu, commandTimeoutSeconds, cancellationToken);
+            var serverless = instanceClass == PgAwsCostFigures.ServerlessClass;
+
+            /* acu_utilization_percent is a share of the maximum at that time, so minutes from another range do not count. */
+            var cpuStart = serverless && instance.RangeChangedAt is DateTime ranged && ranged > restart ? ranged : restart;
+            var cpu = await ReadCpuAsync(dataSource, serverId, now, cpuStart, windowStart, instance.MinAcu, commandTimeoutSeconds, cancellationToken);
             PgAwsCostCheck check;
-            if (instanceClass == PgAwsCostFigures.ServerlessClass)
+            if (serverless)
             {
                 (check, var found) = PgAwsCostFigures.Serverless(cpu, instance.MinAcu, instance.MaxAcu);
                 rows.AddRange(found);
@@ -275,9 +286,13 @@ GROUP BY source_id, metric_name
                 return new PgAwsReaderFacts(id, (now - first).TotalDays, Math.Min(connections.Count, load.Count), connections.Max, load.Max);
             }).ToList();
 
-            var (check, found) = PgAwsCostFigures.Readers(facts);
+            var (check, found) = PgAwsCostFigures.Readers(facts, aurora);
             checks.Add(check);
             rows.AddRange(found);
+        }
+        else if (!cluster && aurora)
+        {
+            checks.Add(PgAwsCostFigures.Check(PgAwsCostFigures.ReadersCheck, PgAwsCostFigures.Unavailable, PgAwsCostFigures.NeedsClusterText, 0, null));
         }
 
         var ordered = rows.OrderBy(r => r.Severity == "High" ? 0 : r.Severity == "Medium" ? 1 : 2).ToList();

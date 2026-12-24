@@ -225,6 +225,20 @@ public class RdsCloudWatchReaderTests
         Assert.All(cloudWatch.Requests.Single().MetricDataQueries, q => Assert.Equal(["DBInstanceIdentifier=solo"], Dimensions(q)));
     }
 
+    [Fact]
+    public async Task AReadersConnections_AreTheMaximumOfItsNewestCompletePeriod()
+    {
+        var cloudWatch = new FakeCloudWatch();
+        cloudWatch.Series["DatabaseConnections"] = [(Now.AddMinutes(-2), 1), (Now.AddMinutes(-7), 40), (Now.AddMinutes(-12), 3)];
+
+        var points = await RdsCloudWatchReader.ReadNewestAsync(
+            cloudWatch, isCluster: true, "pg-cluster", Now, CancellationToken.None, ["reader-1"], ["reader-1"]);
+
+        var point = Assert.Single(points);
+        Assert.Equal((Now.AddMinutes(-7), 40.0), (point.TimestampUtc, point.Value));
+        Assert.Equal("Maximum", Query(cloudWatch.Requests.Single().MetricDataQueries, "DatabaseConnections").MetricStat.Stat);
+    }
+
     private static MetricDataQuery Query(IEnumerable<MetricDataQuery> queries, string metric) =>
         queries.Single(q => q.MetricStat.Metric.MetricName == metric);
 

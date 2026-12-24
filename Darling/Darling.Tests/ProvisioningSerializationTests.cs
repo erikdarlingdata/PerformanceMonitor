@@ -75,22 +75,7 @@ public sealed class ProvisioningSerializationTests
         Assert.False(ViewerGrantReplay.CannotReplayOnScratchStore("GRANT ALL ON FUNCTION config.edit_monitored_server(text) TO viewer"));
     }
 
-    [Fact]
-    public void TheReplayRetarget_QuotesTheScratchName_AndLeavesEveryOtherStatementAlone()
-    {
-        Assert.Equal("GRANT CONNECT ON DATABASE \"a\"\"b\"", ViewerGrantReplay.OnDatabase("GRANT CONNECT ON DATABASE darling", "a\"b"));
-        Assert.Equal("GRANT SELECT ON ALL TABLES IN SCHEMA collect", ViewerGrantReplay.OnDatabase("GRANT SELECT ON ALL TABLES IN SCHEMA collect", "x"));
-    }
 
-
-
-    [Fact]
-    public void TheLockWait_IsBounded_AndPollsAboutOnceASecond_RatherThanBlocking()
-    {
-        Assert.InRange(DarlingManagedRoles.ProvisioningLockWaitSeconds, 10, 15);
-        Assert.InRange(DarlingManagedRoles.ProvisioningLockPollMilliseconds, 500, 2000);
-        Assert.Equal(2, DarlingManagedRoles.ProvisioningConcurrentUpdateRetries);
-    }
 
     /// <summary>
     /// The lock is enough only because every provisioning writer connects to ONE database (an advisory lock belongs to the

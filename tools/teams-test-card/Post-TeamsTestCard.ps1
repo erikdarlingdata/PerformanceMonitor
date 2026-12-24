@@ -4,8 +4,8 @@
 Posts the two sample Teams alert cards in this folder to a Teams webhook, to check by eye how Teams shows them.
 
 .DESCRIPTION
-The samples are the alert builder's own output for two made-up alerts. Lite.Tests/TeamsTestCardSampleTests.cs builds the same
-two alerts and fails when a file here differs from what the builder produces.
+The samples are the alert builder's own output for two made-up alerts. No test compares them with
+the builder, so rebuild a file here when the card's layout changes.
 
   builtin-alert.teams.json   A critical alert on the made-up server SQL-TEST-01, with a triage button that opens a page on
                              example.com.

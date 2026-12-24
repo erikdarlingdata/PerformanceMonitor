@@ -33,11 +33,11 @@ public sealed class DarlingMcpPgSecurityTools
     [McpServerTool(Name = "get_pg_security_checks"), Description(
         "Security checks of a PostgreSQL target: pg_hba.conf rules, password encryption, unencrypted sessions, superuser and file-access logins, public schema CREATE. <<GUIDE>> " +
         "Reads the newest captures of the pg_security_checks collector (every 6 hours, per database), never a monitored server. " +
-        "state is warning, review, not_visible, ok or not_applicable, listed in that order. not_visible means the check could not be read and is never an all clear: reason names the grant. " +
+        "state is warning, review, not_visible, ok or not_applicable, listed in that order. not_visible means the check could not be read and is never an all clear: reason says why, such as a missing grant. " +
         "Server checks appear once, database checks once per database. item_count counts everything found. items holds at most 50, worst first. " +
         "what_it_means explains the check, and how_to_fix (warning and review only) is text to read, never run by this product. " +
-        "A database that has had no capture in the newest day is left out. " +
-        "Status words: unavailable (the collector has stored nothing), precondition (the collector's latest run was refused), not_collected (the engine has no such data).")]
+        "old true means the row is not current: more than a day old, or a newer run did not read its database. databases_not_read names the databases that the newest run did not read. " +
+        "Status words: unavailable (the collector has stored nothing: hints.reason is no_run or last_run_failed), precondition (the collector's latest run was refused), not_collected (the engine has no such data).")]
     public static async Task<string> GetPgSecurityChecks(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -55,20 +55,34 @@ public sealed class DarlingMcpPgSecurityTools
             {
                 var unmet = await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, CollectorTable, cancellationToken);
-                return unmet ?? McpHelpers.Status(
+                if (unmet is not null) return unmet;
+
+                var (status, runError, at) = await DarlingPgSecurityChecksReader.GetLastRunAsync(postgres, resolved.ServerId, cancellationToken);
+                if (status is not null && status != "SUCCESS")
+                {
+                    return McpHelpers.Status("unavailable", PgSecurityCheckText.LastRunFailed + " " + PgSecurityCheckText.LastRunDetail(status, runError, at),
+                        new { reason = "last_run_failed" });
+                }
+
+                return McpHelpers.Status(
                     "unavailable",
-                    $"No security checks are stored for {resolved.DisplayName}. The pg_security_checks collector runs every 6 hours. get_collection_log shows its runs.");
+                    $"No security checks are stored for {resolved.DisplayName}. The pg_security_checks collector runs every 6 hours. get_collection_log shows its runs.",
+                    status is null ? new { reason = "no_run" } : null);
             }
 
+            var notRead = await DarlingPgSecurityChecksReader.GetNotReadDatabasesAsync(postgres, resolved.ServerId, cancellationToken);
             return JsonSerializer.Serialize(new
             {
                 server = resolved.DisplayName,
+                databases_not_read = notRead,
+                not_read_note = notRead.Count == 0 ? null : PgSecurityCheckText.NotReadFull(notRead),
                 checks = rows.Select(r => new
                 {
                     check_name = r.CheckName,
                     scope = r.Scope,
                     database = r.DatabaseName,
                     state = r.State,
+                    old = r.IsOld,
                     item_count = r.ItemCount,
                     items = r.Items is null ? null : JsonNode.Parse(r.Items),
                     reason = r.Reason,

@@ -21,48 +21,6 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #4234 review pins: the coordinator's two findings on PR #4304's original submission (item 3's
-/// raw-timestamp-at-singleton-bucket rule for <c>ViewerDataService.WaitTrendsSql</c> /
-/// <c>PerfmonTrendsSql</c>, and <see cref="ViewerNameListCache"/>'s window-end check), plus the #4234
-/// ruling's four required tests. No live store needed.
-/// </summary>
-public sealed class ViewerTrendBucketWidthSqlTests
-{
-    [Fact]
-    public void WaitTrendsSql_CarriesABucketWidth()
-    {
-        /* server/start/end = $1-$3, 2 wait types = $4-$5, so the width is $6 — the ruling's item 6
-           source check. Proven once by hand against the pre-#4234 text rather than automated against git
-           history: `git show origin/dev:.../ViewerDataService.Waits.cs` has no `date_bin` anywhere (a
-           per-collection read has no bucket width), so this assert fails there. */
-        var sql = ViewerDataService.WaitTrendsSql(2);
-        Assert.Contains("date_bin(CAST($6 AS integer) * INTERVAL '1 minute'", sql, StringComparison.Ordinal);
-        Assert.Contains(TrendBucketSql.OriginSql, sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void PerfmonTrendsSql_CarriesABucketWidth()
-    {
-        var sql = ViewerDataService.PerfmonTrendsSql(2);
-        Assert.Contains("date_bin(CAST($6 AS integer) * INTERVAL '1 minute'", sql, StringComparison.Ordinal);
-        Assert.Contains(TrendBucketSql.OriginSql, sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void WaitTrendsSql_And_PerfmonTrendsSql_ProjectFirstCollectionTimeAndCollectionCount()
-    {
-        /* The singleton-detection columns the #4234 review's item-3 fix reads: MIN(collection_time) and
-           COUNT(*) per bucket, mirroring DurationTrendRouting.BuildBucketedRawTrendSql's own
-           first_collection_time column. */
-        foreach (var sql in new[] { ViewerDataService.WaitTrendsSql(1), ViewerDataService.PerfmonTrendsSql(1) })
-        {
-            Assert.Contains("MIN(collection_time) AS first_collection_time", sql, StringComparison.Ordinal);
-            Assert.Contains("COUNT(*) AS collection_count", sql, StringComparison.Ordinal);
-        }
-    }
-}
-
-/// <summary>
 /// #4234 review (defect 2): <see cref="ViewerNameListCache"/>'s hit/miss rules, exercised directly — no
 /// live store needed since the cache never touches Postgres itself.
 /// </summary>

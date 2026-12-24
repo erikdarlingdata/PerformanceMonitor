@@ -7,7 +7,8 @@
  */
 
 import { el, readToolWithinKeptHistory, keptWindowStrip, mount, truncate, loadingStrip, readErrorStrip, emptyStrip, plainEmptyStrip, disclosure, noticeStrip, leftOutNoteStrip, chartNoteText, chartNoteDetail, trendHeadReason, trendHeadNote, fmtInt, fmtMs, localTime, windowFromHours, queryWaitFilter, setQueryWaitFilter } from "../../util.js";
-import { setPanelSignal, getPanelSignal, VIZ } from "../../panels.js";
+import { setPanelSignal, getPanelSignal, drawController, VIZ } from "../../panels.js";
+import { panelSlot } from "../../refresh-in-place.js";
 import { activeQueriesSnapshotSlot, SNAPSHOT_ROW_CAP } from "../active-snapshots.js";
 import { activeQueriesLiveBar } from "../active-live.js";
 import { zoomableLineChart, chartZoomScope, SERIES_COLORS } from "../../charts.js";
@@ -204,23 +205,21 @@ export async function drawQueryTrend(slot, server, ctx, query, signal) {
 
 /** A grid drawn again on a tag pick: `build(picker, redraw)` draws the card with the tag filter under its title (`redraw` draws it again, for a control a card adds to the picker row). Each draw aborts the one before it. */
 export function tagFilteredCard(kind, build, cmp = null) {
-  const slot = el("div", {}, []);
-  slot.style.display = "contents";
+  const slot = panelSlot();
   let drawing = null;
   const draw = () => {
     if (drawing) drawing.abort();
-    const mine = new AbortController();
-    drawing = mine;
     const outer = getPanelSignal();
-    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
-    const picker = el("div", { class: "picker-row" }, [tagFilterPicker(kind, draw), ...(cmp ? [compareControl(draw, slot)] : [])]);
+    const mine = drawController(outer);
+    drawing = mine;
+    const picker = el("div", { class: "picker-row" }, [tagFilterPicker(kind, draw), ...(cmp ? [compareControl(draw, slot.inner)] : [])]);
     setPanelSignal(mine.signal);
     const card = cmp && comparePick.value !== "off" ? compareDrawn(kind, cmp, null, "Query Store", picker, mine.signal, () => build(picker, draw)) : build(picker, draw);
     setPanelSignal(outer);
-    mount(slot, [card]);
+    slot.show([card]);
   };
   draw();
-  return slot;
+  return slot.outer;
 }
 
 /**

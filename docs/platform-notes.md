@@ -42,8 +42,14 @@ Choose one of these:
 
 ### AWS RDS and Aurora for PostgreSQL (Darling)
 
-A PostgreSQL server entry in `darling.json` can set `awsRoleArn`, and `awsExternalId` when the role's trust policy asks for one. Darling then assumes that role for its AWS calls for that server. These are the host check, CPU and host memory from Performance Insights, and the log reads. A server with no role uses the AWS credentials of the Darling process. Those can come from an `AWS_PROFILE` profile that has a `role_arn`.
+A PostgreSQL server entry in `darling.json` can set `awsRoleArn`, and `awsExternalId` when the role's trust policy asks for one. Darling then assumes that role for its AWS calls for that server. These are the host check, CPU, host memory and waits by statement from Performance Insights, instance events, CloudWatch signals, and the log reads. A server with no role uses the AWS credentials of the Darling process. Those can come from an `AWS_PROFILE` profile that has a `role_arn`.
 
 The file seeds a new server only. To change the role of a stored server, use the web Admin page, the `edit_server` MCP tool, or the viewer. Those surfaces can set only roles that the `allowedAwsRoles` list in `darling.json` allows.
 
 Darling reads the logs and Performance Insights data of an RDS or Aurora target only after it checks the host. The host must match the endpoint that AWS reports. If the host does not match, Darling reads nothing for that server and records a PERMISSIONS outcome that names the host and the id.
+
+### Azure Database for PostgreSQL (Darling)
+
+Darling recognises an Azure Database for PostgreSQL target, and its advice on extensions uses steps that Azure supports.
+
+A flexible server can also report CPU and memory from Azure Monitor. Set `azureResourceId` on its server entry, and give the identity in the `azureMonitor` block of `darling.json` the **Monitoring Reader** role. Both are in the [configuration reference](darling/configuration.md#azuremonitor-object-optional).

@@ -209,6 +209,11 @@ public sealed class SystemHealthEventsCollector : CollectorDefinitionBase<System
                   N'memory_broker_ring_buffer_recorded',
                   N'memory_node_oom_ring_buffer_recorded',
                   N'scheduler_monitor_system_health_ring_buffer_recorded',
+                  N'scheduler_monitor_deadlock_ring_buffer_recorded',
+                  N'scheduler_monitor_non_yielding_ring_buffer_recorded',
+                  N'scheduler_monitor_non_yielding_iocp_ring_buffer_recorded',
+                  N'scheduler_monitor_non_yielding_rm_ring_buffer_recorded',
+                  N'scheduler_monitor_stalled_dispatcher_ring_buffer_recorded',
                   N'wait_info'
               )
         {(hasTimestampUtc ? TimestampUtcWhereSql : string.Empty)}
@@ -221,7 +226,7 @@ public sealed class SystemHealthEventsCollector : CollectorDefinitionBase<System
 
     /* On-prem / Azure MI / AWS RDS: the built-in system_health session. #6441: the event_file target is read first,
        because the ring buffer's XML is cut at about 4 MB and keeps the OLDEST events (see the class doc); the ring
-       buffer is the fallback when the file read cannot happen. The event-name filter keeps the capture to the six
+       buffer is the fallback when the file read cannot happen. The event-name filter keeps the capture to the
        feeders for the unique warning categories (see the class doc); xml_deadlock_report / security / connectivity
        events are intentionally left behind. evt.query('.') stores each matching <event> node verbatim as text, the
        same normalised text on either source — no shredding here (Stage 2 owns that). Timestamp watermark
@@ -696,6 +701,11 @@ BEGIN
               N'memory_broker_ring_buffer_recorded',
               N'memory_node_oom_ring_buffer_recorded',
               N'scheduler_monitor_system_health_ring_buffer_recorded',
+              N'scheduler_monitor_deadlock_ring_buffer_recorded',
+              N'scheduler_monitor_non_yielding_ring_buffer_recorded',
+              N'scheduler_monitor_non_yielding_iocp_ring_buffer_recorded',
+              N'scheduler_monitor_non_yielding_rm_ring_buffer_recorded',
+              N'scheduler_monitor_stalled_dispatcher_ring_buffer_recorded',
               N'wait_info'
           )
     OPTION(RECOMPILE);

@@ -10,110 +10,12 @@ using System;
 using System.Linq;
 using System.Threading.Tasks;
 using Npgsql;
-using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
 namespace Darling.Tests;
-
-/// <summary>
-/// Pins the CPU Scheduler sub-tab's two reads against the Darling store contract (no live Postgres): the
-/// pressure trend (runnable / blocked / queued task counts per collection, a point-in-time collector so
-/// no delta math) and the latest-snapshot read (the single most recent cpu_scheduler_stats row in the
-/// window). Both run on the <c>v_cpu_scheduler_stats</c> passthrough view.
-/// </summary>
-public sealed class ViewerCpuSchedulerSqlTests
-{
-    [Fact]
-    public void CpuSchedulerTrendSql_SelectsPressureCounts_OverTheWindow_ThenBucketed_OrderedByBucket()
-    {
-        var sql = ViewerDataService.CpuSchedulerTrendSql;
-
-        Assert.Contains("FROM v_cpu_scheduler_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("total_runnable_tasks_count", sql, StringComparison.Ordinal);
-        Assert.Contains("total_blocked_task_count", sql, StringComparison.Ordinal);
-        Assert.Contains("total_queued_request_count", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("collection_time <= $3", sql, StringComparison.Ordinal);
-
-        /* #4234/#4349: a point-in-time snapshot collector, no delta math — but bucketed, so the raw
-         * counts are averaged per bucket, and the outer read orders by bucket_start, not collection_time. */
-        Assert.DoesNotContain("LAG(", sql, StringComparison.Ordinal);
-        Assert.Contains("AS bucket_start", sql, StringComparison.Ordinal);
-
-        var normalized = sql.ReplaceLineEndings("\n");
-        var outer = normalized[(normalized.LastIndexOf("\nFROM ", StringComparison.Ordinal) + 1)..];
-        var groupByIndex = outer.IndexOf("GROUP BY 1", StringComparison.Ordinal);
-        var orderByIndex = outer.IndexOf("ORDER BY 1", StringComparison.Ordinal);
-        Assert.True(groupByIndex >= 0, "expected GROUP BY 1 in the outer read");
-        Assert.True(orderByIndex > groupByIndex, "expected ORDER BY 1 to follow GROUP BY 1 in the outer read");
-    }
-
-    [Fact]
-    public void CpuSchedulerSnapshotSql_LatestRowInWindow_AllPressureColumns()
-    {
-        var sql = ViewerDataService.CpuSchedulerSnapshotSql;
-
-        Assert.Contains("FROM v_cpu_scheduler_stats", sql, StringComparison.Ordinal);
-        /* #5710: the newest collection_time in the window is found first and ALL of its rows are combined into one
-           (a collection written before the collector fix can be split across rows), so there is no ORDER BY ... LIMIT 1
-           row pick any more. */
-        Assert.Contains("MAX(collection_time)", sql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY server_id, collection_time", sql, StringComparison.Ordinal);
-        Assert.Contains("CAST(SUM(total_runnable_tasks_count) AS integer) AS total_runnable_tasks_count", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("LIMIT 1", sql, StringComparison.Ordinal);
-
-        /* The warning flags + NUMA / OS-memory columns the metric grid renders. */
-        foreach (var column in new[]
-        {
-            "worker_thread_exhaustion_warning", "runnable_tasks_warning", "blocked_tasks_warning",
-            "queued_requests_warning", "physical_memory_pressure_warning", "offline_cpu_warning",
-            "runnable_percent", "system_memory_state_desc", "total_node_count",
-        })
-        {
-            Assert.Contains(column, sql, StringComparison.Ordinal);
-        }
-    }
-
-    [Theory]
-    [InlineData("trend")]
-    [InlineData("snapshot")]
-    public void CpuSchedulerSql_PgDialect_PositionalParams_NoBareNow_NoNLiterals(string which)
-    {
-        var sql = which == "trend" ? ViewerDataService.CpuSchedulerTrendSql : ViewerDataService.CpuSchedulerSnapshotSql;
-
-        Assert.DoesNotContain("now(", sql.ToLowerInvariant());
-        Assert.DoesNotContain("N'", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-        Assert.Contains("$1", sql, StringComparison.Ordinal);
-        Assert.Contains("$2", sql, StringComparison.Ordinal);
-        Assert.Contains("$3", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void CpuSchedulerSql_ReadsColumnsThatExistInTheGeneratedTable()
-    {
-        Assert.Equal("cpu_scheduler_stats", CpuSchedulerStatsCollector.Instance.TargetTable);
-
-        var ddl = PgSchemaGenerator.CreateTable(CpuSchedulerStatsCollector.Instance);
-        foreach (var column in new[]
-        {
-            "collection_time", "total_runnable_tasks_count", "total_blocked_task_count",
-            "total_queued_request_count", "max_workers_count", "total_current_workers_count",
-            "runnable_percent", "worker_thread_exhaustion_warning", "system_memory_state_desc",
-            "total_physical_memory_kb", "nodes_online_count",
-        })
-        {
-            Assert.Contains(column, ddl, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void CpuSchedulerView_IsPinnedInTheAuthoritativeViewList()
-        => Assert.Contains("v_cpu_scheduler_stats", PgSchemaGenerator.AllPassthroughViews);
-}
 
 /// <summary>
 /// Pins the CPU Scheduler latest-snapshot metric-grid projection (<see

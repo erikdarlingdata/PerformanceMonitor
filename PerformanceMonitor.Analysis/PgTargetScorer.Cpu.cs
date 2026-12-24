@@ -56,6 +56,8 @@ public static partial class PgTargetScorer
     /// <c>cpu_percent</c> is a share of fixed compute, so the fact is graded as a plain RDS reading is, but it names Azure Monitor and not
     /// Performance Insights. With <see cref="UnavailableKey"/> it marks an Azure server whose resource id is stored and whose window holds no row.</summary>
     public const string AzureMonitorKey = "azure_monitor";
+    /// <summary>1 on the registry fact for any Azure server, with or without a stored resource id.</summary>
+    public const string IsAzureKey = "is_azure";
 
     /// <summary>1 on an Azure Monitor fact whose window carries no <c>pg_cpu_utilization</c> row: the source exists and gave nothing, which is
     /// different from a target that has no source at all.</summary>
