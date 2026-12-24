@@ -30,7 +30,14 @@ name: WPF smoke
 on:
   # The nightly runs it as a reusable workflow (nightly.yml, outside publish's needs).
   workflow_call:
+  # skip_ui_walk leaves out the two long UiWalk runs, for a quick check of the walks and their dialog steps (#13098). A
+  # workflow_call has no such input, so the nightly always runs them.
   workflow_dispatch:
+    inputs:
+      skip_ui_walk:
+        description: Skip the two UiWalk driver steps
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -172,6 +179,7 @@ jobs:
 
       # The walk driver on the same seeded Lite folder the walk above just used (the harness leaves it in place).
       - name: Run the UiWalk driver on Lite
+        if: ${{ !inputs.skip_ui_walk }}
         shell: pwsh
         run: |
           $exe = (Resolve-Path "tools/ui-smoke-wpf/bin/Release/net10.0-windows/PerformanceMonitorLite.exe").Path
@@ -254,7 +262,7 @@ jobs:
       # The walk driver on the same seeded store, through the same DARLING_CONFIG. The two servers with data (ui-sql and ui-pg from
       # tools/ui-smoke/seed.sql) are named, so the servers with no data do not use the time.
       - name: Run the UiWalk driver on the viewer
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.skip_ui_walk }}
         shell: pwsh
         env:
           DARLING_CONFIG: ${{ runner.temp }}\ui-smoke\cfg\darling.json
