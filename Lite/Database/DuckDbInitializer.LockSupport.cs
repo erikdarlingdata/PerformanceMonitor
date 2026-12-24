@@ -165,12 +165,13 @@ public partial class DuckDbInitializer
 
     /// <summary>
     /// Notes how long a read lock was held, in a ring of the last <see cref="ReadHoldRingSize"/> holds. Called when a read
-    /// lock is released: one lock and one slot write, no allocation.
+    /// lock is released: one lock and one slot write, no allocation. A hold too short to lengthen the tail is not kept, so a
+    /// burst of short reads does not push out the long hold the tail follows (#13023).
     /// </summary>
     internal void RecordReadHold(TimeSpan held)
     {
         var ticks = ToTimestampTicks(held);
-        if (ticks <= 0)
+        if (ticks <= 0 || held * ReadHoldTailFactor <= WriteLockParkTail)
         {
             return;
         }
@@ -259,8 +260,9 @@ public partial class DuckDbInitializer
                 }
             }
             /* #9196: how long reads hold the lock sets how long a budgeted writer must park to get past one in flight. */
-            if (_readOwner is { NotesNoMeasuredReadHoldForTests: false } owner) owner.RecordReadHold(Stopwatch.GetElapsedTime(_acquiredAt));
-            StoreLockHolders.Unregister(_holdId);
+            var endedAt = Stopwatch.GetTimestamp();
+            if (_readOwner is { NotesNoMeasuredReadHoldForTests: false } owner) owner.RecordReadHold(Stopwatch.GetElapsedTime(_acquiredAt, endedAt));
+            StoreLockHolders.Unregister(_holdId, endedAt);
             if (_write) _lock.ExitWriteLock();
             else _lock.ExitReadLock();
         }

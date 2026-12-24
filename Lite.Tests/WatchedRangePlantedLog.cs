@@ -24,6 +24,10 @@ internal static class WatchedRangePlantedLog
 
     internal const string ThresholdOffNote = "blocked_process_threshold_off=1";
 
+    internal const string LossUnknownNote = "shred_gated=0 ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60";
+
+    internal const string SessionRestartedNote = "xe_session_restarted=1 shred_gated=0";
+
     /// <summary>One run, with its age in hours at the end of the range.</summary>
     internal sealed record Run(string Collector, double HoursBefore, string Status = "SUCCESS", string? Note = null);
 
@@ -63,6 +67,21 @@ internal static class WatchedRangePlantedLog
         .. Hourly("cpu_utilization", 20, 0),
         new("query_store", 26),
         .. Hourly("query_store", 20, 0),
+        /* A session created or restarted in a pause (#13020): in the middle after a longer pause that was caught up, before the first
+           run, before the run after the end, and with no pause before it. */
+        .. Hourly("memory_pressure_events", 24, 22),
+        .. Hourly("memory_pressure_events", 14, 12),
+        new("memory_pressure_events", 6, Note: LossUnknownNote),
+        .. Hourly("memory_pressure_events", 5, 0),
+        new("pg_instance_events", 26),
+        new("pg_instance_events", 20, Note: SessionRestartedNote),
+        .. Hourly("pg_instance_events", 19, 0),
+        .. Hourly("pg_wait_insights", 24, 8),
+        new("pg_wait_insights", -0.25, Note: SessionRestartedNote),
+        .. Hourly("ssrs_execution_log", 24, 15),
+        .. Hourly("ssrs_execution_log", 8, 4),
+        new("ssrs_execution_log", 3, Note: LossUnknownNote),
+        .. Hourly("ssrs_execution_log", 2, 0),
     ];
 
     private static IEnumerable<Run> Hourly(string collector, int from, int to) =>
@@ -115,5 +134,11 @@ internal static class WatchedRangePlantedLog
         Expect("default_trace_events", 24, WatchKind.AllClear, 24, 0);
         Expect("cpu_utilization", 24, WatchKind.PartlyWatched, 20, 0);
         Expect("query_store", 24, WatchKind.PartlyWatched, 20, 0);
+        Expect("memory_pressure_events", 24, WatchKind.PartlyWatched, 24, 0);
+        Assert.EndsWith(" The longest gap in it is 12 to 6.",
+            read("memory_pressure_events", 24)!.Judge(t => $"{(end - t).TotalHours:0}").Sentence, StringComparison.Ordinal);
+        Expect("pg_instance_events", 24, WatchKind.PartlyWatched, 20, 0);
+        Expect("pg_wait_insights", 24, WatchKind.PartlyWatched, 24, 8);
+        Expect("ssrs_execution_log", 24, WatchKind.AllClear, 24, 0);
     }
 }
