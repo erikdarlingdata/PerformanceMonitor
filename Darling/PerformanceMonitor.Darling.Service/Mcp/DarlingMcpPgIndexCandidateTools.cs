@@ -95,6 +95,25 @@ public sealed class DarlingMcpPgIndexCandidateTools
             var purged = new HashSet<string>(StringComparer.Ordinal);
             WatchVerdict? unwatched = null;
             var unwatchedSentences = new List<string>();
+            /* #13018: one clean run says nothing for the part of the range the collector did not run in. */
+            async Task<PgIndexCandidateComposition.SourceResult> WatchedAsync(
+                PgIndexCandidateComposition.SourceResult quiet, string collector, DateTime s, DateTime e, CancellationToken ct)
+            {
+                var verdict = await DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, s, e, null, ct, collector)();
+                if (verdict.IsAllClear)
+                {
+                    return quiet;
+                }
+
+                unwatched = unwatched is null ? verdict : WatchVerdict.Both(unwatched, verdict);
+                unwatchedSentences.Add($"{quiet.Name}: {verdict.Sentence}");
+                return quiet with
+                {
+                    State = verdict.Kind == WatchKind.PartlyWatched ? "empty" : "unavailable",
+                    Reason = $"{quiet.Reason} {verdict.Sentence}",
+                };
+            }
+
             var composed = await PgIndexCandidateComposition.ComposeAsync(
                 postgres, resolved.ServerId, start, windowEnd, database_name, maxPredicates,
                 async (source, collector, s, e, ct) =>
@@ -111,27 +130,14 @@ public sealed class DarlingMcpPgIndexCandidateTools
                         () => DarlingMcpWindowNotice.ReadForCollectorTableAsync(postgres, collector, resolved.ServerName, s, e, emptyAnswer: true, null, ct),
                         collector, "this source rules nothing out", ct) is not { } found)
                     {
-                        /* #13018: one clean run says nothing for the part of the range the collector did not run in. */
-                        var verdict = await DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, s, e, null, ct, collector)();
-                        if (verdict.IsAllClear)
-                        {
-                            return miss;
-                        }
-
-                        unwatched = unwatched is null ? verdict : WatchVerdict.Both(unwatched, verdict);
-                        unwatchedSentences.Add($"{source}: {verdict.Sentence}");
-                        return miss with
-                        {
-                            State = verdict.Kind == WatchKind.PartlyWatched ? "empty" : "unavailable",
-                            Reason = $"{miss.Reason} {verdict.Sentence}",
-                        };
+                        return await WatchedAsync(miss, collector, s, e, ct);
                     }
 
                     notHeld = found;
                     purged.Add(source);
                     return miss with { State = "unavailable", Reason = found.Finding };
                 },
-                cancellationToken);
+                cancellationToken, WatchedAsync);
             var sources = composed.Sources;
             var warnings = composed.Warnings;
             var predicatesTruncated = composed.PredicatesTruncated;

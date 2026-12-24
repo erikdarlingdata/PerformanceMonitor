@@ -102,9 +102,9 @@ public sealed class DarlingMcpPgIndexGapsTools
                     ? McpHelpers.Status(
                         "empty",
                         notice.QuietUnlessCut(
-                            factual: $"No duplicate index, overlapping index or foreign key without an index{where} in the {hours_back}-hour window ending {Format(windowEnd)}. " +
-                                $"The pg_index_gaps collector completed a clean run at {Format(ranAt)} and found none",
-                            coveredClaim: ", so this is a true negative."),
+                            factual: $"No duplicate index, overlapping index or foreign key without an index{where} is stored for the {hours_back}-hour window ending {Format(windowEnd)}. " +
+                                $"The pg_index_gaps collector completed a clean run at {Format(ranAt)}",
+                            coveredClaim: " and found none, so this is a true negative."),
                         notice.AsHints())
                     : McpHelpers.Status(
                         "unavailable",

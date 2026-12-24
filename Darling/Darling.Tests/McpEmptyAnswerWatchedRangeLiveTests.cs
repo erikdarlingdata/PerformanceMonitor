@@ -241,13 +241,13 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
         await body(connection, postgres, end, ct);
     }
 
-    /// <summary>Hourly clean runs that stored nothing.</summary>
-    private static Task OlderRunsAsync(NpgsqlConnection connection, string[] collectors, DateTime from, DateTime to, CancellationToken ct) =>
+    /// <summary>Hourly clean runs that stored <paramref name="rows"/> rows each.</summary>
+    private static Task OlderRunsAsync(NpgsqlConnection connection, string[] collectors, DateTime from, DateTime to, CancellationToken ct, int rows = 0) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
-SELECT row_number() OVER () + (SELECT COALESCE(MAX(log_id), 0) FROM collection_log), $1, $2, c, t, 12, 'SUCCESS', 0
+SELECT row_number() OVER () + (SELECT COALESCE(MAX(log_id), 0) FROM collection_log), $1, $2, c, t, 12, 'SUCCESS', $6
 FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, interval '1 hour') AS t",
-            OlderReadsId, OlderReadsServer, collectors, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to));
+            OlderReadsId, OlderReadsServer, collectors, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to), rows);
 
     /// <summary>
     /// #13018: over a week whose collector ran to the end each read answers <c>empty</c>. When the collector stopped after two and a half days the
@@ -282,7 +282,7 @@ FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, inte
         });
 
     /// <summary>#13018: a day ten days ago with every collector off is not answered by the clean runs of today. The daily
-    /// collector ran six hours before that day, which is on its schedule, so its range is not called unwatched.</summary>
+    /// collector ran six hours before that day, which is on its schedule, so its range is called neither unwatched nor purged.</summary>
     [Fact]
     public async Task TheOlderPostgresReads_OverAPastDayWithNoRuns_AreUnavailable_WhateverRanToday() =>
         await WithOlderReadsServerAsync(async (connection, postgres, end, ct) =>
@@ -297,11 +297,92 @@ FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, inte
             foreach (var (read, _) in OlderReads)
             {
                 var root = JsonDocument.Parse(await OlderReadAsync(postgres, read, 24, asOf, ct)).RootElement;
-                answers.Add($"{root.GetProperty("status").GetString()} {read}{(StateOf(root) == "not_watched" ? " not_watched" : "")}");
+                answers.Add($"{root.GetProperty("status").GetString()} {read}{(StateOf(root) is { } state ? " " + state : "")}");
             }
 
             /* The index candidates read gives its reason per source and has no window state here. */
             Assert.Equal(OlderReads.Select(r => $"unavailable {r.Read}{(r.Read is "index_gaps" or "index_candidates" ? "" : " not_watched")}"), answers);
+        });
+
+    /// <summary>#13018: an old range whose rows were purged is not held, also when only a daily run before it covers it.</summary>
+    [Fact]
+    public async Task AShortRangePastTheRetention_WithADailyRunBeforeIt_IsNotHeld() =>
+        await WithOlderReadsServerAsync(async (connection, postgres, end, ct) =>
+        {
+            var old = end.AddDays(-35);
+            await OlderRunsAsync(connection, ["pg_index_gaps"], old.AddHours(-10), old.AddHours(-10), ct, rows: 12);
+
+            var verdict = await PerformanceMonitor.Darling.Storage.CollectorWatchReader.JudgeAsync(
+                postgres, null, OlderReadsServer, "pg_index_gaps", old.AddHours(-6), old, cancellationToken: ct);
+
+            Assert.True(verdict.Kind == PerformanceMonitor.Common.WatchKind.NotHeld, $"{verdict.Kind}: {verdict.Sentence}");
+        });
+
+    /// <summary>#13018: runs that stored rows, all purged since, are never reported as runs that found none.</summary>
+    [Fact]
+    public async Task ThePurgedRowsOfARun_AreNotReportedAsNothingFound() =>
+        await WithOlderReadsServerAsync(async (connection, postgres, end, ct) =>
+        {
+            var old = end.AddDays(-35);
+            await OlderRunsAsync(connection, ["pg_index_gaps", "pg_cron_job_runs", "pg_progress"], old.AddHours(-49), old, ct, rows: 12);
+            var asOf = old.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+
+            foreach (var read in new[] { "index_gaps", "cron_jobs", "progress" })
+            {
+                var json = await OlderReadAsync(postgres, read, 48, asOf, ct);
+                Assert.True("unavailable" == DarlingMcpTestData.StatusOf(json), json);
+                Assert.All(new[] { "found no", "was running" }, claim => Assert.DoesNotContain(claim, json, StringComparison.Ordinal));
+            }
+        });
+
+    /// <summary>
+    /// #13018: the newest pg_index_gaps capture holds only a duplicate index and the collector stopped after it, so the foreign key source is
+    /// quiet for the watched part alone, although pg_predicate_stats ran to the end.
+    /// </summary>
+    [Fact]
+    public async Task IndexCandidates_WithOnlyADuplicateIndexCapturedBeforeTheCollectorStopped_IsPartlyWatched() =>
+        await WithOlderReadsServerAsync(async (connection, postgres, end, ct) =>
+        {
+            await OlderRunsAsync(connection, ["pg_predicate_stats"], end.AddDays(-8), end, ct);
+            await OlderRunsAsync(connection, ["pg_index_gaps"], end.AddDays(-8), end.AddDays(-6), ct, rows: 1);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO pg_index_gaps (collection_id, collection_time, server_id, server_name, database_name, schema_name, table_name, kind, index_name, covering_index_name,
+    index_columns, covering_columns, index_bytes, covering_bytes, table_bytes, index_is_unique, index_backs_constraint, droppable)
+VALUES ($1, $2, $3, $4, 'app', 'public', 'orders', 'duplicate_index', 'ix_a', 'ix_b', 'customer_id', 'customer_id', 8000000, 8000000, 20000000, false, false, true)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddDays(-6)), OlderReadsId, OlderReadsServer);
+
+            var json = await OlderReadAsync(postgres, "index_candidates", 168, null, ct);
+            var root = JsonDocument.Parse(json).RootElement;
+
+            Assert.True("empty" == root.GetProperty("status").GetString(), json);
+            Assert.True("partly_watched" == StateOf(root), json);
+            var fk = root.GetProperty("sources").EnumerateArray().Single(s => s.GetProperty("name").GetString() == "fk");
+            Assert.NotEqual(JsonValueKind.Null, fk.GetProperty("captured_at").ValueKind);
+        });
+
+    /// <summary>
+    /// #13018: a fleet of 500 that nobody watched keeps its reply under the response limit and counts every server. Over a range older than
+    /// the run history no server is called unwatched.
+    /// </summary>
+    [Fact]
+    public async Task AnEmptyFleetJobHistory_OfALargeFleet_StaysUnderTheLimit_AndCallsNobodyUnwatchedPastTheRunHistory() =>
+        await WithOlderReadsServerAsync(async (connection, postgres, end, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM servers WHERE server_id = $1", OlderReadsId);
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                @"INSERT INTO servers (server_id, server_name, display_name, is_enabled, sql_major_version, sql_engine_edition, created_date, modified_date)
+SELECT n, 'a-server-with-a-long-name-' || n, 'a-server-with-a-long-name-' || n, TRUE, 15, 3, $1, $1 FROM generate_series(1, 500) AS n", DarlingMcpTestData.Naive(end.AddDays(-100)));
+
+            var now = await DarlingMcpJobTools.GetJobHistory(postgres, cancellationToken: ct);
+            Assert.True(System.Text.Encoding.UTF8.GetByteCount(now) < 32_768, $"{System.Text.Encoding.UTF8.GetByteCount(now)} bytes");
+            var root = JsonDocument.Parse(now).RootElement;
+            Assert.Equal(("unavailable", "not_watched"), (root.GetProperty("status").GetString(), StateOf(root)));
+            Assert.Equal(500, root.GetProperty("hints").GetProperty("servers_not_watched_count").GetInt32());
+
+            var old = await DarlingMcpJobTools.GetJobHistory(postgres, as_of: end.AddDays(-75).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture), cancellationToken: ct);
+            root = JsonDocument.Parse(old).RootElement;
+            Assert.Equal(("unavailable", "not_held"), (root.GetProperty("status").GetString(), StateOf(root)));
+            Assert.False(root.GetProperty("hints").TryGetProperty("servers_not_watched", out _), old);
         });
 
     /// <summary>

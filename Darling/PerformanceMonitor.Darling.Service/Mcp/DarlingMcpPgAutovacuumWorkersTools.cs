@@ -75,8 +75,11 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
             var newest = await DarlingPgAutovacuumWorkersReader.ReadNewestAsync(postgres, resolved.ServerId, start, windowEnd, cancellationToken);
             ReadScope.NoteSource(ReadScope.SourceRaw);
 
+            /* Both notices below share one probe of the row floor. */
+            Task<DateTime?>? floor = null;
+            Task<DateTime?> FloorAsync() => floor ??= DarlingMcpWindowNotice.Probe(postgres, CollectorTable, resolved.ServerName, start, windowEnd, cancellationToken);
             var notice = await DarlingMcpWindowNotice.ReadAsync(
-                () => DarlingMcpWindowNotice.Probe(postgres, CollectorTable, resolved.ServerName, start, windowEnd, cancellationToken),
+                FloorAsync,
                 start, windowEnd, CollectorTable,
                 "window.samples, saturated_share and longest_runs cover only effective_start onward, so a short history understates them.",
                 emptyAnswer: newest.Count == 0, cancellationToken: cancellationToken,
@@ -121,7 +124,7 @@ public sealed class DarlingMcpPgAutovacuumWorkersTools
                     : $" {window.UnreadableSamples} of the {window.Samples} samples were unreadable (the login could not see other backends) and are not counted.";
                 /* #13018: the samples say nothing about the part of the range the collector did not run in. */
                 var idle = await DarlingMcpWindowNotice.ReadAsync(
-                    () => DarlingMcpWindowNotice.Probe(postgres, CollectorTable, resolved.ServerName, start, windowEnd, cancellationToken),
+                    FloorAsync,
                     start, windowEnd, CollectorTable, emptyAnswer: true, cancellationToken: cancellationToken,
                     watched: DarlingMcpWindowNotice.WatchedByTable(postgres, CollectorTable, resolved.ServerName, start, windowEnd, null, cancellationToken));
                 return McpHelpers.WatchedStatus(DarlingMcpWindowNotice.FinishEmpty(McpHelpers.Status("empty",

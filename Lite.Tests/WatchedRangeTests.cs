@@ -59,7 +59,7 @@ public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
             ("no run", none, WatchKind.NotWatched),
             ("rows purged", Held() with { HeldFromUtc = null }, WatchKind.NotHeld),
             ("no row was ever stored", Held() with { HeldFromUtc = null, RowsStored = 0 }, WatchKind.AllClear),
-            ("a daily run before the range, and no row was ever stored", daily with { HeldFromUtc = null }, WatchKind.AllClear),
+            ("a daily run before the range, and the rows of that time were purged", daily with { HeldFromUtc = null }, WatchKind.NotHeld),
             ("first rows purged", Held() with { HeldFromUtc = Start.AddHours(5) }, WatchKind.PartlyWatched),
             ("server added inside", Held() with { FirstOkUtc = Start.AddHours(5), ServerAddedUtc = Start.AddHours(5) }, WatchKind.PartlyWatched),
             ("stopped", Held() with { LastOkUtc = Start.AddHours(2) }, WatchKind.PartlyWatched),

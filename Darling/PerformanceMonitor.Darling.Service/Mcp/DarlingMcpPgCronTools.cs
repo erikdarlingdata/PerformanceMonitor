@@ -107,15 +107,13 @@ public sealed class DarlingMcpPgCronTools
                         $"Run in the database that has pg_cron created: {GrantLines} No pg_cron job is stored until then.");
                 }
 
-                /* #13018: no run in the range is still watched when the collector's schedule is slower than the range is long. */
-                if (installed > 0 && (string.Equals(latest, CollectorRuntimePrecondition.CollectorSuccessStatus, StringComparison.OrdinalIgnoreCase)
-                    || (latest is null && notice.WindowState == "all_clear")))
+                if (installed > 0 && string.Equals(latest, CollectorRuntimePrecondition.CollectorSuccessStatus, StringComparison.OrdinalIgnoreCase))
                 {
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd,
                         McpHelpers.Status("empty",
                             notice.QuietUnlessCut(
-                                factual: $"pg_cron is installed on {resolved.DisplayName} and its newest collection found no job and no finished run in the {hours_back}-hour window ending {Format(windowEnd)}",
-                                coveredClaim: "."),
+                                factual: $"pg_cron is installed on {resolved.DisplayName}. No job and no finished run is stored for the {hours_back}-hour window ending {Format(windowEnd)}",
+                                coveredClaim: ", and the newest collection found none."),
                             notice.AsHints()),
                         cancellationToken, start);
                 }
@@ -134,7 +132,7 @@ public sealed class DarlingMcpPgCronTools
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd,
                     McpHelpers.Status("unavailable",
                         $"No pg_cron job is stored in the {hours_back}-hour window ending {Format(windowEnd)}. "
-                        + notice.WatchSentenceOr("The pg_cron_job_runs collector runs every 5 minutes, so a target registered a moment ago has none yet."),
+                        + notice.WatchSentenceOr("No finished run of the pg_cron_job_runs collector falls inside it. Widen hours_back, or wait for the first run on a target registered a moment ago."),
                         notice.WithoutAllClear().AsHints()),
                     cancellationToken, start);
             }

@@ -87,8 +87,8 @@ public sealed class DarlingMcpPgProgressTools
 
                 var (word, message) = runs.Runs > 0
                     ? ("empty", notice.QuietUnlessCut(
-                        factual: $"No index build, ANALYZE, CLUSTER, base backup or COPY was running on {resolved.DisplayName} in {CountText.Plural(runs.Runs, "sample")} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
-                        coveredClaim: ".", tail: " One shorter than a minute can fall between two samples."))
+                        factual: $"No index build, ANALYZE, CLUSTER, base backup or COPY is stored for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
+                        coveredClaim: $": none was running in {CountText.Plural(runs.Runs, "sample")}.", tail: " One shorter than a minute can fall between two samples."))
                     : ("unavailable", $"No successful pg_progress run in the {hours_back}-hour window ending {Format(windowEnd)}. "
                         + notice.WatchSentenceOr("The collector runs every minute, so a server it has not reached yet has none."));
 

@@ -36,6 +36,9 @@ public static class PgIndexCandidateComposition
     /// <summary>Answers for a source that returned no rows: <c>not_collected</c>, <c>precondition</c>, <c>empty</c> or <c>unavailable</c>, never <c>used</c>. The collector is the one that feeds the source.</summary>
     public delegate Task<SourceResult> MissResolver(string source, string collector, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken);
 
+    /// <summary>#13018: checks an <c>empty</c> source whose newest capture held only other findings against the collector's runs over the range.</summary>
+    public delegate Task<SourceResult> WatchCheck(SourceResult source, string collector, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken);
+
     /// <summary>What the composition read. <see cref="Qualstats"/> and <see cref="ForeignKeys"/> are the rows the ranking was built from.</summary>
     public sealed record Composition(
         List<SourceResult> Sources,
@@ -54,7 +57,7 @@ public static class PgIndexCandidateComposition
     /// <summary>Reads the sources, the indexes and the write rates and ranks. A read that throws is named in the sources or the warnings and never counted as an empty source.</summary>
     public static async Task<Composition> ComposeAsync(
         NpgsqlDataSource postgres, int serverId, DateTime startUtc, DateTime endUtc, string? databaseName, int maxPredicates,
-        MissResolver miss, CancellationToken cancellationToken)
+        MissResolver miss, CancellationToken cancellationToken, WatchCheck? watch = null)
     {
         var sources = new List<SourceResult>();
         var warnings = new List<string>();
@@ -86,11 +89,17 @@ public static class PgIndexCandidateComposition
         {
             var gaps = await DarlingPgIndexGapsReader.ReadAsync(postgres, serverId, startUtc, endUtc, databaseName, null, cancellationToken);
             foreignKeys = gaps.Where(g => g.Kind == PgIndexGapsCollector.KindForeignKey).ToList();
-            sources.Add(foreignKeys.Count > 0
-                ? new SourceResult(PgIndexCandidates.SourceForeignKey, SourceOk, null, foreignKeys.Count, gaps.Max(g => g.CapturedAt))
-                : gaps.Count > 0
-                    ? new SourceResult(PgIndexCandidates.SourceForeignKey, "empty", $"The pg_index_gaps capture of {Format(gaps.Max(g => g.CapturedAt))} lists no foreign key without an index.", 0, gaps.Max(g => g.CapturedAt))
+            if (foreignKeys.Count == 0 && gaps.Count > 0)
+            {
+                var none = new SourceResult(PgIndexCandidates.SourceForeignKey, "empty", $"The pg_index_gaps capture of {Format(gaps.Max(g => g.CapturedAt))} lists no foreign key without an index.", 0, gaps.Max(g => g.CapturedAt));
+                sources.Add(watch is null ? none : await watch(none, ForeignKeyCollector, startUtc, endUtc, cancellationToken));
+            }
+            else
+            {
+                sources.Add(foreignKeys.Count > 0
+                    ? new SourceResult(PgIndexCandidates.SourceForeignKey, SourceOk, null, foreignKeys.Count, gaps.Max(g => g.CapturedAt))
                     : await miss(PgIndexCandidates.SourceForeignKey, ForeignKeyCollector, startUtc, endUtc, cancellationToken));
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

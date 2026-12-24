@@ -196,12 +196,15 @@ public sealed record WatchedRange(
                 : new(WatchKind.NotWatched, $"The {CollectorName} collector did not run in this range, so nothing was watched.");
         }
 
-        /* Runs that stored nothing left no row to purge, so only a range with stored rows can have lost them. A range that a slow
-           collector's earlier run covers has no run of its own, so no row either, unless a later run caught up on it (#13018). */
-        var storedNothing = RowsStored == 0 || (OkRuns == 0 && !endCaughtUp);
+        /* Runs that stored nothing left no row to purge, so only a range with stored rows can have lost them. */
+        var storedNothing = RowsStored == 0;
+        /* A run before or after the range can be the one that covers it (#13018). */
+        var notStored = OkRuns == 0
+            ? $"The store no longer holds the {CollectorName} collector's rows from the time of this range."
+            : $"The {CollectorName} collector ran in this range, but its rows are no longer stored.";
         if (HeldFromUtc is null && !storedNothing)
         {
-            return new(WatchKind.NotHeld, $"The {CollectorName} collector ran in this range, but its rows are no longer stored.");
+            return new(WatchKind.NotHeld, notStored);
         }
 
         var from = !startCaughtUp && FirstOkUtc is { } first && first > StartUtc ? first : StartUtc;
@@ -213,7 +216,7 @@ public sealed record WatchedRange(
         var to = ends ? EndUtc : LastOkUtc ?? EndUtc;
         if (from > to)
         {
-            return new(WatchKind.NotHeld, $"The {CollectorName} collector ran in this range, but its rows are no longer stored.");
+            return new(WatchKind.NotHeld, notStored);
         }
 
         var hole = CountsHole();
