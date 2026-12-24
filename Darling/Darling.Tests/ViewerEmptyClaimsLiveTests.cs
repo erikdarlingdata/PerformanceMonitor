@@ -22,8 +22,8 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>#12948: a Viewer screen with no rows says nothing happened only when the collector behind it watched the range.</summary>
-/* #1776 own-store: this fact mints its own scratch database through ScratchPostgres. */
-[Collection("live-postgres")]
+/* #1776 own-store: this fact mints its own scratch database through ScratchPostgres. The collection is for the theme its windows need (#8395). */
+[Collection("viewer-time-statics")]
 public sealed class ViewerEmptyClaimsLiveTests
 {
     private const int Watched = 9301;
@@ -100,6 +100,23 @@ public sealed class ViewerEmptyClaimsLiveTests
                     var raw = await viewer.EmptyRangeClaimAsync(id, collector, start, end, readRaw: true, ct);
                     Assert.Equal(id == Stopped ? "Only " : claim, id == Stopped ? raw?[..5] : raw);
                 }
+
+                /* #13021: the Block Chain message. */
+                var chain = await viewer.NoBlockChainTextAsync(id, 57, pairRows: 0, end.AddHours(-1), end, t => $"{t:yyyy-MM-dd HH:mm}");
+                Assert.StartsWith("No reconstructable blocking chain for SPID 57 in the selected range.", chain, StringComparison.Ordinal);
+                Assert.Equal(id == Watched, chain.Contains("The session may not have been blocked", StringComparison.Ordinal));
+                Assert.Equal(id == Stopped, chain.Contains("Only ", StringComparison.Ordinal));
+                Assert.Equal(id == Failed, chain.Contains("no run succeeded", StringComparison.Ordinal));
+                Assert.Contains("The session may not have been blocked", await viewer.NoBlockChainTextAsync(id, 57, pairRows: 3, end.AddHours(-1), end, t => $"{t:HH:mm}"), StringComparison.Ordinal);
+
+                CheckWindows(viewer, id, start, end);
+
+                /* #13021: the web and the tool say it for a range with no vacuum advice. */
+                await using var store = NpgsqlDataSource.Create(scratch.ConnectionString);
+                using var advice = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(
+                    await PerformanceMonitor.Darling.Service.Mcp.DarlingMcpPgAutovacuumTools.BuildRecommendationsAsync(store, id, start, end, null, ct)));
+                Assert.Equal(id == Watched ? "all_clear" : id == Stopped ? "partly_watched" : "every_run_failed",
+                    advice.RootElement.GetProperty("window").GetProperty("state").GetString());
 
                 Assert.Equal(flagsRead, await viewer.TraceFlagsEmptyClaimAsync(id, ct) is null);
 
@@ -299,6 +316,44 @@ public sealed class ViewerEmptyClaimsLiveTests
     }
 
     /// <summary>Hourly runs over the day (both ends) for the range screens, and a run every five minutes for the cards' hour.</summary>
+    /// <summary>#13021: the drill-down and history windows with no row say how much of their range was watched, once.</summary>
+    private static void CheckWindows(ViewerDataService viewer, int id, DateTime start, DateTime end) => StaTestThread.Run(async () =>
+    {
+        var app = System.Windows.Application.Current ?? new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+        var theme = new System.Windows.ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml") };
+        app.Resources.MergedDictionaries.Add(theme);
+        try
+        {
+            foreach (var (window, load, own) in new (System.Windows.Window, string, string)[]
+            {
+                (new WaitDrillDownWindow(viewer, id, "s", "PAGEIOLATCH_SH", start, end), "LoadDataAsync", "in the selected time range."),
+                (new WaitDrillDownWindow(viewer, id, "s", "LCK_M_X", start, end), "LoadDataAsync", "No query-level data found for LCK_M_X in the selected time range."),
+                (new WaitDrillDownWindow(viewer, id, "s", "SOS_SCHEDULER_YIELD", start, end), "LoadDataAsync", "No query snapshots found in the selected time range."),
+                (new ProcedureHistoryWindow(viewer, id, "Db", "dbo", "p", start, end), "LoadHistoryAsync", "No history data found for this procedure in the selected time range."),
+                (new QueryStatsHistoryWindow(viewer, id, "s", "Db", "0x11", "SELECT 1", start, end), "LoadHistoryAsync", "No history data found for this query in the selected time range."),
+                (new QueryStoreHistoryWindow(viewer, id, "s", "Db", 11, 22, "SELECT 1", start, end), "LoadHistoryAsync", "No history data found for this query in the selected time range."),
+            })
+            {
+                await (Task)window.GetType().GetMethod(load, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(window, [])!;
+                var text = ((System.Windows.Controls.TextBlock)window.FindName("SummaryText")).Text;
+                window.Close();
+                if (id == Watched)
+                {
+                    Assert.EndsWith(own, text, StringComparison.Ordinal);
+                }
+                else
+                {
+                    Assert.Contains(id == Stopped ? "was watched" : "no run succeeded", text, StringComparison.Ordinal);
+                    Assert.DoesNotContain(own, text, StringComparison.Ordinal);
+                }
+            }
+        }
+        finally
+        {
+            app.Resources.MergedDictionaries.Remove(theme);
+        }
+    });
+
     private static async Task SeedAsync(NpgsqlConnection connection, DateTime end, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand("""
@@ -309,7 +364,7 @@ public sealed class ViewerEmptyClaimsLiveTests
                 RETURNING server_id
             ), runs AS (
                 SELECT c AS collector, $1 - make_interval(hours => h) AS at, h >= 12 AS early
-                FROM unnest(ARRAY['job_history', 'procedure_stats', 'query_stats', 'query_store', 'trace_flags', 'waiting_tasks']) AS c, generate_series(0, 24) AS h
+                FROM unnest(ARRAY['job_history', 'procedure_stats', 'query_stats', 'query_store', 'trace_flags', 'waiting_tasks', 'query_snapshots', 'pg_autovacuum_stats']) AS c, generate_series(0, 24) AS h
                 UNION ALL
                 SELECT c, $1 - make_interval(mins => m), m >= 30
                 FROM unnest(ARRAY['blocked_process_report', 'dmv_blocking_snapshot', 'deadlocks', 'pg_blocking', 'pg_database_stats']) AS c, generate_series(0, 60, 5) AS m

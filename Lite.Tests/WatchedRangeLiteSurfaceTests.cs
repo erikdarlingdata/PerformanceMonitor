@@ -19,6 +19,7 @@ using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
+using PerformanceMonitorLite.Windows;
 using Xunit;
 
 namespace PerformanceMonitorLite.Tests;
@@ -671,6 +672,54 @@ VALUES ($1, $2, $3, $4, 'PAGEIOLATCH_SH', 10, 5000, 100)",
             Assert.Equal(LiteRecommendationsState.WindowEmpty, vm.State);
             AssertSentence(shape, vm.WindowEmptyMessage);
         }
+    }
+
+    /// <summary>#13021: the drill-down and history windows and the Block Chain message.</summary>
+    [Theory]
+    [InlineData(Held)]
+    [InlineData(Stopped)]
+    [InlineData(Failed)]
+    public async Task TheQueryWindows_AndTheBlockChainMessage_SayWhatWasWatched(string shape)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(shape, 4, "query_snapshots", "query_stats", "procedure_stats", "query_store", "blocked_process_report", "dmv_blocking_snapshot");
+
+        WithTab(async _ =>
+        {
+            var data = Service();
+            foreach (var (window, load, own) in new (System.Windows.Window, string, string)[]
+            {
+                (new WaitDrillDownWindow(data, _serverId, "S", "LCK_M_X", 4, TimeZoneInfo.Utc), "LoadDataAsync", "No query-level data found for LCK_M_X in the selected time range."),
+                (new WaitDrillDownWindow(data, _serverId, "S", "SOS_SCHEDULER_YIELD", 4, TimeZoneInfo.Utc), "LoadDataAsync", "No query snapshots found in the selected time range."),
+                (new ProcedureHistoryWindow(data, _serverId, "S", "Db", "dbo", "p", 4, null, () => TimeZoneInfo.Utc, () => ServerClock.Utc), "LoadHistoryAsync", "No history data found for this procedure in the selected time range."),
+                (new QueryStatsHistoryWindow(data, _serverId, "S", "Db", "0x11", 4, null, null, () => TimeZoneInfo.Utc, () => ServerClock.Utc), "LoadHistoryAsync", "No history data found for this query in the selected time range."),
+                (new QueryStoreHistoryWindow(data, _serverId, "S", "Db", 11, 22, "SELECT 1", 4, null, () => TimeZoneInfo.Utc), "LoadHistoryAsync", "No history data found for this query in the selected time range."),
+            })
+            {
+                await (Task)window.GetType().GetMethod(load, Private)!.Invoke(window, [])!;
+                var text = ((System.Windows.Controls.TextBlock)window.FindName("SummaryText")).Text;
+                window.Close();
+                if (shape == Held)
+                {
+                    Assert.Equal(own, text);
+                }
+                else
+                {
+                    AssertSentence(shape, text);
+                    Assert.DoesNotContain(own, text, StringComparison.Ordinal);
+                }
+            }
+
+            const string OwnChain = "The session may not have been blocked";
+            var chain = await data.NoBlockChainTextAsync(_serverId, 57, pairRows: 0, _end.AddHours(-4), _end, TimeZoneInfo.Utc);
+            Assert.Equal(shape == Held, chain.Contains(OwnChain, StringComparison.Ordinal));
+            if (shape != Held)
+            {
+                AssertSentence(shape, chain);
+            }
+
+            Assert.Contains(OwnChain, await data.NoBlockChainTextAsync(_serverId, 57, pairRows: 2, _end.AddHours(-4), _end, TimeZoneInfo.Utc), StringComparison.Ordinal);
+        });
     }
 
     [Theory]

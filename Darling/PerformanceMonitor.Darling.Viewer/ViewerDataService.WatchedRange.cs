@@ -35,6 +35,20 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
+    /// The "No Block Chain" message. A range with no blocking rows that neither blocking collector watched says so (#13021). A range with
+    /// rows keeps the plain text, because the sentence says nothing was found.
+    /// </summary>
+    internal async Task<string> NoBlockChainTextAsync(int serverId, int spid, int pairRows, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime)
+    {
+        var unwatched = pairRows > 0
+            ? null
+            : (await JudgeWatchedRangeAsync(serverId, "blocked_process_report", "dmv_blocking_snapshot", startUtc, endUtc, formatTime)).Sentence;
+        return $"No reconstructable blocking chain for SPID {spid} in the selected range.\n\n" +
+            (unwatched ?? "The session may not have been blocked (or blocking) in any captured blocked-process " +
+                "report or DMV blocking snapshot in this window.");
+    }
+
+    /// <summary>
     /// The sentence for an empty Overview lane whose range was not watched to its end, or null (#13021). Each of <paramref name="sides"/>
     /// is a series the lane draws, and its zero needs them all. A collector the server's engine does not run is not judged.
     /// </summary>

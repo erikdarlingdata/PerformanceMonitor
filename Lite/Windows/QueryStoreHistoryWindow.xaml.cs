@@ -113,7 +113,10 @@ public partial class QueryStoreHistoryWindow : Window
             }
             else
             {
-                SummaryText.Text = "No history data found for this query in the selected time range.";
+                /* #13021: a range the collector did not watch says so. */
+                var emptyZone = _displayZone();
+                SummaryText.Text = await System.Threading.Tasks.Task.Run(() => _dataService.EmptyRangeClaimAsync(_serverId, "query_store", _hoursBack, null, null, emptyZone))
+                    ?? "No history data found for this query in the selected time range.";
             }
 
             UpdateChart();

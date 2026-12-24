@@ -1882,6 +1882,8 @@ export const POSTGRES_TABS = [
           /* The advice is built from the newest snapshot, not a window aggregate, so the data-start note draws only over an empty answer (#12374). */
           windowNote: false,
           rowsKey: "recommendations.items",
+          /* #13021: no advice over a range that was not watched shows the read's sentence. */
+          windowKey: "recommendations.window",
           columns: PG_VACUUM_ADVICE_COLUMNS,
           noteFrom: pgVacuumAdviceBasis,
           noteQuiet: true,
