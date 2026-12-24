@@ -745,7 +745,8 @@ public static class MonitoringGrantScript
     }
 
     /// <summary>
-    /// The connection test's query: one row, one column per entry of <paramref name="entries"/> in order, then the name of who connected.
+    /// The connection test's query: one row, one column per entry of <paramref name="entries"/> in order, then the name of who connected,
+    /// then the count of databases the login cannot enter (server entries) or the name of the database checked (database entries only).
     /// Each column is 1 (held), 0 (missing) or NULL (the name is not valid on this version, so no claim).
     /// Server entries use the server securable, database entries the current database.
     /// </summary>
@@ -765,6 +766,11 @@ public static class MonitoringGrantScript
                because a database needs a user (or CONNECT ANY DATABASE); the per-database collectors drop such a database silently. */
             columns.Add("(SELECT COUNT_BIG(*) FROM sys.databases AS d WHERE d.database_id " + NoDatabaseAccessNote.UserDatabaseIds
                 + " AND d.state = 0 AND d.name " + NoDatabaseAccessNote.NotVendorControlled + " AND HAS_DBACCESS(d.name) = 0) AS no_user_dbs");
+        }
+        else
+        {
+            /* #13060: database grants are per database, and a connection that names none lands in the login's default one. */
+            columns.Add("DB_NAME() AS checked_db");
         }
 
         return "SELECT " + string.Join(", ", columns) + ";";
@@ -809,9 +815,9 @@ public static class MonitoringGrantScript
 
     /// <summary>
     /// The warning the connection test adds for missing grants, or null when none is missing. One sentence per grant, each with the
-    /// statement that adds it, so the operator can paste it.
+    /// statement that adds it, so the operator can paste it. <paramref name="checkedDatabase"/> is the database a database-level check ran in (#13060).
     /// </summary>
-    public static string? DescribeMissingGrants(IReadOnlyList<(GrantEntry Entry, string Statement)> missing)
+    public static string? DescribeMissingGrants(IReadOnlyList<(GrantEntry Entry, string Statement)> missing, string? checkedDatabase = null)
     {
         if (missing.Count == 0)
         {
@@ -819,7 +825,8 @@ public static class MonitoringGrantScript
         }
 
         var lines = missing.Select(m => $"{m.Entry.Permission} is missing ({m.Statement})");
-        return "Grants missing for the connecting login: " + string.Join("; ", lines)
+        var where = checkedDatabase is null ? "" : $" in database {Quote(checkedDatabase)}, the only one checked";
+        return $"Grants missing for the connecting login{where}: " + string.Join("; ", lines)
             + ". Collection that needs them returns empty or skipped results until they are granted. The --grant-script command prints the full script.";
     }
 }

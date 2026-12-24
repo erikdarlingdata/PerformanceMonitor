@@ -1069,6 +1069,32 @@ public sealed class MonitoringGrantScriptTests
         Assert.Null(DarlingCommandExecutor.ResolveColumnStatsGrantDatabases(7, Array.Empty<ScheduleOverride>()));
     }
 
+    /* #13060: the grants on Azure SQL Database are per database. With no database in the connection the check runs in master, and a
+       login with every grant in its user databases was told that they are missing, with no word on where. */
+    [Fact]
+    public async Task ConnectionTest_AzureSqlDatabase_NamesTheDatabaseItChecked()
+    {
+        var commands = new System.Collections.Generic.List<string>();
+        var connection = new FakeGrantConnection(commands, _ =>
+        {
+            var held = MonitoringGrantScript.RequiredAzureGrants.Select((_, i) => ("g" + i, i == 0 ? 0 : 1)).ToArray();
+            var table = Row(held);
+            table.Columns.Add("who", typeof(string));
+            table.Columns.Add("checked_db", typeof(string));
+            table.Rows[0]["who"] = "pm_monitor";
+            table.Rows[0]["checked_db"] = "master";
+            return table;
+        });
+
+        var note = await DarlingServerConnector.ProbeMissingGrantsAsync("x", isAzureSqlDatabase: true, null, default, _ => connection);
+
+        Assert.NotNull(note);
+        Assert.Contains("DB_NAME() AS checked_db", commands[0]);
+        Assert.Contains("in database [master], the only one checked: ", note);
+        Assert.Contains(MonitoringGrantScript.RequiredAzureGrants[0].Permission + " is missing", note);
+        Assert.DoesNotContain("cannot be entered", note);
+    }
+
     private static System.Data.DataTable AllHeld()
     {
         var columns = MonitoringGrantScript.RequiredServerGrants.Count;
