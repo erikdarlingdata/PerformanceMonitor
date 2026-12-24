@@ -406,7 +406,7 @@ public sealed class DarlingMcpQueryStoreClutterTools
             var includedWaits = waits.Where(w => !QueryStoreClutter.IsExcludedWaitType(w.WaitType)).ToList();
             var excludedPresent = waits.Where(w => QueryStoreClutter.IsExcludedWaitType(w.WaitType)).Select(w => w.WaitType).OrderBy(w => w, StringComparer.Ordinal).ToList();
             /* #13036: no wait and no capture is a finding only over a range their own collectors watched. */
-            var waitsWatch = includedWaits.Count > 0 ? null
+            var waitsWatch = waits.Any(QueryStoreClutter.HasCost) ? null
                 : await DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, requestedStart, now, logger, cancellationToken, "wait_stats")();
             var clerkWatch = clerk.Captures > 0 ? null
                 : await DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, requestedStart, now, logger, cancellationToken, "memory_clerks")();

@@ -427,8 +427,8 @@ public sealed class DarlingMcpPgTrendTools
             {
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, await DarlingEngineCapability.NotCollectedStatusAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_statement_stats", cancellationToken)
-                    ?? EmptyStatus(await EmptyHintsAsync(postgres, "get_pg_query_duration_trend", resolved.ServerName, start, windowEnd, logger, cancellationToken),
-                        "empty",
+                    ?? NothingToFollow(await DarlingMcpWindowNotice.ReadForToolAsync(
+                            postgres, "get_pg_query_duration_trend", resolved.ServerName, start, windowEnd, emptyAnswer: true, logger, cancellationToken),
                         $"No samples for queryid {parsedQueryId} on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. "
                         + "pg_stat_statements evicts statements under memory "
                         + "pressure, so a queryid that was there yesterday can be gone rather than idle - "
@@ -864,8 +864,8 @@ public sealed class DarlingMcpPgTrendTools
                 var (samplesInWindow, everCollected) = await DarlingPgDatabaseReader.GetCoverageAsync(
                     postgres, resolved.ServerId, start, windowEnd, cancellationToken);
 
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, EmptyStatus(await EmptyHintsAsync(postgres, "get_pg_database_trend", resolved.ServerName, start, windowEnd, logger, cancellationToken),
-                    "empty",
+                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, NothingToFollow(await DarlingMcpWindowNotice.ReadForToolAsync(
+                        postgres, "get_pg_database_trend", resolved.ServerName, start, windowEnd, emptyAnswer: true, logger, cancellationToken),
                     $"No differenced intervals for database '{label}' on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. "
                     + (samplesInWindow >= 2
                         ? "The collector has samples in this window, so this database is either not one of "
@@ -1230,7 +1230,10 @@ public sealed class DarlingMcpPgTrendTools
     /// <summary>A status envelope carrying the window-floor <paramref name="hints"/> (omitted when null).</summary>
     private static string EmptyStatus(object? hints, string status, string message) => McpHelpers.Status(status, message, hints);
 
-    /// <summary>#13036: the empty answer of a trend with nothing to follow. A range of which nothing was watched or held gets the watched-range sentence alone.</summary>
+    /// <summary>
+    /// #13036: the empty answer of a trend with nothing to follow. A range of which nothing was watched or held gets the watched-range sentence
+    /// alone, and a partly watched one gets it after <paramref name="message"/>.
+    /// </summary>
     private static string NothingToFollow(McpWindowNotice notice, string message) =>
-        EmptyStatus(notice.AsHints(), "empty", string.IsNullOrEmpty(notice.EffectiveStart) ? notice.AfterText(message) : message);
+        EmptyStatus(notice.AsHints(), "empty", notice.AfterText(message));
 }

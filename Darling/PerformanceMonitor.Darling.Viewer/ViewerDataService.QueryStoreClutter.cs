@@ -210,7 +210,7 @@ public partial class ViewerDataService
             .ToList();
 
         /* #13036: no wait and no capture is a finding only over a range their own collectors watched. */
-        var waitsNote = waits.Any(w => !QueryStoreClutter.IsExcludedWaitType(w.WaitType))
+        var waitsNote = waits.Any(QueryStoreClutter.HasCost)
             ? null
             : await EmptyRangeClaimAsync(serverId, "wait_stats", startUtc, endUtc, readRaw: true, cancellationToken);
         var clerkNote = clerk.Captures > 0

@@ -31,7 +31,9 @@ public sealed class PurgedRangeOpeningWatchedRangeLiveTests
     [Theory]
     [InlineData("waiting_tasks", "waiting_tasks", false)]
     [InlineData("pg_database_trend", "pg_database_stats", true)]
+    [InlineData("pg_database_trend_named", "pg_database_stats", true)]
     [InlineData("pg_query_duration_trend", "pg_statement_stats", true)]
+    [InlineData("pg_query_duration_trend_named", "pg_statement_stats", true)]
     [InlineData("pg_io_trend", "pg_io_stats", true)]
     [InlineData("client_timeouts", "attention", false)]
     [InlineData("plan_corrections", "plan_correction", false)]
@@ -53,6 +55,8 @@ public sealed class PurgedRangeOpeningWatchedRangeLiveTests
             {
                 "waiting_tasks" => await DarlingMcpSessionTools.GetWaitingTasks(postgres, name, 24, as_of: asOf, cancellationToken: ct),
                 "pg_database_trend" => await DarlingMcpPgTrendTools.GetPgDatabaseTrend(postgres, name, hours_back: 24, as_of: asOf, cancellationToken: ct),
+                "pg_database_trend_named" => await DarlingMcpPgTrendTools.GetPgDatabaseTrend(postgres, name, database: "appdb", hours_back: 24, as_of: asOf, cancellationToken: ct),
+                "pg_query_duration_trend_named" => await DarlingMcpPgTrendTools.GetPgQueryDurationTrend(postgres, name, queryid: "42", hours_back: 24, as_of: asOf, cancellationToken: ct),
                 "pg_query_duration_trend" => await DarlingMcpPgTrendTools.GetPgQueryDurationTrend(postgres, name, hours_back: 24, as_of: asOf, cancellationToken: ct),
                 "pg_io_trend" => await DarlingMcpPgTrendTools.GetPgIoTrend(postgres, name, hours_back: 24, as_of: asOf, cancellationToken: ct),
                 "client_timeouts" => await DarlingMcpClientTimeoutTools.GetClientTimeouts(postgres, name, 24, as_of: asOf, cancellationToken: ct),
@@ -61,6 +65,22 @@ public sealed class PurgedRangeOpeningWatchedRangeLiveTests
             var message = Message(json);
             Assert.Contains("no longer stored", message, StringComparison.Ordinal);
             Assert.StartsWith("The ", message, StringComparison.Ordinal);
+        });
+
+    /// <summary>A trend over a range watched only in part keeps its own text and says after it what was watched.</summary>
+    [Theory]
+    [InlineData("pg_database_stats")]
+    [InlineData("pg_statement_stats")]
+    public async Task ATrendOverAPartlyWatchedRange_SaysSoAfterItsText_AgainstDevPostgres(string collector) =>
+        await RunAsync("partly-" + collector, collector, "stopped", async (postgres, connection, name, end, ct) =>
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET engine_kind = 'postgres' WHERE server_name = $1", name);
+            var asOf = end.ToString("yyyy-MM-ddTHH:mm:ssZ");
+            var message = Message(collector == "pg_database_stats"
+                ? await DarlingMcpPgTrendTools.GetPgDatabaseTrend(postgres, name, hours_back: 24, as_of: asOf, cancellationToken: ct)
+                : await DarlingMcpPgTrendTools.GetPgQueryDurationTrend(postgres, name, hours_back: 24, as_of: asOf, cancellationToken: ct));
+            Assert.StartsWith("No ", message, StringComparison.Ordinal);
+            Assert.Contains(" was watched", message, StringComparison.Ordinal);
         });
 
     /// <summary>"Has not stored a cycle" is said of a server with no row at all, and of no other.</summary>
@@ -131,11 +151,20 @@ public sealed class PurgedRangeOpeningWatchedRangeLiveTests
             Assert.Contains("no longer stored", seen.WaitsNote, StringComparison.Ordinal);
             Assert.Contains("no longer stored", seen.MemoryClerk, StringComparison.Ordinal);
 
-            await DarlingMcpTestData.ExecAsync(connection, ct, """
+            /* The web table leaves a wait that did not grow out, so a row with zero deltas is still "nothing found". */
+            Task SeedWaitAsync(long collectionId, long delta, int hoursAgo) => DarlingMcpTestData.ExecAsync(connection, ct, """
                 INSERT INTO collect.wait_stats (collection_id, collection_time, server_id, server_name, wait_type, waiting_tasks_count, wait_time_ms,
                     signal_wait_time_ms, delta_waiting_tasks, delta_wait_time_ms, delta_signal_wait_time_ms, sample_interval_seconds)
-                VALUES (1303601, $3, $1, $2, 'QDS_LOADDB', 10, 100, 0, 1, 1, 0, 60)
-                """, id, name, DarlingMcpTestData.Naive(end.AddHours(-2)));
+                VALUES ($4, $3, $1, $2, 'QDS_LOADDB', 10, 100, 0, $5, $5, 0, 60)
+                """, id, name, DarlingMcpTestData.Naive(end.AddHours(-hoursAgo)), collectionId, delta);
+
+            await SeedWaitAsync(1303603, 0, 3);
+            overhead = WindowFloorLiveHarness.Parse(await DarlingMcpQueryStoreClutterTools.GetQueryStoreClutter(postgres, name, hours_back: 24, as_of: asOf, cancellationToken: ct)).GetProperty("qs_overhead");
+            Assert.Equal(1, overhead.GetProperty("wait_stats").GetProperty("included_count").GetInt32());
+            Assert.Equal(JsonValueKind.String, overhead.GetProperty("wait_stats").GetProperty("window").GetProperty("note").ValueKind);
+            Assert.NotNull((await viewer.GetQueryStoreClutterAsync(id, end.AddHours(-24), end, cancellationToken: ct)).Overhead.WaitsNote);
+
+            await SeedWaitAsync(1303601, 1, 2);
             overhead = WindowFloorLiveHarness.Parse(await DarlingMcpQueryStoreClutterTools.GetQueryStoreClutter(postgres, name, hours_back: 24, as_of: asOf, cancellationToken: ct)).GetProperty("qs_overhead");
             Assert.Equal(JsonValueKind.Null, overhead.GetProperty("wait_stats").GetProperty("window").ValueKind);
             Assert.Null((await viewer.GetQueryStoreClutterAsync(id, end.AddHours(-24), end, cancellationToken: ct)).Overhead.WaitsNote);
