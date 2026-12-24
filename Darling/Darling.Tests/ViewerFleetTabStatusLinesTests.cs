@@ -22,7 +22,7 @@ namespace Darling.Tests;
 /// #8379: each fleet tab owns its status line. A fleet tab's refresh catches its own read failure and raises its failure line through
 /// its status event, so the bar must still read that line once the refresh returns, not "&lt;tab&gt; — refreshed …" written over it by the
 /// window. The real main window is built on the shared STA thread with the Dark theme and hosted at 1000x700, inside a 1024x768 screen;
-/// a store at a closed local port makes every read fail without a server. The theme is in the application resources only while the window
+/// a store that closes every connection makes every read fail without a server. The theme is in the application resources only while the window
 /// is constructed and is the host window's own after that, so the classes that run beside this one see it for as short a time as the
 /// window's XAML allows.
 /// </summary>
@@ -31,8 +31,8 @@ public sealed class ViewerFleetTabStatusLinesTests
 {
     private const string ThemeUri = "pack://application:,,,/PerformanceMonitor.Darling.Viewer;component/Themes/DarkTheme.xaml";
 
-    /// <summary>A store nothing listens on: every read fails after its connection attempt, asynchronously.</summary>
-    private const string ClosedStore = "Host=127.0.0.1;Port=1;Database=darling;Username=darling;Timeout=5";
+    /// <summary>A store that closes every connection: every read fails after its connection attempt, asynchronously.</summary>
+    private static readonly string ClosedStore = FastFailingStore.Endpoint + ";Database=darling;Username=darling;Timeout=5";
 
     private static readonly BindingFlags Instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 
