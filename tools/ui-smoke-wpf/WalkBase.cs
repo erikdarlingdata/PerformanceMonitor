@@ -402,7 +402,7 @@ public abstract class WalkBase : IAsyncLifetime
     /// <summary>Waits for a row that shows <paramref name="text"/> in both its Matches and its Reason column.</summary>
     private static string WaitForMuteRow(Window rules, string text)
     {
-        var row = WaitFor(() => MuteRows(rules).FirstOrDefault(r => r.Split(" | ").Count(cell => cell.Contains(text, StringComparison.Ordinal)) >= 2),
+        var row = WaitFor(() => MuteRows(rules).FirstOrDefault(r => r.Split(" | ").Contains(text) && r.Split(" | ").Contains("db≈" + text)),
             "a Mute Rules row holding " + text);
         Console.WriteLine("row: " + row);
         return row;
