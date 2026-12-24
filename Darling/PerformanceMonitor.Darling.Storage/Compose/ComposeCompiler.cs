@@ -644,7 +644,8 @@ public static class ComposeCompiler
            window can end well in the past, and retention drops by actual wall-clock now — a purely historical
            window must reach the tier that still retains it. Fall back to raw when a value expression can't be
            remapped to the CAGG columns (CanRemap; the overlay AND-gate below). */
-        var route = ResolveFactRoute(plan, context.NowUtc, context.StartUtc, context.Rollups, context.Coverage);
+        var ageRoute = ResolveFactRoute(plan, context.NowUtc, context.StartUtc, context.Rollups, context.Coverage);
+        var route = ReadsIntervalTable(plan, context) ? ComposeRoute.Raw : ageRoute;
 
         /* A count-guard verdict that equals the router's candidate for this run swaps a raw route to the
            hourly-raw-edges route. IsCagg stays false, so everything but the FROM item stays on its raw path. */
@@ -670,13 +671,7 @@ public static class ComposeCompiler
         {
             var windowSeconds = (context.EndUtc - context.StartUtc).TotalSeconds;
             effectiveBucket = ComposeSourceRouter.ResolvePanelBucket(plan, windowSeconds, ComposeSourceRouter.IsFleetScope(context.Servers));
-            /* A CAGG can't render finer than its own bucket — clamp the display grain up to the tier's grain
-               (hourly -> at least hour, daily -> at least day) so date_trunc re-aggregates, never under-reads. */
-            if (route.IsCagg)
-            {
-                effectiveBucket = CoarserBucket(
-                    effectiveBucket, route.Tier == ComposeSourceTier.Daily ? ComposeTimeBucket.Day : ComposeTimeBucket.Hour);
-            }
+            effectiveBucket = AtLeastTierGrain(effectiveBucket, ageRoute);
             var bucketSeconds = MeasureCatalog.BucketSeconds(effectiveBucket);
             if (bucketSeconds > 0)
             {
@@ -1959,7 +1954,19 @@ public static class ComposeCompiler
     /// before the guard, so the guard weights the rollup hours only for a panel whose text really reads them: a panel the rollup cannot
     /// serve (a partial with no rollup column, a module-join group) compiles to the wide-table text and counts every hour at 1.0.</summary>
     internal static bool ReadsStampRollup(PanelPlan plan, ComposeRunContext context) =>
-        TryPlanStamp(plan, ComposeSourceRouter.Resolve(plan, context.NowUtc, context.StartUtc, context.Rollups, context.Coverage), context, StampColumnFor) is not null;
+        ReadsIntervalTable(plan, context) && TryPlanStamp(plan, ComposeRoute.Raw, context, StampColumnFor) is not null;
+
+    /// <summary>#13096: whether this compile reads the Query Store interval table. The runner has proved the table for the window, and the
+    /// table keeps each interval once, so it wins over the rollup the window's age alone picks.</summary>
+    private static bool ReadsIntervalTable(PanelPlan plan, ComposeRunContext context) =>
+        context.QueryStoreWideEligible && string.Equals(plan.Measure.SourceTable, QueryStoreTable, StringComparison.Ordinal);
+
+    /// <summary>A rollup can't render finer than its own bucket. #13096: the interval table keeps the grain of the rollup it answers for, so an old
+    /// range with a minute bucket does not reach the point ceiling or the row cap.</summary>
+    private static ComposeTimeBucket AtLeastTierGrain(ComposeTimeBucket bucket, ComposeRoute ageRoute) =>
+        ageRoute.IsCagg
+            ? CoarserBucket(bucket, ageRoute.Tier == ComposeSourceTier.Daily ? ComposeTimeBucket.Day : ComposeTimeBucket.Hour)
+            : bucket;
 
     /// <summary>One wide row as the partial <paramref name="partial"/> would be over just that row (the stale and tail arms):
     /// the count is 1, a sum is the value as numeric, a count of a column is whether it is non-NULL, and the minimum and the
@@ -2197,7 +2204,7 @@ public static class ComposeCompiler
     /// Whether a Query Store RankedTimeSeries panel on the wide route scans the fact rows twice (#5582), which the read guard
     /// counts against the statement timeout. A null <paramref name="groupMembers"/> means two scans.
     /// </summary>
-    internal static bool RankedTimeSeriesScansFactRowsTwice(PanelPlan plan, DateTime startUtc, DateTime endUtc, long? groupMembers)
+    internal static bool RankedTimeSeriesScansFactRowsTwice(PanelPlan plan, DateTime startUtc, DateTime endUtc, long? groupMembers, ComposeRoute? ageRoute = null)
     {
         if (plan is null)
         {
@@ -2212,7 +2219,7 @@ public static class ComposeCompiler
         var windowSeconds = (endUtc - startUtc).TotalSeconds;
         /* Auto resolves from the window alone here: this asks about a Query Store panel on the wide route, and the fleet rule
            (#9883) covers only the sources the hourly rollup serves, which Query Store is not, so CompileCore resolves the same bucket. */
-        var bucketSeconds = MeasureCatalog.BucketSeconds(MeasureCatalog.ResolveBucket(plan.TimeBucket, windowSeconds));
+        var bucketSeconds = MeasureCatalog.BucketSeconds(AtLeastTierGrain(MeasureCatalog.ResolveBucket(plan.TimeBucket, windowSeconds), ageRoute ?? ComposeRoute.Raw));
         var buckets = bucketSeconds > 0 ? Math.Ceiling(windowSeconds / bucketSeconds) : 0d;
         return !PlanTakesSingleScan(plan, buckets, groupMembers);
     }

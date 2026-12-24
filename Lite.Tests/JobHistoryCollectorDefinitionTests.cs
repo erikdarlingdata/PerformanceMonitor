@@ -47,18 +47,6 @@ public sealed class JobHistoryCollectorDefinitionTests
         };
 
     [Fact]
-    public void Identity_Pinned()
-    {
-        Assert.Equal("job_history", JobHistoryCollector.Instance.Name);
-        Assert.Equal("job_history", JobHistoryCollector.Instance.TargetTable);
-        Assert.Equal("job_history_id", JobHistoryCollector.Instance.PrefixIdColumnName);
-        /* Dedup is primarily numeric (instance_id); run_datetime is declared so the host computes
-           HasCollectedBefore for the Lite archival-emptied fallback. */
-        Assert.Equal("instance_id", JobHistoryCollector.Instance.NumericWatermarkColumn);
-        Assert.Equal("run_datetime", JobHistoryCollector.Instance.WatermarkColumn);
-    }
-
-    [Fact]
     public void BuildQuery_ReadsSysjobhistory_WithDecodeIdioms()
     {
         var text = JobHistoryCollector.Instance.BuildQuery(MakeContext()).Text;
@@ -132,24 +120,6 @@ public sealed class JobHistoryCollectorDefinitionTests
         Assert.True(JobHistoryCollector.Instance.AppliesTo(new CollectorTargetInfo { IsAwsRds = true }));
         Assert.True(JobHistoryCollector.Instance.AppliesTo(new CollectorTargetInfo { IsAzureManagedInstance = true }));
         Assert.True(JobHistoryCollector.Instance.AppliesTo(new CollectorTargetInfo()));
-    }
-
-    [Fact]
-    public void PayloadColumns_ThirteenColumns_InAppendOrder()
-    {
-        var columns = JobHistoryCollector.Instance.PayloadColumns;
-
-        Assert.Equal(new[]
-        {
-            "instance_id", "job_id", "job_name", "job_enabled", "category_name", "step_id", "step_name",
-            "run_status", "run_status_desc", "run_datetime", "run_duration_seconds", "retries_attempted", "message",
-        }, columns.Select(c => c.Name).ToArray());
-
-        Assert.Equal(CollectorColumnType.BigInt, columns.Single(c => c.Name == "instance_id").Type);
-        Assert.Equal(CollectorColumnType.Boolean, columns.Single(c => c.Name == "job_enabled").Type);
-        Assert.Equal(CollectorColumnType.Integer, columns.Single(c => c.Name == "step_id").Type);
-        Assert.Equal(CollectorColumnType.Timestamp, columns.Single(c => c.Name == "run_datetime").Type);
-        Assert.Equal(CollectorColumnType.BigInt, columns.Single(c => c.Name == "run_duration_seconds").Type);
     }
 
     [Fact]

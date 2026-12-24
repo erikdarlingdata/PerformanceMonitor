@@ -401,12 +401,12 @@ public sealed class DarlingMcpSchemaTools
         "A reconcile finds a change up to its interval after it happened. has_more and next_offset say whether there is more. " +
         "status not_collected: the schema_objects collector has never run for the server, is switched off, cannot run on its engine, or never read the named database. status precondition: the collector is on but the change-tracking session was not running, so the list can miss changes. " +
         "PostgreSQL rows: change_kind (created, altered, renamed, dropped, partitions_changed, size_jump, truncated_list), object_kind, database_name (empty for a role or a database), schema_name, object_name, parent_name (the table of an index, constraint, trigger or partition), previous_name, detected_at, and detail (columns, properties, partition counts, sizes; recreated when an object was dropped and created again). include_baseline has no effect there. " +
-        "An object_name also matches the name before a rename and the parent table. PostgreSQL status empty: read, and nothing changed. status unavailable: no pass has read the server or the database yet, or none ran in the window.")]
+        "An object_name also matches the name before a rename and the parent table. PostgreSQL status empty: read, and nothing changed. status unavailable: no pass has read the server or the database yet, none ran in the window, or nothing was found and a part was not read completely in it. not_read_completely names those parts, beside the rows or in hints.")]
     public static Task<string> GetSchemaChanges(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
         [Description("Limit to one database. Omit for every database of the server (and of its availability groups).")] string? database_name = null,
-        [Description("Limit to one table or view: 'schema.name', or a bare name.")] string? object_name = null,
+        [Description("Limit to one object: 'schema.name', or a bare name. SQL Server: a table or view. PostgreSQL: any listed object; a table also finds its indexes, constraints and triggers, a function needs no arguments.")] string? object_name = null,
         [Description("Hours of history, 1 to 168. Default 24.")] int hours_back = 24,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("List the baseline versions too (the first read of each object). Default false.")] bool include_baseline = false,
@@ -546,7 +546,7 @@ public sealed class DarlingMcpSchemaTools
         const string collector = PgSchemaChangesTable.TableName;
         var fetched = await DarlingPgSchemaChangesReader.GetChangesAsync(
             postgres, serverId, windowStart, windowEnd, database, schema, name, limit + 1, offset, cancellationToken);
-        var (captured, since) = await DarlingPgSchemaChangesReader.GetCoverageAsync(postgres, serverId, database, cancellationToken);
+        var (captured, since, unread) = await DarlingPgSchemaChangesReader.GetCoverageAsync(postgres, serverId, windowStart, database, cancellationToken);
         ReadScope.NoteSource(ReadScope.SourceRaw);
 
         /* The log has a row only when something changed, so its coverage starts at the first baseline, not at its first row. */
@@ -569,11 +569,21 @@ public sealed class DarlingMcpSchemaTools
                     $"The schema of {displayName}{inDatabase} has not been collected yet.");
             }
 
+            var ofObject = name is null ? string.Empty : $" of an object that matches object_name '{objectName!.Trim()}'";
+            var factual = $"No schema change{ofObject} was recorded in the {CountText.Plural(hoursBack, "hour")} ending {Utc(windowEnd)}{inDatabase}";
+            if (unread.Count > 0)
+            {
+                var hints = new Dictionary<string, object?> { ["not_read_completely"] = unread };
+                notice.AddTo(hints);
+                return McpHelpers.Status(
+                    "unavailable", notice.AfterText(DarlingPgSchemaChangesReader.UnreadNote(unread) + " " + factual + "."), hints);
+            }
+
             return McpHelpers.WatchedStatus(DarlingMcpWindowNotice.FinishEmpty(
                 McpHelpers.Status(
                     "empty",
                     notice.QuietUnlessCut(
-                        factual: $"No schema change was recorded in the {CountText.Plural(hoursBack, "hour")} ending {Utc(windowEnd)}{inDatabase}",
+                        factual: factual,
                         coveredClaim: "."),
                     notice.AsHints()),
                 notice));
@@ -618,6 +628,8 @@ public sealed class DarlingMcpSchemaTools
                 effective_start = notice.EffectiveStart,
                 window_truncated = notice.WindowTruncated,
                 truncation_note = notice.TruncationNote,
+                not_read_completely = unread,
+                not_read_note = unread.Count > 0 ? DarlingPgSchemaChangesReader.UnreadNote(unread) : null,
                 changes = shown,
             }, McpHelpers.JsonOptions);
         }
@@ -947,7 +959,8 @@ public sealed class DarlingMcpSchemaTools
             return false;
         }
 
-        var dot = text.IndexOf('.', StringComparison.Ordinal);
+        /* A dot in a PostgreSQL function's argument list, 'name(a other.kind)', belongs to an argument type. */
+        var dot = text.Split('(')[0].IndexOf('.', StringComparison.Ordinal);
         if (dot >= 0)
         {
             schema = Unbracket(text[..dot]);

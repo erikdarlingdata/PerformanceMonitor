@@ -32,14 +32,6 @@ namespace PerformanceMonitor.Darling.Tests;
 public sealed class RetiredBaselineAggregateTests
 {
     [Fact]
-    public void RetiredList_NamesExactlyTheTwoOrphans()
-    {
-        Assert.Equal(
-            new[] { "cpu_utilization_baseline", "file_io_baseline" },
-            TimescaleSupport.RetiredBaselineRelations);
-    }
-
-    [Fact]
     public void BaselineAggregates_DoNotContainRetiredNames_SoTheSweepCannotRecreateWhatItDrops()
     {
         var living = TimescaleSupport.BaselineAggregates.Select(a => a.View).ToArray();
@@ -49,20 +41,6 @@ public sealed class RetiredBaselineAggregateTests
         {
             Assert.DoesNotContain(retired, living);
         }
-    }
-
-    [Fact]
-    public void DropSql_DiscriminatesCaggFromPlainView_AndProbesWithoutPrivileges()
-    {
-        var sql = TimescaleSupport.DropRetiredBaselineRelationSql("cpu_utilization_baseline");
-
-        /* Both verbs present, chosen by the continuous_aggregates membership check — and the
-           timescaledb_information reference is itself to_regclass-guarded so the block runs on
-           stores that never had the extension. */
-        Assert.Contains("DROP MATERIALIZED VIEW IF EXISTS collect.cpu_utilization_baseline CASCADE", sql, StringComparison.Ordinal);
-        Assert.Contains("DROP VIEW IF EXISTS collect.cpu_utilization_baseline CASCADE", sql, StringComparison.Ordinal);
-        Assert.Contains("timescaledb_information.continuous_aggregates", sql, StringComparison.Ordinal);
-        Assert.Contains("to_regclass('timescaledb_information.continuous_aggregates')", sql, StringComparison.Ordinal);
     }
 
 

@@ -195,7 +195,7 @@ jobs:
     #
     # Back at 90 (#5616). It was raised to 150 for #5208, when the unsharded Lite "Run tests" step went
     # 45 -> 64 -> over 89 minutes on this job and hit the old cap. That step now runs in the lite-tests
-    # job's four shards, so the cap returns to the value this comment's earlier text named.
+    # job's shards, so the cap returns to the value this comment's earlier text named.
     timeout-minutes: 90
 
     steps:
@@ -584,8 +584,8 @@ jobs:
   # darling-live-sql job below (a SQL Server container on Linux), not here: this runner has no SQL Server.
   # Gated like the build job so it only runs when dev actually changed (or on manual dispatch).
   #
-  # #5616: six legs, the same shard cut the pull request legs use (run-darling-pg-shard.ps1), so the
-  # suite runs in about a sixth of the time and the publish job waits for the slowest leg, not the whole suite.
+  # #5616: twelve legs, cut by run-darling-pg-shard.ps1, the script the pull request legs use, so the publish job waits
+  # for the slowest leg, not the whole suite. The publish job starts when the slowest leg of this job and of lite-tests ends.
   # Every class still runs in exactly one leg (the Guard classes too: there is no Guard job here), and each leg
   # keeps this job's single cluster and env, so the test set is the one the unsharded step ran.
   darling-pg:
@@ -603,7 +603,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
 
     steps:
       # Every job checks out the commit this run was dispatched at (`github.sha`), so a merge to dev
@@ -766,7 +766,8 @@ jobs:
       # outgrown the weights table last rebuilt in #11715, which left the slowest leg 17 to 18% over the mean by the fitted model. The table
       # is now the mean of those two runs: replayed on each run it leaves the six legs within 2% of each other, and packing one
       # run with the table built from the other leaves the slowest leg 6 to 11% over the mean, about 30.7 minutes. 30.7 is 70%
-      # of 44, the bar. The job's timeout is 50, above this one: a job timeout would
+      # of 44, the bar. Those numbers are for six legs. Twelve legs carry about half each, and the timeouts stay as the hang bound.
+      # The job's timeout is 50, above this one: a job timeout would
       # cancel the job and leave the uploads pending; a step timeout fails only this step.
       - name: Run Darling PG tests
         timeout-minutes: 44
@@ -938,9 +939,9 @@ jobs:
             echo "forgiven=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # #5616: the Lite.Tests suite, in the four shards build.yml's lite-tests job runs (run-lite-shard.ps1, the ONE copy
-  # both call). It used to be one step of the build job, 32 to 44 minutes long, and publish waited for it. Every leg
-  # fetches the Lite.Tests build from build-lite and runs a quarter of the classes, so publish waits for the slowest leg. No timing source
+  # #5616: the Lite.Tests suite, in six shards (run-lite-shard.ps1, the ONE copy build.yml's
+  # lite-tests job calls too). It used to be one step of the build job, 32 to 44 minutes long, and publish waited for it. Every leg
+  # fetches the Lite.Tests build from build-lite and runs a sixth of the classes, so publish waits for the slowest leg. No timing source
   # is passed, so the cut is the class-name hash (the cut the script falls back to when the gate pins none); no
   # ci-select call is made, so every class runs, the Guard classes too (there is no Guard job here). The release
   # run in build.yml still runs the suite whole, in one log.
@@ -1076,7 +1077,7 @@ jobs:
     if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     runs-on: windows-latest
     # From numbers (#5616): the unsharded step ran 32.4 to 44.2 minutes over the last 5 completed nightlies, so a
-    # quarter is 8 to 11 minutes; build.yml's four legs ran this step for 5.6 to 19.9 minutes over the last 7
+    # sixth is 5 to 8 minutes; build.yml's four legs ran this step for 5.6 to 19.9 minutes over the last 7
     # successful dev pushes (the job 0.4 to 0.8 minutes longer), with the timing-packed cut. The hash cut is less even
     # than the packed one, so allow twice the packed worst case: the step gets 40 minutes (the 19.9-minute worst case is
     # 50% of that, under the 70% bar) and the job 50, which leaves 10 for the setup, the build fetch and the uploads.
@@ -1084,7 +1085,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5]
 
     steps:
       - uses: actions/checkout@v7
@@ -1141,7 +1142,7 @@ jobs:
 
       # Named lite-tests-timing-nightly-<shard>, never lite-tests-timing-<shard>: build.yml's timing-source pin
       # selects names matching ^lite-tests-timing-[0-9]+$ from its own workflow's runs, so a nightly artifact can
-      # never be read as a pin candidate, and the four legs' names differ (legs sharing a name collide).
+      # never be read as a pin candidate, and the legs' names differ (legs sharing a name collide).
       - name: Upload Lite test timings
         if: always()
         continue-on-error: true

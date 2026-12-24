@@ -18,7 +18,6 @@ namespace Darling.Tests;
 /// many reads compare them with the session's clock, so a test store whose server runs in another time zone failed
 /// tests that plant rows relative to UTC now, with no product bug behind them. More than four hundred classes read
 /// DARLING_TEST_PG directly, so the variable is pinned once, when this assembly loads, before any of them reads it.
-/// Pinned by <see cref="LiveStoreSessionTimeZoneTests"/>.
 /// </summary>
 /* #1776 own-store: this class never connects to any store, shared or its own. It rewrites the variable's text once,
    when the assembly loads and before any live class reads it, so it cannot race the shared store. */

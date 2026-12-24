@@ -235,8 +235,7 @@ public sealed class DarlingMcpLongQueryTools
                     /* #5244: which databases the page is limited to: the name for one, "the chosen databases" for two or more, null for all. */
                     database_name = databaseFilter.Describe(),
                     /* #3541 A3: the page described as a page. Under a duration RANKING the two stamps bound the
-                       slowest runs, not the reach — the description says so, and QueryStoreTopWindowTests states
-                       the general trap for cost-ranked pages. */
+                       slowest runs, not the reach — the description says so. */
                     completions_returned = kept,
                     truncated = truncated || kept < page.Count,
                     budget_truncated = kept < page.Count,
