@@ -10,7 +10,7 @@
    only the fields that were changed, to PUT /api/alert-settings or PUT /api/service-flags. The service validates and its
    sentence is shown; what was typed stays. */
 
-import { el, apiWrite } from "../util.js";
+import { el, apiWrite, showRefusal } from "../util.js";
 import { databaseProtectionOutcome } from "./admin-database-protection.js";
 
 /* Shown but not editable here: retired or computed values, the three ages (they have their own editor) and the resolution flags. */
@@ -90,6 +90,7 @@ export function sectionNodes({ title, rows, raw, url, table, repaint }) {
   const shown = editable.filter((r) => Object.hasOwn(draft.base, r.setting));
   const rest = rows.filter((r) => !shown.includes(r));
   const status = el("div", { class: draft.message ? "strip error" : "mute-label", role: "alert", "data-field": "settings-status", text: draft.message });
+  draft.status = status; /* the newest draw's status line */
   const say = (message) => {
     draft.message = message;
     status.className = "strip error";
@@ -107,7 +108,9 @@ export function sectionNodes({ title, rows, raw, url, table, repaint }) {
       /* A repaint during the write drew a new status line, so the answer is kept on the draft and drawn again. */
       if (out.isError) {
         say(out.message);
-        return repaint();
+        await repaint();
+        showRefusal(draft.status);
+        return;
       }
       /* What was typed during the write is not saved, so the section stays open with the sent values as its start. */
       for (const [setting, value] of Object.entries(sent)) {

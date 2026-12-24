@@ -8,7 +8,7 @@
    The bounds below are shown and checked here only to save a round trip; the service checks them again and is the authority
    (they are the threshold override keys' bounds). A signed-in admin sees the form, anyone else sees the saved values as rows. */
 
-import { el, apiWrite } from "../util.js";
+import { el, apiWrite, showRefusal } from "../util.js";
 
 /** The three ages: the group and field get_alert_settings carries, the words the box is labelled with, and the bounds. */
 export const DATABASE_PROTECTION_AGES = [
@@ -94,6 +94,7 @@ export function databaseProtectionEditor(data, repaint) {
       const checked = databaseProtectionPayload(sent);
       if (checked.error) {
         result.replaceChildren(statusLine({ message: checked.error, isError: true }));
+        showRefusal(result);
         return;
       }
       busy = true;
@@ -108,6 +109,7 @@ export function databaseProtectionEditor(data, repaint) {
       if (out.isError === false && JSON.stringify(protectionDraft) === JSON.stringify(sent)) protectionDraft = null;
       if (out.isError === false && repaint) return repaint();
       result.replaceChildren(statusLine(out));
+      showRefusal(result);
     },
   });
 

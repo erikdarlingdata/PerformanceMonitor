@@ -504,7 +504,7 @@ public sealed class WebTileTruthsTests
         Assert.Equal("ThreadsWARN25 runnable100 workers / 512 max", Run().GetProperty("runnableWarning").GetString());
 
     // #7560: PostgreSQL has no memory-grant reading and no blocking count behind the fleet card, so those two tiles
-    // say n/a (as CPU and Threads do) instead of an OK and a 0 that read as measured. A SQL Server card keeps both.
+    // show -- (as CPU and Threads do) instead of an OK and a 0 that read as measured. A SQL Server card keeps both.
     [Fact]
     public void ThePostgresCard_LeavesOutMemory_PrintsNotAvailableForBlocking_AndASqlServerCardKeepsItsReadings()
     {
@@ -528,7 +528,7 @@ public sealed class WebTileTruthsTests
         Assert.Equal("Deadlocks--not measured in the past hour", pgUnwatched.GetProperty("Deadlocks").GetString());
     }
 
-    // #7616 / #7654: a PostgreSQL card prints the blocking captures it measured. A measured 0 reads 0, and n/a is only for no capture in the window.
+    // #7616 / #7654: a PostgreSQL card prints the blocking captures it measured. A measured 0 reads 0, and -- is only for no capture in the window.
     [Fact]
     public void ThePostgresCard_PrintsItsBlockingCaptures_AndNotAvailableOnlyWhenNoCaptureRan()
     {

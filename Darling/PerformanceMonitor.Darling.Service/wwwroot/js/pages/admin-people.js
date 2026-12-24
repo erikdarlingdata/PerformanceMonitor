@@ -18,7 +18,7 @@
    Self-contained: admin.js hands this file its helpers, so a change here never touches that file's tab code. */
 
 import { VIZ } from "../panels.js";
-import { el, mount, errorStrip, noticeStrip, captionStrip, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
+import { el, mount, showRefusal, errorStrip, noticeStrip, captionStrip, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
 
 /** The capabilities a grant gives, in the order the picker lists them, with their words. */
 export const CAPABILITIES = [
@@ -158,6 +158,8 @@ export const SAVING_PEOPLE = "Saving the change. The buttons are locked until it
 
 /* Page state in module scope, so a repaint keeps it: the last answer, the person whose details are open, and what the forms hold. */
 let status = null;
+/* The strip the last draw put a refusal in, null when the answer was not a refusal (#13014). */
+let refusalNode = null;
 let busy = false;
 let openId = null;
 let form = blankForm();
@@ -220,7 +222,9 @@ export async function buildPeople(body, generation, ctx) {
   if (!ctx.isCurrent(generation)) return;
   buttons.clear();
   const nodes = [];
-  if (status) nodes.push(status.isError ? errorStrip(status.message) : noticeStrip(status.message));
+  const statusStrip = status ? (status.isError ? errorStrip(status.message) : noticeStrip(status.message)) : null;
+  if (statusStrip) nodes.push(statusStrip);
+  refusalNode = status && status.isError ? statusStrip : null;
   const bad = ctx.failure(res);
   if (bad) return mount(body, nodes.concat([bad]));
   const data = res.data || {};
@@ -301,7 +305,7 @@ function detailPanel(p, canDecide, key, scopes, ctx) {
         : [field("Sign-in key:", input("key", form.key, { maxlength: "43", placeholder: "Paste the person's sign-in key" }))]),
       button({ text: "Add sign-in", onClick: () => {
         const args = identityArgs(id, form);
-        if (args.error) { status = { message: args.error, isError: true }; ctx.repaint(); return; }
+        if (args.error) { return refuse(args.error, ctx); }
         write("add_person_identity", args, ctx, () => { form.team = ""; form.user = ""; form.key = ""; });
       } }),
       key ? button({ text: "Add my own sign-in", onClick: () => write("add_person_identity", { person_id: id, kind: "web", external_id: key }, ctx) }) : null,
@@ -337,12 +341,19 @@ function detailPanel(p, canDecide, key, scopes, ctx) {
       field("Where:", select("scope", scopeChoices, form.scope)),
       button({ text: "Add grant", onClick: () => {
         const args = grantArgs(id, form);
-        if (args.error) { status = { message: args.error, isError: true }; ctx.repaint(); return; }
+        if (args.error) { return refuse(args.error, ctx); }
         write("add_person_grant", args, ctx, () => { form.capability = ""; form.kinds = []; form.scope = ""; });
       } }),
     ]));
   }
   return el("div", { class: "notice", "data-role": "person-detail", "aria-label": "Details of " + p.display_name }, parts);
+}
+
+/** Refuses what was typed, and brings the sentence at the top of the tab into view: the details sit below the whole list (#13014). */
+async function refuse(message, ctx) {
+  status = { message, isError: true };
+  await ctx.repaint();
+  showRefusal(refusalNode);
 }
 
 async function write(command, args, ctx, onDone) {
@@ -362,7 +373,8 @@ async function write(command, args, ctx, onDone) {
   } finally {
     setBusy(false);
   }
-  ctx.repaint();
+  await ctx.repaint();
+  showRefusal(refusalNode);
 }
 
 /** Clears the last answer and the open person; admin.js calls it when the person leaves the tab. */

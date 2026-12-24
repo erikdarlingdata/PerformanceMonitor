@@ -12,7 +12,7 @@
      PUT /api/slack-bot-tokens   {slack_bot_token?, slack_app_token?}; "-" removes; answers {status, secrets: {field: {before, after}}}
    Shown to the same seat that edits routes. Self-contained: admin.js mounts the nodes this file builds. */
 
-import { el, errorStrip, noticeStrip, noticeStripWithDetail, apiWrite } from "../util.js";
+import { el, mount, showRefusal, errorStrip, noticeStrip, noticeStripWithDetail, apiWrite } from "../util.js";
 
 /** The two tokens: the body field, the entry key, the Remove key, the label and the prefix Slack gives each. */
 export const SLACK_BOT_FIELDS = [
@@ -72,14 +72,20 @@ export function slackBotOutcome(res) {
 let entries = null;
 let status = null;
 let busy = false;
+/* The box the status is drawn in, the newest draw's: the 60 s poll can redraw the tab while a save is out. */
+let statusBox = null;
+
+const statusNodes = () => (status ? [status.isError ? errorStrip(status.message) : noticeStrip(status.message)] : []);
 
 /** The nodes the Routes tab shows for an editing seat: the last write's outcome, the note and the form. */
 export function slackBotTokenNodes(options) {
-  const nodes = [el("h3", { class: "section-title", text: "Slack Bot Tokens" })];
-  if (status) nodes.push(status.isError ? errorStrip(status.message) : noticeStrip(status.message));
-  nodes.push(noticeStripWithDetail(SLACK_BOT_NOTE, SLACK_BOT_DETAIL, true));
-  nodes.push(form(options));
-  return nodes;
+  statusBox = el("div", { "data-role": "slack-bot-status" }, statusNodes());
+  return [
+    el("h3", { class: "section-title", text: "Slack Bot Tokens" }),
+    statusBox,
+    noticeStripWithDetail(SLACK_BOT_NOTE, SLACK_BOT_DETAIL, true),
+    form(options),
+  ];
 }
 
 function form(options) {
@@ -124,8 +130,14 @@ function form(options) {
       }
       busy = false;
       if (out.message) status = { message: out.message, isError: out.isError };
-      if (out.isError === false) entries = null;
-      await options.repaint();
+      if (out.isError === false) {
+        entries = null;
+        await options.repaint();
+      } else {
+        /* A refusal changes nothing the tab reads, so only the message is drawn (#13014). */
+        mount(statusBox, statusNodes());
+      }
+      showRefusal(statusBox);
     },
   });
   return el("div", { class: "tag-form", "data-slack-bot-form": "1" }, [...fields, save]);

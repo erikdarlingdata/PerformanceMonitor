@@ -34,7 +34,7 @@
  */
 
 import { countWord } from "../plain-text.js";
-import { el, mount, apiGet, apiGetFleet, apiWrite, loadingStrip, errorStrip, emptyStrip } from "../util.js";
+import { el, mount, showRefusal, apiGet, apiGetFleet, apiWrite, loadingStrip, errorStrip, emptyStrip } from "../util.js";
 import { orderServers } from "../server-order.js";
 import { getSession } from "../views-api.js";
 import { PALETTE, safeColour, treeRows, subtreeIds, formToCreateBody, buildPatch } from "./manage-tags.js";
@@ -591,9 +591,10 @@ function formNode() {
   if (form.kind !== "tag" && form.kind !== "rule") form.tagSelect = null;
   const resultBox = el("div", { class: "rule-test" }, form.testResult ? testNodes(form.testResult) : []);
   form.resultBox = resultBox;
+  form.bannerNode = form.banner ? el("div", { class: "strip error", role: "alert", text: form.banner }) : null;
   return el("div", { class: "card tag-form" }, [
     el("h3", { text: title }),
-    form.banner ? el("div", { class: "strip error", role: "alert", text: form.banner }) : null,
+    form.bannerNode,
     ...fields,
     el("div", { class: "form-actions" }, actions),
     resultBox,
@@ -631,13 +632,19 @@ async function runTest() {
   }
 }
 
+/** Redraws the form after a refused save and brings the refusal into view (#13014). */
+function drawRefused() {
+  mount(live.formBox, formNode());
+  showRefusal(form.bannerNode);
+}
+
 async function submit() {
   if (busy || !form) return;
   const f = form;
   setBusy(true);
   try {
     f.banner = f.kind === "rule" ? priorityRefusal(f.values.priority) : null;
-    if (f.banner) return mount(live.formBox, formNode());
+    if (f.banner) return drawRefused();
     let res;
     if (f.kind === "tag") {
       if (f.mode === "create") res = await send("POST", "/api/query-tags", formToCreateBody(f.values));
@@ -658,7 +665,7 @@ async function submit() {
     if (form !== f) return;
     if (res.kind !== "ok") {
       f.banner = res.message;
-      return mount(live.formBox, formNode());
+      return drawRefused();
     }
     if (f.kind === "tag" && f.mode === "create" && res.body.tag && res.body.tag.tag_id != null) selectedId = res.body.tag.tag_id;
     const verb = res.status === "unchanged" ? "No change." : res.status === "moved" ? "Assignment moved to this tag." : f.kind === "tag" ? (f.mode === "create" ? "Tag created." : "Tag updated.") : f.kind === "assign" ? "Assignment saved." : f.mode === "create" ? "Rule created." : "Rule updated.";

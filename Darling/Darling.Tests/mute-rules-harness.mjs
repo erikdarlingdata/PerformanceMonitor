@@ -20,6 +20,7 @@ const context = vm.createContext({
   fetch: async () => ({ status: nextResponse.status, text: async () => nextResponse.text }),
   reportSessionExpired: () => { expiredCalls++; },
   browserZoneOrBlank: () => Intl.DateTimeFormat().resolvedOptions().timeZone || "", /* util.js, same body */
+  showRefusal() {},
   storeHeaders: (h) => h, /* util.js: adds X-Darling-Store behind a front door (#6840); a store is not behind one */
   el: (tag, attrs = {}, children = []) => ({
     tag, attrs: { ...attrs }, setAttribute(k, v) { this.attrs[k] = v; }, value: attrs.value, textContent: attrs.text || "", children: children.filter(Boolean),

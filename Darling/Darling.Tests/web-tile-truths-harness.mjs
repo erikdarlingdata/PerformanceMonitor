@@ -210,7 +210,7 @@ try {
   const workersPastCeiling = threadsChip({ server_name: "ag", display_name: "ag", is_online: true, has_memory_pressure: false, total_threads: 1472, current_workers: 1782, available_threads: 0, threads_waiting_for_cpu: 0, requests_waiting_for_threads: 0, threads_severity: "Healthy" });
   /* #8778: a Warning band from runnable tasks names them, the same as the Viewer's Threads value. */
   const runnableWarning = threadsChip({ server_name: "rq", display_name: "rq", is_online: true, has_memory_pressure: false, total_threads: 512, current_workers: 100, threads_waiting_for_cpu: 25, requests_waiting_for_threads: 0, threads_severity: "Warning" });
-  /* #7560: a PostgreSQL card (has_memory_pressure null, blocking_count a structural 0, Unknown severities) prints n/a on Memory and
+  /* #7560: a PostgreSQL card (has_memory_pressure null, blocking_count a structural 0, Unknown severities) has no Memory tile and prints -- on
      Blocking, and a SQL Server card with the same zero keeps printing it. */
   const unmeasuredChips = (card) => Object.fromEntries(
     findAll(fleet.metricBands(card, null), (n) => hasClass(n, "metric-chip"))
@@ -224,7 +224,7 @@ try {
     postgres: unmeasuredChips({ server_name: "pg", display_name: "pg", is_online: true, is_postgres: true, has_memory_pressure: null, memory_severity: "Unknown", blocking_count: 0, blocking_severity: "Unknown" }),
     sqlServer: unmeasuredChips({ server_name: "sq", display_name: "sq", is_online: true, is_postgres: false, has_memory_pressure: false, memory_severity: "Healthy", blocking_count: 0, blocking_severity: "Healthy", deadlock_count: 0, deadlock_severity: "Healthy" }),
     /* #7616 / #7654: a PostgreSQL card with captures prints the count of captures that saw blocking, a measured 0 prints 0, and only a target
-       with no capture in the window prints n/a with a plain sentence. */
+       with no capture in the window prints -- with a plain sentence. */
     postgresBlocking: unmeasuredChips({ server_name: "pgb", display_name: "pgb", is_online: true, is_postgres: true, has_memory_pressure: null, memory_severity: "Unknown", blocking_count: 2, blocking_captures: 60, blocking_measured: true, blocking_severity: "Healthy" }),
     postgresQuiet: unmeasuredChips({ server_name: "pgq", display_name: "pgq", is_online: true, is_postgres: true, has_memory_pressure: null, memory_severity: "Unknown", blocking_count: 0, blocking_captures: 60, blocking_measured: true, blocking_severity: "Healthy" }),
     postgresNoCapture: unmeasuredChips({ server_name: "pgn", display_name: "pgn", is_online: true, is_postgres: true, has_memory_pressure: null, memory_severity: "Unknown", blocking_count: 0, blocking_captures: 0, blocking_measured: false, blocking_severity: "Unknown" }),

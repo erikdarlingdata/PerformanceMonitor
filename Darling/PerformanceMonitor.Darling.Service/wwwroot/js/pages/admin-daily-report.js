@@ -9,7 +9,7 @@
    A signed-in admin sees the form, anyone else sees the saved values as rows. Self-contained: admin.js hands this file its
    helpers, the way admin-agent-setup.js gets them. */
 
-import { el, readTool, apiWrite } from "../util.js";
+import { el, showRefusal, readTool, apiWrite } from "../util.js";
 
 /** What a blank time zone means, in the settings row and in the form's empty box. */
 export const SERVICE_HOST_ZONE = "Service host's time zone";
@@ -168,6 +168,7 @@ export function dailyReportEditor(group, repaint) {
       if (out.isError === false && JSON.stringify(reportDraft) === JSON.stringify(sent)) reportDraft = null;
       if (out.isError === false && repaint) return repaint();
       result.replaceChildren(statusLine(out));
+      showRefusal(result);
     },
   });
 

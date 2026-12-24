@@ -10,7 +10,7 @@
    The service checks every value with the MCP tools' own rules, and its refusal is shown as written. A blank cell clears the
    stored value, so the next level applies. */
 
-import { el, mount, apiGet, apiWrite, readTool, errorStrip, noticeStrip, plainEmptyStrip, captionStrip } from "../util.js";
+import { el, mount, showRefusal, apiGet, apiWrite, readTool, errorStrip, noticeStrip, plainEmptyStrip, captionStrip } from "../util.js";
 import { askBeforeLeaving } from "../unsaved-edits.js";
 
 const IGNORE = "(ignore)";
@@ -58,6 +58,12 @@ export function writeOutcome(res, saved) {
 
 const statusNode = (out) => (!out ? null : out.isError ? errorStrip(out.message) : noticeStrip(out.message));
 
+/* Draws the tab again after a write and brings a refusal into view. */
+async function redraw(state, repaint) {
+  await repaint();
+  if (state.message && state.message.isError) showRefusal(state.shown);
+}
+
 async function serverNames() {
   const res = await readTool("list_servers", {});
   if (res.kind !== "data") return { error: res.kind === "error" ? res.message : null, expired: res.kind === "auth", names: [] };
@@ -102,13 +108,14 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
   const res = await apiGet("/api/database-states?server_name=" + encodeURIComponent(server));
   if (!isCurrent() || states.server !== server || (res.kind === "auth" && states.draft.size)) return;
 
+  states.shown = statusNode(states.message);
   const head = [
     captionStrip("The alert fires when a database leaves its expected state. Set (ignore) to never alert."),
     el("div", { class: "tag-field" }, [
       el("span", { class: "mute-label", text: "Server:" }),
       select("Server", servers.names.map((n) => [n, n]), server, pickServer(states, server, repaint)),
     ]),
-    statusNode(states.message),
+    states.shown,
   ];
 
   if (res.kind !== "data" || !Array.isArray(res.data.databases)) {
@@ -137,7 +144,7 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
     const reset = button("Reset", "reset-state", async () => {
       states.draft.delete(d.database_name);
       await write({ database_name: d.database_name, reset: true }, "Reset " + d.database_name + " to its last known state.");
-      repaint();
+      await redraw(states, repaint);
     });
     reset.setAttribute("title", "Reset to Last Known State");
     return el("tr", {}, [
@@ -156,7 +163,7 @@ export async function buildDatabaseStates(body, isCurrent, repaint) {
       if (out.isError) break;
       if (states.draft.get(name) === value) states.draft.delete(name);
     }
-    repaint();
+    await redraw(states, repaint);
   }, true);
 
   const headers = ["Database", "Last Known State", "Expected State", "Source", ...(canEdit ? [""] : [])];
@@ -206,6 +213,7 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
   find.value = schedules.find;
   const disabledOnly = el("input", { type: "checkbox", "data-field": "schedule-disabled-only" });
   disabledOnly.checked = schedules.disabledOnly;
+  schedules.shown = statusNode(schedules.message);
   const head = [
     captionStrip("How often each metric is collected, and how long it is kept."),
     el("div", { class: "tag-field" }, [
@@ -213,7 +221,7 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
       el("span", { class: "mute-label", text: "Find:" }), find,
       el("label", {}, [disabledOnly, el("span", { text: " Disabled only" })]),
     ]),
-    statusNode(schedules.message),
+    schedules.shown,
     servers.error ? errorStrip(servers.error) : null,
   ];
 
@@ -295,21 +303,21 @@ export async function buildCollectorSchedules(body, isCurrent, repaint) {
       /* An edit made during the write is a new object, so it stays. */
       if (!out.isError) for (const [collector, draft] of sent) if (schedules.draft.get(collector) === draft) schedules.draft.delete(collector);
     }
-    repaint();
+    await redraw(schedules, repaint);
   }, true);
 
   const reset = button("Reset to Defaults", "reset-schedules", async () => {
     if (!window.confirm(server ? RESET_SERVER_CONFIRM : RESET_CONFIRM)) return;
     const out = await post("POST", "/api/collector-schedules/reset", scopeBody, "Reset.");
     if (!out.isError) schedules.draft.clear();
-    repaint();
+    await redraw(schedules, repaint);
   });
 
   const applyAll = button("Apply Default to All Servers", "apply-default-to-all", async () => {
     if (!window.confirm(APPLY_ALL_CONFIRM)) return;
     const out = await post("POST", "/api/collector-schedules/apply-default-to-all", {}, "Every server now follows the all-servers schedule.");
     if (!out.isError) schedules.draft.clear();
-    repaint();
+    await redraw(schedules, repaint);
   });
 
   mount(body, [

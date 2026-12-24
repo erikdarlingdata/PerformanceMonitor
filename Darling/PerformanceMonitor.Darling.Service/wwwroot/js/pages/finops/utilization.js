@@ -148,7 +148,7 @@ function loadUtilization(body, server, ctx) {
         verdict_label: verdictLabel(data.verdict, data.cpu && data.cpu.cpu_samples),
         monthly_cost_text: hasCost ? "$" + fmtInt(data.monthly_cost_usd) + "/mo" : null,
         annual_cost_text: data.annual_cost_usd != null ? "$" + fmtInt(data.annual_cost_usd) + "/yr" : null,
-        workers_in_use: data.cpu && data.cpu.current_workers != null ? fmtInt(data.cpu.current_workers) : "n/a",
+        workers_in_use: data.cpu && data.cpu.current_workers != null ? fmtInt(data.cpu.current_workers) : "--",
       };
       const stats = SUMMARY_STATS
         .filter((s) => hasCost || (s.key !== "monthly_cost_text" && s.key !== "annual_cost_text"))
