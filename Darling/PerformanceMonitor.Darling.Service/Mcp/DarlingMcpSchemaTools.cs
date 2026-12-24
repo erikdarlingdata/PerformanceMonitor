@@ -959,7 +959,8 @@ public sealed class DarlingMcpSchemaTools
             return false;
         }
 
-        var dot = text.IndexOf('.', StringComparison.Ordinal);
+        /* A dot in a PostgreSQL function's argument list, 'name(a other.kind)', belongs to an argument type. */
+        var dot = text.Split('(')[0].IndexOf('.', StringComparison.Ordinal);
         if (dot >= 0)
         {
             schema = Unbracket(text[..dot]);
