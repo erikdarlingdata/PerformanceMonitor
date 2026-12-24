@@ -109,6 +109,54 @@ public sealed class PgConfigSizingTests
         Assert.Contains("max_connections", row.Recommendation, StringComparison.Ordinal);
     }
 
+    /* 0.95 of 64 GB is committed: 3.2 GB is free, about 1.1 GB for each of three workers. With autovacuum_work_mem set, no worker
+       takes maintenance_work_mem. */
+    [Theory]
+    [InlineData(0.5, false, "2 GB")]
+    [InlineData(0.95, false, "1 GB")]
+    [InlineData(1.0, false, null)]
+    [InlineData(1.0, true, "2 GB")]
+    public void MaintenanceWorkMem_StopsShortOfTheOvercommitLine(double ratio, bool ownWorkerSetting, string? expected)
+    {
+        var terms = Overcommit(ratio);
+        if (ownWorkerSetting) terms.Metadata[PgTargetScorer.MemoryAutovacuumWorkMemBytesKey] = GbBytes;
+        var row = Row(PgTargetFactKeys.ConfigMaintWorkMem, F(PgTargetFactKeys.ConfigMaintWorkMem, 64), Memory(64), terms);
+        Assert.Equal("review", row.Status);
+        Assert.Equal(expected, row.SuggestedValue);
+        Assert.Equal(expected is null, row.Recommendation.Contains("max_connections", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ASizedMaintenanceWorkMem_ReplacesTheAdviceToRaiseTheOtherSetting()
+    {
+        var row = Row(PgTargetFactKeys.ConfigMaintWorkMem, F(PgTargetFactKeys.ConfigMaintWorkMem, 64), Memory(64), Overcommit(0.5));
+        Assert.Contains("maintenance_work_mem to 2 GB", row.Recommendation, StringComparison.Ordinal);
+        Assert.DoesNotContain("Raise autovacuum_work_mem", row.Recommendation, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheCheckpointCard_CarriesTheSizedMaxWalSize()
+    {
+        var knob = F(PgTargetFactKeys.ConfigMaxWalSize, 1024, ("checkpoint_timeout_s", 300), ("checkpoint_completion_target", 0.9));
+        var pressure = F(PgTargetFactKeys.CheckpointPressure, 0.9, ("requested_share", 0.9), ("wal_tracked", 1), ("wal_bytes", 1e9), ("wal_bytes_per_sec", 4 * 1024 * 1024));
+        var card = FactAdvice.Compose(PgTargetFactKeys.CheckpointPressure, new[] { knob, pressure }.ToDictionary(f => f.Key))!;
+        Assert.Contains("max_wal_size to 3 GB", card.Remediation, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheWorkMemAuditRow_NamesNoDrillDown_AndTheSpillCardDoes()
+    {
+        var spill = F(PgTargetFactKeys.TempSpill, 1);
+        spill.BaseSeverity = 1;
+        var knob = F(PgTargetFactKeys.ConfigWorkMem, 4);
+        Assert.DoesNotContain("drill-down", Row(PgTargetFactKeys.ConfigWorkMem, knob, spill).Recommendation, StringComparison.Ordinal);
+        var card = FactAdvice.Compose(PgTargetFactKeys.TempSpill, new[] { knob, spill }.ToDictionary(f => f.Key))!;
+        Assert.Contains("drill-down", card.Remediation, StringComparison.Ordinal);
+    }
+
+    private static PgConfigRecommendation Row(string key, params Fact[] facts) =>
+        PgConfigAuditRows.Build(facts, isAurora: false).Single(r => r.FactKey == key);
+
     [Theory]
     [InlineData(1.9, 20000, "1.1")]
     [InlineData(2.0, 20000, null)]

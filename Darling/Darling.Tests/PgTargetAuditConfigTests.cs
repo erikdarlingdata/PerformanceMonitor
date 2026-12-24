@@ -404,6 +404,46 @@ VALUES ($1,$2,$3,'pg_server_config',$4,0,'PERMISSIONS',$5,0,0,0)",
         }
     }
 
+    /// <summary>Azure Monitor never gives memory in bytes, so an Azure server is not told to set up a metrics read. No resource id is stored here.</summary>
+    [Fact]
+    public async Task AnAzureTarget_IsToldNoValueCanBeSized_NotToSetUpAMetricsRead()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the audit_config Azure e2e.");
+
+        var ct = TestContext.Current.CancellationToken;
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await PgTargetFactCollectorTests.RegisterServerAsync(connection, SizingServerId, SizingServerName, MonitoredEngineKind.AzurePostgres, 16, ct);
+            await PgTargetKnobsTests.PlantConfigSnapshotAsync(connection, SizingServerId, SizingServerName, TruncateToMinutes(DateTime.UtcNow).AddMinutes(-30), ct);
+
+            var service = new DarlingAnalysisService(postgres).WithNoStageBudgets();
+            using var doc = JsonDocument.Parse(await DarlingMcpTools.AuditConfig(service, postgres, SizingServerName));
+            var row = doc.RootElement.GetProperty("recommendations").EnumerateArray()
+                .Single(r => r.GetProperty("fact_key").GetString() == PgTargetFactKeys.ConfigSharedBuffers);
+            var text = row.GetProperty("recommendation").GetString()!;
+
+            Assert.Equal(JsonValueKind.Null, row.GetProperty("suggested_value").ValueKind);
+            Assert.Contains("Azure Monitor", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("metrics read", text, StringComparison.Ordinal);
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
     private static DateTime TruncateToMinutes(DateTime value) =>
         DateTime.SpecifyKind(new DateTime(value.Ticks - (value.Ticks % TimeSpan.TicksPerMinute)), DateTimeKind.Unspecified);
 
