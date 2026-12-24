@@ -31,7 +31,7 @@ public static class RingBufferLossAnswer
 
     /// <summary>
     /// The clause for <paramref name="loss"/>, which follows "but ". A window with only unknown runs counted no loss, so it says
-    /// what those runs know: they met another capture session than the run before (#13034). The times are those runs' own.
+    /// what those runs know: they met what looks like another capture session than the last good read (#13034). The times are those runs' own.
     /// </summary>
     public static string Claim(RingBufferLossNote.LossWindow loss)
     {
@@ -40,19 +40,19 @@ public static class RingBufferLossAnswer
             return LostEventsClaim;
         }
 
-        const string causes = "(restarted, created again, or on another replica), so events in between could not be counted and some may be missing";
+        const string causes = RingBufferLossNote.SessionChangeCauses + ", so events in between could not be counted and some may be missing";
         var first = Stamp(loss.FirstLossUtc);
         var last = Stamp(loss.LastLossUtc);
         if (loss.UnknownRuns > 1)
         {
             var when = first == last ? "at " + first : "between " + first + " and " + last;
-            return CountText.Plural(loss.UnknownRuns, "collector run") + " " + when + " each found a different capture session than the run before " + causes;
+            return CountText.Plural(loss.UnknownRuns, "collector run") + " " + when + " each found what looks like a different capture session than the good read before " + causes;
         }
 
         var span = RingBufferLossNote.TryParse(loss.NewestNote, out var newest) && newest.WindowSeconds > 0
             ? ", " + RingBufferTruncationNote.FormatAge(newest.WindowSeconds) + " earlier"
             : "";
-        return "the collector run at " + last + " found a different capture session than the run before it" + span + " " + causes;
+        return "the collector run at " + last + " found what looks like a different capture session than the last good read" + span + " " + causes;
     }
 
     /* With seconds and " UTC", the web page shows the time in the reader's own zone. */

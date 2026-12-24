@@ -125,8 +125,10 @@ public sealed class McpReplyTextTests
 
         var note = (string)window.ToPayload()["note"]!;
 
-        Assert.Contains("1 span before a run that found a different capture session could not be counted. The loss was found by the run at 2026-11-10 11:26 UTC", note, StringComparison.Ordinal);
+        Assert.Contains("could not be counted. This was found by the run at 2026-11-10 11:26 UTC", note, StringComparison.Ordinal);
         Assert.DoesNotContain("could not be counted found", note, StringComparison.Ordinal);
+        /* #13034: a window that counted no loss does not say that one was found. */
+        Assert.DoesNotContain("loss was found", note, StringComparison.Ordinal);
     }
 
     // ── Rows 8 and 11 (the pieces that need the fixed signatures) ────────────────────────────────────

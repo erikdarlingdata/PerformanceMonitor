@@ -30,6 +30,9 @@ public static class RingBufferLossNote
 
     public const string SettingHint = "the ring-buffer event limit setting (xeRingBufferMaxEvents in darling.json, xe_ring_buffer_max_events in Lite's settings.json; it applies when the session is next created)";
 
+    /// <summary>What an unknown run can have met: its session has another create time, or lower totals, than the last good read saw (#13034).</summary>
+    internal const string SessionChangeCauses = "(restarted, created again, on another replica, or the server's clock changed)";
+
     public readonly record struct Loss(long Evicted, long Dropped, bool Unknown, bool AtLeast, bool MemoryCapped, bool Truncated, long WindowSeconds, long Limit, bool LimitBelowSetting);
 
     /// <summary>True when the note carries evicted, dropped or unknown above zero. Reads label=value pairs anywhere in the note.</summary>
@@ -119,7 +122,7 @@ public static class RingBufferLossNote
 
         if (loss.Unknown)
         {
-            happened.Add("changed to a different one (restarted, created again, or on another replica), so events evicted from its buffer or dropped in that span cannot be counted");
+            happened.Add("seems to have changed " + SessionChangeCauses + ", so events evicted from its buffer or dropped in that span cannot be counted");
         }
 
         var text = string.Format(
@@ -261,7 +264,8 @@ public static class RingBufferLossNote
 
             if (UnknownRuns > 0)
             {
-                parts.Add(CountText.Plural(UnknownRuns, "span") + " before a run that found a different capture session could not be counted");
+                parts.Add(CountText.Plural(UnknownRuns, "span") + (UnknownRuns == 1 ? " before a run" : ", each before a run") + " that found what looks like a different capture session"
+                    + (UnknownRuns == 1 ? "" : ",") + " could not be counted");
             }
 
             /* The times are the collector runs that FOUND the loss; each loss happened in the window before its run. */
@@ -269,8 +273,8 @@ public static class RingBufferLossNote
             var last = LastLossUtc.ToString("yyyy-MM-dd HH:mm", inv);
             /* #8572: its own sentence, so the last count does not read as the thing that was found ("1 span ... could not be counted found by the run"). */
             var found = first == last
-                ? string.Format(inv, ". The loss was found by the run at {0} UTC", first)
-                : string.Format(inv, ". The loss was found by the runs between {0} and {1} UTC", first, last);
+                ? string.Format(inv, ". This was found by the run at {0} UTC", first)
+                : string.Format(inv, ". This was found by the runs between {0} and {1} UTC", first, last);
             var text = string.Join("; ", parts) + found;
             return Describe(NewestNote) is { } latest ? text + ". Latest: " + latest : text;
         }

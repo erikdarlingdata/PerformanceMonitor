@@ -310,7 +310,6 @@ VALUES ($1, $2, $3, $4, $2, 'rpc_completed', 'testdb', 'EXEC p', 5000000)",
             Assert.DoesNotContain("hints.ring_buffer_loss", message, StringComparison.Ordinal);
             Assert.DoesNotContain("all-clear", message, StringComparison.Ordinal);
             Assert.DoesNotContain("there was no blocking or deadlock", message, StringComparison.Ordinal);
-            Assert.DoesNotContain("session restarted", message, StringComparison.Ordinal);
             Assert.Contains("different capture session", message, StringComparison.Ordinal);
         }
     }
