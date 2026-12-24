@@ -446,7 +446,7 @@ public sealed class StaTestThreadTests
             var watch = System.Diagnostics.Stopwatch.StartNew();
             while (watch.Elapsed < TimeSpan.FromSeconds(3))
             {
-                read += StaThreadProbe.NativeStack(Volatile.Read(ref spinnerId)).StartsWith("(the native stack", StringComparison.Ordinal) ? 0 : 1;
+                read += StaThreadProbe.CaptureFrames((uint)Volatile.Read(ref spinnerId), out _).Count > 0 ? 1 : 0;
             }
 
             Assert.True(read > 0, "no read of the spinning thread's stack succeeded");
