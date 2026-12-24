@@ -30,8 +30,8 @@ const openHistories = new Map();
 /* #12805: key -> the open snapshot grid's read ({ stamp, phase, result }), kept beside the panel so a rebuild keeps it without a second read. */
 const snapshotReads = new Map();
 const SNAPSHOT_LIMIT = 1000;
-/* key -> Set of redraw functions, one per cell currently showing the key. Each draw carries `draw.host`, the cell it draws
-   into, so redraw() can tell a cell the page threw away (a grid rebuild, a tab switch) from one still on it. */
+/* key -> Set of redraw functions, one per cell showing the key. Each draw carries `draw.host`, the cell it draws into, so
+   thrownAway() can tell a cell the page threw away from one on it or one waiting to go on it. */
 const views = new Map();
 /* #12805: key -> the metric picked, kept apart from the panel's read so a redraw or a new window holds it. */
 const metrics = new Map();
@@ -47,9 +47,8 @@ export const QUERY_STORE_METRICS = [
   { value: "total_duration_ms", label: "Total Duration (ms)", unit: "ms", of: "avg_duration_ms" },
 ];
 const metricValue = (p, m) => (m.of ? (p[m.of] == null || p.execution_count == null ? null : p[m.of] * p.execution_count) : p[m.value] ?? null);
-/* The grid build a cell belongs to. queryStoreHistoryColumn() runs once per grid build, so each call starts a new generation,
-   and a cell stamps its draw with the generation it registers under. `sweptGeneration` is the last one swept (see
-   dropOlderDetached). */
+/* The grid build a cell belongs to: each queryStoreHistoryColumn() call starts a generation, and a cell stamps its draw with
+   the one it registers under. `sweptGeneration` is the last one swept (see dropOlderDetached). */
 let generation = 0;
 let sweptGeneration = 0;
 
@@ -63,29 +62,33 @@ const axisOf = (w) => historyWindow(w).axis || wholeWindowFromHours(historyWindo
 /* The sentence a panel owes when the whole window it reads is wider than the range the reader picked (#6359); a narrowed window is the reader's own selection, so it owes none. */
 const widenedOf = (w) => (historyWindow(w).axis ? null : widenedWindowNote(historyWindow(w).hours));
 
-/* A draw whose cell has left the page is dropped here instead of being drawn into detached DOM: every rebuild renders a
-   fresh cell per row, and the old cell's draw would otherwise stay in the set for as long as the page lives (#5234).
-   Pruning happens at redraw, never at registration, because a cell is not on the page yet while its grid is being
-   built. The key leaves the map once its last cell is gone. */
+/* True for a cell off the page that is not coming back: it has been seen on the page, or a newer grid build replaces it.
+   A cell of the newest build waits off the page until its grid is swapped in, so it keeps its draw (#13120). */
+const thrownAway = (draw) => {
+  if (draw.host.isConnected !== false) {
+    draw.shown = true;
+    return false;
+  }
+  return draw.shown === true || draw.generation < generation;
+};
+
+/* Draws every cell of the key, and drops the ones the page threw away instead of drawing into them (#5234). */
 const redraw = (key) => {
   const set = views.get(key);
   if (!set) return;
   for (const draw of [...set]) {
-    if (draw.host && draw.host.isConnected === false) set.delete(draw);
+    if (thrownAway(draw)) set.delete(draw);
     else draw();
   }
   if (set.size === 0) views.delete(key);
 };
 
-/* Runs when the first cell of a generation registers: every draw of an OLDER generation whose cell has left the page goes,
-   under whatever key. redraw() prunes only the key it is called for, and a row nobody clicks (or one that has left the top
-   list) never reaches it, so without this each rebuild would leave a cell per row in the set for the life of the page (#5234).
-   The generation is what makes this safe: the cells of the build in progress are not on the page yet (the grid is attached
-   after its rows are drawn) and are never dropped here, and a cell of an older build that is still on the page stays too. */
+/* Runs when the first cell of a generation registers, over every key: redraw() prunes only the key it is called for, and a
+   row nobody clicks never reaches it, so each rebuild would leave a cell per row in the set (#5234). */
 const dropOlderDetached = () => {
   for (const [key, set] of views) {
     for (const draw of [...set]) {
-      if (draw.generation < generation && draw.host && draw.host.isConnected === false) set.delete(draw);
+      if (thrownAway(draw)) set.delete(draw);
     }
     if (set.size === 0) views.delete(key);
   }

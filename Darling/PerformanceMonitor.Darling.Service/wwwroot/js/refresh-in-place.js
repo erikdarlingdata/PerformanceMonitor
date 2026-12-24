@@ -128,6 +128,7 @@ export function noteRefreshError(box, message, at = 0) {
   const notice = errorStrip("Could not refresh, showing the previous data. " + message);
   notice.className += " refresh-error";
   box.insertBefore(notice, Array.from(box.children)[at] || null);
+  return notice;
 }
 
 /** noteRefreshError for a whole page (under its heading) when `container` still shows page `key`. False when it does not. */
@@ -302,6 +303,9 @@ function dropSwap(job) {
   if (i >= 0) swapQueue.splice(i, 1);
 }
 
+/* The lines flushSwaps put in a panel, so panelSlot can tell them from the page-wide line of showRefreshError. */
+const panelErrors = new WeakSet();
+
 function flushSwaps() {
   flushScheduled = false;
   const jobs = swapQueue.splice(0);
@@ -309,7 +313,7 @@ function flushSwaps() {
   jobs.forEach((job) => {
     if (!Array.from(job.live.children || []).includes(job.old)) return;
     const failed = find(job.fresh, isError);
-    if (failed && !find(job.old, isError)) noteRefreshError(job.old, failed.textContent, 1);
+    if (failed && !find(job.old, isError)) panelErrors.add(noteRefreshError(job.old, failed.textContent, 1));
     else batch.push(job);
   });
   if (batch.length) {
@@ -344,7 +348,7 @@ function swapUnit(old, fresh) {
 /**
  * The two nodes of a panel that draws itself again (a pick in its own picker): the panel function returns `outer` and draws through `show`,
  * into `inner`. swapUnit moves only the children of `outer` to the page, so a draw into `outer` itself would miss the page (#13107).
- * `show` also takes away the line a failed refresh left beside `inner`, because the new draw has a read of its own.
+ * `show` also takes away the line a failed refresh left in the panel, at any level above `inner` because slots nest: the new draw has a read of its own.
  */
 export function panelSlot() {
   const contents = (children) => {
@@ -354,9 +358,10 @@ export function panelSlot() {
   };
   const inner = contents([]);
   const show = (nodes) => {
-    const box = inner.parentNode;
-    const failed = box && Array.from(box.children).find(isRefreshError);
-    if (failed) box.removeChild(failed);
+    for (let box = inner.parentNode; box; box = box.parentNode) {
+      const failed = Array.from(box.children).find((n) => panelErrors.has(n));
+      if (failed) box.removeChild(failed);
+    }
     mount(inner, nodes);
   };
   return { outer: contents([inner]), inner, show };
