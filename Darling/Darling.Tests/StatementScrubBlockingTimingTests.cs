@@ -233,13 +233,9 @@ public sealed class StatementScrubBlockingTimingTests
         return result;
     }
 
-    /// <summary>A run held to the hang backstop that no pair holds: a warm-up or a calibration run, named by <paramref name="what"/>.</summary>
+    /// <summary>A run held to the hang backstop that no pair holds: a warm-up or a session run, named by <paramref name="what"/>.</summary>
     private static Task<TimedRun> LoneRunAsync(Func<int, CancellationToken, Task<TimedRun>> time, int bytes, string what) =>
         TimeWithinBackstopAsync(time, bytes, $"{what} ({F(bytes / 1_000_000.0, "F2")} MB run)", TimeSpan.FromSeconds(HangBackstopSeconds));
-
-    private static Task<TimedRun> ReportsAsync(int bytes, CancellationToken cancellation) => TimeBprAsync(bytes, cancellation);
-
-    private static Task<TimedRun> GraphsAsync(int bytes, CancellationToken cancellation) => TimeDeadlocksAsync(bytes, cancellation);
 
     /// <summary>Why the timed runs of <paramref name="label"/> are not the clean runs the rule compares, or null: a value left
     /// unjudged (the budget ran out) or a match that timed out makes a run cheaper than a clean one, and the rule keeps the
@@ -364,14 +360,14 @@ public sealed class StatementScrubBlockingTimingTests
     {
         using var priority = new RaisedPriority();
         await WarmedUpAsync();
-        await LoneRunAsync(ReportsAsync, StatementCollectionCensusTests.SmallBytes, "the reports warm-up");
-        await LoneRunAsync(GraphsAsync, StatementCollectionCensusTests.SmallBytes, "the graphs warm-up");
+        await LoneRunAsync(TimeBprAsync, StatementCollectionCensusTests.SmallBytes, "the reports warm-up");
+        await LoneRunAsync(TimeDeadlocksAsync, StatementCollectionCensusTests.SmallBytes, "the graphs warm-up");
         var memoBefore = SensitiveStatements.TimedOutMemo.Shared.Count;
 
         var reports = await AlternateAsync(
-            ReportsAsync, StatementCollectionCensusTests.SmallBytes, StatementCollectionCensusTests.BigBytes, Pairs);
+            TimeBprAsync, StatementCollectionCensusTests.SmallBytes, StatementCollectionCensusTests.BigBytes, Pairs);
         var graphs = await AlternateAsync(
-            GraphsAsync, StatementCollectionCensusTests.SmallBytes, StatementCollectionCensusTests.BigBytes, Pairs);
+            TimeDeadlocksAsync, StatementCollectionCensusTests.SmallBytes, StatementCollectionCensusTests.BigBytes, Pairs);
         var memoAfter = SensitiveStatements.TimedOutMemo.Shared.Count;
 
         TestContext.Current.SendDiagnosticMessage(
@@ -421,8 +417,8 @@ public sealed class StatementScrubBlockingTimingTests
     {
         await WarmedUpAsync();
 
-        var reports = await LoneRunAsync(ReportsAsync, Quarter, "the reports run");
-        var graphs = await LoneRunAsync(GraphsAsync, Quarter, "the graphs run");
+        var reports = await LoneRunAsync(TimeBprAsync, Quarter, "the reports run");
+        var graphs = await LoneRunAsync(TimeDeadlocksAsync, Quarter, "the graphs run");
 
         Assert.True(reports.DefaultSession, "the reports run read under a private session: the clock arm must run the default one");
         Assert.True(graphs.DefaultSession, "the graphs run read under a private session: the clock arm must run the default one");
