@@ -46,7 +46,7 @@
         "Severity": "Low",
         "Confidence": "Low",
         "Finding": "Enterprise to Standard would save ~$6,667/mo at list pricing (16 cores)",
-        "Detail": "Based on list pricing differential of ~$5,000/core/year between Enterprise and Standard. Actual savings depend on your licensing agreement. See Enterprise feature audit for downgrade blockers.",
+        "Detail": "Based on about $5,000 per core per year between Enterprise and Standard list prices, and your licensing agreement changes the real figure. Check the Enterprise feature audit for downgrade blockers first.",
         "EstMonthlySavings": 6666.6666666666666666666666667
       },
       {
@@ -70,7 +70,7 @@
         "Severity": "Low",
         "Confidence": "Medium",
         "Finding": "1 database with low I/O latency, so standard storage may suffice",
-        "Detail": "These databases have avg read latency under 5ms and write under 3ms across 6 samples over 15 hours: OrdersA (read 2.0ms, write 1.0ms). Premium/high-performance storage may not be needed.",
+        "Detail": "This database has avg read latency under 5 ms and write under 3 ms across 6 samples over 15 hours: OrdersA (read 2.0 ms, write 1.0 ms). Premium/high-performance storage may not be needed.",
         "EstMonthlySavings": null
       },
       {
@@ -128,7 +128,7 @@
         "Severity": "Low",
         "Confidence": "Low",
         "Finding": "Enterprise to Standard would save ~$6,667/mo at list pricing (16 cores)",
-        "Detail": "Based on list pricing differential of ~$5,000/core/year between Enterprise and Standard. Actual savings depend on your licensing agreement. See Enterprise feature audit for downgrade blockers.",
+        "Detail": "Based on about $5,000 per core per year between Enterprise and Standard list prices, and your licensing agreement changes the real figure. Check the Enterprise feature audit for downgrade blockers first.",
         "EstMonthlySavings": 6666.6666666666666666666666667
       },
       {
@@ -152,7 +152,7 @@
         "Severity": "Low",
         "Confidence": "Medium",
         "Finding": "1 database with low I/O latency, so standard storage may suffice",
-        "Detail": "These databases have avg read latency under 5ms and write under 3ms across 6 samples over 15 hours: OrdersA (read 2.0ms, write 1.0ms). Premium/high-performance storage may not be needed.",
+        "Detail": "This database has avg read latency under 5 ms and write under 3 ms across 6 samples over 15 hours: OrdersA (read 2.0 ms, write 1.0 ms). Premium/high-performance storage may not be needed.",
         "EstMonthlySavings": null
       },
       {

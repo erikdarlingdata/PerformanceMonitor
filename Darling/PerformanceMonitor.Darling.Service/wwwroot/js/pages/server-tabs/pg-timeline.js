@@ -21,6 +21,7 @@
  */
 import { el, mount, axisTime, windowFromHours, readToolWithinKeptHistory, keptWindowStrip, emptyStrip, readErrorStrip, activeRangeEnd, storeHash } from "../../util.js";
 import { compareHref } from "../pg-compare-model.js";
+import { firstSentence } from "../../plain-text.js";
 import { clipToSpan, sharedDomain } from "../overview-strips.js";
 import { buildTimeline, brushWindow, TIMELINE_READ_PARAMS } from "./pg-timeline-model.js";
 import { gapThresholdMs, splitAtGaps, xTickIntervals } from "../../chart-gaps.js";
@@ -74,7 +75,7 @@ export function drawTimeline(model, domain, width, onBrush) {
 
   const sentence = (g, text, cx, cy, hover) => {
     const none = svg("text", { class: "strip-none", x: cx, y: cy, "text-anchor": "middle" });
-    none.textContent = clip(text, chars);
+    none.textContent = clip(text.length > chars ? firstSentence(text) : text, chars);
     const full = svg("title");
     full.textContent = hover || text;
     none.appendChild(full);
@@ -274,7 +275,7 @@ export function fillPgTimeline(body, server, ctx, tools) {
 
 /** The Timeline tab's one panel: the strips and marker rows for `server` (see fillPgTimeline). */
 export function pgTimelinePanel(server, ctx, tools) {
-  const { panel, body } = panelShell("PostgreSQL timeline", ctx.label + ", drag across the strips to see the top queries for that range", 2, tools.server, null, null, null, "line");
+  const { panel, body } = panelShell("PostgreSQL Timeline", "drag across a strip for its top queries", 2, tools.server, null, null, null, "line");
   fillPgTimeline(body, server, ctx, tools);
   /* #12810: the report for the range shown here (the report takes at most its last 24 hours). */
   const end = activeRangeEnd(server) || new Date().toISOString();

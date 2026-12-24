@@ -147,8 +147,8 @@ public sealed class TimeSlicerBehaviourTests
     {
         var tab = Page().GetProperty("queriesTab");
         var titles = tab.GetProperty("slicers").EnumerateArray().Select(e => e.GetString()).ToList();
-        Assert.Contains("Active queries", titles);
-        Assert.Contains("Query Store duration", titles);
+        Assert.Contains("Active Queries", titles);
+        Assert.Contains("Query Store Duration", titles);
         Assert.True(tab.GetProperty("activeStripDrawn").GetBoolean());
         Assert.True(tab.GetProperty("storeStripDrawn").GetBoolean());
         Assert.Equal(("24", null), Ask(tab.GetProperty("activeList")));
@@ -209,7 +209,7 @@ public sealed class TimeSlicerBehaviourTests
     public void TheBlockingTab_HasTwoStrips_FromItsOwnTrendReads()
     {
         var tab = Page().GetProperty("blockingTab");
-        Assert.Equal(["Blocked process reports", "Deadlocks"], tab.GetProperty("slicers").EnumerateArray().Select(e => e.GetString()).ToArray());
+        Assert.Equal(["Blocked Process Reports", "Deadlocks"], tab.GetProperty("slicers").EnumerateArray().Select(e => e.GetString()).ToArray());
         Assert.True(tab.GetProperty("stripsDrawn").GetBoolean());
         Assert.Equal([1, 1], tab.GetProperty("trendReads").EnumerateArray().Select(e => e.GetInt32()).ToArray());
         foreach (var read in BlockingReads)

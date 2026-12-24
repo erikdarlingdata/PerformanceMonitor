@@ -20,6 +20,7 @@
  * weighted by that file's reads. The reads' times are UTC stamps; the axis and the readout show them in local time. A strip with no samples says so; it is never a zero line.
  */
 import { el, mount, parseUtc, axisTime, windowFromHours, readTool, readToolWithinKeptHistory, getActiveDatabaseFilter, keptWindowStrip, emptyStrip, readErrorStrip, claimBlockedBy, claimLine } from "../util.js";
+import { firstSentence } from "../plain-text.js";
 import { chartZoomScope } from "../charts.js";
 import { gapThresholdMs, splitAtGaps, bucketMsOf, xTickIntervals } from "../chart-gaps.js";
 
@@ -157,8 +158,8 @@ export function buildStrips(reads) {
   const blocking = {
     key: "blocking", title: "Blocking", unit: "per min", event: true, min: 0,
     series: [
-      { label: blockingBySnapshot ? "Blocking snapshot rows" : "Blocked-process reports", color: "#ef5350", points: toTimed(rowsOf(reads.blocking, "trend"), "time", (r) => r.count) },
-      { label: "Deadlocks", color: "#ab47bc", points: toTimed(rowsOf(reads.deadlocks, "trend"), "time", (r) => r.count) },
+      { label: blockingBySnapshot ? "Blocking snapshot rows" : "Blocked-process reports", color: "#2a78d6", points: toTimed(rowsOf(reads.blocking, "trend"), "time", (r) => r.count) },
+      { label: "Deadlocks", color: "#ef5350", points: toTimed(rowsOf(reads.deadlocks, "trend"), "time", (r) => r.count) },
     ],
     note: null,
   };
@@ -381,6 +382,14 @@ export function drawStrips(strips, domain, width, onZoom) {
 
     const title = svg("text", { class: "strip-title", x: plotL, y: top + 12 });
     title.textContent = s.title + " (" + s.unit + ")";
+    /* Two lines in one strip: each name in its line's colour, after the title. */
+    if (s.series.length > 1) {
+      for (const ser of s.series) {
+        const key = svg("tspan", { class: "strip-key", dx: 8, style: "fill:" + ser.color });
+        key.textContent = ser.label;
+        title.appendChild(key);
+      }
+    }
     g.appendChild(title);
     const readout = svg("text", { class: "strip-readout", x: plotL, y: top + 25 });
     readout.textContent = "";
@@ -419,16 +428,20 @@ export function drawStrips(strips, domain, width, onZoom) {
 
     if (!hasData) {
       const none = svg("text", { class: "strip-none", x: plotL + plotW / 2, y: py0 + PLOT_H / 2 + 4, "text-anchor": "middle" });
-      none.textContent = s.note || "No samples in this window.";
+      const text = s.note || "No samples in this window.";
+      const short = text.length > 110 ? firstSentence(text) : text;
+      none.textContent = short;
       /* #12948: the whole sentence behind a shortened line, as the line's tooltip: a drawn text has no room for "More detail". */
-      if (s.noteDetail) {
-        const whole = svg("title", {});
-        whole.textContent = s.noteDetail;
-        none.appendChild(whole);
+      const whole = s.noteDetail || text;
+      if (whole !== short) {
+        const full = svg("title");
+        full.textContent = whole;
+        none.appendChild(full);
       }
       g.appendChild(none);
     } else {
-      for (const c of clipped) {
+      /* CPU draws Total under SQL, so SQL shows where other processes use nothing. `series[0]` stays SQL: the markers read it. */
+      for (const c of s.key === "cpu" ? [...clipped].reverse() : clipped) {
         if (!c.shown.length) continue;
         if (s.event) {
           const barW = Math.max(2, Math.min(8, plotW / 120));

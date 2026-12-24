@@ -48,19 +48,19 @@ export const WAIT_COLUMNS = [
   { key: "pct_of_total", label: "% of total", format: "num1" },
   { key: "top_wait_type", label: "Top wait type" },
   { key: "top_wait_time_ms", label: "Top wait", format: "ms" },
-  { key: "est_cost_usd", label: "Est. cost share ($)", format: "num2" },
+  { key: "est_cost_usd", label: "Est. Cost ($)", format: "num2" },
 ];
 
 const QUERY_COLUMNS = [
   { key: "database_name", label: "Database", name: true },
   { key: "query_preview", label: "Query preview", valueList: false },
   { key: "total_cpu_ms", label: "Total CPU", format: "ms" },
-  { key: "avg_cpu_ms_per_exec", label: "Avg CPU/exec (ms)", format: "num2" },
+  { key: "avg_cpu_ms_per_exec", label: "CPU/exec (ms)", format: "num2" },
   { key: "total_reads", label: "Total reads", format: "int" },
-  { key: "avg_reads_per_exec", label: "Avg reads/exec", format: "int" },
+  { key: "avg_reads_per_exec", label: "Reads/exec", format: "int" },
   { key: "executions", label: "Executions", format: "int" },
   { key: "has_plan", label: "Has plan", format: "bool" },
-  { key: "est_cost_usd", label: "Est. cost share ($)", format: "num2" },
+  { key: "est_cost_usd", label: "Est. Cost ($)", format: "num2" },
 ];
 
 export const GRANT_COLUMNS = [

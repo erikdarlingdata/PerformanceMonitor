@@ -98,6 +98,16 @@ function toolWords(name) {
     .join(" ");
 }
 
+/* A collector's name in words, as the desktop's CollectorWords says it (#12805): no "pg", and CPU, I/O, AG and OS as they are written. */
+const COLLECTOR_WORDS = { cpu: "CPU", io: "I/O", ag: "AG", os: "OS", tempdb: "tempdb" };
+function collectorWords(name) {
+  return name
+    .replace(/^pg_/, "")
+    .split("_")
+    .map((w) => COLLECTOR_WORDS[w] || toolWords(w))
+    .join(" ");
+}
+
 /* #7670: what a count means, for the few a reader cannot work out from the label. The gate skips the XML read when the extended-events counter has not moved since the last run. */
 const COUNT_MEANINGS = {
   shred_gated: { 1: "no new events since the last run, so the XML was not read", 0: "the XML was read" },
@@ -264,8 +274,8 @@ function withoutToolNames(text) {
   let t = text;
 
   /* A collector name followed by the word "collector": its display name is its words, title-cased, as the tab titles are. */
-  t = t.replace(/(?<![\w.])((?:[Tt]he )?)([a-z][a-z0-9]*(?:_[a-z0-9]+)+) collector(?![\w])/g, (m, the, name) => the + toolWords(name) + " collector");
-  t = t.replace(/\bcollector '([a-z][a-z0-9]*(?:_[a-z0-9]+)+)'/g, (m, name) => "collector '" + toolWords(name) + "'");
+  t = t.replace(/(?<![\w.])((?:[Tt]he )?)([a-z][a-z0-9]*(?:_[a-z0-9]+)+) collector(?![\w])/g, (m, the, name) => the + collectorWords(name) + " collector");
+  t = t.replace(/\bcollector '([a-z][a-z0-9]*(?:_[a-z0-9]+)+)'/g, (m, name) => "collector '" + collectorWords(name) + "'");
 
   /* A read a tab shows. Any other tool name stays here and is dropped below. #7557: a name that opens the text or a sentence ("get_pg_top_queries has the
      statement's text.") becomes "The Activity tab ...", not "the Activity tab ...". */
@@ -391,7 +401,7 @@ export function plainText(text) {
      page picks the width), so "narrow the bucket" is said as the control that exists, the time range; the Waits, Latch/Spinlock
      and Activity notes name their fields by the column or tile the page shows. */
   t = t.replace(/\bnarrow the bucket to see it\b/g, "narrow the time range to see it");
-  t = t.replace(/\bwait_time_ms_per_second is recomputed\b/g, "Wait ms/s is recomputed");
+  t = t.replace(/\bwait_time_ms_per_second is recomputed\b/g, "Wait ms/sec is recomputed");
   t = t.replace(/\bcollisions_per_second is recomputed\b/g, "Coll/s is recomputed");
   t = t.replace(
     /\btop_application_name, top_application_connections, top_host_name and top_host_connections are\b/g,
@@ -509,9 +519,9 @@ function runtimePreconditionText(text) {
   const causes = SWITCHED_OFF_CAUSES.exec(text);
   const tail = (causes && causes[1] ? " " + causes[1] : "") + RECONNECT_STEP;
   const never = NEVER_RAN_OPENING.exec(text);
-  if (never) return "The " + toolWords(never[1]) + " collector has never run for this server, so there is nothing to show." + tail;
+  if (never) return "The " + collectorWords(never[1]) + " collector has never run for this server, so there is nothing to show." + tail;
   const dark = GONE_DARK_OPENING.exec(text);
-  if (dark) return "The " + toolWords(dark[1]) + " collector has not run for this server for over " + dark[2] + " hours, so there is nothing current to show." + tail;
+  if (dark) return "The " + collectorWords(dark[1]) + " collector has not run for this server for over " + dark[2] + " hours, so there is nothing current to show." + tail;
   return text.slice(0, text.indexOf(RUNTIME_PRECONDITION_MARK)).replace(DEGRADED_CLIENT_SENTENCE, "").trimEnd();
 }
 
@@ -547,6 +557,57 @@ export const ENGINE_GATE_MARK = "This is a permanent engine capability gap";
 
 /** #7548: the grant that lets the monitoring login read pg_stats, said once for the panels that need it. */
 const PG_STATS_GRANT = "Run GRANT pg_read_all_data TO <login> on PostgreSQL 14 and above, or GRANT SELECT on the tables on 13.";
+
+/** The longest message an empty strip shows whole (#12805). A longer one is cut to one sentence, with the full text behind "More detail". */
+const LONG_EMPTY = 110;
+/** What an empty answer says when a panel's own "nothing here" sentence would claim more than the read does. */
+const OWN_SENTENCE = ["not an all-clear", "nothing collected", "a collector that stopped", "has not stored a cycle", "nothing to collect"];
+
+/** The first sentence: up to the first stop that a new sentence follows, so a dot inside a server name or a version is not an end. */
+export function firstSentence(text) {
+  const match = /^[\s\S]*?[.!?](?=\s+[A-Z0-9("]|\s*$)/.exec(text);
+  return match ? match[0] : text;
+}
+
+/** #12948: true when a reply (its body, or its `hints`) says its range was not watched to its end. */
+export const rangeCut = (s) => !!s && typeof s === "object" && ((typeof s.window_state === "string" && !!s.window_state.trim() && s.window_state !== "all_clear") || s.window_truncated === true);
+
+/** #12805: what an empty answer says it cannot vouch for: events the ring buffer lost (`hints.ring_buffer_loss`), or a window the
+    collected data does not cover (`rangeCut`, or `notHeld` from the reply reader, #12933). Null when it says neither.
+    `noteShown` is true when the panel already draws the reply's own note about a partly covered window above its empty text. */
+export function emptyCaveat(res, noteShown) {
+  const h = (res && res.hints) || {};
+  if (h.ring_buffer_loss || (res && res.data && res.data.ring_buffer_loss)) return "Events were lost before collection, so this is incomplete.";
+  return (rangeCut(h) && !noteShown) || (res && res.notHeld) ? "The collected data does not cover the whole range." : null;
+}
+
+/**
+ * #12805: the one short sentence for an empty reply whose message is too long for a panel, or null when the message is shown as it is
+ * (a short one, a setup step, the sentence an offline server collected through, or a reply with no status). `emptyText` is the panel's
+ * own sentence for a true negative; it is not used over an answer that lost events, was cut, or says it is not an all-clear.
+ */
+export function longEmptyLine(res, emptyText, noteShown) {
+  const message = res && typeof res.message === "string" ? res.message : "";
+  if (message.length <= LONG_EMPTY || (res.data && typeof res.data.collected_through === "string")) return null;
+  const first = firstSentence(message);
+  if (res.status === "unavailable") {
+    /* Some `unavailable` answers did read something (one snapshot of a counter, or a purged day), so their own sentence stands. */
+    return /ran successfully|have been purged/.test(message) ? first : "No data was collected for this range. Check the Collectors panel.";
+  }
+  if (res.status === "empty") {
+    /* #12933: nothing was read for this window, so the panel's own sentence would be a false all-clear. */
+    if (res.notHeld) return first.length > LONG_EMPTY ? "The store holds no data for this window." : first;
+    const caveat = emptyCaveat(res, noteShown);
+    if (caveat) {
+      /* #12805: one sentence. A first sentence too long for a panel gives way to the panel's own, unless it says it is not an all-clear. */
+      const lead = first.length > LONG_EMPTY && emptyText && !OWN_SENTENCE.some((words) => message.toLowerCase().includes(words)) ? emptyText : first;
+      return lead.replace(/\.$/, "") + ", and " + caveat.charAt(0).toLowerCase() + caveat.slice(1);
+    }
+    /* A read that says it is not an all-clear, or that nothing was collected, keeps its own sentence: the panel's would claim more. */
+    return OWN_SENTENCE.some((words) => message.toLowerCase().includes(words)) ? first : emptyText || first;
+  }
+  return res.status === "not_collected" ? first : null;
+}
 
 /**
  * #7410: the one plain sentence a panel shows for an empty reply that names a setup step, built from the reply's structured

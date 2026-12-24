@@ -78,7 +78,7 @@ public sealed class KnownPatternsPageBehaviourTests
 
         /* The zone box starts as the browser's zone, and the picker offers any server plus each registered one. */
         Assert.Equal(r.GetProperty("browserZone").GetString(), r.GetProperty("zoneDefault").GetString());
-        Assert.Equal(new[] { "=Every server", "7=Server A", "9=srv-b" }, r.GetProperty("serverChoices").EnumerateArray().Select(x => x.GetString()).ToArray());
+        Assert.Equal(new[] { "=All servers", "7=Server A", "9=srv-b" }, r.GetProperty("serverChoices").EnumerateArray().Select(x => x.GetString()).ToArray());
     }
 
     /// <summary>#7958: two clicks on Save before the service answers send one POST, not two; Save is disabled while the write is out, and
@@ -213,6 +213,25 @@ public sealed class KnownPatternsPageBehaviourTests
     }
 
     [Fact]
+    public void TheMetricBox_SuggestsTheViewersNamesAndTakesOtherText_AndAClearedZoneIsStoredAsUtc()
+    {
+        var r = Run("metricAndZone");
+
+        Assert.Equal(
+            new[]
+            {
+                "Blocking Detected", "Blocking Wait Time", "Deadlocks Detected", "High CPU", "Capacity at ceiling", "Poison Wait",
+                "Runnable Queue", "Client Timeouts", "Long-Running Query", "tempdb Space", "Volume Free Space", "Long-Running Job",
+            },
+            r.GetProperty("choices").EnumerateArray().Select(c => c.GetString()!));
+        Assert.Equal("", r.GetProperty("editZone").GetString() ?? "");
+        var sent = r.GetProperty("sent").EnumerateArray().ToArray();
+        Assert.Equal(2, sent.Length);
+        Assert.Equal("Custom:abc", sent[0].GetProperty("metric").GetString());
+        Assert.All(sent, s => Assert.Equal(JsonValueKind.Null, s.GetProperty("zone").ValueKind));
+    }
+
+    [Fact]
     public void TheNoteCounter_CountsAgainstFiveHundred_AndFlagsAnOverlongNote()
     {
         var r = Run("counter");
@@ -223,11 +242,11 @@ public sealed class KnownPatternsPageBehaviourTests
     }
 
     [Fact]
-    public void TheZoneFallsBackToTheBrowsersOnlyWhenATimeOfDayIsSet_AndEachStatusMapsToItsKind()
+    public void ABlankZoneIsSentAsNull_AndEachStatusMapsToItsKind()
     {
         var r = Run("pure");
 
-        Assert.Equal("Europe/Paris", r.GetProperty("timeOnlyZone").GetProperty("time_zone").GetString());
+        Assert.Equal(JsonValueKind.Null, r.GetProperty("timeOnlyZone").GetProperty("time_zone").ValueKind);
         Assert.Equal(JsonValueKind.Null, r.GetProperty("noTimeNoZone").GetProperty("time_zone").ValueKind);
         Assert.Equal(JsonValueKind.Null, r.GetProperty("noTimeNoZone").GetProperty("window_minutes").ValueKind);
         Assert.Equal("The refusal.", r.GetProperty("interpret400").GetProperty("message").GetString());

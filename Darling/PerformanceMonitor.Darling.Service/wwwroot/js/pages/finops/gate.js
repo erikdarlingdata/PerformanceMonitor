@@ -14,7 +14,7 @@
  * collector, say) the reader can act on.
  */
 
-import { emptyStrip } from "../../util.js";
+import { emptyStrip, plainEmptyStrip } from "../../util.js";
 
 export const PG_NOT_COLLECTED = "Not collected for PostgreSQL";
 
@@ -26,7 +26,7 @@ export function isPostgresRow(row) {
 /** The strip for a read that answered `empty`: one plain line when a PostgreSQL target's panel does not apply, else the server's sentence. */
 export function gatedEmptyStrip(res, ctx) {
   if (ctx && ctx.postgres && res && res.status === "not_collected") return emptyStrip(PG_NOT_COLLECTED);
-  return emptyStrip(res.message);
+  return plainEmptyStrip(res);
 }
 
 /**

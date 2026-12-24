@@ -61,7 +61,7 @@ public sealed class FinOpsDisplayDetailsBehaviourTests
     public void TheVerdictTileUsesTheSmallSize_SoUnderProvisionedIsNotBrokenBeforeItsLastLetter()
     {
         var tile = Result.Value.GetProperty("verdictTile");
-        Assert.Equal("UNDER PROVISIONED", tile[1].GetString());
+        Assert.Equal("Under provisioned", tile[1].GetString());
         Assert.Contains("small", tile[0].GetString());
     }
 
@@ -84,7 +84,7 @@ public sealed class FinOpsDisplayDetailsBehaviourTests
     {
         var run = Result.Value;
         var headers = run.GetProperty("dbSizeHeaders").EnumerateArray().Select(e => e.GetString()).ToArray();
-        Assert.Contains("Free", headers);
+        Assert.Contains("Free Space", headers);
         Assert.DoesNotContain("Free MB", headers);
         var cells = run.GetProperty("maxSizeCells").EnumerateArray().Select(e => e.GetString()).ToArray();
         Assert.Contains("2.0 TB", cells);

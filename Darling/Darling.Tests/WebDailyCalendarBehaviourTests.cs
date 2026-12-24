@@ -11,6 +11,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
 using System.Text.Json;
+using PerformanceMonitor.Common;
 using Xunit;
 using static Darling.Tests.RepoFile;
 
@@ -23,12 +24,13 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class WebDailyCalendarBehaviourTests
 {
-    private static JsonElement Run(string scenario)
+    private static JsonElement Run(string scenario, string note = "")
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         psi.ArgumentList.Add(PathTo("Darling", "Darling.Tests", "web-daily-calendar-harness.mjs"));
         psi.ArgumentList.Add(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js"));
         psi.ArgumentList.Add(scenario);
+        psi.ArgumentList.Add(note);
         Process proc;
         try
         {
@@ -133,6 +135,26 @@ public sealed class WebDailyCalendarBehaviourTests
         Assert.False(detail.GetProperty("readAsked").GetBoolean());
         Assert.True(r.GetProperty("todayDetail").GetProperty("readAsked").GetBoolean());
         Assert.Contains("No collection this day.", r.GetProperty("todayDetail").GetProperty("text").GetString());
+    }
+
+    /// <summary>#13018: a day that was not watched to its end shows a short line, and the service's own note stays reachable behind it.</summary>
+    [Fact]
+    public void ADayWatchedInPart_ShowsAShortLine_WithTheServicesNoteBehindIt()
+    {
+        /* The third day's note is the service's own, for a day where the engine runs neither collector. */
+        var engineGaps = new DailySummaryWatch(WatchVerdict.NotRunByEngine("blocked_process_report"), WatchVerdict.NotRunByEngine("deadlocks"));
+        var engineNote = DailySummaryRetention.Note(DailySummaryDataState.PartlyWatched, new DateTime(2026, 9, 1), watch: engineGaps)!;
+        var days = Run("notes", engineNote).GetProperty("days").EnumerateArray().ToArray();
+        Assert.Equal(3, days.Length);
+        Assert.DoesNotContain("engine", days[0].GetProperty("line").GetString());
+        Assert.Contains("engine", days[2].GetProperty("line").GetString());
+        foreach (var day in days.Take(2))
+        {
+            var note = day.GetProperty("note").GetString()!;
+            Assert.Equal(1, day.GetProperty("count").GetInt32());
+            Assert.DoesNotContain(note, day.GetProperty("line").GetString());
+            Assert.Contains(note, day.GetProperty("text").GetString());
+        }
     }
 
     [Fact]

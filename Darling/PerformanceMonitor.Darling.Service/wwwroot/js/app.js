@@ -53,6 +53,7 @@ import { renderStoreHealth } from "./pages/store-health.js";
 import { renderAdmin } from "./pages/admin.js";
 import { renderServer, holdsRenamedServerRoute } from "./pages/server.js";
 import { renderFinops } from "./pages/finops.js";
+import { renderPerfcast, perfcastPicks } from "./pages/perfcast.js";
 import { renderAlerts } from "./pages/alerts.js";
 import { renderInvestigations, requestIdFromQuery } from "./pages/investigations.js";
 import { renderProposals, proposalIdFromQuery } from "./pages/proposals.js";
@@ -105,6 +106,8 @@ export function currentRoute() {
   const h = routeHash() || "#/fleet";
   if (h.startsWith("#/server/")) return serverRoute(h.slice("#/server/".length));
   if (h === "#/finops" || h.startsWith("#/finops/")) return finopsRoute(h.slice("#/finops".length).replace(/^\//, ""));
+  /* #12805: #/perfcast/{server}?lookback=..., the server and picks ride in the hash. */
+  if (h === "#/perfcast" || h.startsWith("#/perfcast/") || h.startsWith("#/perfcast?")) return { name: "perfcast", rest: h.slice("#/perfcast".length).replace(/^\//, "") };
   if (h === "#/ag" || h === "#/ag/") return { name: "ag" };
   if (h === "#/sweeps" || h === "#/sweeps/") return { name: "sweeps" };
   /* #8787: the monitoring store's own table and index health. Fleet-wide, so not a scoped route. */
@@ -181,6 +184,7 @@ const locatedStore = new Map();
 function routeServerName(r) {
   if (r.name === "server" && r.param) return r.param;
   if (r.name === "finops" && r.param) return r.param;
+  if (r.name === "perfcast") return perfcastPicks(r.rest).server || null;
   if ((r.name === "pgQuery" || r.name === "pgCompare") && r.server) return r.server;
   return null;
 }
@@ -252,6 +256,8 @@ function applyLocatedStore(store, bare, opts) {
    carrying a RAW '/' in the name was already ambiguous before the tab segment existed. An unknown tab id is not
    an error — findServerTab falls back to Overview — so every pre-existing #/server/{name} link still works. */
 function serverRoute(rest) {
+  /* pages/server.js reads ?range= from the address itself. */
+  rest = rest.split("?")[0];
   const slash = rest.indexOf("/");
   if (slash < 0) return { name: "server", param: decodeURIComponent(rest) };
   return {
@@ -292,6 +298,7 @@ export const ROUTE_RENDERERS = {
   server: (m, r, o) => renderServer(m, r.param, r.tab, o),
   finops: (m, r, o) => renderFinops(m, r.param, r.tab, o),
   ag: (m, r, o) => renderAg(m, o),
+  perfcast: (m, r) => renderPerfcast(m, r.rest),
   sweeps: (m, r, o) => renderSweeps(m, o),
   storeHealth: (m) => renderStoreHealth(m),
   alerts: (m) => renderAlerts(m),
@@ -325,8 +332,8 @@ export const ROUTE_RENDERERS = {
  * that card's last-fetched payload instead of re-fetching (the profile it reports changes rarely — a hardware
  * or version change, never per-tick). Every other renderX() call below still ignores it.
  */
-const scopedRoutes = new Set(["fleet", "server", "alerts", "sweeps", "finops", "jobHistory", "investigations", "pgQuery", "pgCompare"]);
-const scopedNav = new Set(["fleet", "alerts", "sweeps", "finops", "job-history", "investigations"]);
+const scopedRoutes = new Set(["fleet", "server", "alerts", "sweeps", "finops", "perfcast", "jobHistory", "investigations", "pgQuery", "pgCompare"]);
+const scopedNav = new Set(["fleet", "alerts", "sweeps", "finops", "perfcast", "job-history", "investigations"]);
 
 /* The shell's scope verdict for one route. Only a session that says scoped gates anything: it hides every nav link outside
    scopedNav and blocks every route outside scopedRoutes. No session yet, or a failed probe, is an unknown seat: the page renders
@@ -628,7 +635,7 @@ function renderStatusBar() {
   const d = statusFleet;
   if (!d) {
     const unavailable = el("span", { class: "sb-item muted", text: "Fleet unavailable" });
-    mount(statusbar, statusBuild ? [unavailable, el("span", { class: "sb-sep", text: "·" }), buildItem()] : unavailable);
+    mount(statusbar, statusBuild ? [unavailable, buildItem()] : unavailable);
     return;
   }
   let healthy = 0;
@@ -646,7 +653,7 @@ function renderStatusBar() {
   const servers = d.total_servers || 0;
   const items = [
     el("span", { class: "sb-item", text: servers + (servers === 1 ? " server" : " servers") }),
-    el("span", { class: "sb-item", text: healthy + " collectors healthy · " + (warning > 0 ? warning + " warning · " : "") + failing + " failing" + (notCollected > 0 ? " · " + notCollected + " not collected" : "") + (noPermission > 0 ? " · " + noPermission + " need setup" : "") }),
+    el("span", { class: "sb-item", text: healthy + " collectors healthy, " + (warning > 0 ? warning + " warning, " : "") + failing + " failing" + (notCollected > 0 ? ", " + notCollected + " not collected" : "") + (noPermission > 0 ? ", " + noPermission + " need setup" : "") }),
   ];
   if (storeSizeBytes != null) {
     items.push(el("span", { class: "sb-item sb-store-size" + (storeSizeStale ? " muted" : ""), text: "Database: " + formatStoreSize(storeSizeBytes) + (storeSizeStale ? " (stale)" : "") }));
@@ -671,12 +678,7 @@ function renderStatusBar() {
   items.push(el("span", { class: "sb-item", id: "refresh-hint" }));
   if (statusBuild) items.push(buildItem());
 
-  const children = [];
-  items.forEach((item, i) => {
-    if (i) children.push(el("span", { class: "sb-sep", text: "·" }));
-    children.push(item);
-  });
-  mount(statusbar, children);
+  mount(statusbar, items);
   updateRefreshHint();
 }
 
@@ -712,7 +714,7 @@ function updateStatusBar(d, withExtras = true) {
    My MCP tokens (#8737): a re-draw would drop the token value shown once after a create, and the form's open input. */
 function isNoPollRoute(routeName) {
   return routeName === "editor" || routeName === "notebookEditor" || routeName === "alertEditor"
-    || routeName === "triage" || routeName === "queryTagUsage" || routeName === "storeHealth" || routeName === "mcpTokens";
+    || routeName === "triage" || routeName === "queryTagUsage" || routeName === "storeHealth" || routeName === "mcpTokens" || routeName === "perfcast";
 }
 
 /* Per-page schedule (#4666). pageNextRefreshAt is when the page may re-render next (Infinity = never);

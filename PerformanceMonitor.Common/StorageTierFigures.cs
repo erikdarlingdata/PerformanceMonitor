@@ -21,7 +21,7 @@ public sealed record StorageTierIo(
 public sealed record StorageTierText(string Finding, string Detail);
 
 /// <summary>
-/// The low IO latency (storage-tier) recommendation, shared by Darling's <c>FinOpsRecommendationFigures.StorageTier</c>
+/// The low I/O latency (storage-tier) recommendation, shared by Darling's <c>FinOpsRecommendationFigures.StorageTier</c>
 /// and Lite's recommendations reads so the qualifying test and wording cannot drift (#7706).
 /// </summary>
 public static class StorageTierFigures
@@ -59,11 +59,11 @@ public static class StorageTierFigures
 
         var storageWindow = RightSizingWindow.Describe(storageSamples, storageMax > storageMin ? storageMax - storageMin : TimeSpan.Zero);
         var detail = string.Join("; ", lowLatencyDbs.Take(10)
-            .Select(d => $"{d.Name} (read {d.AvgReadMs:N1}ms, {(d.AvgWriteMs is { } w ? $"write {w:N1}ms" : "no writes")})"));
+            .Select(d => $"{d.Name} (read {d.AvgReadMs:N1} ms, {(d.AvgWriteMs is { } w ? $"write {w:N1} ms" : "no writes")})"));
         var noWritesNote = lowLatencyDbs.Take(10).Any(d => d.AvgWriteMs is null) ? " A database with no writes was judged on reads only." : "";
         return new StorageTierText(
             $"{lowLatencyDbs.Count} {(lowLatencyDbs.Count == 1 ? "database" : "databases")} with low I/O latency, so standard storage may suffice",
-            $"These databases have avg read latency under 5ms and write under 3ms across {storageWindow}: {detail}" +
+            $"{(lowLatencyDbs.Count == 1 ? "This database has" : "These databases have")} avg read latency under 5 ms and write under 3 ms across {storageWindow}: {detail}" +
             (lowLatencyDbs.Count > 10 ? $" and {lowLatencyDbs.Count - 10} more" : "") +
             ". Premium/high-performance storage may not be needed." + noWritesNote);
     }

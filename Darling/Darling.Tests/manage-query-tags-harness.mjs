@@ -90,6 +90,11 @@ let fleetCards = [
   { server_id: 9, server_name: "srv-i", display_name: "" },
 ];
 let fleetDown = false;
+/* The registry (/api/admin/servers), which also holds a disabled server; null answers with an error. */
+let registry = [
+  { server_id: 7, server_name: "srv-g", display_name: "Server G" },
+  { server_id: 12, server_name: "srv-off", display_name: "Server Off" },
+];
 const ruleReads = [];
 let canEdit = true;
 let gate = null;
@@ -104,6 +109,7 @@ globalThis.fetch = async (url, init = {}) => {
   if (url === "/api/session") return reply(200, { can_edit: canEdit });
   if (url === "/api/read/list_query_tags") return reply(200, { status: "ok", tag_count: tagList.length, tags: tagList, map, ...(listCut ? { truncated: true, assignments_returned: 2 } : {}) });
   if (url === "/api/fleet") return fleetDown ? reply(500, { error: "fleet down" }) : reply(200, { cards: fleetCards, tags: [] });
+  if (url === "/api/admin/servers") return registry ? reply(200, { servers: registry }) : reply(500, { error: "registry down" });
   if ((url === "/api/query-tag-rules" || url.startsWith("/api/query-tag-rules?")) && method === "GET") {
     ruleReads.push(url);
     const asked = url.includes("?server_id=") ? Number(url.split("?server_id=")[1]) : null;
@@ -143,7 +149,7 @@ try {
     createTag: async () => {
       responder = () => ({ status: 201, body: { status: "created", tag: { tag_id: 9, name: "New" } } });
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New Tag");
       await typeInto(main, "name", "  New ");
       await clickText(main, "Save");
       return { calls, text: paint() };
@@ -151,7 +157,7 @@ try {
     invalid: async () => {
       responder = () => ({ status: 400, body: { status: "invalid", refusal: "invalid_name", message: "A tag name must not be blank." } });
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New Tag");
       await typeInto(main, "name", "X");
       await clickText(main, "Save");
       return { text: paint(), formOpen: buttons(main, "Save").length };
@@ -201,7 +207,7 @@ try {
     ruleCreate: async () => {
       responder = () => ({ status: 201, body: { status: "created", rule: { id: 8 } } });
       await mountPage();
-      await clickText(main, "New rule");
+      await clickText(main, "New Rule");
       await typeInto(main, "pattern", "rep*");
       const tagSel = field(main, "tag_id");
       tagSel.value = "1";
@@ -218,7 +224,7 @@ try {
         return real(url, init);
       };
       await mountPage();
-      await clickText(main, "New rule");
+      await clickText(main, "New Rule");
       await typeInto(main, "pattern", "rep*");
       await clickText(main, "Test");
       return { calls, text: paint() };
@@ -227,7 +233,7 @@ try {
       responder = () => ({ status: 200, body: { status: "updated" } });
       await mountPage();
       const tries = [];
-      for (const open of ["Edit rule 6", "New rule"]) {
+      for (const open of ["Edit rule 6", "New Rule"]) {
         for (const typed of ["", "1.5"]) {
           await fire(all(main, (n) => n.tag === "button" && (n.attrs["aria-label"] === open || n.textContent === open))[0], "click");
           await typeInto(main, "priority", typed);
@@ -265,18 +271,35 @@ try {
       await pickServer("rule_server_filter", "");
       return { first, picked, tickRead, afterTick, back: { read: ruleReads[ruleReads.length - 1], rules: items("data-rule-id").map((n) => n.attrs["data-rule-id"]) } };
     },
+    /* #12805: rules on a server that is gone (99) and on a disabled one (12), first with the registry unread. */
+    serverRemoved: async () => {
+      const rule = (id, server_id) => ({ id, field: "host", pattern: "x*", priority: 20, enabled: true, tag_id: 1, tag: "Reports", server_id });
+      rulesList = [rule(7, 99), rule(8, 12)];
+      const names = () => items("data-rule-id").map((n) => n.textContent);
+      const known = registry;
+      registry = null;
+      await mountPage();
+      const unread = names();
+      registry = known;
+      await page.renderManageQueryTags(main);
+      await settle();
+      const read = names();
+      const edit = all(main, (n) => n.attrs["aria-label"] === "Edit rule 7")[0];
+      await fire(edit, "click");
+      return { unread, read, options: all(field(main, "server_id"), (n) => n.tag === "option").map((n) => n.textContent) };
+    },
     fleetDown: async () => {
       fleetDown = true;
       await mountPage();
       await fire(nodeButton(main, 1), "click");
-      await clickText(main, "New rule");
+      await clickText(main, "New Rule");
       const f = field(main, "server_id");
       return { rules: items("data-rule-id").map((n) => n.textContent), serverInput: f.tag, assignments: items("data-assignment-id").map((n) => n.textContent) };
     },
     ruleServerPick: async () => {
       responder = () => ({ status: 201, body: { status: "created", rule: { id: 8 } } });
       await mountPage();
-      await clickText(main, "New rule");
+      await clickText(main, "New Rule");
       const f = field(main, "server_id");
       const options = all(f, (n) => n.tag === "option").map((n) => n.textContent);
       await typeInto(main, "pattern", "rep*");
@@ -286,7 +309,7 @@ try {
     },
     pollKeepsForm: async () => {
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New Tag");
       await typeInto(main, "name", "Half typed");
       const input = field(main, "name");
       tagList = [qtag(1, "Reports", null, [hashA], 1)];
@@ -299,7 +322,7 @@ try {
       gate = new Promise((r) => { release = r; });
       responder = () => ({ status: 201, body: { status: "created", tag: { tag_id: 9 } } });
       await mountPage();
-      await clickText(main, "New root tag");
+      await clickText(main, "New Tag");
       await typeInto(main, "name", "Again");
       const save = buttons(main, "Save")[0];
       const first = fire(save, "click");
@@ -318,7 +341,7 @@ try {
       await mountPage();
       await fire(nodeButton(main, 1), "click");
       return {
-        writes: ["New root tag", "New rule", "New child tag", "Edit", "Delete", "Assign a query", "Edit rule", "Delete rule"].map((t) => all(main, (n) => n.tag === "button" && n.textContent.startsWith(t)).length),
+        writes: ["New Tag", "New Rule", "New Child Tag", "Edit", "Delete", "Assign a query", "Edit rule", "Delete rule"].map((t) => all(main, (n) => n.tag === "button" && n.textContent.startsWith(t)).length),
         tree: all(main, (n) => n.attrs["data-tag-id"] !== undefined).length,
         rules: items("data-rule-id").length,
       };

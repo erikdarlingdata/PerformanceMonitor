@@ -350,8 +350,8 @@ public sealed class FinOpsPagesReadabilityTests
         }
 
         var statuses = Descendants(grid).OfType<DataGridCell>().Where(c => PathOf(c.Column) == "StatusDisplay").Select(c => Descendants(c).OfType<TextBlock>().First()).ToList();
-        var under = statuses.FirstOrDefault(t => t.Text.StartsWith("UNDER", StringComparison.Ordinal));
-        var over = statuses.FirstOrDefault(t => t.Text.StartsWith("OVER", StringComparison.Ordinal));
+        var under = statuses.FirstOrDefault(t => t.Text.StartsWith("Under", StringComparison.Ordinal));
+        var over = statuses.FirstOrDefault(t => t.Text.StartsWith("Over", StringComparison.Ordinal));
         if (under is null || over is null)
         {
             found.Add($"the Status cells were not realized ({statuses.Count} seen)");
