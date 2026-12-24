@@ -58,8 +58,8 @@ public static class CollectorWatchReader
                CAST(EXTRACT(EPOCH FROM PERCENTILE_DISC(0.5) WITHIN GROUP (ORDER BY t - p) FILTER (WHERE ok AND p IS NOT NULL)) / 60 AS double precision),
                (ARRAY_AGG(s ORDER BY t DESC) FILTER (WHERE NOT ok AND i))[1],
                MAX(t) FILTER (WHERE NOT ok AND i),
-               COALESCE((ARRAY_AGG(fresh ORDER BY t) FILTER (WHERE ok AND t <= $4))[1], false),
-               COALESCE((ARRAY_AGG(fresh ORDER BY t) FILTER (WHERE ok AND t > $4))[1], false),
+               COALESCE(MIN(t) FILTER (WHERE ok AND fresh AND t <= $4) = MIN(t) FILTER (WHERE ok AND t <= $4), false),
+               COALESCE(MIN(t) FILTER (WHERE ok AND fresh AND t > $4) = MIN(t) FILTER (WHERE ok AND t > $4), false),
                COUNT(*) FILTER (WHERE ok AND fresh AND i AND p IS NOT NULL AND t - c > make_interval(mins => $5)),
                (ARRAY_AGG(c ORDER BY t - c DESC, t) FILTER (WHERE ok AND fresh AND i AND p IS NOT NULL))[1],
                (ARRAY_AGG(t ORDER BY t - c DESC, t) FILTER (WHERE ok AND fresh AND i AND p IS NOT NULL))[1]

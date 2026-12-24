@@ -60,7 +60,7 @@ SELECT COUNT(*) FILTER (WHERE good AND i),
        COALESCE(arg_min(fresh, t) FILTER (WHERE good AND t > $4), false),
        COUNT(*) FILTER (WHERE good AND fresh AND i AND hole > CAST($5 AS BIGINT) * 60000000),
        CAST(MAX(hole) FILTER (WHERE good AND fresh AND i) AS BIGINT),
-       arg_max(t, hole) FILTER (WHERE good AND fresh AND i)
+       MIN(t) FILTER (WHERE good AND fresh AND i AND hole = (SELECT MAX(hole) FROM g WHERE good AND fresh AND i))
 FROM g";
 
     /// <summary>
