@@ -84,7 +84,7 @@ a 70-character name, and 300 queries in `BulkDb` that give the Queries grid seve
 After the layout pass, `memory.mjs` opens every page again, presses the shell's Refresh button 15 times and, after 5, 10 and 15 refreshes,
 forces a garbage collection and asks the browser how many page elements and event listeners are left. It prints one line per page:
 
-`memory ui-sql-queries          elements 9100, 9100, 9100  listeners 1900, 1900, 1900`
+`memory ui-sql-queries          elements 9399, 9399, 9399  listeners 1378, 1378, 1378`
 
 A page fails when one of its counts rises between every two points by more than 40 elements or 8 listeners for each refresh. A step that
 happens once passes. The window is 6000 px tall, because a refresh redraws only the panels near the window. A failure usually means a module-level list, or a listener on something that outlives the page, still points at a grid
