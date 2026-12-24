@@ -1340,6 +1340,9 @@ ALTER TABLE collect.pg_statement_text DROP COLUMN IF EXISTS statement_fingerprin
         // V403 (#12816): PostgreSQL security checks, no probe sentinel. The rewind drops the table.
         new(403, null,
             "DROP TABLE IF EXISTS collect.pg_security_checks;"),
+        // V404 (#13117): the Query Store trend table and its ledger column, no probe sentinel. The rewind drops both.
+        new(404, null,
+            "DROP TABLE IF EXISTS collect.query_store_trend_hourly; ALTER TABLE IF EXISTS collect.query_store_compose_stamp_built DROP COLUMN IF EXISTS trend_built_seq;"),
     ];
 
     /// <summary>
