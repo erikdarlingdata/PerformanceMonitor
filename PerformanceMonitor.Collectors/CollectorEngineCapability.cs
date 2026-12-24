@@ -63,6 +63,7 @@ public static class CollectorEngineCapability
             ["pg_sequence_capacity"] = "the PostgreSQL sequence catalog (pg_sequence)",
             ["pg_wraparound_tables"] = "the per-relation transaction-ID and MultiXact age in pg_class (the relations that hold each database's freeze floor)",
             ["pg_cron_job_runs"] = "the pg_cron job tables (cron.job and cron.job_run_details)",
+            ["pg_schema_changes"] = "the PostgreSQL system catalogs (pg_class, pg_proc, pg_roles and the rest)",
             ["pg_function_stats"] = "the PostgreSQL per-function statistics view (pg_stat_user_functions)",
             ["pg_index_gaps"] = "the PostgreSQL index and constraint catalogs (pg_index, pg_constraint)",
             ["pg_subscription_stats"] = "the pg_stat_subscription logical replication subscriber states",

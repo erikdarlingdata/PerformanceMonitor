@@ -231,7 +231,8 @@ public sealed partial class DarlingWorker
            future third collector needs only its own IsXCollector check added to this one condition,
            never a second one to keep in sync. */
         using var detachedGate = IsPlanCorrectionCollector(collectorName) || IsPgWaitSamplingCollector(collectorName)
-            || IsSchemaObjectsCollector(collectorName) || IsColumnStatsCollector(collectorName) || detachedDaily
+            || IsSchemaObjectsCollector(collectorName) || IsColumnStatsCollector(collectorName) || IsPgSchemaChangesCollector(collectorName)
+            || detachedDaily
             ? _detachedCollectorGates.GetOrAdd((runtime.ServerId, collectorName), static _ => new DetachedCollectorGate()).TryAcquire()
             : DetachedCollectorGate.NotGated;
 

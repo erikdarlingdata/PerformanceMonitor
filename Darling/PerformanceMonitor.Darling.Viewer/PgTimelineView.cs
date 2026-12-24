@@ -124,6 +124,7 @@ public sealed class PgTimelineView : UserControl
         Func<Task<PgTimelineModel.Read<DarlingPgBlockingReader.PgBlockingChainRow>>> Blocking,
         Func<Task<PgTimelineModel.Read<DarlingPgDeadlockReader.PgDeadlockRow>>> Deadlocks,
         Func<Task<PgTimelineModel.Read<DarlingPgServerConfigReader.PgConfigChangeRow>>> Config,
+        Func<Task<PgTimelineModel.Read<DarlingPgSchemaChangesReader.PgSchemaChangeRow>>> Schema,
         Func<Task<PgTimelineModel.Read<DarlingPgLogEventReader.PgLogEventRow>>> Logs,
         Func<Task<PgTimelineModel.Read<DarlingPgLogEventReader.PgLogEventRow>>> Vacuum,
         Func<Task<PgTimelineModel.Read<DarlingPgInstanceEventsReader.PgInstanceEventRow>>> Events,
@@ -158,6 +159,7 @@ public sealed class PgTimelineView : UserControl
         var blocking = Slot("blocking", source.Blocking);
         var deadlocks = Slot("deadlocks", source.Deadlocks);
         var config = Slot("configuration changes", source.Config);
+        var schema = Slot("schema changes", source.Schema);
         var logs = Slot("log errors", source.Logs);
         var vacuum = Slot("autovacuum runs", source.Vacuum);
         var events = Slot("instance events", source.Events);
@@ -165,7 +167,7 @@ public sealed class PgTimelineView : UserControl
 
         await ViewerServerTab.RunPgSectionsAsync(sections);
 
-        ShowTimeline(PgTimelineModel.Build(new(waits(), cpu(), server(), checkpoints(), blocking(), deadlocks(), config(), logs(), vacuum(),
+        ShowTimeline(PgTimelineModel.Build(new(waits(), cpu(), server(), checkpoints(), blocking(), deadlocks(), config(), schema(), logs(), vacuum(),
             events(), alerts()), startUtc, endUtc), startUtc, endUtc);
     }
 

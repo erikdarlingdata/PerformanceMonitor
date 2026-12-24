@@ -135,7 +135,10 @@ SELECT
     /// <para><c>PG_WAL_VOLUME_SHIFT</c> is a base-0 context fact, graded only via <c>ANOMALY_PG_WAL_VOLUME</c>. Unreported WAL
     /// is <c>unavailable</c> with a reason flag (#7457).</para>
     /// </summary>
-    private async partial Task CollectWriteFactsAsync(AnalysisContext context, List<Fact> facts)
+    private partial Task CollectWriteFactsAsync(AnalysisContext context, List<Fact> facts) => AddWriteFactsAsync(context, facts);
+
+    /// <param name="checkpointOnly">Leaves out the WAL volume, WAL pressure and SLRU reads.</param>
+    private async Task AddWriteFactsAsync(AnalysisContext context, List<Fact> facts, bool checkpointOnly = false)
     {
         if (context.ObservedDurationMs <= 0) return;
 
@@ -148,6 +151,7 @@ SELECT
             await using var connection = await _postgres.OpenConnectionAsync(StoreSessionNames.AnalysisFacts, context.CancellationToken);
 
             var checkpointBuffers = await ReadCheckpointPressureAsync(context, facts, connection, isAurora, major);
+            if (checkpointOnly) return;
             await ReadWalVolumeAsync(context, facts, connection, isAurora, major, checkpointBuffers);
             await ReadWalPressureAsync(context, facts, connection, major);
             await ReadSlruMissAsync(context, facts, connection, major);
@@ -156,7 +160,7 @@ SELECT
         {
             /* pg_write_stats arrived in V88; a pre-migration store raises 42P01 here, which the reporter
                classifies quiet. An abandonment is NOT swallowed (#2443). */
-            ReportCollectionFailure(ex, context);
+            ReportCollectionFailure(ex, context, nameof(CollectWriteFactsAsync));
         }
     }
 

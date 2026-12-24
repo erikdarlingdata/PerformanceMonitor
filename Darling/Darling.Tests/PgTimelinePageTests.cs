@@ -58,7 +58,7 @@ public sealed class PgTimelinePageTests
         var r = Run();
 
         Assert.Equal(new[] { "waits", "cpu", "tps", "temp", "checkpoints" }, Strings(r.GetProperty("stripKeys")));
-        Assert.Equal(new[] { "blocking", "deadlocks", "config", "restarts", "logs", "autovacuum", "events", "alerts" }, Strings(r.GetProperty("rowKeys")));
+        Assert.Equal(new[] { "blocking", "deadlocks", "config", "schema", "restarts", "logs", "autovacuum", "events", "alerts" }, Strings(r.GetProperty("rowKeys")));
 
         /* The wait load is one line per class, the busiest first, from the one read's classes array. */
         Assert.Equal(new[] { "IO", "Lock" }, Strings(r.GetProperty("wait").GetProperty("labels")));
@@ -82,6 +82,8 @@ public sealed class PgTimelinePageTests
         Assert.Equal(new[] { "app.public.orders", "Autovacuum run", "app.public.items (analyze)" }, Strings(r.GetProperty("autovacuum")));
         Assert.Equal("newest 100 shown", r.GetProperty("autovacuumCapNote").GetString());
         Assert.Contains("logged", r.GetProperty("autovacuumNone").GetString(), System.StringComparison.Ordinal);
+        /* #12809: oldest first, and a size jump and a cut list are drawn too. */
+        Assert.Equal(new[] { "Size jump index public.orders_pkey on public.orders", "Altered table public.orders", "Not all listed" }, Strings(r.GetProperty("schema")));
         Assert.Equal(1, r.GetProperty("logs").GetProperty("n").GetInt32());
 
         /* An answered true negative says none; a failed read and an unavailable collector each say their own thing, never an empty row. */

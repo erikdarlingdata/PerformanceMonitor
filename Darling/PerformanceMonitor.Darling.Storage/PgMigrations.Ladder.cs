@@ -1424,5 +1424,7 @@ END $$;";
         new Migration(PgConnectionStatsTable.Version, "pg-connection-stats", PgConnectionStatsTable.MigrationSql),
         /* V401 (#12770): collect.capacity_forecast, a plain table the daily capacity pass replaces per server. A new table, so a rollback reads nothing differently. */
         new Migration(PgCapacityForecastStore.Version, "pg-capacity-forecast", PgCapacityForecastStore.MigrationSql),
+        /* V402 (#12809): PostgreSQL schema change tracking, three new tables. Nothing existing is altered, so a rollback reads nothing differently. */
+        new Migration(PgSchemaChangesTable.Version, "pg-schema-changes", PgSchemaChangesTable.MigrationSql),
     };
 }

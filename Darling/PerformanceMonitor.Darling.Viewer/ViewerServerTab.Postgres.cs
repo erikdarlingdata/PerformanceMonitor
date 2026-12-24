@@ -322,6 +322,7 @@ public partial class ViewerServerTab
             Section("collection caveats", PgOverviewNote, () => LoadPgCollectionCaveatsAsync(timer), PgCollectionCaveatsGrid),
             Section("extensions", PgExtensionsNote, () => LoadPgExtensionsAsync(startUtc, endUtc, timer), PgExtensionsGrid, PgExtensionCensusGrid),
             Section("configuration changes", PgConfigChangesNote, () => LoadPgConfigChangesAsync(startUtc, endUtc, timer), PgConfigChangesGrid),
+            Section("schema changes", PgSchemaChangesNote, () => LoadPgSchemaChangesAsync(startUtc, endUtc, timer), PgSchemaChangesGrid),
             Section("configuration audit", PgConfigAuditNote, () => LoadPgConfigAuditAsync(timer), PgConfigAuditGrid),
             Section("server configuration", PgServerConfigNote, () => LoadPgServerConfigAsync(timer), PgServerConfigGrid),
             Section("logging audit", PgLoggingAuditNote, () => LoadPgLoggingAuditAsync(timer), PgLoggingAuditGrid),
@@ -510,6 +511,60 @@ public partial class ViewerServerTab
         var truncated = fetched.Count > ViewerDataService.PgConfigChangesRowCap;
         var rows = truncated ? fetched.Take(ViewerDataService.PgConfigChangesRowCap).ToList() : fetched;
         return (rows, truncated, truncated ? (int?)ViewerDataService.PgConfigChangesRowCap : null);
+    }
+
+    /// <summary>
+    /// #12809: the schema changes seen in the window, the stored log <c>get_schema_changes</c> reads. One row past the cap is fetched
+    /// to tell "exactly full" from "more". The log has a row only for a change, so its data starts at the first baseline.
+    /// </summary>
+    private async Task LoadPgSchemaChangesAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    {
+        if (PgCollectorIsGatedOff("pg_schema_changes"))
+        {
+            PgSchemaChangesGrid.ItemsSource = null;
+            ShowNote(PgSchemaChangesNote, PanelNoteParts("pg_schema_changes", 0, string.Empty, string.Empty));
+            PgSchemaChangesDataStartBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        using var readFanOut = ViewerReadFanOut.Of(2);
+        var coverageTask = Timed(timer, "PostgreSQL schema changes coverage read", _dataService.GetPgSchemaChangesCoverageAsync(_server.ServerId, startUtc));
+        var fetchedTask = Timed(timer, "PostgreSQL schema changes read", _dataService.GetPgSchemaChangesAsync(
+            _server.ServerId, startUtc, endUtc, ViewerDataService.PgSchemaChangesRowCap + 1));
+        await Task.WhenAll(coverageTask, fetchedTask);
+        var coverage = coverageTask.Result;
+        var fetched = fetchedTask.Result;
+        readFanOut.Release();
+
+        var (rows, truncated, bannerRowCap) = TrimSchemaChanges(fetched);
+
+        ClientStep(timer, "PostgreSQL schema changes grid build", () => PgSchemaChangesGrid.ItemsSource = rows.Select(PgDisplay.SchemaChange).ToList());
+        await ShowEventDataStartAsync(PgSchemaChangesDataStartBanner, Task.FromResult(coverage.SinceUtc), "PostgreSQL Schema Changes", startUtc,
+            rows.Select(r => (DateTime?)r.DetectedAt), bannerRowCap);
+
+        var empty = SchemaChangesEmptyText(coverage, _server.DisplayName);
+        var (emptyShort, emptyFull) = coverage.Captured
+            ? PgRangeNote(await PgWatchedAsync("pg_schema_changes", rows.Count, startUtc, endUtc, timer), empty.Text, empty.Detail ?? empty.Text)
+            : (empty.Text, empty.Text);
+        var note = rows.Count > 0 && coverage.Unread.Count > 0 ? empty : PanelNoteParts("pg_schema_changes", rows.Count, emptyShort, emptyFull);
+        ShowNote(PgSchemaChangesNote, note,
+            truncated ? (note.Text.Length > 0 ? " " : string.Empty) + $"Showing the newest {ViewerDataService.PgSchemaChangesRowCap}; narrow the window to see the rest." : string.Empty);
+    }
+
+    /// <summary>#12809: what an empty Schema Changes grid says. A server or a database that no pass has read is not "no change".
+    /// The tooltip names every part that was not read, and the note names the first two.</summary>
+    internal static PanelNoteText SchemaChangesEmptyText(DarlingPgSchemaChangesReader.PgSchemaCoverage coverage, string serverName) =>
+        !coverage.Captured ? new($"The schema of {serverName} has not been collected yet.", null)
+        : coverage.Unread.Count == 0 ? new("No schema change in this window.", null)
+        : new(DarlingPgSchemaChangesReader.UnreadNote(coverage.Unread, 2), DarlingPgSchemaChangesReader.UnreadNote(coverage.Unread));
+
+    /// <summary>Trims the one-past-cap read (#12809), as <see cref="TrimConfigChanges"/> does.</summary>
+    internal static (List<DarlingPgSchemaChangesReader.PgSchemaChangeRow> Rows, bool Truncated, int? BannerRowCap) TrimSchemaChanges(
+        List<DarlingPgSchemaChangesReader.PgSchemaChangeRow> fetched)
+    {
+        var truncated = fetched.Count > ViewerDataService.PgSchemaChangesRowCap;
+        var rows = truncated ? fetched.Take(ViewerDataService.PgSchemaChangesRowCap).ToList() : fetched;
+        return (rows, truncated, truncated ? (int?)ViewerDataService.PgSchemaChangesRowCap : null);
     }
 
     /// <summary>
