@@ -103,12 +103,12 @@ public sealed class SqlServerPortIgnoredTests
         var root = Directory.CreateTempSubdirectory("darling-validate-port-");
         try
         {
-            /* The host names port 1, which refuses at once; the entry's own port is the one that would be a different target. */
+            /* The host names a port that drops every connection; the entry's own port is the one that would be a different target. */
             var configPath = Path.Combine(root.FullName, "darling.json");
             await File.WriteAllTextAsync(configPath, $$"""
                 {
                   "postgres": { "connectionString": "{{FastFailingStore.Endpoint}};Username=none;Password=none;Database=none;Timeout=1" },
-                  "servers": [ { "name": "demo", "host": "127.0.0.1,1", "port": 14340, "auth": "integrated" } ]
+                  "servers": [ { "name": "demo", "host": "127.0.0.1,{{FastFailingStore.Port}}", "port": 14340, "auth": "integrated" } ]
                 }
                 """, ct);
 
