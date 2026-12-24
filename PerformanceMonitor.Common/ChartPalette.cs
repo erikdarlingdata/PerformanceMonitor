@@ -50,6 +50,7 @@ namespace PerformanceMonitor.Common
                 ["TotalCpu"]      = "#EB6834", // Total (non-idle) CPU %
                 ["BufferPool"]    = "#008300", // Buffer pool MB
                 ["MemoryGrants"]  = "#EDA100", // Granted memory MB
+                ["PlanCache"]     = "#6C5CE7", // Plan cache MB
                 ["OtherCpu"]          = "#E34948", // Other (non-SQL) process CPU %
                 ["TotalServerMemory"] = "#2A78D6", // Total server memory GB
                 ["TargetMemory"]      = "#808080", // Target server memory (dashed grey reference line)

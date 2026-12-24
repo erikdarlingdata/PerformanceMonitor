@@ -15,7 +15,9 @@ using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using PerformanceMonitor.Common;
+using PerformanceMonitor.Ui;
 
 namespace PerformanceMonitor.Darling.Viewer;
 
@@ -29,7 +31,7 @@ public partial class InvestigationsWindow : Window
 {
     /// <summary>The status line a read-only seat shows in place of the write controls.</summary>
     internal const string ReadOnlyMessage =
-        "Read-only connection: investigations can be viewed but not closed, and notes, profiles and report feedback cannot be changed here. " +
+        "Read-only connection. Nothing can be changed here. " +
         ViewerReadOnlyException.HowToConnectAsAdmin;
 
     private readonly ViewerDataService _dataService;
@@ -90,7 +92,7 @@ public partial class InvestigationsWindow : Window
 
     /// <summary>The state filter's value: null for All.</summary>
     internal string? SelectedStateFilter =>
-        RequestStateFilter.SelectedItem is ComboBoxItem { Content: string text } && text != "All" ? text : null;
+        RequestStateFilter.SelectedItem is ComboBoxItem { Tag: string state } ? state : null;
 
     /// <summary>The sentence that refuses text over its limit, naming the box, or null (#12974).</summary>
     private static string? OverLimit(string label, string? text, int max) =>
@@ -208,7 +210,11 @@ public partial class InvestigationsWindow : Window
     /// <summary>What the counts and the list are taken over, in words, and the settled-verdict rule the counts use (#5913).</summary>
     internal static string FeedbackWindowLabel(int days) =>
         string.Create(CultureInfo.InvariantCulture,
-            $"Counts and list: reported requests opened in the last {days} days. The newest feedback that gives a corrected verdict settles a request; a later one that gives none does not displace it.");
+            $"Reported requests opened in the last {days} days.");
+
+    /// <summary>The settled-verdict rule the counts use, shown as the label's tooltip.</summary>
+    internal const string FeedbackRuleTooltip =
+        "The counts and the list use these requests. The newest feedback that gives a corrected verdict settles a request. A later one that gives none does not displace it.";
 
     /// <summary>The window the feedback tab reads: the chosen number of days.</summary>
     internal int FeedbackDays =>
@@ -229,6 +235,7 @@ public partial class InvestigationsWindow : Window
             }
 
             FeedbackWindowText.Text = FeedbackWindowLabel(FeedbackDays);
+            FeedbackWindowText.ToolTip = FeedbackRuleTooltip;
             FeedbackTruncatedText.Text = truncated
                 ? string.Create(CultureInfo.InvariantCulture, $"Showing the newest {ViewerDataService.InvestigationFeedbackListLimit} reports; the counts above cover all of them.")
                 : "";
@@ -262,7 +269,7 @@ public partial class InvestigationsWindow : Window
     }
 
     private static int IndexOfChoice(ComboBox box, string? choice) =>
-        Math.Max(0, box.Items.OfType<ComboBoxItem>().ToList().FindIndex(i => i.Content as string == choice));
+        Math.Max(0, box.Items.OfType<ComboBoxItem>().ToList().FindIndex(i => i.Tag as string == choice));
 
     private void KeepFeedbackInputPerReport(FeedbackReportItem? next)
     {
@@ -345,7 +352,7 @@ public partial class InvestigationsWindow : Window
 
     internal void SetScopes(ViewerRouteScopeInputs? inputs)
     {
-        var fleet = new ScopeChoice("Fleet (every server)", null, null);
+        var fleet = new ScopeChoice("All servers", null, null);
         var servers = inputs?.Servers.OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
             .Select(s => new ScopeChoice("Server: " + s.Name, s.Id, null)).ToList() ?? new List<ScopeChoice>();
         var tags = inputs?.Tags.OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
@@ -426,6 +433,9 @@ public partial class InvestigationsWindow : Window
         try
         {
             _profiles = await _dataService.GetInvestigationProfilesAsync();
+            var choices = ProfileScopeBox.ItemsSource?.OfType<ScopeChoice>().ToList() ?? new List<ScopeChoice>();
+            ProfilesGrid.ItemsSource = _profiles.Select(p => ProfileListItem.From(p, choices)).ToList();
+            EmptyState.Show(ProfilesGrid, _profiles.Count == 0, "No profiles yet.");
             if (!HasUnsavedProfile)
             {
                 ShowProfileOfScope();
@@ -434,6 +444,44 @@ public partial class InvestigationsWindow : Window
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ShowStatus("Could not read the environment profiles: " + ex.Message);
+        }
+    }
+
+    /// <summary>One row of the profile list (#12805).</summary>
+    internal sealed record ProfileListItem(int? ServerId, int? TagId, string Scope, string FirstLine, DateTime SavedAtUtc, string By)
+    {
+        public string SavedDisplay => ViewerTimeHelper.FormatFleetWide(SavedAtUtc, "yyyy-MM-dd HH:mm");
+
+        public static ProfileListItem From(InvestigationProfileViewRow p, IReadOnlyList<ScopeChoice> choices)
+        {
+            var name = choices.FirstOrDefault(c => c.ServerId == p.ScopeServerId && c.TagId == p.ScopeTagId)?.Label
+                ?? (p.ScopeServerId is { } server ? string.Create(CultureInfo.InvariantCulture, $"Server: id {server}")
+                    : p.ScopeTagId is { } tag ? string.Create(CultureInfo.InvariantCulture, $"Tag: id {tag}") : "All servers");
+            var lines = p.ProfileText.Trim().Split('\n');
+            return new ProfileListItem(p.ScopeServerId, p.ScopeTagId, name,
+                lines.Length > 1 ? lines[0].TrimEnd() + " ..." : lines[0], p.ModifiedAtUtc, p.ModifiedBy ?? "");
+        }
+    }
+
+    /// <summary>Picks the row's scope in the editor. The scope box asks about unsaved text.</summary>
+    internal void PickProfile(ProfileListItem item)
+    {
+        var choice = ProfileScopeBox.ItemsSource?.OfType<ScopeChoice>().FirstOrDefault(c => c.ServerId == item.ServerId && c.TagId == item.TagId);
+        if (choice is null)
+            ShowStatus("That profile's scope is not in the list, so it cannot be edited here.");
+        else
+            ProfileScopeBox.SelectedItem = choice;
+    }
+
+    private void ProfilesGrid_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        for (var at = e.OriginalSource as DependencyObject; at is Visual; at = VisualTreeHelper.GetParent(at))
+        {
+            if (at is DataGridRow { Item: ProfileListItem item })
+            {
+                PickProfile(item);
+                return;
+            }
         }
     }
 
@@ -565,7 +613,7 @@ public partial class InvestigationsWindow : Window
             BriefBox.Text = detail.BriefJson ?? "No brief yet: the brief is composed when an agent claims the request.";
             AlertsGrid.ItemsSource = detail.Alerts;
             JournalGrid.ItemsSource = detail.Journal;
-            ReportBox.Text = detail.Reports.Count == 0 ? "No report yet." : FormatReport(detail.Reports[0]);
+            ReportBox.Text = FormatReports(detail.Reports);
             ShowReportLinks(detail.Reports.Count == 0 ? null : detail.Reports[0]);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -573,6 +621,10 @@ public partial class InvestigationsWindow : Window
             ShowStatus("Could not read the request's detail: " + ex.Message);
         }
     }
+
+    /// <summary>Every report, one block each, in the order the read gave them (newest first), as the web page draws them (#12805).</summary>
+    internal static string FormatReports(IReadOnlyList<InvestigationReportViewRow> reports) =>
+        reports.Count == 0 ? "No report yet." : string.Join(Environment.NewLine + Environment.NewLine, reports.Select(FormatReport));
 
     /// <summary>The report as the detail pane shows it: verdict, root cause, summary, then the evidence as returned.</summary>
     internal static string FormatReport(InvestigationReportViewRow report)
@@ -590,7 +642,46 @@ public partial class InvestigationsWindow : Window
 
         text.Append(CorrectionsText(report.Corrections));
         text.Append("Evidence: ").Append(EvidenceText(report.EvidenceJson));
+        var queries = QueriesRun(report.QueriesRunJson);
+        if (queries.Count > 0)
+        {
+            text.AppendLine().Append("Queries run (").Append(queries.Count).Append("):");
+            foreach (var query in queries)
+            {
+                text.AppendLine().Append(query);
+            }
+        }
+
+        if (report.FamilyOf is { } familyOf)
+        {
+            text.AppendLine().Append("Family of: ").Append(familyOf);
+        }
+
         return text.ToString();
+    }
+
+    /// <summary>The statements the report says it ran; a stored value that is not a JSON array is shown as one, as stored.</summary>
+    private static List<string> QueriesRun(string? queriesRunJson)
+    {
+        if (string.IsNullOrWhiteSpace(queriesRunJson))
+        {
+            return [];
+        }
+
+        try
+        {
+            if (System.Text.Json.Nodes.JsonNode.Parse(queriesRunJson) is System.Text.Json.Nodes.JsonArray items)
+            {
+                return items.Select(i => i is System.Text.Json.Nodes.JsonValue v && v.TryGetValue<string>(out var s) ? s : i?.ToJsonString() ?? "")
+                    .ToList();
+            }
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            /* Not JSON: shown as stored. */
+        }
+
+        return [queriesRunJson];
     }
 
     /// <summary>The agent's dated corrections (#10245), one line each, oldest first as the read gave them; empty when there are none.</summary>
@@ -740,8 +831,8 @@ public partial class InvestigationsWindow : Window
     internal async Task SaveFeedbackCommandAsync()
     {
         var selected = FeedbackReportsGrid.SelectedItem as FeedbackReportItem;
-        var verdict = (FeedbackVerdictBox.SelectedItem as ComboBoxItem)?.Content as string;
-        var corrected = (FeedbackCorrectedBox.SelectedItem as ComboBoxItem)?.Content as string;
+        var verdict = (FeedbackVerdictBox.SelectedItem as ComboBoxItem)?.Tag as string;
+        var corrected = (FeedbackCorrectedBox.SelectedItem as ComboBoxItem)?.Tag as string;
         if (FeedbackError(selected, verdict, corrected, FeedbackMissedBox.Text, FeedbackCommentBox.Text) is { } error)
         {
             ShowStatus(error);

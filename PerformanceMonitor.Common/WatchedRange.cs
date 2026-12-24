@@ -37,7 +37,10 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
 
     /// <summary>The verdict of a collector that the server's engine does not run, which nobody can fix (#13018).</summary>
     public static WatchVerdict NotRunByEngine(string collectorName) =>
-        new(WatchKind.NotWatched, $"This server's engine does not run the {collectorName} collector, so nothing was watched.");
+        new(WatchKind.NotWatched, $"This server's engine does not run the {collectorName} collector, so nothing was watched.") { EngineDoesNotRun = true };
+
+    /// <summary>True for <see cref="NotRunByEngine"/>'s verdict.</summary>
+    public bool EngineDoesNotRun { get; init; }
 
     public bool IsAllClear => Kind == WatchKind.AllClear;
 

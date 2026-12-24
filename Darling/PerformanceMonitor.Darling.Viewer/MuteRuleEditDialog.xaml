@@ -50,7 +50,7 @@
 
                 <TextBlock Grid.Row="0" x:Name="HeaderText" Text="Create Mute Rule" FontSize="18" FontWeight="Bold"
                            HorizontalAlignment="Left" Margin="0,0,0,5"/>
-                <TextBlock Grid.Row="1" x:Name="IntroText" Text="Alerts matching all specified fields will be suppressed from notifications."
+                <TextBlock Grid.Row="1" x:Name="IntroText" Text="Matching alerts are muted."
                            Foreground="{DynamicResource ForegroundMutedBrush}" TextWrapping="Wrap" HorizontalAlignment="Left" Margin="0,0,0,15"/>
 
                 <TextBlock Grid.Row="2" Text="Reason (optional)" FontWeight="Bold" HorizontalAlignment="Left" Margin="0,0,0,4"/>
@@ -69,29 +69,47 @@
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
-                    <ComboBox Grid.Column="0" x:Name="ExpirationCombo" SelectedIndex="3" Margin="0,0,0,12">
-                        <ComboBoxItem Content="1 hour"/>
-                        <ComboBoxItem Content="24 hours"/>
-                        <ComboBoxItem Content="7 days"/>
-                        <ComboBoxItem Content="Never (permanent)"/>
-                    </ComboBox>
-                    <ComboBox Grid.Column="1" x:Name="StartCombo" SelectedIndex="0" Margin="12,0,0,12">
-                        <ComboBoxItem Content="Now"/>
-                        <ComboBoxItem Content="In 1 hour"/>
-                        <ComboBoxItem Content="In 4 hours"/>
-                        <ComboBoxItem Content="In 12 hours"/>
-                        <ComboBoxItem Content="In 24 hours"/>
-                    </ComboBox>
+                    <StackPanel Grid.Column="0" Margin="0,0,0,12">
+                        <ComboBox x:Name="ExpirationCombo" SelectedIndex="3">
+                            <ComboBoxItem Content="1 hour"/>
+                            <ComboBoxItem Content="24 hours"/>
+                            <ComboBoxItem Content="7 days"/>
+                            <ComboBoxItem Content="Never (permanent)"/>
+                            <ComboBoxItem x:Name="ExpirationCustom" Content="Custom"/>
+                        </ComboBox>
+                        <StackPanel x:Name="ExpirationCustomPanel" Visibility="Collapsed" Margin="0,4,0,0">
+                            <TextBlock x:Name="ExpirationCustomHint" Foreground="{DynamicResource ForegroundMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                            <TextBox x:Name="ExpirationCustomBox" AutomationProperties.Name="Expires at, local time"/>
+                        </StackPanel>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Margin="12,0,0,12">
+                        <ComboBox x:Name="StartCombo" SelectedIndex="0">
+                            <ComboBoxItem Content="Now"/>
+                            <ComboBoxItem Content="In 1 hour"/>
+                            <ComboBoxItem Content="In 4 hours"/>
+                            <ComboBoxItem Content="In 12 hours"/>
+                            <ComboBoxItem Content="In 24 hours"/>
+                            <ComboBoxItem x:Name="StartCustom" Content="Custom"/>
+                        </ComboBox>
+                        <StackPanel x:Name="StartCustomPanel" Visibility="Collapsed" Margin="0,4,0,0">
+                            <TextBlock x:Name="StartCustomHint" Foreground="{DynamicResource ForegroundMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                            <TextBox x:Name="StartCustomBox" AutomationProperties.Name="Starts at, local time"/>
+                        </StackPanel>
+                    </StackPanel>
                 </Grid>
 
                 <Border Grid.Row="6" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource BorderBrush}" Margin="0,0,0,12"/>
 
                 <TextBlock Grid.Row="7" Text="Match Criteria" FontSize="14" FontWeight="SemiBold" HorizontalAlignment="Left" Margin="0,0,0,4"/>
-                <TextBlock Grid.Row="8" Text="Leave fields blank to match any value. All filled fields must match (AND logic)."
+                <TextBlock Grid.Row="8" Text="A blank field matches any value. Every filled field must match."
                            Foreground="{DynamicResource ForegroundMutedBrush}" TextWrapping="Wrap" HorizontalAlignment="Left" Margin="0,0,0,12"/>
 
                 <TextBlock Grid.Row="9" Text="Server Name (exact match)" HorizontalAlignment="Left" Margin="0,0,0,4"/>
-                <TextBox Grid.Row="10" x:Name="ServerNameBox" Margin="0,0,0,8"/>
+                <StackPanel Grid.Row="10">
+                    <TextBox x:Name="ServerNameBox" Margin="0,0,0,8"/>
+                    <TextBlock Text="External source (lower case, e.g. nagios)" HorizontalAlignment="Left" Margin="0,0,0,4"/>
+                    <TextBox x:Name="ExternalSourceBox" Margin="0,0,0,8"/>
+                </StackPanel>
 
                 <TextBlock Grid.Row="11" Text="Metric" HorizontalAlignment="Left" Margin="0,0,0,4"/>
                 <ComboBox Grid.Row="12" x:Name="MetricCombo" SelectedIndex="0" Margin="0,0,0,8"
@@ -149,13 +167,13 @@
                 <!-- Shown when the alert the dialog opened from has no metric name, so the rule cannot be narrowed to a type -->
                 <TextBlock Grid.Row="14" x:Name="MetricScopeNote" Visibility="Collapsed" TextWrapping="Wrap" Margin="0,0,0,8"
                            Foreground="{DynamicResource ForegroundDimBrush}"
-                           Text="This alert has no metric name, so the rule cannot be limited to one alert type. With Metric left at (any), it matches every alert type that matches the other fields."/>
+                           Text="This alert has no metric name. With Metric at (any), every alert type can match."/>
 
                 <!-- #7040: the optional repeating schedule. Hidden on a store below V231, which has no columns for it. -->
                 <StackPanel Grid.Row="15" x:Name="ScheduleSection" Margin="0,4,0,0">
                     <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource BorderBrush}" Margin="0,0,0,12"/>
                     <TextBlock Text="Repeats (optional)" FontSize="14" FontWeight="SemiBold" HorizontalAlignment="Left" Margin="0,0,0,4"/>
-                    <TextBlock x:Name="WindowText" Text="Mute only inside a daily window. Leave the times blank for a one-off rule. With no day ticked, every day counts. A window that ends before it starts crosses midnight and belongs to the day it starts."
+                    <TextBlock x:Name="WindowText" Text="Mute only inside a daily window." ToolTip="Leave the times blank for a one-off rule. With no day ticked, every day counts. A window that ends before it starts crosses midnight and belongs to the day it starts."
                                Foreground="{DynamicResource ForegroundMutedBrush}" TextWrapping="Wrap" HorizontalAlignment="Left" Margin="0,0,0,8"/>
                     <WrapPanel x:Name="DaysPanel" Margin="0,0,0,8"/>
                     <Grid>

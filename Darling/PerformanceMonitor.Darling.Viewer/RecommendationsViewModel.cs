@@ -77,6 +77,9 @@ public sealed class RecommendationItem
     /// <summary>The one-line card heading.</summary>
     public string Title { get; init; } = string.Empty;
 
+    /// <summary>The name other cards give this finding (<see cref="RecommendationCardCore.CoFiredTitleFor"/>).</summary>
+    public string CoFiredTitle { get; init; } = string.Empty;
+
     /// <summary>
     /// Operator-facing advice prose from <see cref="FactAdvice.GetComposedForFinding"/> (remediation plus investigation line).
     /// Settable so the co-fired cross-reference can be appended after mapping.
@@ -190,8 +193,8 @@ public sealed class RecommendationCardViewModel
     /// <summary>Whether a database line should be shown at all.</summary>
     public bool HasDatabase => Core.HasDatabase;
 
-    /// <summary>The operator-facing advice prose.</summary>
-    public string? AdviceText => Core.AdviceText;
+    /// <summary>The operator-facing advice prose, shown without the markdown backticks that the stored text keeps (#12805).</summary>
+    public string? AdviceText => Core.AdviceText?.Replace("`", "", StringComparison.Ordinal);
 
     /// <summary>Whether there is advice prose to render.</summary>
     public bool HasAdvice => Core.HasAdvice;
@@ -507,6 +510,7 @@ public sealed class RecommendationsViewModel
             RawSeverity = row.RawSeverity,
             Database = string.IsNullOrEmpty(row.DatabaseName) ? null : row.DatabaseName,
             Title = row.Title,
+            CoFiredTitle = RecommendationCardCore.CoFiredTitleFor(finding, row.Title),
             // #6135: the PostgreSQL blocks are written for agents too (tool names, how the engine judged it).
             // The card keeps what happened and what to do; MCP readers still get the whole block.
             AdviceText = PgTargetAdvice.IsPgKey(finding.RootFactKey)
@@ -621,7 +625,7 @@ public sealed class RecommendationsViewModel
     /// Render-time, and a no-op for a single card. Mirrors Lite's and the Dashboard's reader.
     /// </summary>
     internal static void AppendCoFired(List<RecommendationItem> items) =>
-        RecommendationCardCore.AppendCoFired(items, it => it.Title, it => it.RawSeverity, it => it.AdviceText, (it, text) => it.AdviceText = text);
+        RecommendationCardCore.AppendCoFired(items, it => it.CoFiredTitle, it => it.RawSeverity, it => it.AdviceText, (it, text) => it.AdviceText = text);
 
     /// <summary>
     /// Groups the severity-sorted items into one collapsible section per INCIDENT: cards sharing an

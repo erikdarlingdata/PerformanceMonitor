@@ -97,6 +97,9 @@ public sealed class QueryStoreReadBudgetLiveTests
         /// <summary>#7187: as <see cref="FailPlanIds"/>, for the statement-text fetch.</summary>
         public HashSet<long> FailTextIds { get; } = [];
 
+        /// <summary>#13049: runs just before a failing plan or text fetch throws, so a test can cancel a token first.</summary>
+        public Action? BeforeFetchFault { get; set; }
+
         /// <summary>#11334: every plan id a plan-fetch statement asked for, in order, across passes, whether or not the statement threw.</summary>
         public List<long> AskedPlanIds { get; } = [];
 
@@ -904,6 +907,89 @@ public sealed class QueryStoreReadBudgetLiveTests
     }
 
     /// <summary>
+    /// #13049: a stop while the plan fetch is reading arrives as the provider's own exception. The run ends as a cancellation,
+    /// with no failed-fetch warning and no backoff, and the next pass fetches the plans at full width.
+    /// </summary>
+    [Fact]
+    public async Task AStopDuringThePlanFetch_IsACancellation_NotAFailedFetch()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #13049 plan-fetch stop pin.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+
+        var now = WholeSecondNow();
+        var target = new Target { BeforeFetchFault = stop.Cancel };
+        target.Rows[Alpha] = Enumerable.Range(1, 3).Select(id => Row(id, now.AddMinutes(-8))).ToList();
+        target.FailPlanIds.UnionWith([1L, 2L, 3L]);
+
+        var thrown = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => PassAsync(rig, target, stop.Token, Alpha));
+
+        Assert.DoesNotContain(rig.Log.Lines, static l => l.Level >= LogLevel.Warning && l.Text.Contains("plan fetch", StringComparison.Ordinal));
+        Assert.IsType<InvalidOperationException>(thrown.InnerException);
+
+        target.FailPlanIds.Clear();
+        await PassAsync(rig, target, token, Alpha);
+
+        Assert.Equal(0, rig.Log.NarrowedAfter(Alpha, 1));
+        Assert.Equal([1L, 2L, 3L], await StoredPlansAsync(rig, Alpha, token));
+    }
+
+    /// <summary>#13049: the statement-text fetch's twin of the plan fetch's stop.</summary>
+    [Fact]
+    public async Task AStopDuringTheTextFetch_IsACancellation_NotAFailedFetch()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #13049 text-fetch stop pin.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+
+        var now = WholeSecondNow();
+        var target = new Target { BeforeFetchFault = stop.Cancel };
+        target.Rows[Alpha] = Enumerable.Range(1, 3).Select(id => Row(id, now.AddMinutes(-8))).ToList();
+        target.FailTextIds.UnionWith([1L, 2L, 3L]);
+
+        var thrown = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => PassAsync(rig, target, stop.Token, Alpha));
+
+        Assert.DoesNotContain(rig.Log.Lines, static l => l.Level >= LogLevel.Warning && l.Text.Contains("text fetch", StringComparison.Ordinal));
+        Assert.IsType<InvalidOperationException>(thrown.InnerException);
+
+        target.FailTextIds.Clear();
+        await PassAsync(rig, target, token, Alpha);
+
+        Assert.Equal(0, rig.Log.NarrowedAfter(Alpha, 1));
+        Assert.Equal([1L, 2L, 3L], await StoredTextsAsync(rig, Alpha, token));
+    }
+
+    /// <summary>#13049: a fault after the database's time budget, with the service still running, is a failed fetch and is still reported.</summary>
+    [Fact]
+    public async Task ATimeBudgetThatEndsThePlanFetch_IsStillReportedAsAFailedFetch()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), "Set DARLING_TEST_PG to run the #13049 plan-fetch budget pin.");
+        var token = TestContext.Current.CancellationToken;
+        await using var rig = await Rig.OpenAsync(token);
+        using var itemBudget = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var target = new Target { BeforeFetchFault = itemBudget.Cancel };
+        target.FailPlanIds.Add(1L);
+        var context = new CollectorContext
+        {
+            ServerId = LiveServerId, ServerName = "budget", CollectionTime = WholeSecondNow(), Deltas = new CollectorDeltaCalculator(), CapturePlanXml = true,
+        };
+
+        await using var store = await rig.Source.OpenConnectionAsync(token);
+        var fetch = typeof(DarlingCollectorRunner).GetMethod(
+            "FetchAndStorePlansAsync", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        await (Task)fetch.Invoke(rig.Runner, new object?[]
+        {
+            new FakeTargetProvider(target), new FakeConnection("db=" + Alpha), store, MakeServer(), Alpha, QueryStoreCollector.Instance.Name,
+            context, 30, new List<(long PlanId, string? PlanHash)> { (1, HashOfOne) }, null, itemBudget.Token, token,
+        })!;
+
+        Assert.True(itemBudget.IsCancellationRequested);
+        Assert.Contains(rig.Log.Lines, static l => l.Level == LogLevel.Warning && l.Text.StartsWith("query_store plan fetch failed", StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// #7187: a plan id that makes every fetch throw is dropped after <see cref="DarlingCollectorRunner.MaxFetchThrowAttempts"/>
     /// throws and does not hold up the ids behind it. Plan 1 sorts first, so a plain carry of the owed set would retry
     /// it at the head of every pass and never reach the ids behind the first thirty-two.
@@ -1470,6 +1556,7 @@ public sealed class QueryStoreReadBudgetLiveTests
 
                 if (target.FailPlanIds.Overlaps(ids))
                 {
+                    target.BeforeFetchFault?.Invoke();
                     throw new InvalidOperationException("the plan fetch read failed");
                 }
 
@@ -1525,6 +1612,7 @@ public sealed class QueryStoreReadBudgetLiveTests
 
                 if (target.FailTextIds.Overlaps(ids))
                 {
+                    target.BeforeFetchFault?.Invoke();
                     throw new InvalidOperationException("the text fetch read failed");
                 }
 

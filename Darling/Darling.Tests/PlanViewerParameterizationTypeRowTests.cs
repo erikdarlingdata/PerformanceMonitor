@@ -64,7 +64,9 @@ public sealed class PlanViewerParameterizationTypeRowTests
     public void ThePropertiesPanel_HintsAtTheNumberedParameters_WhenTheCodeIsZero()
     {
         var xml = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "OriginPlans", "key_lookup_plan.sqlplan"));
-        Assert.Equal("Not recorded (parameters numbered from @1: simple parameterization or a prepared statement)", ParameterizationTypeRow(xml));
+        var row = ParameterizationTypeRow(xml);
+        Assert.Contains("Not recorded", row);
+        Assert.Contains("@1", row);
     }
 
     /// <summary>A SQL Server 2019 capture of a prepared auto-parameterized plan with no

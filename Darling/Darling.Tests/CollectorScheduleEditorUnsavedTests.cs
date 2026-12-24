@@ -152,12 +152,12 @@ public sealed class CollectorScheduleEditorUnsavedTests
     {
         OnShownWindow((window, harness) =>
         {
-            Type(window, "server_config", "Run at", "abc");
+            Type(window, "server_config", "Run at (HH:MM)", "abc");
             ClickSave(window);
 
             Assert.StartsWith("'server_config': Run at", Assert.Single(harness.Messages), StringComparison.Ordinal);
             Assert.Empty(harness.Written);
-            AssertInCell(window, "server_config", "Run at", "abc");
+            AssertInCell(window, "server_config", "Run at (HH:MM)", "abc");
             return Task.CompletedTask;
         });
     }

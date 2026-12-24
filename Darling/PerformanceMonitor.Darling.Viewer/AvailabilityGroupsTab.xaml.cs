@@ -199,6 +199,6 @@ public partial class AvailabilityGroupsTab : UserControl
         /* Counted by the shared projection so Lite's header and this one cannot drift apart. */
         var (distinctAgs, servers, views) = AgTopology.Counts(groups);
 
-        return $"{distinctAgs} group{(distinctAgs == 1 ? "" : "s")} · {servers} reporting server{(servers == 1 ? "" : "s")} · {views} view{(views == 1 ? "" : "s")}";
+        return $"{distinctAgs} group{(distinctAgs == 1 ? "" : "s")}, {servers} reporting server{(servers == 1 ? "" : "s")}, {views} view{(views == 1 ? "" : "s")}";
     }
 }

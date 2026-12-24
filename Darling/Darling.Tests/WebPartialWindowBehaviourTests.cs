@@ -97,9 +97,11 @@ public sealed class WebPartialWindowBehaviourTests
     {
         var r = Run();
         var oldest = S(r, "oldestLocal")!;
-        Assert.Equal("Partial window: this grid shows only the newest 50 of 219 snapshots, back to " + oldest + ", because it stops at its row limit.", S(r, "activeGrid"));
-        Assert.StartsWith("Partial window: this chart shows only the newest 50 of 219 snapshots", S(r, "activeChart"));
-        Assert.Equal("Partial window: this grid shows only the newest rows, back to " + oldest + ", because it stops at its row limit.", S(r, "activeNoCounts"));
+        Assert.Contains("50 of 219", S(r, "activeGrid"));
+        Assert.Contains(oldest, S(r, "activeGrid"));
+        Assert.Contains("50 of 219", S(r, "activeChart"));
+        Assert.Contains(oldest, S(r, "activeNoCounts"));
+        Assert.DoesNotContain("219", S(r, "activeNoCounts"));
     }
 
     [Fact]

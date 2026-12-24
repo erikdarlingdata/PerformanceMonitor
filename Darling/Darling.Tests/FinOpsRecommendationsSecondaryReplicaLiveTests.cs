@@ -81,7 +81,7 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
         Assert.Contains("SalesA", Find(baseline, "TDE in use")!.Detail, StringComparison.Ordinal);
         Assert.Contains("OrdersA", Find(baseline, "TDE in use")!.Detail, StringComparison.Ordinal);
         Assert.NotNull(Find(baseline, "uncompressed object"));
-        Assert.Contains("OrdersA", Find(baseline, "low IO latency")!.Detail, StringComparison.Ordinal);
+        Assert.Contains("OrdersA", Find(baseline, "low I/O latency")!.Detail, StringComparison.Ordinal);
 
         /* ArchiveA (idle), app_dev_a (dev/test) and SalesA (TDE and the 2 GB index) are secondary copies. Names are matched
            exactly (#5558 round 2): the set and the stored names both come from sys.databases.name, so the casing is shared. */
@@ -97,7 +97,7 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
         Assert.DoesNotContain("SalesA", tde.Detail, StringComparison.Ordinal);
         Assert.Null(Find(rows, "uncompressed object"));
         /* Low IO latency is unchanged, and so is every finding that is not about one database. */
-        Assert.Equal(Find(baseline, "low IO latency")!.Detail, Find(rows, "low IO latency")!.Detail);
+        Assert.Equal(Find(baseline, "low I/O latency")!.Detail, Find(rows, "low I/O latency")!.Detail);
         static bool PerDatabase(FinOpsRecommendation r) =>
             r.Finding.Contains("idle database", StringComparison.Ordinal) || r.Finding.Contains("possible dev/test", StringComparison.Ordinal)
             || r.Finding.Contains("TDE in use", StringComparison.Ordinal) || r.Finding.Contains("uncompressed object", StringComparison.Ordinal);
@@ -119,7 +119,7 @@ public sealed class FinOpsRecommendationsSecondaryReplicaLiveTests
             dataSource, ServerId, 1000m, TimeoutSeconds, secondaryDatabases: new[] { "SalesA", "OrdersA" }, cancellationToken: ct);
 
         Assert.DoesNotContain(rows, r => r.Category == "Licensing");
-        Assert.NotNull(Find(rows, "low IO latency"));
+        Assert.NotNull(Find(rows, "low I/O latency"));
     }
 
     [Fact]

@@ -546,9 +546,8 @@ public partial class SettingsWindow : Window
             out _);
         DuckDbMemoryLimitBox.Text = gb.ToString(CultureInfo.InvariantCulture);
         DuckDbMemoryLimitHint.Text =
-            $"GB ({DuckDbMemoryLimitSetting.RangeText(DuckDbMemoryLimitSetting.PhysicalMemoryBytes())}; default "
-            + $"{DuckDbMemoryLimitSetting.DefaultGb}). Raise it if a tab reports DuckDB out of memory. "
-            + "Takes effect after Lite restarts.";
+            $"GB, {DuckDbMemoryLimitSetting.RangeText(DuckDbMemoryLimitSetting.PhysicalMemoryBytes())}, default "
+            + $"{DuckDbMemoryLimitSetting.DefaultGb}. Takes effect after a restart.";
     }
 
     /// <summary>
@@ -1115,8 +1114,17 @@ public partial class SettingsWindow : Window
            case-insensitive dedupe) so the list the engine reads is the list the card shows. An emptied box is an
            EMPTY list, persisted as such below: the seeded defaults are defaults, and clearing one is the
            operator's decision to evaluate that arm's sessions. */
-        App.AlertLongRunningQueryExcludedProgramNamePrefixes = LongRunningQueryExclusions.Normalize(AlertLrqExcludedProgramNamePrefixesBox.Text.Split(',')).ToList();
-        App.AlertLongRunningQueryExcludedLogins = LongRunningQueryExclusions.Normalize(AlertLrqExcludedLoginsBox.Text.Split(',')).ToList();
+        /* #12805: the same limit the web and update_alert_settings give these lists. A refused list keeps the stored one. */
+        var excludedPrefixes = AlertLrqExcludedProgramNamePrefixesBox.Text.Split(',');
+        if (LongRunningQueryExclusions.Refusal(excludedPrefixes, "Excluded program name prefixes") is { } tooManyPrefixes)
+            validationErrors.Add(tooManyPrefixes, AlertLrqExcludedProgramNamePrefixesBox);
+        else
+            App.AlertLongRunningQueryExcludedProgramNamePrefixes = LongRunningQueryExclusions.Normalize(excludedPrefixes).ToList();
+        var excludedLogins = AlertLrqExcludedLoginsBox.Text.Split(',');
+        if (LongRunningQueryExclusions.Refusal(excludedLogins, "Excluded logins") is { } tooManyLogins)
+            validationErrors.Add(tooManyLogins, AlertLrqExcludedLoginsBox);
+        else
+            App.AlertLongRunningQueryExcludedLogins = LongRunningQueryExclusions.Normalize(excludedLogins).ToList();
         App.AlertExcludedDatabases = SettingsListText.SplitLines(AlertExcludedDatabasesBox.Text);
         App.AlertExcludedVolumes = VolumeExclusions.Normalize(SettingsListText.SplitLinesAndCommas(AlertExcludedVolumesBox.Text)).ToList();
         App.AlertTempDbSpaceEnabled =AlertTempDbSpaceCheckBox.IsChecked == true;

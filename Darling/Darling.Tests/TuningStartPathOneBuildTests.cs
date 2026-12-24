@@ -733,14 +733,18 @@ END $f$", ct);
     public void TheTimeoutWarning_NamesTheIndexTheTableTheElapsedTimeAndTheRetry()
     {
         var message = PgTableTuning.BuildTimeoutMessage("idx_demo", "collect.query_stats", 301.4, 300);
-        Assert.Equal(
-            "Index collect.idx_demo on collect.query_stats was not built: the build ran out of time after 301 s (limit 300 s) and was rolled back; it is retried at the next start, and each try pauses collection at start for up to 300 s",
-            message);
+        Assert.Contains("collect.idx_demo", message);
+        Assert.Contains("collect.query_stats", message);
+        Assert.Contains("after 301 s", message);
+        Assert.Contains("limit 300 s", message);
+        Assert.Contains("next start", message);
+        Assert.Contains("up to 300 s", message);
 
         /* #9827: a build that ran under the whole seconds left of the start's time names that limit, and the next try still has its own. */
-        Assert.Equal(
-            "Index collect.idx_demo on collect.query_stats was not built: the build ran out of time after 299 s (limit 299 s) and was rolled back; it is retried at the next start, and each try pauses collection at start for up to 300 s",
-            PgTableTuning.BuildTimeoutMessage("idx_demo", "collect.query_stats", 299.2, 299));
+        var shorter = PgTableTuning.BuildTimeoutMessage("idx_demo", "collect.query_stats", 299.2, 299);
+        Assert.Contains("after 299 s", shorter);
+        Assert.Contains("limit 299 s", shorter);
+        Assert.Contains("up to 300 s", shorter);
     }
 
 

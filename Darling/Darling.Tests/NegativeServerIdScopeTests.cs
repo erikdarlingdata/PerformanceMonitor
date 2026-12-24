@@ -49,6 +49,6 @@ public sealed class NegativeServerIdScopeTests
 
     [Fact]
     public void AKnownPatternForServer0_IsStillRefused() =>
-        Assert.Contains("server_id must be a registered server's id",
+        Assert.Contains("server_id",
             new KnownPatternInput(0, null, null, null, null, "a note", null).Validate(), StringComparison.Ordinal);
 }

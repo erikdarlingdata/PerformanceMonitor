@@ -15,6 +15,7 @@ using System.Threading.Tasks;
 using System.Windows.Media;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
 using PerformanceMonitor.Darling.Storage;
@@ -755,14 +756,17 @@ public sealed class ServerSummaryItem
     /// <summary>True when the Database state row shows: collected, and at least one database deviates (#7647).</summary>
     public bool HasDatabaseStateDeviations => DatabaseStates is { Collected: true, Deviations.Count: > 0 };
 
+    /// <summary>The row shows for a deviation, and as "n/a" when the state is not collected (never a 0 or an OK).</summary>
+    public bool ShowsDatabaseState => HasDatabaseStateDeviations || DatabaseStates is { Collected: false };
+
     /// <summary>Database state value, "1 database" or "N databases" (the web chip's words).</summary>
-    public string DatabaseStateDisplay => DatabaseStates is { Collected: true, Deviations.Count: > 0 } ? (DatabaseStates.Deviations.Count == 1 ? "1 database" : $"{DatabaseStates.Deviations.Count} databases") : "";
+    public string DatabaseStateDisplay => DatabaseStates is { Collected: false } ? "n/a" : DatabaseStates is { Collected: true, Deviations.Count: > 0 } ? DatabaseStateCardRules.CountText(DatabaseStates.Deviations.Count) : "";
 
     /// <summary>Database state detail: the databases named, Critical first, at most <see cref="DarlingDatabaseStateDeviations.NamesShown"/> then "and N more".</summary>
-    public string DatabaseStateDetail => DatabaseStateReason;
+    public string DatabaseStateDetail => DatabaseStates is { Collected: false } ? DatabaseStateCardRules.NotCollected : DatabaseStateReason;
 
     /// <summary>The row's dot and value brush: the card's critical red when a Critical state bands the card, else its warning amber.</summary>
-    public SolidColorBrush DatabaseStateBrush => DatabaseStateCriticalCount > 0 ? s_criticalBrush : s_warningBrush;
+    public SolidColorBrush DatabaseStateBrush => DatabaseStates is { Collected: false } ? s_unknownBrush : DatabaseStateCriticalCount > 0 ? s_criticalBrush : s_warningBrush;
 
     /// <summary>True when the Identity capacity row shows.</summary>
     public bool HasIdentityCapacity => IdentityCapacity is { ColumnsAtBar: > 0 };
@@ -1216,7 +1220,7 @@ public sealed class ServerSummaryItem
                 parts.Add($"Last: {FormatMinutesAgo(LastDeadlockMinutesAgo.Value)}");
             }
 
-            return string.Join(" · ", parts);
+            return string.Join(", ", parts);
         }
     }
 
@@ -1268,7 +1272,7 @@ public sealed class ServerSummaryItem
                 parts.Add(DarlingPgInstanceReader.PendingRestartAdvisory(pg.PendingRestartCount, pg.PendingRestartSettings) ?? "");
             }
 
-            return string.Join(" · ", parts);
+            return string.Join(", ", parts);
         }
     }
 
@@ -1368,7 +1372,14 @@ public sealed class ServerSummaryItem
     public bool IsLoading { get; init; }
 
     /// <summary>The words the card's status line shows: "Loading…" on a card painted before its read returned (#11954), else <see cref="StatusDisplay"/>.</summary>
-    public string StatusLine => IsLoading ? "Loading…" : StatusDisplay;
+    public string StatusLine => IsLoading ? "Loading…" : StatusDisplay + Coverage;
+
+    /// <summary>", 4 of 6 measured" when some metrics have no reading, as the web card says (#12805).</summary>
+    private string Coverage => CardStatus != ServerCollectionStatus.AwaitingFirstCollection && MeasuredMetricCount < MetricCount
+        ? $", {MeasuredMetricCount} of {MetricCount} measured"
+        : "";
+
+    public string CpuLabel => IsPostgres && !IsOffline && TotalCpuPercent.HasValue ? "Total CPU:" : "CPU:";
 
     /// <summary>The colour of the card's status dot and line: grey while the card is loading, else <see cref="StatusBrush"/>.</summary>
     public SolidColorBrush StatusLineBrush => IsLoading ? MakeBrush("#888888") : StatusBrush;

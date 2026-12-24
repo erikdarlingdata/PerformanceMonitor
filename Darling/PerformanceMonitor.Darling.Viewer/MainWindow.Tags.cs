@@ -153,11 +153,11 @@ public partial class MainWindow
     /// <summary>Tooltip shown on disabled tag editors, so the read-only seat is TOLD why (#2008's
     /// complaint was the silence, and greying-out without a reason is only half an answer).</summary>
     private const string ReadOnlyTagToolTip =
-        "This seat is connected with the read-only viewer role: tag editing needs the admin connection.";
+        "This is a read-only connection. Tag editing needs the admin connection.";
 
     /// <summary>Tooltip on the server-row menu's write items (Remove, Silence, Unsilence) on a read-only seat (#8547).</summary>
     internal const string ReadOnlyServerWriteToolTip =
-        "This seat is connected with the read-only viewer role, so removing and silencing servers needs the admin connection.";
+        "This is a read-only connection, so removing and silencing servers needs the admin connection.";
 
     /// <summary>
     /// Sets the server-row context menu's write items. Silence and Unsilence are mutually exclusive (#2031): the inapplicable
@@ -323,6 +323,20 @@ public partial class MainWindow
             ViewerLogger.Error("Tags", "Delete impact read failed", ex);
             return string.Empty;
         }
+    }
+
+    /* #12805: a read-only login can open it: the window says so and changes nothing. */
+    private void ManageQueryTags_Click(object sender, RoutedEventArgs e) => OpenQueryTagsWindow();
+
+    internal void OpenQueryTagsWindow()
+    {
+        if (_dataService is null)
+        {
+            return;
+        }
+
+        var servers = _fleet.All.Select(s => (s.ServerId, s.DisplayName)).ToList();
+        new ManageQueryTagsWindow(_dataService, servers) { Owner = this }.ShowDialog();
     }
 
     private void ManageTags_Click(object sender, RoutedEventArgs e)

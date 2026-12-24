@@ -30,7 +30,7 @@
 
         <TextBlock Grid.Row="0" Text="Threshold Overrides" FontSize="18" FontWeight="Bold" HorizontalAlignment="Left" Margin="0,0,0,4"/>
         <TextBlock Grid.Row="1"
-                   Text="A threshold held for one server, for one database on it, or for a server tag (every server under the tag and the tags below it), that differs from the global value. A database override wins over a server override, then the deepest tag the server is under, then the global value; the global value is not changed. To silence an alert, mute it: an override moves a threshold and never turns an alert off."
+                   Text="Thresholds for a server, database or tag. To silence an alert, mute it." ToolTip="A database override wins over a server override, then the deepest tag the server is under, then the global value. A tag covers the tags below it. An override never turns an alert off and leaves the global value unchanged."
                    Foreground="{DynamicResource ForegroundMutedBrush}" TextWrapping="Wrap" HorizontalAlignment="Left" Margin="0,0,0,12"/>
 
         <Grid Grid.Row="2">
@@ -51,7 +51,7 @@
                 </DataGrid.Columns>
             </DataGrid>
             <TextBlock x:Name="NoOverridesMessage"
-                       Text="No server or tag holds an override: every server uses the global values."
+                       Text="No overrides. Every server uses the global values."
                        Foreground="{DynamicResource ForegroundMutedBrush}"
                        HorizontalAlignment="Center" VerticalAlignment="Center"
                        TextWrapping="Wrap" TextAlignment="Center" MaxWidth="460"

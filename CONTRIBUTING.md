@@ -418,6 +418,21 @@ WPF-specific:
 - Keep code-behind focused on UI logic
 - Services handle data access and business logic
 
+### Screen Text and Layout
+
+These rules apply to the web dashboard, the Viewer and Lite.
+
+1. Give each panel a visible title and at most one help line of about 80 characters. Put longer text in a tooltip or behind "More detail".
+2. State the time range of the page once. A panel states a time only when its data differs from that range.
+3. In an empty panel, show one short sentence.
+4. Say that nothing happened only when the collector ran. If it did not run, say that no data was collected.
+5. Keep each warning in the visible sentence. A tooltip can repeat a warning, but it must not be the only place that has it.
+6. Join facts with commas. Do not use dots as separators, and do not use capitals for emphasis.
+7. Use the same word and the same color for the same thing on all three screens.
+8. Do not show collector names, table names or raw codes. Write "Duplicate", not `duplicate_index`.
+9. Do not cut off a value that can carry a warning.
+10. When you change the text or layout of a panel, change it on every screen that has the panel. If one screen must differ, write the reason in the pull request.
+
 ---
 
 ## Pull Request Process
@@ -500,6 +515,8 @@ The run time depends on your diff. The build runs first. The Guard tests run nex
 
 ## Testing Guidelines
 
+A test checks the fact in a message (a name, number, command or state), not its words. Compare the whole text only when a program parses it (#13085).
+
 ### Testing T-SQL Collectors
 
 Run collectors with debug output:
@@ -548,6 +565,13 @@ cover it, and which one goes red tells you where to look:
   applies the ladder and reads the probe back. A migration mistake surfaces here.
 - **build** (Windows) — runs `Lite.Tests` and `Darling.Tests` without a live store. This is where a
   two-store parity gap surfaces.
+
+A repeat CI run of a pull request leaves out the test classes that an earlier run of it already passed, unless the newer changes can reach
+them, and the CI plan job's summary says which run it relies on. To run every class the pull request selects, add the `full-ci` label: it
+takes effect with the next push, because adding a label does not start a run.
+
+A product `.cs`, `.json` or `.xaml` file whose comments alone changed runs the build, the guard classes and the classes that name the file.
+The hourly full run on `dev` runs the rest.
 
 ### Writing a Test That Reads the Other SKU's Source
 
