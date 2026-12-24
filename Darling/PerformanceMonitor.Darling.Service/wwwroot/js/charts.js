@@ -538,15 +538,20 @@ export function renderLineChart(spec) {
         const bucketPx = typeof bucketMs === "number" && Number.isFinite(bucketMs) && bucketMs > 0 && spanMs > 0 ? (bucketMs / spanMs) * plotW : 0;
         barW = Math.min(STACKED_BAR_MAX_PX, Math.max(STACKED_BAR_MIN_PX, bucketPx));
       }
+      const barX = (i) => Math.max(M.l, Math.min(M.l + plotW - barW, xs[i] - barW / 2));
+      /* #13035: the bucket drawn at the axis start takes the room before the next bar, and at least half a bar of the next one's place, so
+         neither covers the other. */
+      const edgeW = reachesIn >= 0 && reachesIn + 1 < rows.length ? Math.min(barW, Math.max(xs[reachesIn + 1] - barW / 2 - M.l, barW / 2)) : barW;
       for (let i = 0; i < rows.length; i++) {
-        const bx = Math.max(M.l, Math.min(M.l + plotW - barW, xs[i] - barW / 2));
+        const bx = reachesIn >= 0 && i === reachesIn + 1 ? Math.max(barX(i), M.l + edgeW) : barX(i);
+        const width = i === reachesIn ? edgeW : barX(i) + barW - bx;
         for (let k = 0; k < series.length; k++) {
           const yTop = plotY(stackTops[i][k]);
           const yBot = plotY(k === 0 ? 0 : stackTops[i][k - 1]);
           const h = yBot - yTop;
           if (h < 0.5) continue;
           root.appendChild(
-            svg("rect", { class: "series-bar", x: bx, y: yTop, width: barW, height: h, fill: normalizeColor(series[k].color) })
+            svg("rect", { class: "series-bar", x: bx, y: yTop, width, height: h, fill: normalizeColor(series[k].color) })
           );
         }
       }
