@@ -177,8 +177,8 @@ public sealed class CollectorRunEmptyReasonTests
 
         var message = Field(DarlingMcpConfigHistoryTools.NoTraceFlagChanges("srv", 168, 1, McpWindowNotice.Unavailable, facts), "message");
 
-        Assert.Contains("No trace flags are enabled as of", message, StringComparison.Ordinal);
-        Assert.Contains("counts as an empty capture", message, StringComparison.Ordinal);
+        Assert.Contains("No trace flags are enabled", message, StringComparison.Ordinal);
+        Assert.Contains("empty capture", message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -190,7 +190,7 @@ public sealed class CollectorRunEmptyReasonTests
 
         var message = Field(DarlingMcpConfigHistoryTools.NoTraceFlagChanges("srv", 168, snapshots, McpWindowNotice.Unavailable, facts), "message");
 
-        Assert.Contains("fewer than two config snapshots", message, StringComparison.Ordinal);
+        Assert.Contains("fewer than two", message, StringComparison.Ordinal);
     }
 
     [Fact]

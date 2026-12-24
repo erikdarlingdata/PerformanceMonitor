@@ -30,7 +30,7 @@
 
         <TextBlock Grid.Row="0" Text="Custom Views" FontSize="18" FontWeight="Bold" HorizontalAlignment="Left" Margin="0,0,0,4"/>
         <TextBlock Grid.Row="1"
-                   Text="The dashboards and notebooks the web dashboard's Views pages show. Everything saved here is shared and is checked by the same rules the web applies. Personal views are not listed."
+                   Text="Shared web dashboard views. Personal views are not listed." ToolTip="Dashboards and notebooks from the web Views pages. Everything saved here is shared and is checked by the same rules the web applies."
                    Foreground="{DynamicResource ForegroundMutedBrush}" TextWrapping="Wrap" HorizontalAlignment="Left" Margin="0,0,0,8"/>
 
         <StackPanel x:Name="ActionButtonsPanel" Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Left" Margin="0,0,0,8">

@@ -10,6 +10,8 @@ the changed file list. Outputs, as `key=value` lines (stdout, and $GITHUB_OUTPUT
   outcome          run | train-blocked  (train-blocked: the verdict job must fail, see below)
   why              one plain sentence for the job log
   areas            docs-only | darling | lite | all | none | classes
+  leg_areas        what the test legs run by: `areas`, or `classes` when rule 12 left classes out (#13072). Only the legs and the leg plan
+                   read it: the other jobs decide by `areas`, which stays the whole pull request's answer
   darling_scope    full | reads-lite | classes | none   (reads-lite: the Stage=Guard classes plus the classes that read a Lite file)
   lite_scope       full | reads | classes | none        (reads: the Lite classes that read a Darling file)
                    classes: only the test classes the pull request changed (#6734), named in darling_classes and lite_classes
@@ -105,6 +107,24 @@ Rules, in order:
      the test build project and the quarantine list; a project file under tools/ is a repro with its own job, so not one).
      #11437: .editorconfig (BUILD_SETTINGS_FILES) is not one of them: only the build reads it, so it plans the build, the Guard classes of
      both suites and the classes that read it as text, and the rest of the change plans as it would alone.
+
+ 12. A repeat run of a pull request (#13072, --repeat, written by ci-repeat.py): the classes the rules above pick, less those an earlier
+     finished run of the same pull request passed. A class stays when it failed there, has no passing result there, is one the map picks
+     for a file the pull request changed since or for a file linked to one, is in or uses a test file of the pull request, or is
+     Stage=Guard. The map is dev's and does not hold the calls the pull request adds: a linked file is one whose added lines name what
+     a changed file declares (_linked_files). What came in from dev is not a change. The classes left out are
+     written as carried-<suite>.txt beside the class lists, so the next run counts them as passed. Nothing is left out (narrow_repeat
+     says why) when the earlier run cannot be read, a file is gone from the pull request, a CI or build input or a product file that is
+     not C# or web JavaScript changed since, a shared const or enum is part of a file changed since, or the map answers FULL for the
+     files changed since.
+
+ 13. Comment-only files (#13084): a .cs, .json or .xaml product file whose content without comments is equal before and after
+     (comment_only_files). Such a file adds the build, the Stage=Guard classes of both suites and the classes whose source names it. It
+     adds no class from the map, the changed symbols or the consts, and none that reads the whole tree or a text pattern: the hourly full
+     suite on dev runs those. The rest of the change plans as it would alone. A new, deleted or renamed file, a test project file, a build
+     or CI input, documentation, a file no area knows and any file the check cannot read plan as rules 1 to 12 say.
+     In a repeat run (rule 12) a comment-only file the earlier run did not have changed adds only the classes that name it. One it did
+     have may have held a code change there, so it counts as any other file changed since.
 
 Standard library only. Run: python -I .github/scripts/ci-plan.py --event pull_request --base dev --files-file FILE
 """
@@ -415,6 +435,180 @@ def ready_picks(rules, files: "list[str]", base: str, catalog: dict, selection: 
         return None, f"the map selection failed ({type(exc).__name__}: {str(exc)[:80]})"
 
 
+# ---------------------------------------------------------------------------------------------------------
+# Rule 13 (#13084): which changed files differ in comments only.
+# ---------------------------------------------------------------------------------------------------------
+COMMENT_TYPES = (".cs", ".json", ".xaml")
+# A comment or literal that spans one of these lines may start in text the compiler skips, so the scan cannot be trusted.
+_SPANNED_DIRECTIVE = re.compile(r"^[ \t]*#[ \t]*(?:if|elif|else|endif|region|endregion)\b", re.M)
+# Line ends of C# that the scanner does not know, and the two marks the functions below write.
+_ODD_CHARS = re.compile("\r(?!\n)|[\x00\x01\x85\u2028\u2029]")
+_JSON_TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
+# The shipped darling.sample.json has commas before a closing bracket.
+_JSON_LAST_COMMA = re.compile(r'"(?:\\.|[^"\\])*"|(?<=[^\[{,:\s])\s*,(?=\s*[}\]])')
+_XAML_TOKEN = re.compile(r"""<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>|<(?:[^<>"']|"[^"]*"|'[^']*')*>|[^<]+""", re.S)
+
+
+def _cs_content(text: str) -> "tuple[str, list[str]]":
+    """(the code with each literal as a mark and whitespace runs collapsed, the text of each string and char literal)."""
+    code, bodies = _CS.cs_code_and_literals(text)
+    ends: "dict[int, int]" = {}
+    for start, body in bodies:
+        ends[start] = max(ends.get(start, start), start + len(body))
+    out: "list[str]" = []
+    literals: "list[str]" = []
+    i, n = 0, len(text)
+    while i < n:
+        end = ends.get(i, i)
+        if end > i:  # a literal with its interpolation holes: nothing in it is taken for a comment
+            if _SPANNED_DIRECTIVE.search(text, i, end):
+                raise ValueError("a literal spans a directive")
+            literals.append(text[i:end])
+            out.append("\x01")
+            i = end
+        elif code[i] != text[i] and text.startswith("//", i):
+            end = text.find("\n", i)
+            out.append(" ")
+            i = n if end < 0 else end
+        elif code[i] != text[i] and text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            line = text[text.rfind("\n", 0, i) + 1:i]
+            if end < 0 or line.lstrip().startswith("#") or _SPANNED_DIRECTIVE.search(text, i, end):
+                raise ValueError("a comment spans a directive or does not end")
+            out.append(" ")
+            i = end + 2
+        elif code[i] != text[i] and text[i] == "'":  # the scanner blanks a char literal and does not list it
+            end = _CS._rc_char_literal_end(text, i)
+            literals.append(text[i:end])
+            out.append("\x01")
+            i = end
+        else:  # code, whitespace, or the quotes and prefix of a literal ("x" and @"x" differ)
+            out.append(text[i])
+            i += 1
+    # A preprocessor line ends at its line end, so that end is kept.
+    marked = re.sub(r"^[ \t\ufeff]*#[^\n]*", lambda m: m.group(0) + "\x00", "".join(out), flags=re.M)
+    return " ".join(marked.split()), literals
+
+
+def _json_content(text: str) -> str:
+    """The parsed value as text, which keeps apart what Python calls equal (1, 1.0 and true) and keeps repeated keys."""
+    def refuse(word: str):
+        raise ValueError(f"{word} is not JSON")
+    bare = _JSON_TOKEN.sub(lambda m: m.group(0) if m.group(0)[0] == '"' else " ", text.removeprefix("\ufeff"))
+    bare = _JSON_LAST_COMMA.sub(lambda m: m.group(0) if m.group(0)[0] == '"' else " ", bare)
+    return repr(json.loads(bare, object_pairs_hook=lambda pairs: ("object", pairs), parse_float=lambda s: ("float", s),
+                           parse_constant=refuse))
+
+
+def _xaml_content(text: str) -> "tuple[str, list[str]]":
+    """(the markup with each attribute value and CDATA block as a mark and whitespace runs collapsed, the text of each)."""
+    if "xml:space" in text:
+        raise ValueError("whitespace may count")
+    out: "list[str]" = []
+    literals: "list[str]" = []
+
+    def mark(m: "re.Match[str]") -> str:
+        literals.append(m.group(0))
+        return "\x01"
+    at = 0
+    for m in _XAML_TOKEN.finditer(text):
+        if m.start() != at:
+            break
+        at, token = m.end(), m.group(0)
+        if token.startswith("<!--"):
+            out.append(" ")
+        elif token.startswith("<![CDATA["):
+            out.append(mark(m))
+        elif token.startswith("<"):
+            out.append(re.sub(r""""[^"]*"|'[^']*'""", mark, token))
+        else:
+            out.append(token)
+    if at != len(text):
+        raise ValueError("not well formed")
+    return " ".join("".join(out).split()), literals
+
+
+def comment_change(path: str, old: bytes, new: bytes) -> str:
+    """"" when the two versions of a file differ in comments (and whitespace between tokens) only, else one word that says why not.
+    Never raises: a doubt is "unreadable"."""
+    try:
+        read = {".cs": _cs_content, ".json": _json_content, ".xaml": _xaml_content}[os.path.splitext(path)[1]]
+        sides = []
+        for blob in (old, new):
+            text = blob.decode("utf-8")
+            if _ODD_CHARS.search(text):
+                return "unreadable"
+            sides.append(read(text))
+    except Exception:  # a file the rule cannot read plans as any other change
+        return "unreadable"
+    if sides[0] == sides[1]:
+        return ""
+    return "literal" if isinstance(sides[0], tuple) and sides[0][0] == sides[1][0] else "code"
+
+
+def _may_be_comment_only(rules, files: "list[str]") -> "list[str]":
+    """The files rule 13 looks at: the rest (documentation, tests, build and CI inputs, files no area knows) plans as it always did."""
+    out = [f for f in files if f.endswith(COMMENT_TYPES) and not f.startswith((".github/", "tests/", *TEST_TREES.values()))
+           and not _CS._TEST_PROJECT_FILE.search(f) and not keeps_full(f)]
+    skip = set(rules._hits(rules.build["docs"], out)) | set(unknown_paths(rules, out)) if out else set()
+    return [f for f in out if f not in skip]
+
+
+def comment_only_files(rules, event: str, files: "list[str]", root: str = ROOT) -> "frozenset[str]":
+    """The files of the change HEAD^1..HEAD (build_selection's range) that differ in comments only (rule 13). Never raises: a file or a
+    change that cannot be read is not comment only."""
+    def git(*args: str) -> bytes:
+        return subprocess.run(["git", "-C", root, *args], capture_output=True, timeout=120, check=True).stdout
+
+    found: "set[str]" = set()
+    try:
+        if event not in ("pull_request", "push") or len(files) >= FILES_API_CAP or any(f.startswith("unknown/") for f in files):
+            return frozenset()
+        wanted = set(_may_be_comment_only(rules, files))
+        if not wanted:
+            return frozenset()
+        git("rev-parse", "-q", "--verify", "HEAD^2" if event == "pull_request" else "HEAD^1")
+        parts = git("diff", "--raw", "--no-abbrev", "--no-renames", "-z", "HEAD^1", "HEAD").decode("utf-8").split("\0")
+        for head, path in zip(parts[::2], parts[1::2]):
+            old_mode, new_mode, old, new, status = head.lstrip(":").split(" ")
+            if path in wanted and status == "M" and old_mode == new_mode and old_mode.startswith("100"):
+                if not comment_change(path, git("cat-file", "blob", old), git("cat-file", "blob", new)):
+                    found.add(path)
+    except Exception:  # never a reason for a red run
+        return frozenset()
+    return frozenset(found)
+
+
+def _without_files(text: str, files: "frozenset[str]") -> str:
+    """A symbol_diff_text() without the parts and the const source blocks of `files`."""
+    kept, keep, block = [], True, 0
+    for line in text.split("\n"):
+        if block:
+            block -= 1
+        elif line.startswith(_CS._SRC_MARK + "SOURCE "):
+            _word, count, path = line.split(" ", 2)
+            block, keep = int(count), path not in files
+        elif line.startswith("diff --git "):
+            m = re.match(r"diff --git a/(.+?) b/\1$", line.rstrip("\r"))
+            keep = m is None or m.group(1) not in files
+        if keep:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def _comment_picks(catalog: dict, files: "list[str]", readers_of, rules) -> "dict[str, list[str]] | None":
+    """{suite: the Stage=Guard classes, then the classes whose source names one of `files`}, or None when there is no Guard class or the
+    scan fails. No map goes in, so the classes it saw read a file as text stay out."""
+    picks = scripts_only_picks(catalog)
+    if picks is None:
+        return None
+    try:
+        named = _readers(catalog, files, None, readers_of, rules)
+    except Exception:  # the files then plan as any other change
+        return None
+    return {s: list(dict.fromkeys(picks[s] + named[s])) for s in picks}
+
+
 def _settled_reason(event: str, base: str, selection: "dict | None") -> str:
     """Why every area runs whatever the files are (the first two rules of classify), or "" when the files decide. plan() asks it
     first so a run that settles needs no class scan to answer (#11284)."""
@@ -429,12 +623,14 @@ def _settled_reason(event: str, base: str, selection: "dict | None") -> str:
 
 def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | None" = None,
              selection: "dict | None" = None,
-             readers_of: "Callable[[list[str]], dict[str, list[str]]] | None" = None, decide_only: bool = False) -> dict:
+             readers_of: "Callable[[list[str]], dict[str, list[str]]] | None" = None, decide_only: bool = False,
+             comment_only: "frozenset[str]" = frozenset()) -> dict:
     """The areas of one change: {areas, darling_scope, lite_scope, why}. decide_only (#10053): answer only whether the change is
     documentation alone, with no catalog, test-source scan or map read. Any change that is not plain documentation returns every
     area, which is "builds", and a change of documentation plus files no area knows does too (the plan may call that docs-only).
     selection: the nightly map and what the pick reads (#7728, see ready_picks); None leaves that rule off.
-    readers_of: answers {suite: class names} for the quiet files of a change (#9441); None scans the test sources."""
+    readers_of: answers {suite: class names} for the quiet files of a change (#9441); None scans the test sources.
+    comment_only: the files comment_only_files() found (rule 13)."""
     everything = {"areas": "all", "darling_scope": "full", "lite_scope": "full"}
     settled = _settled_reason(event, base, selection)
     if settled:
@@ -448,6 +644,20 @@ def classify(rules, event: str, base: str, files: "list[str]", catalog: "dict | 
     quiet: "list[str]" = []
     if decide_only and odd:
         return {**everything, "reason": f"{odd[0]} is a file no area knows, so a build is assumed (decide only)."}
+    comments = [f for f in files if f in comment_only]
+    if comments and not decide_only:
+        cat = catalog if catalog is not None else load_catalog()
+        extra = _comment_picks(cat, comments, readers_of, rules)
+        if extra is not None:
+            what = comments[0] + (f" and {len(comments) - 1} more" if len(comments) > 1 else "")
+            says = f"Only comments changed in {what}: the Guard classes of both suites and the classes that name the file run (#13084)."
+            rest_files = [f for f in files if f not in comment_only]
+            if _all_docs(rules, rest_files) or not rest_files:
+                return {"areas": "classes", "darling_scope": "classes" if extra["darling"] else "none",
+                        "lite_scope": "classes" if extra["lite"] else "none",
+                        "darling_classes": extra["darling"], "lite_classes": extra["lite"], "reason": says}
+            rest = classify(rules, event, base, rest_files, cat, selection, readers_of)
+            return {**_with_classes(rest, cat, extra), "reason": f"{rest['reason']} {says}"}
     # #11437: the compiler settings are read by the build alone. The build runs (any change that is not documentation builds), the
     # Guard classes of both suites and the classes that read the file as text run, and the rest of the change plans as it would alone.
     settings = [f for f in files if f in BUILD_SETTINGS_FILES]
@@ -735,8 +945,11 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
          rules, catalog: "dict | None" = None, draft: bool = False, selection: "dict | None" = None,
          self_test_map: "Callable[[], tuple[object, str]] | None" = None, now=None,
          readers_of: "Callable[[list[str]], dict[str, list[str]]] | None" = None,
-         decide_only: bool = False) -> "dict[str, str]":
-    """decide_only (#10053): the build jobs ask only `run` and `build`, to start with the plan job and end early on a run that
+         decide_only: bool = False, repeat: "dict | None" = None,
+         comment_only: "frozenset[str]" = frozenset()) -> "dict[str, str]":
+    """comment_only: comment_only_files()'s answer (rule 13), empty leaves the rule off.
+    repeat: ci-repeat.py's answer (rule 12), None leaves the rule off.
+    decide_only (#10053): the build jobs ask only `run` and `build`, to start with the plan job and end early on a run that
     builds nothing. It answers them without the catalog, the map or any scan, from the gate and the docs-only rule. `build` is
     the plan's own answer except for one case: documentation plus files no area knows is "true" here, and the plan may say
     "false" (no test class reads those files). The build job then builds a run that has no test legs; it never skips a build
@@ -746,7 +959,7 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
     draft: accepted and ignored (#10387): a draft plans exactly as a ready pull request does."""
     outcome, why = gate(event, head_ref, labels)
     out = {"run": "true" if outcome == "run" else "false", "outcome": outcome, "why": why,
-           "areas": "none", "darling_scope": "none", "lite_scope": "none", "build": "false",
+           "areas": "none", "leg_areas": "none", "darling_scope": "none", "lite_scope": "none", "build": "false",
            "darling_classes": "", "lite_classes": "", "test_minutes": "0", "legs": "0", "legs_json": "[]",
            "actionlint": "false", "check_web_js": "false", "pg_old_targets": "false", "full_suite": "false",
            "script_tests": "false", "self_test_darling": "", "self_test_lite": "", "self_test_note": ""}
@@ -758,10 +971,10 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
     # the event and the base alone, so nothing narrows and the class scan waits for the estimate below.
     settled = bool(_settled_reason(event, base, selection))
     if not decide_only and not settled:
-        catalog = catalog if catalog is not None else (load_catalog() if picks_from_map or _may_narrow(files) else None)
-    c = classify(rules, event, base, files, catalog, selection, readers_of, decide_only)
+        catalog = catalog if catalog is not None else (load_catalog() if picks_from_map or comment_only or _may_narrow(files) else None)
+    c = classify(rules, event, base, files, catalog, selection, readers_of, decide_only, comment_only)
     out.update(darling_classes=",".join(c.get("darling_classes", [])), lite_classes=",".join(c.get("lite_classes", [])))
-    out.update(areas=c["areas"], darling_scope=c["darling_scope"], lite_scope=c["lite_scope"])
+    out.update(areas=c["areas"], leg_areas=c["areas"], darling_scope=c["darling_scope"], lite_scope=c["lite_scope"])
     out["why"] = f"{why} {c['reason']}"
     out["build"] = "false" if c["areas"] == "docs-only" else "true"
     if decide_only:
@@ -795,6 +1008,15 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
             out.update(darling_classes="", lite_classes="", test_minutes="0", legs="0", legs_json="[]")
             out["why"] += " A dev push plans no test legs: the pull request ran them, and the hourly full suite catches the rest (#10785)."
             return out
+        if repeat is not None and event == "pull_request":
+            narrowed, note = narrow_repeat(rules, base, files, catalog, selection, repeat, c, readers_of, comment_only)
+            out["repeat_note"] = note
+            out["why"] += " " + note
+            if narrowed is not None:
+                c = narrowed
+                out.update(leg_areas="classes", darling_scope=c["darling_scope"], lite_scope=c["lite_scope"],
+                           darling_classes=",".join(c["darling_classes"]), lite_classes=",".join(c["lite_classes"]),
+                           carried_darling=",".join(c["carried"]["darling"]), carried_lite=",".join(c["carried"]["lite"]))
         # A plan that runs every class of both suites reads only the class names, so it skips the Reads scan (#11284). A self-test leg
         # picks classes by the traits, so it keeps the whole catalog.
         every_class = c["darling_scope"] == "full" and c["lite_scope"] == "full" and not c.get("self_test")
@@ -826,6 +1048,250 @@ def plan(event: str, base: str, head_ref: str, labels: "list[str]", files: "list
         out["legs"] = str(n)
         out["legs_json"] = json.dumps(list(range(1, n + 1)), separators=(",", ":"))
     return out
+
+
+# The scopes the legs run for each `areas` that is no class list (run-ci-leg.ps1's Get-DarlingClasses and Get-LiteClasses).
+LEG_SCOPES = {"all": ("full", "full"), "darling": ("full", "reads"), "lite": ("reads-lite", "full")}
+
+
+def _diff_of(text: str, files: "set[str]") -> str:
+    """The parts of a symbol_diff_text() that belong to `files`. The const source blocks stay out: map_select then answers FULL for a
+    changed const declaration, private or not. Only the whole text shows an edit inside a multi-line const (_changed_since_picks)."""
+    kept, keep = [], False
+    for line in text.split("\n"):
+        if line.startswith(_CS._SRC_MARK):
+            continue
+        if line.startswith("diff --git "):
+            m = re.match(r"diff --git a/(.+?) b/\1$", line.rstrip("\r"))
+            keep = m is None or m.group(1) in files
+        if keep:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def _is_code(f: str) -> bool:
+    """True for product code whose callers can be found by name: C# and XAML outside the test projects, and the web UI's JavaScript."""
+    return not _CS._TEST_PROJECT_FILE.search(f) and (f.endswith((".cs", ".xaml")) or f.endswith(".js") and "/wwwroot/" in "/" + f)
+
+
+def _names_nothing(f: str) -> bool:
+    """True for a file that no product code calls: a style sheet, and the tools beside the products. The map's answer for the file is whole."""
+    return f.endswith(".css") or f.startswith("tools/")
+
+
+def _added_words(text: str) -> "dict[str, set[str]]":
+    """{path: the words of its added lines} of a symbol_diff_text()."""
+    out: "dict[str, set[str]]" = {}
+    words: "set[str]" = set()
+    in_hunk = False
+    for line in text.split("\n"):
+        if line.startswith("diff --git "):
+            m = re.match(r"diff --git a/(.+?) b/\1$", line.rstrip("\r"))
+            words = out.setdefault(m.group(1), set()) if m else set()
+            in_hunk = False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line.startswith("+"):
+            words.update(re.findall(r"[A-Za-z_$][\w$]*", line))
+    return out
+
+
+def _linked_files(files: "list[str]", changed: "list[str]", new_symbols: str, old_symbols: str) -> "set[str]":
+    """The other product files of the pull request whose added lines name something a changed code file declares, and so on from each
+    file found: the map is dev's, so it does not hold a call the pull request itself adds. A call that goes through a file the pull
+    request does not change is not found, and neither is one through a name `_declared` skips (an enum member, a record's parameter).
+    A name shorter than SYMBOL_MIN_LEN (four letters) or in STOP_WORDS links nothing. The hourly full suite on dev is what runs those."""
+    diff_names: "dict[str, set[str]]" = {}
+    for name, paths in _CS.changed_symbols(new_symbols + "\n" + old_symbols)[0].items():
+        for f in paths:
+            diff_names.setdefault(f, set()).add(name)
+
+    def names_of(f: str) -> "set[str]":
+        names = set(diff_names.get(f, ()))
+        path = os.path.join(ROOT, f)
+        if os.path.exists(path):  # a file the pull request deletes declares only what its diff holds
+            source = _CS.read_source(path, "replace")
+            for line in source.splitlines():
+                names |= _CS._declared(f, line)
+            if f.endswith(".xaml"):
+                names.update(re.findall(r'\bx:Key="(\w+)"', source))
+        return {n for n in names if len(n) >= _CS.SYMBOL_MIN_LEN and n not in _CS.STOP_WORDS}
+
+    left = {f: w for f, w in _added_words(new_symbols).items()
+            if f in set(files) - set(changed) and not _CS._TEST_PROJECT_FILE.search(f)}
+    linked: "set[str]" = set()
+    queue = [f for f in changed if _is_code(f)]
+    while queue and left:
+        names = names_of(queue.pop())
+        found = [f for f, words in left.items() if not names.isdisjoint(words)]
+        for f in found:
+            del left[f]
+        linked.update(found)
+        queue += found
+    return linked
+
+
+def _covering(selection: "dict | None", paths: "set[str]") -> "dict[str, set[str]]":
+    """{suite: the classes the map saw run code from one of `paths`}. A path the map does not know adds nothing."""
+    test_map = (selection or {}).get("map")
+    if not paths or not isinstance(test_map, dict):
+        return {}
+    return {s: {c for c, e in entries.items() if not paths.isdisjoint(_CS._ids(e.get("own"), test_map["files"])
+                                                                       | _CS._ids(e.get("files"), test_map["files"]))}
+            for s, entries in test_map["classes"].items()}
+
+
+def _test_file_picks(files: "list[str]", catalog: dict, selection: "dict | None") -> "dict[str, set[str]]":
+    """{suite: classes} of the test files the pull request changes: the classes they hold with their collection mates, and the classes that
+    run code from them (a base class or a helper). What such a file newly reaches is not in the map, whichever run it was added for."""
+    own = [f for f in files if _CS._TEST_PROJECT_FILE.search(f)]
+    covering = _covering(selection, set(own))
+    out: "dict[str, set[str]]" = {}
+    for suite in ("darling", "lite"):
+        tree = catalog["classes"].get(suite, {})
+        rows = [(catalog.get("files") or {}).get(f) for f in own]
+        held = {c for row in rows if row and row["suite"] == suite for c in row["tests"]}
+        out[suite] = held | covering.get(suite, set())
+        for mark in {t for c in held for t in tree.get(c, ()) if t.startswith(_CS.COLLECTION_PREFIX)}:
+            mates = {c for c, t in tree.items() if mark in t and _CS.NO_TESTS_TRAIT not in t}
+            if len(mates) <= _CS.COLLECTION_MATE_CAP:
+                out[suite] |= mates
+    return out
+
+
+def _changed_since_picks(rules, base: str, files: "list[str]", changed: "list[str]", catalog: dict, selection: "dict | None",
+                         old_symbols: str, readers_of) -> "tuple[dict[str, set[str]] | None, str]":
+    """({suite: classes}, a note on the linked files) the map picks for the files changed since the earlier run and the files linked to
+    them, or (None, why every class must run)."""
+    stop = next((f for f in changed if keeps_full(f) or _is_ci_script(f) or f.startswith(".github/") or f in BUILD_SETTINGS_FILES), None)
+    if stop:
+        return None, f"{stop} changed since run"
+    if selection is None or not isinstance(selection.get("map"), dict) or not isinstance(selection.get("shared_diff"), str):
+        return None, f"the files changed since cannot be mapped to classes ({(selection or {}).get('error') or 'no readable map or diff'}), after run"
+    quiet = [f for f in unknown_paths(rules, changed)]
+    known = set(quiet) | set(rules._hits(rules.build["docs"], changed))
+    other = next((f for f in changed if f not in known and not _is_code(f) and not _names_nothing(f)
+                  and not _CS._TEST_PROJECT_FILE.search(f)), None)
+    if other:
+        return None, f"{other}, whose users cannot be found by name, changed since run"
+    # _diff_of drops the source text that shows an edit inside a multi-line const, so both whole texts are asked too.
+    shared = [f for f in changed if f.startswith(_CS.SHARED_PROJECT_DIRS) and not f.endswith(".md")]
+    in_old = [f for f in shared if re.search(rf"^diff --git a/{re.escape(f)} b/", old_symbols, re.M)]
+    why = _CS.shared_change_reason(shared, selection["shared_diff"]) or _CS.shared_change_reason(in_old, old_symbols)
+    if why:
+        return None, f"the files changed since cannot be narrowed ({why}), after run"
+    # The earlier run's diff too: a name or const this push takes back is only there.
+    text = _diff_of(selection["shared_diff"], set(changed)) + "\n" + _diff_of(old_symbols, set(changed))
+    tokens, _tests = _CS.changed_symbols(text)
+    named = _CS.with_description_classes(_CS.named_classes(_CS.symbol_matches(tokens, set(), _CS.test_file_index(ROOT), None)), changed, ROOT)
+    # No `compiled` and no `rung`: a const or enum is then FULL and a migration file selects by the map's edges, both the wider answer.
+    picks, why = ready_picks(rules, changed, base, catalog, {"map": selection["map"], "error": "", "now": selection.get("now"),
+                                                              "shared_diff": text, "named": named}, quiet=quiet)
+    if picks is None:
+        return None, f"the test map cannot narrow the files changed since ({why}), after run"
+    readers = _readers(catalog, quiet, selection, readers_of, rules) if quiet else {}
+    linked = _linked_files(files, changed, selection["shared_diff"], old_symbols)
+    covering = _covering(selection, linked)
+    # The map's own and files edges cover C# only: a class reaches a linked script by the text it reads.
+    reading = _CS.text_pattern_classes(selection["map"], sorted(linked), rules.build["docs"])
+    return ({s: set(picks[s]) | set(readers.get(s, ())) | covering.get(s, set()) | reading.get(s, set()) for s in ("darling", "lite")},
+            f" and the {len(linked)} files of the pull request that use them" if linked else "")
+
+
+def narrow_repeat(rules, base: str, files: "list[str]", catalog: "dict | None", selection: "dict | None", repeat: dict, c: dict,
+                  readers_of=None, comment_only: "frozenset[str]" = frozenset()) -> "tuple[dict | None, str]":
+    """(the plan `c` as class lists without the classes an earlier run passed, a sentence for `why`), or (None, the sentence that says
+    why every picked class runs): rule 12. Never raises, and every doubt runs more classes."""
+    def whole(why: str) -> "tuple[None, str]":
+        # One line: `why` is a line of $GITHUB_OUTPUT, and a reason can hold a tool's error text.
+        return None, f"No class is left out as already passed: {' '.join(why.split())} (#13072)."
+
+    try:
+        if repeat.get("use") is not True:
+            return whole(str(repeat.get("why") or "the earlier run could not be read"))
+        run_id, changed = int(repeat["run_id"]), list(repeat["changed"])
+        if not files or any(f.startswith("unknown/") for f in files):
+            return whole("the list of changed files cannot be trusted")
+        if repeat["gone"]:
+            return whole(f"{repeat['gone'][0]} is gone from the pull request since run {run_id}")
+        catalog = catalog if catalog is not None else load_catalog()
+        picks: "dict[str, set[str]]" = {"darling": set(), "lite": set()}
+        why = ""
+        # Rule 13: only a file the earlier run saw as the base has it is known to differ from that run in comments only.
+        comments = [f for f in changed if f in comment_only and f not in repeat.get("earlier", changed)]
+        moved = [f for f in changed if f not in comments]
+        if moved:
+            picks, why = _changed_since_picks(rules, base, files, moved, catalog, selection, repeat["old_symbols"], readers_of)
+            if picks is None:
+                return whole(f"{why} {run_id}")
+        if comments:
+            named = _readers(catalog, comments, None, readers_of, rules)
+            picks = {s: picks[s] | set(named[s]) for s in picks}
+        in_tests = _test_file_picks(files, catalog, selection)
+        out = {**c, "areas": "classes", "carried": {}}
+        count = {"failed": 0, "unfinished": 0, "changed": 0, "tests": 0, "guard": 0}
+        for i, suite in enumerate(("darling", "lite")):
+            tree = catalog["classes"].get(suite, {})
+            failed = set(repeat["failed"][suite])
+            passed = set(repeat["passed"][suite]) - failed
+            missing = sorted(failed - tree.keys())
+            if missing:
+                return whole(f"{missing[0]} failed in run {run_id} and the source scan does not find it")
+            if c["areas"] == "classes":
+                full = list(c.get(f"{suite}_classes", []))
+            else:
+                mapped = ((selection or {}).get("map") or {}).get("classes", {}).get(suite, {})
+                full = _real(catalog, suite, _selected(tree, LEG_SCOPES[c["areas"]][i], READS_TRAITS[suite]), {*mapped, *passed, *failed})
+            guard = {x for x in full if "Stage=Guard" in tree.get(x, ())}
+            # A class that failed runs even when the pull request no longer picks it (a newer map can drop it).
+            full += sorted(failed - set(full))
+            run = []
+            for x in full:
+                reason = ("failed" if x in failed else "unfinished" if x not in passed else "changed" if x in picks[suite]
+                          else "tests" if x in in_tests[suite] else "guard" if x in guard else "")
+                if reason:
+                    run.append(x)
+                    count[reason] += 1
+            out["carried"][suite] = [x for x in full if x not in set(run)]
+            out[f"{suite}_classes"] = run
+            out[f"{suite}_scope"] = "classes" if run else "none"
+        left_out = sum(map(len, out["carried"].values()))
+        if not left_out:
+            return whole(f"run {run_id} passed none that this run can leave out")
+        if not sum(count.values()):
+            return whole(f"nothing would be left to run after run {run_id}")
+        return out, (f"{left_out} classes that run {run_id} of this pull request passed are left out, and {sum(count.values())} run: "
+                     f"{count['failed']} failed there, {count['unfinished']} have no passing result there, {count['changed']} are picked "
+                     f"for the {len(changed)} files changed since{why}, {count['tests']} are in or use test files of this pull request, "
+                     f"{count['guard']} are Guard classes (#13072).")
+    except Exception as exc:  # the earlier run is never a reason for a red run
+        return whole(f"the earlier run could not be used ({type(exc).__name__}: {str(exc)[:80]})")
+
+
+def read_repeat(path: str) -> dict:
+    """ci-repeat.py's file, or a "not used" answer when it cannot be read."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            got = json.load(fh)
+        if isinstance(got, dict):
+            return got
+    except (OSError, ValueError):
+        pass
+    return {"use": False, "why": "the step that reads the earlier run left no readable answer"}
+
+
+def write_repeat_lists(directory: str, out: "dict[str, str]") -> None:
+    """Beside the class lists, for the pull request's next run: carried-<suite>.txt, the classes this run relies on an earlier run for,
+    and quarantined.txt, the classes with a test the quarantine leaves out of this run, which the next run does not count as passed."""
+    decided = json.loads(out.get("quarantine") or "{}")
+    lists = {f"carried-{s}.txt": [x for x in out.get(f"carried_{s}", "").split(",") if x] for s in ("darling", "lite")}
+    # A test's name is Namespace.Class.Method, or Namespace.Outer+Nested.Method: every part goes in, so no form of it is missed.
+    lists["quarantined.txt"] = sorted({p for h in decided.get("honored", []) for p in re.split(r"[.+/(]", h["name"]) if p})
+    for name, rows in lists.items():
+        if rows:
+            os.makedirs(directory, exist_ok=True)
+            with open(os.path.join(directory, name), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write("\n".join(rows) + "\n")
 
 
 def _is_ci_script(f: str) -> bool:
@@ -902,13 +1368,15 @@ def parse_labels(text: str) -> "list[str]":
 
 
 def build_selection(map_path: str, map_error: str, root: str = ROOT, event: str = "pull_request",
-                    files: "list[str] | None" = None) -> dict:
+                    files: "list[str] | None" = None, comment_only: "frozenset[str]" = frozenset()) -> dict:
     """The input of ready_picks for a pull request run (#7728): the map file the workflow downloaded, or why there is none, and
     the two things map_select reads from the pull request's own change. The checkout is the pull request's merge commit, so its
     change is `HEAD^1..HEAD`. A dev push (#7819) checks out the pushed commit, whose change against its first parent is the same
     range; pr.yml has already made sure the push is that one commit. A map that cannot be read, or a diff that cannot be read,
     leaves `map` None: the run is FULL. `files` (the change's file list) adds to `named` the classes that measure served MCP tool
-    descriptions when a changed file declares MCP tools (#9779)."""
+    descriptions when a changed file declares MCP tools (#9779).
+    The `comment_only` files (rule 13) are left out of the change."""
+    files = [f for f in files or [] if f not in comment_only]
     out: dict = {"map": None, "error": map_error or "no test map was downloaded", "now": None, "shared_diff": None, "named": None,
                  "compiled": None}
     if not map_path or not os.path.isfile(map_path):
@@ -928,6 +1396,8 @@ def build_selection(map_path: str, map_error: str, root: str = ROOT, event: str 
         if text is None:
             out["error"] = "the pull request's diff could not be read"
             return out
+        if comment_only:
+            text = _without_files(text, comment_only)
         tokens, _tests = _CS.changed_symbols(text)
         index = _CS.test_file_index(root)
         out["shared_diff"] = text
@@ -953,7 +1423,7 @@ def build_selection(map_path: str, map_error: str, root: str = ROOT, event: str 
     return out
 
 
-CLASS_LIST_KEYS = ("darling_classes", "lite_classes", "self_test_darling", "self_test_lite", "self_test_note")
+CLASS_LIST_KEYS = ("darling_classes", "lite_classes", "self_test_darling", "self_test_lite", "self_test_note", "repeat_note", "carried_darling", "carried_lite")
 
 
 def fetch_nightly_map(dest: str) -> "tuple[str, str]":
@@ -1093,6 +1563,7 @@ def main(argv: "list[str]") -> int:
                     help="the CI quarantine list in the work tree (a push reads it, a pull request run reads its base's copy instead, #10400)")
     ap.add_argument("--dev-run", default="false", help="true when the run is on the dev branch (a push or the hourly full run)")
     ap.add_argument("--summary-file", default=None, help="append the quarantine summary lines here ($GITHUB_STEP_SUMMARY)")
+    ap.add_argument("--repeat", default=None, help="ci-repeat.py's answer on the pull request's earlier run (rule 12, #13072)")
     args = ap.parse_args(argv)
 
     if args.files_file:
@@ -1114,8 +1585,10 @@ def main(argv: "list[str]") -> int:
                 fh.write("\n".join(lines) + "\n")
         return 0
     # A pull request and a dev push (#7819) pick their classes from the map; the hourly workflow_dispatch run has no file list.
+    rules = _CS.Rules()
+    comment_only = frozenset() if _settled_reason(args.event, args.base, {}) else comment_only_files(rules, args.event, files)
     if args.event in ("pull_request", "push") and args.map is not None:
-        selection = build_selection(args.map, args.map_error, event=args.event, files=files)
+        selection = build_selection(args.map, args.map_error, event=args.event, files=files, comment_only=comment_only)
     def self_test_map() -> "tuple[object, str]":
         # The map the pull request's download step fetched, or else one fetched here (#7743).
         if selection is not None and isinstance(selection.get("map"), dict):
@@ -1127,7 +1600,11 @@ def main(argv: "list[str]") -> int:
         return (loaded, "") if isinstance(loaded, dict) else (None, "the downloaded test map cannot be read")
 
     out = plan(args.event, args.base, args.head_ref, parse_labels(args.labels), files,
-               _CS.Rules(), selection=selection, self_test_map=self_test_map)
+               rules, selection=selection, self_test_map=self_test_map, comment_only=comment_only,
+               repeat=read_repeat(args.repeat) if args.repeat is not None else None)
+    if out.get("repeat_note") and args.summary_file:
+        with open(args.summary_file, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(out["repeat_note"] + "\n")
     if args.quarantine_file:
         decision, summary = quarantine_for_run(args.event, parse_bool(args.dev_run), quarantine_list_text(args.event, args.quarantine_file),
                                                selection)
@@ -1142,6 +1619,7 @@ def main(argv: "list[str]") -> int:
         lines = [f"{k}={v}" for k, v in out.items() if k not in CLASS_LIST_KEYS]
         lines += write_class_lists(args.class_lists_dir, out)
         write_leg_extras(args.class_lists_dir, out)
+        write_repeat_lists(args.class_lists_dir, out)
     print("\n".join(lines))
     if out["legs"] != "0":
         print(f"legs: {out['legs']} chosen ({out['test_minutes']} weighted test minutes)")

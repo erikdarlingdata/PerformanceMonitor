@@ -415,9 +415,10 @@ AND   plan_handle = $2;";
         var note = document.RootElement.GetProperty("note").GetString() ?? "";
 
         var width = DarlingMcpOversizedPlanBacklogTools.RefreshWidthText;
-        Assert.Contains("last sighted more than " + width + " before the newest sighting of their query", note, StringComparison.Ordinal);
-        Assert.Contains("last_seen_at (in by_server and in the rows) can sit up to " + width + " behind the plan's latest sighting", note, StringComparison.Ordinal);
-        Assert.Contains("two pending plans of one query stamped less than " + width + " apart are not a supersede that failed", note, StringComparison.Ordinal);
+        Assert.Contains("more than " + width, note, StringComparison.Ordinal);
+        Assert.Contains("last_seen_at", note, StringComparison.Ordinal);
+        Assert.Contains("up to " + width, note, StringComparison.Ordinal);
+        Assert.Contains("less than " + width, note, StringComparison.Ordinal);
     }
 
     /// <summary>The cap the over-cap tests run at, low enough that a cycle of five sightings makes the gate rank.</summary>

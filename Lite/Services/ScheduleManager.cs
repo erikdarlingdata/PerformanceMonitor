@@ -951,6 +951,19 @@ public class ScheduleManager
     }
 
     /// <summary>
+    /// Removes every server's schedule override in one write and returns how many there were. The default schedule is not changed.
+    /// </summary>
+    public int RemoveAllServerOverrides()
+    {
+        lock (_lock)
+        {
+            var serverIds = _serverOverrides.Keys.ToList();
+            RemoveServerOverrides(serverIds);
+            return serverIds.Count;
+        }
+    }
+
+    /// <summary>
     /// Returns true if the server has a custom schedule override.
     /// </summary>
     public bool HasServerOverride(string serverId)

@@ -296,7 +296,11 @@ GRANT ALTER ANY DATABASE EVENT SESSION TO [YourLogin];
 
 The third grant, `ALTER ANY DATABASE EVENT SESSION`, lets the monitor create its Extended Events sessions in the database. Without it, the Extended Events collectors have no session to read.
 
-The contained user cannot read the tempdb space DMVs, and no grant changes that. The `tempdb_stats` collector is refused on every run, and Collection Health shows `NO_PERMISSIONS` for it. To collect tempdb data, create a server login in `master`, add it to the `##MS_ServerStateReader##` server role, and map it into the database. A contained user cannot be put in that role.
+The contained user cannot read the tempdb space DMVs, and no grant changes that. The `tempdb_stats` collector is refused on every run, and Collection Health shows `NO_PERMISSIONS` for it. A contained user also cannot be put in the server role that can read them, `##MS_ServerStateReader##`. To collect tempdb data, use a server login instead:
+
+1. In `master`, create the login and add it to the `##MS_ServerStateReader##` server role.
+2. In `master`, run `CREATE USER [YourLogin] FOR LOGIN [YourLogin];`. Without that user, the login cannot open `master`.
+3. Map the login into the database that you monitor.
 
 For [Managed Identity or Service Principal](authentication.md#authentication) authentication, create the contained user from the identity's display name instead of a password — an Azure AD admin must already be configured on the logical server:
 

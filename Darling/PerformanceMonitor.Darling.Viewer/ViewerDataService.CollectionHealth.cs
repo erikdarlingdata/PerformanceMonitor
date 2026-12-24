@@ -422,7 +422,11 @@ public sealed partial class ViewerDataService
             status,
             error_message,
             server_name,
-            read_source
+            read_source,
+            plan_fetch_probe_ms,
+            plan_fetch_write_ms,
+            text_fetch_probe_ms,
+            text_fetch_write_ms
         FROM v_collection_log
         WHERE server_id = $1
         AND   collection_time > $2
@@ -470,7 +474,11 @@ public sealed partial class ViewerDataService
             status,
             error_message,
             server_name,
-            read_source
+            read_source,
+            plan_fetch_probe_ms,
+            plan_fetch_write_ms,
+            text_fetch_probe_ms,
+            text_fetch_write_ms
         FROM v_collection_log
         WHERE server_id = $1
         AND   collector_name = $2
@@ -514,6 +522,83 @@ public sealed partial class ViewerDataService
             _dataSource, new() { [serverId] = items }, windowStart, DateTime.UtcNow, cancellationToken);
         await ApplyReadSourceAsync(items, serverId, cancellationToken);
         return items;
+    }
+
+    /// <summary>
+    /// #12805: stamps p95, rows stored, runs with rows and the facts the Output and Regression sentences read onto
+    /// <paramref name="rows"/>, from the statement <c>get_collection_health</c> runs, over the same 7 days.
+    /// A failed read leaves the rows unstamped. A cancellation is not swallowed.
+    /// </summary>
+    public async Task ApplyCollectorCostAsync(int serverId, IReadOnlyList<CollectorHealthRow> rows, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var byName = rows.ToDictionary(r => r.CollectorName, StringComparer.Ordinal);
+            await using var command = _dataSource.CreateCommand(CollectionHealthStatements.ComposedSql);
+            command.CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds;
+            command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
+            command.Parameters.Add(new NpgsqlParameter<DateTime>
+            {
+                TypedValue = DateTime.SpecifyKind(DateTime.UtcNow.AddDays(-CollectionHealthWindow.Days), DateTimeKind.Unspecified),
+            });
+
+            await using var reader = await command.ExecuteReaderAsync(ViewerReadScope.Effective(cancellationToken));
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                if (!byName.TryGetValue(reader.GetString(0), out var row))
+                {
+                    continue;
+                }
+
+                /* The ordinals are DarlingDataReader.GetCollectionHealthAsync's. */
+                row.P95DurationMs = reader.IsDBNull(6) ? null : Convert.ToDouble(reader.GetValue(6), System.Globalization.CultureInfo.InvariantCulture);
+                row.LastDeniedTime = reader.IsDBNull(21) ? null : reader.GetDateTime(21);
+                row.RowsStored = reader.IsDBNull(22) ? 0 : Convert.ToInt64(reader.GetValue(22));
+                row.RunsWithRows = reader.IsDBNull(23) ? 0 : Convert.ToInt64(reader.GetValue(23));
+                row.SessionMissingCount = reader.IsDBNull(25) ? 0 : Convert.ToInt64(reader.GetValue(25));
+                row.CurrentStatus = reader.IsDBNull(26) ? null : reader.GetString(26);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"#12805 the collector cost read failed for server {serverId}; those columns are left empty: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// #12805: Run at, Next run and Run time, read as the web and <c>get_collection_health</c> read them. A store or role
+    /// that cannot answer (42P01, 42501) or any other failed read leaves them empty and is logged.
+    /// </summary>
+    public async Task ApplyCollectorRunTimesAsync(int serverId, IReadOnlyList<CollectorHealthRow> rows, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var readings = await CollectorRunTimeReads.ReadAsync(
+                _dataSource, serverId, rows.Select(r => new CollectorLastRunRow(r.CollectorName, r.LastRunTime, r.FrequencyMinutes)).ToList(),
+                DateTime.UtcNow, CollectorRunTimeReads.LastRunLookback, ViewerCommandDeadlines.CurrentInteractiveReadSeconds,
+                async token => DarlingServerClocksReader.ClockFor(
+                    await DarlingServerClocksReader.GetAsync(_dataSource, serverId, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, token), serverId).ToUtc,
+                () => System.Diagnostics.Trace.TraceWarning("#12805 the viewer role cannot read config.config_collector_run_times (42501), so collector run times are not shown."),
+                ViewerReadScope.Effective(cancellationToken));
+            ApplyRunTimes(rows, readings);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            System.Diagnostics.Trace.TraceWarning($"#12805 the collector run time read failed for server {serverId}; those columns are left empty: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>#12805: puts each collector's reading on its row. A row with no reading is left blank.</summary>
+    internal static void ApplyRunTimes(
+        IEnumerable<CollectorHealthRow> rows, IReadOnlyDictionary<string, CollectorRunTimeReading> readings)
+    {
+        foreach (var row in rows)
+        {
+            readings.TryGetValue(row.CollectorName, out var reading);
+            row.RunAt = reading?.RunAt;
+            row.NextRunUtc = reading?.NextRunUtc;
+            row.SkippedDayNote = reading?.SkippedDayNote;
+        }
     }
 
     /* #8533: the Sweep Pressure tab captions the two panels GetSweepPressureAsync feeds in literals, "Sweep Pressure (trailing 7
@@ -1133,6 +1218,9 @@ LIMIT 1";
         return items;
     }
 
+    private static long PhaseMs(NpgsqlDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal) ? 0 : Convert.ToInt64(reader.GetValue(ordinal));
+
     /// <summary>Shared reader for the two collection-log projections (identical column list).</summary>
     private static async Task<List<CollectionLogRow>> ReadCollectionLogAsync(NpgsqlCommand command, CancellationToken cancellationToken)
     {
@@ -1152,6 +1240,10 @@ LIMIT 1";
                 ErrorMessage = reader.IsDBNull(7) ? null : reader.GetString(7),
                 ServerName = reader.IsDBNull(8) ? null : reader.GetString(8),
                 ReadSource = reader.IsDBNull(9) ? null : reader.GetString(9),
+                /* #12805: get_collection_log's sql_store_ms, the same sum of the stored fetch phases: null when the run fetched nothing. */
+                SqlStoreMs = reader.IsDBNull(10) && reader.IsDBNull(12)
+                    ? null
+                    : PhaseMs(reader, 10) + PhaseMs(reader, 11) + PhaseMs(reader, 12) + PhaseMs(reader, 13),
             });
         }
 
@@ -1191,6 +1283,11 @@ public class CollectionLogRow
     /// <summary>Stored under the legacy <c>duckdb_duration_ms</c> column name; in the Darling store it
     /// carries the Postgres storage-phase milliseconds. Surfaced as the grid's "Store (ms)" column.</summary>
     public int? DuckDbDurationMs { get; set; }
+
+    /// <summary>#12805: the part of <see cref="SqlDurationMs"/> spent against the monitoring store, or null when the run did no deferred fetch.</summary>
+    public long? SqlStoreMs { get; set; }
+
+    public string SqlStoreFormatted => SqlStoreMs is long ms ? $"{ms} ms" : "--";
     public int? RowsCollected { get; set; }
     public string Status { get; set; } = "";
     public string? ErrorMessage { get; set; }
@@ -1449,6 +1546,41 @@ public class CollectorHealthRow
         ? $"{AvgDurationMs:F0} ms"
         : $"{AvgDurationMs / 1000:F1} s";
 
+    /* #12805: the figures the web's Collectors table carries beyond the health aggregate. Set by
+       ViewerDataService.ApplyCollectorCostAsync and null until it has read them, so a failed read shows no value, never 0. */
+    public double? P95DurationMs { get; set; }
+    public long? RowsStored { get; set; }
+    public long? RunsWithRows { get; set; }
+    internal DateTime? LastDeniedTime { get; set; }
+    internal long SessionMissingCount { get; set; }
+    internal string? CurrentStatus { get; set; }
+
+    public string P95DurationFormatted => P95DurationMs is not double p95 ? "--"
+        : p95 < 1000 ? $"{p95:F0} ms" : $"{p95 / 1000:F1} s";
+
+    /// <summary>#12805: <c>get_collection_health</c>'s <c>output_finding</c>, from the same shared formatter. Null until the cost read ran.</summary>
+    public string? OutputFinding =>
+        RowsStored is not long stored || string.Equals(HealthStatus, CollectorHealthClassifier.ExtensionMissing, StringComparison.Ordinal)
+            ? null
+            : CollectorHealthClassifier.FormatOutputFindingForCollector(
+                    CollectorName,
+                    stored, TotalRuns,
+                    CollectorHealthClassifier.DeniedSinceLastSuccess(PermissionDeniedCount, ErrorCount, LastSuccessTime, LastDeniedTime),
+                    NoteCount,
+                    faultedRuns: ErrorCount + SessionMissingCount,
+                    bandedNoPermissions: string.Equals(HealthStatus, CollectorHealthClassifier.NoPermissions, StringComparison.Ordinal),
+                    newestRunDidNotLook: CollectorHealthClassifier.IsDidNotLookNote(LatestRunNote))
+                is { Length: > 0 } finding ? finding : null;
+
+    /// <summary>#12805: <c>get_collection_health</c>'s <c>regression_finding</c>, from the same shared formatters.</summary>
+    public string? AnyRegressionFinding =>
+        RowsStored is not long stored ? null
+        : RegressedFromProductive
+            ? CollectorHealthClassifier.FormatRegressedFromProductiveFinding(stored, LastNonSkipTime, CurrentStatus)
+        : ProducedThenStopped
+            ? CollectorHealthClassifier.FormatProducedThenStoppedFinding(stored, LastProductiveTime, TrailingZeroRowSuccessRuns)
+        : null;
+
     public string LastSuccessFormatted => LastSuccessTime.HasValue
         ? ViewerTimeHelper.FormatForDisplay(LastSuccessTime.Value, "yyyy-MM-dd HH:mm:ss")
         : "Never";
@@ -1460,6 +1592,19 @@ public class CollectorHealthRow
     public string LastErrorFormatted => LastErrorTime.HasValue
         ? ViewerTimeHelper.FormatForDisplay(LastErrorTime.Value, "yyyy-MM-dd HH:mm:ss")
         : "";
+
+    /// <summary>#12805: the run time as <c>HH:MM</c> on the monitored server's clock, or null when the collector has none.</summary>
+    public string? RunAt { get; set; }
+
+    /// <summary>#12805: the next due time (UTC) of a collector with a run time, or null when it has none or is disabled.</summary>
+    public DateTime? NextRunUtc { get; set; }
+
+    public string NextRunFormatted => NextRunUtc.HasValue
+        ? ViewerTimeHelper.FormatForDisplay(NextRunUtc.Value, "yyyy-MM-dd HH:mm:ss")
+        : "";
+
+    /// <summary>#12805: set only when a day was skipped.</summary>
+    public string? SkippedDayNote { get; set; }
 
     /// <summary>
     /// The informational note plus its "all N runs" / "N of M runs" qualifier (#1837) and, for a persistently empty

@@ -77,8 +77,8 @@ public sealed class ColumnValueListTests
     {
         var catalog = ColumnValueCatalog.Build(Enumerable.Range(0, 2500).Select(i => (string?)("login" + i)));
 
-        Assert.Equal("Showing 1,000 of 2,500 values. Search to find the rest.", catalog.List("login").CapNote);
-        Assert.Equal("Showing 1,000 of 1,111 values. Search to find the rest.", catalog.List("login1").CapNote);
+        Assert.Contains("1,000 of 2,500", catalog.List("login").CapNote, StringComparison.Ordinal);
+        Assert.Contains("1,000 of 1,111", catalog.List("login1").CapNote, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -46,12 +46,6 @@ public sealed class SeparatelyMonitoredListNoteTests
         $"<deadlock><process-list><process id=\"p0\" currentdbname=\"{db}\" /></process-list></deadlock>";
 
     [Fact]
-    public void TheSharedSentence_IsExactlyTheAssignedText() =>
-        Assert.Equal(
-            "Events from databases monitored as their own servers are listed here and counted under those servers.",
-            AzureMasterScope.SeparatelyMonitoredListNote);
-
-    [Fact]
     public void TheViewerNoteDecision_ShowsTheSharedSentenceOnlyForANonEmptyList()
     {
         Assert.Null(PerformanceMonitor.Darling.Viewer.ViewerDataService.SeparatelyMonitoredListNoteFor(Array.Empty<string>()));

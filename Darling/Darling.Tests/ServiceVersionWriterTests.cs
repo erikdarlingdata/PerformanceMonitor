@@ -90,8 +90,8 @@ public sealed class ServiceVersionWriterTests
     public async Task TheFirstFailureWarns_AndEveryRetryAfterItLogsAtDebug()
     {
         var ct = TestContext.Current.CancellationToken;
-        /* Nothing listens on port 1, so every attempt fails at the connect without a store. */
-        await using var dataSource = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=x;Database=x;Timeout=2;Pooling=false");
+        /* The store closes every connection, so every attempt fails at the connect. */
+        await using var dataSource = NpgsqlDataSource.Create(FastFailingStore.Endpoint + ";Username=x;Database=x;Timeout=2;Pooling=false");
         var logger = new CapturingLogger();
         var writer = new DarlingServiceVersionWriter((retry, token) =>
             DarlingServiceVersionRecorder.RecordAsync(dataSource, logger, "HOST-A", "3.11.0", DateTime.UtcNow, token, retry));

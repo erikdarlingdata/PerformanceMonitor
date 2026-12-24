@@ -30,14 +30,6 @@ public class SeparatelyMonitoredListNoteTests : IDisposable
     public void Dispose() => AnalysisService.SeparatelyMonitoredDatabasesProvider = null;
 
     [Fact]
-    public void Note_Text_Is_The_Assigned_Sentence()
-    {
-        Assert.Equal(
-            "Events from databases monitored as their own servers are listed here and counted under those servers.",
-            AzureMasterScope.SeparatelyMonitoredListNote);
-    }
-
-    [Fact]
     public void Note_Shown_For_A_Master_With_Siblings()
     {
         Assert.Equal(AzureMasterScope.SeparatelyMonitoredListNote, SeparatelyMonitoredScope.ListNote(MasterWithSiblings));

@@ -150,7 +150,7 @@ public partial class MainWindow
                 }
 
                 var summaryLine = string.IsNullOrEmpty(state.Summary) ? "" : state.Summary + "\n";
-                border.ToolTip = summaryLine + "Click to acknowledge · Right-click for options";
+                border.ToolTip = summaryLine + "Click to acknowledge, right-click for options";
             }
             else
             {

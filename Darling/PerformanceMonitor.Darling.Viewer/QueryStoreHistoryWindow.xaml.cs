@@ -95,15 +95,15 @@ public partial class QueryStoreHistoryWindow : Window
                 var planCount = _historyData.Select(r => r.PlanId).Distinct().Count();
                 var first = ViewerTimeHelper.FormatForDisplay(_historyData.First().CollectionTime, "MM/dd HH:mm");
                 var last = ViewerTimeHelper.FormatForDisplay(_historyData.Last().CollectionTime, "MM/dd HH:mm");
-                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)} | " +
-                                   $"Total Executions: {totalExec:N0} | " +
+                SummaryText.Text = $"{PerformanceMonitor.Ui.HistorySampleSummary.Span(_historyData.Count, first, last)}, " +
+                                   $"Total Executions: {totalExec:N0}, " +
                                    (planCount > 1 ? $"{planCount} different plans" : "Single plan");
             }
             else
             {
                 /* #13021: a range the collector did not watch says so. A start older than raw can read the interval table. */
-                SummaryText.Text = await _dataService.EmptyRangeClaimAsync(_serverId, "query_store", _startUtc, _endUtc, readRaw: !QueryStoreIntervalWide.StartIsOlderThanRaw(_startUtc))
-                    ?? "No history data found for this query in the selected time range.";
+                PerformanceMonitor.Ui.EmptyState.SetMessage(SummaryText, await _dataService.EmptyRangeClaimAsync(_serverId, "query_store", _startUtc, _endUtc, readRaw: !QueryStoreIntervalWide.StartIsOlderThanRaw(_startUtc))
+                    ?? "No history data found for this query in this window.");
             }
 
             /* #13010: raw answered a range it holds only part of. */
@@ -232,7 +232,7 @@ public partial class QueryStoreHistoryWindow : Window
             var plan = await _dataService.GetQueryStorePlanTextAsync(_serverId, _databaseName, _queryId, rowPlanId);
             if (string.IsNullOrEmpty(plan))
             {
-                MessageBox.Show(this, "No Query Store plan was captured in the collected data for this plan ID.",
+                MessageBox.Show(this, "No plan stored for this plan ID.",
                     "Plan Not Found", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
@@ -274,7 +274,7 @@ public partial class QueryStoreHistoryWindow : Window
         if (string.IsNullOrEmpty(planXml))
         {
             InAppMessage.Show(this, "No Plan Available",
-                "No Query Store plan was captured in the collected data for this plan ID.");
+                "No plan stored for this plan ID.");
             return;
         }
 

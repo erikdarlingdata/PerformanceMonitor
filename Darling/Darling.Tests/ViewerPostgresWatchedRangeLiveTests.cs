@@ -58,7 +58,7 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
         ("LoadPgIoTrendAsync", "PgIoTrendNote", "No I/O samples for the busiest backend and context in this window.", false),
         ("LoadPgActivityTrendsAsync", "PgDatabaseTrendNote", "No differenced intervals for the busiest database in this window.", false),
         ("LoadPgActivityTrendsAsync", "PgQueryDurationTrendNote", "No statement recorded execution time in this window, so there is nothing to follow.", false),
-        ("LoadPgReplicationStatsAsync", "PgReplicationStatsNote", "No standby was streaming from this server in this window. On a REPLICA", false),
+        ("LoadPgReplicationStatsAsync", "PgReplicationStatsNote", "No standby was streaming from this server in this window.", false),
         ("LoadPgVacuumMainAsync", "PgSessionStatesNote", "No session held a transaction open", false),
         ("LoadPgVacuumMainAsync", "PgXminNote", "Nothing held the xmin horizon back in this window.", false),
         ("LoadPgVacuumMainAsync", "PgAutovacuumNote", "No table reported an autovacuum backlog in this window.", false),
@@ -87,7 +87,7 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
         ("LoadPgInstanceEventsAsync", "PgInstanceEventsNote", "No control-plane event was stored in this window.", true),
         ("LoadPgWaitStatsAsync", "PgWaitsNote", "No wait time was recorded for this server in this window.", true),
         ("LoadPgWaitTrendAsync", "PgWaitTrendNote", "There is no wait time to chart in this window.", true),
-        ("LoadPgReplicationStatsAsync", "PgReplicationStatsNote", "No standby was streaming from this server in this window. Aurora readers", true),
+        ("LoadPgReplicationStatsAsync", "PgReplicationStatsNote", "No standby was streaming from this server in this window.", true),
     ];
 
     /// <summary>Runs from the range's start to <paramref name="runsForPercent"/> of it. A null sentence keeps the healthy one.
@@ -129,21 +129,33 @@ FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, inte
                 note => Assert.All(panels, panel =>
                 {
                     var (text, hover) = note(panel.Note);
+                    var both = text + "\n" + hover;
                     /* An Aurora server never lists a standby, watched or not. A missing extension or grant is in the panel's own text (#13055). */
                     if (sentence is null || (runsForPercent > 0 && status is ("EXTENSION_MISSING" or "PERMISSIONS") && SetupNotes.ContainsKey(panel.Note)) || (aurora && panel.Note == "PgReplicationStatsNote"))
                     {
-                        /* The advice note opens with what the advice is built from. */
-                        Assert.StartsWith(panel.Healthy, panel.Note == "PgVacuumAdviceNote" ? text[Math.Max(0, text.Length - panel.Healthy.Length)..] : text, StringComparison.Ordinal);
+                        /* The advice note opens with what the advice is missing, so its answer can be in the help text. */
+                        if (panel.Note == "PgVacuumAdviceNote")
+                        {
+                            Assert.Contains(panel.Healthy, both, StringComparison.Ordinal);
+                        }
+                        else
+                        {
+                            Assert.StartsWith(panel.Healthy, text, StringComparison.Ordinal);
+                        }
                     }
                     else
                     {
                         /* These two say on their own that no run is recorded, and why a reader has none. */
                         var ownText = runsForPercent < 0 && panel.Note is ("PgTableBloatNote" or "PgIndexUsageNote");
-                        Assert.Contains(ownText ? "run is recorded for this server in this window" : sentence, text, StringComparison.Ordinal);
+                        Assert.Contains(ownText ? "run is recorded for this server in this window" : sentence, both, StringComparison.Ordinal);
                         Assert.DoesNotContain(panel.Healthy, text, StringComparison.Ordinal);
                         if (runsForPercent < 0 && SetupNotes.TryGetValue(panel.Note, out var setup))
                         {
                             Assert.Contains(setup, hover, StringComparison.Ordinal);
+                        }
+                        else
+                        {
+                            Assert.DoesNotContain(panel.Healthy, hover, StringComparison.Ordinal);
                         }
                     }
                 }));
@@ -151,7 +163,7 @@ FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, inte
     }
 
     private static async Task LoadAsync(
-        string engineKind, string[] loads, DateTime start, DateTime end, Func<NpgsqlConnection, CancellationToken, Task> seed, Action<Func<string, (string Text, string? Hover)>> check)
+        string engineKind, string[] loads, DateTime start, DateTime end, Func<NpgsqlConnection, CancellationToken, Task> seed, Action<Func<string, (string Text, string Hover)>> check)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live viewer watched range test.");
@@ -198,7 +210,11 @@ FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, inte
                             await (Task)method.Invoke(tab, arguments)!;
                         }
 
-                        check(name => tab.FindName(name) is TextBlock block ? (block.Text, (block.ToolTip as TextBlock)?.Text) : throw new InvalidOperationException(name));
+                        check(name =>
+                        {
+                            var block = (TextBlock)tab.FindName(name);
+                            return (block.Text, System.Windows.Automation.AutomationProperties.GetHelpText(block));
+                        });
                     }
                     finally
                     {

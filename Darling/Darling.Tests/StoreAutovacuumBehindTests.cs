@@ -74,10 +74,10 @@ public sealed class StoreAutovacuumBehindTests
         var h = new DarlingSelfAlertTests.Harness();
         var e = h.Build();
 
-        /* Between two true reads: a null reading and a read against a store that refuses the connection. The count survives both. */
+        /* Between two true reads: a null reading and a read against a store that closes the connection. The count survives both. */
         await e.ApplyAutovacuumBehindAsync(Behind(), true, Ct);
         await e.ApplyAutovacuumBehindAsync(null, true, Ct);
-        await using (var dead = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=x;Timeout=2;Pooling=false"))
+        await using (var dead = NpgsqlDataSource.Create(FastFailingStore.Endpoint + ";Username=x;Timeout=2;Pooling=false"))
         {
             await e.EvaluateAutovacuumBehindAsync(dead, true, Ct);
         }
@@ -88,7 +88,7 @@ public sealed class StoreAutovacuumBehindTests
 
         /* A standing alert is not resolved by a failed read either. */
         await e.ApplyAutovacuumBehindAsync(null, true, Ct);
-        await using (var dead = NpgsqlDataSource.Create("Host=127.0.0.1;Port=1;Username=x;Timeout=2;Pooling=false"))
+        await using (var dead = NpgsqlDataSource.Create(FastFailingStore.Endpoint + ";Username=x;Timeout=2;Pooling=false"))
         {
             await e.EvaluateAutovacuumBehindAsync(dead, true, Ct);
         }

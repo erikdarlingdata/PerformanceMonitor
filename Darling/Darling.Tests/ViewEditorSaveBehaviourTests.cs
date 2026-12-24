@@ -23,6 +23,9 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class ViewEditorSaveBehaviourTests
 {
+    /* The harness runs every case in one go, so one Node process serves the class (#13088). */
+    private static readonly Lazy<JsonElement> Result = new(Run);
+
     private static JsonElement Run()
     {
         var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
@@ -60,7 +63,7 @@ public sealed class ViewEditorSaveBehaviourTests
     [InlineData("notebook")]
     public void SavingAWarnedNewViewAgain_UpdatesTheSavedView_AndDoesNotCreateATwin(string composer)
     {
-        var run = Run().GetProperty(composer);
+        var run = Result.Value.GetProperty(composer);
 
         Assert.Equal(new[] { "POST /api/views" }, run.GetProperty("afterFirst").EnumerateArray().Select(x => x.GetString()!).ToArray());
         /* The second press is a PUT to the id the first save returned, at the version it returned: no second POST. */
@@ -75,7 +78,7 @@ public sealed class ViewEditorSaveBehaviourTests
     [Fact]
     public void ThePreview_ShowsTheDashForAStateOnlyRowsStoredZeros_AndTheNumbersOfAMeasuredRow()
     {
-        var preview = Run().GetProperty("preview");
+        var preview = Result.Value.GetProperty("preview");
         var strips = string.Join(" | ", preview.GetProperty("strips").EnumerateArray().Select(s => s.GetString()));
         var rows = preview.GetProperty("rows").EnumerateArray().Select(r => r.EnumerateArray().Select(c => c.GetString()!).ToArray()).ToArray();
         Assert.True(rows.Length == 2, "the preview drew " + rows.Length + " rows; strips: " + strips);

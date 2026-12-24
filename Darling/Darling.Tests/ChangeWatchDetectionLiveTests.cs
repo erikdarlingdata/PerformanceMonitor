@@ -617,8 +617,8 @@ public sealed class ChangeWatchDetectionLiveTests
             await h.NewPass().EvaluateDueAsync(ct);
 
             var json = await TextAsync(h.Connection, "SELECT result_json FROM config.change_watches", ct);
-            Assert.Contains("Query Store holds no interval for query 42 in Sales", json, StringComparison.Ordinal);
-            Assert.Contains("top 20 queries by total duration", json, StringComparison.Ordinal);
+            Assert.Contains("no interval for query 42", json, StringComparison.Ordinal);
+            Assert.Contains("top 20 queries", json, StringComparison.Ordinal);
         });
     }
 

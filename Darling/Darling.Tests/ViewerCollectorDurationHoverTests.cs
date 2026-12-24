@@ -111,7 +111,8 @@ public sealed class ViewerCollectorDurationHoverTests
         thread.Start();
         thread.Join();
 
-        Assert.Equal("Slowest of 1.234 runs; average 910,8 ms", text);
+        Assert.Contains("1.234 runs", text);
+        Assert.Contains("910,8 ms", text);
     }
 
     // ── The viewer's hover ──

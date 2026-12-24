@@ -35,9 +35,6 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// </summary>
 public partial class SettingsWindow : Window
 {
-    /// <summary>#6875: the Identity Capacity bars as loaded. The window shows only the switch, and a Save writes these back.</summary>
-    private int _identityCapacityWarningPercent = 70;
-    private int _identityCapacityCriticalPercent = 90;
     /* #7611 (V245): the Database Protection ages. Held from the loaded row as the fallback for a save; the three boxes beside the overdue alerts edit them. */
     private int _backupOverdueThresholdHours = 168;
     private int _logBackupOverdueThresholdMinutes = 60;
@@ -138,7 +135,10 @@ public partial class SettingsWindow : Window
         PlanContentRetentionDaysTextBox.Text = ServiceSeedSettings.DefaultRetentionDays.ToString(CultureInfo.InvariantCulture);
         ComposeStatementTimeoutSecondsTextBox.Text = ServiceSeedSettings.DefaultTimeoutSeconds.ToString(CultureInfo.InvariantCulture);
         PlanXmlCompressionComboBox.SelectedItem = ServiceSeedSettings.DefaultCompression;
-        ServiceSeedSettingsHelp.Text = ServiceSeedSettings.HelpText;
+        ServiceSeedSettingsHelp.Text = ServiceSeedSettings.LimitsText;
+        PlanContentRetentionDaysTextBox.ToolTip = ServiceSeedSettings.HelpText;
+        ComposeStatementTimeoutSecondsTextBox.ToolTip = ServiceSeedSettings.HelpText;
+        PlanXmlCompressionComboBox.ToolTip = ServiceSeedSettings.HelpText;
 
         /* Manage Mute Rules writes the shared Postgres config; needs a live store connection. */
         ManageMuteRulesButton.IsEnabled = _dataService is not null;
@@ -442,8 +442,8 @@ public partial class SettingsWindow : Window
         }
 
         CollectionStatusText.Text = _paused
-            ? "Status: Paused (the Darling service is not collecting)"
-            : "Status: Collecting (managed by the Darling service)";
+            ? "Status: Paused"
+            : "Status: Collecting";
         /* The "_" keeps Alt+L alive across the state swap — see the XAML for why the key is on
            "Collection" (the word both states share) rather than on the verb. */
         PauseResumeButton.Content = _paused ? "Resume Co_llection" : "Pause Co_llection";
@@ -995,9 +995,8 @@ public partial class SettingsWindow : Window
         AlertLogBackupOverdueCheckBox.IsChecked = r.LogBackupOverdueEnabled;
         AlertCheckDbOverdueCheckBox.IsChecked = r.CheckDbOverdueEnabled;
         AlertIdentityCapacityCheckBox.IsChecked = r.IdentityCapacityEnabled;
-        /* #6875: the two bars have no box here (update_alert_settings and the threshold overrides set them), so a Save carries the loaded values back unchanged. */
-        _identityCapacityWarningPercent = r.IdentityCapacityWarningPercent;
-        _identityCapacityCriticalPercent = r.IdentityCapacityCriticalPercent;
+        AlertIdentityCapacityWarningBox.Text = r.IdentityCapacityWarningPercent.ToString(CultureInfo.InvariantCulture);
+        AlertIdentityCapacityCriticalBox.Text = r.IdentityCapacityCriticalPercent.ToString(CultureInfo.InvariantCulture);
         _backupOverdueThresholdHours = r.BackupOverdueThresholdHours;
         _logBackupOverdueThresholdMinutes = r.LogBackupOverdueThresholdMinutes;
         _checkDbOverdueThresholdHours = r.CheckDbOverdueThresholdHours;
@@ -1139,8 +1138,6 @@ public partial class SettingsWindow : Window
             LogBackupOverdueEnabled = AlertLogBackupOverdueCheckBox.IsChecked == true,
             CheckDbOverdueEnabled = AlertCheckDbOverdueCheckBox.IsChecked == true,
             IdentityCapacityEnabled = AlertIdentityCapacityCheckBox.IsChecked == true,
-            IdentityCapacityWarningPercent = _identityCapacityWarningPercent,
-            IdentityCapacityCriticalPercent = _identityCapacityCriticalPercent,
             BackupOverdueThresholdHours = _backupOverdueThresholdHours,
             LogBackupOverdueThresholdMinutes = _logBackupOverdueThresholdMinutes,
             CheckDbOverdueThresholdHours = _checkDbOverdueThresholdHours,
@@ -1276,6 +1273,11 @@ public partial class SettingsWindow : Window
         }
         if (WholeNumberBox(AlertLongRunningQueryThresholdBox, 1, int.MaxValue, "Long-running queries over (minutes)", errors, out var lrqValue))
             row.LongRunningQueryThresholdMinutes = lrqValue;
+        /* #12805: the same limit the web and update_alert_settings give these lists. */
+        if (LongRunningQueryExclusions.Refusal(AlertLrqExcludedProgramNamePrefixesBox.Text.Split(','), "Excluded program name prefixes") is { } tooManyPrefixes)
+            errors.Add(tooManyPrefixes, AlertLrqExcludedProgramNamePrefixesBox);
+        if (LongRunningQueryExclusions.Refusal(AlertLrqExcludedLoginsBox.Text.Split(','), "Excluded logins") is { } tooManyLogins)
+            errors.Add(tooManyLogins, AlertLrqExcludedLoginsBox);
         if (WholeNumberBox(AlertLongRunningQueryMaxResultsBox, 1, 1000, "Long-running queries return up to (results)", errors, out var lrqmaxValue))
             row.LongRunningQueryMaxResults = lrqmaxValue;
         if (WholeNumberBox(AlertTempDbSpaceThresholdBox, 1, 100, "tempdb space usage over (%)", errors, out var tdbValue))
@@ -1393,6 +1395,18 @@ public partial class SettingsWindow : Window
             row.FileGrowthVolumePercent = vpctValue;
         if (WholeNumberBox(AlertFileGrowthLookbackMinutesBox, 5, 1440, "Database file growth averaged over (min)", errors, out var lookValue))
             row.FileGrowthLookbackMinutes = lookValue;
+        /* #12805: the service clamps warning to 1..100 and critical to warning..100, so a value outside that is refused here. */
+        var identityWarningOk = int.TryParse(AlertIdentityCapacityWarningBox.Text, out var identityWarning) && identityWarning is >= 1 and <= 100;
+        if (identityWarningOk)
+            row.IdentityCapacityWarningPercent = identityWarning;
+        else
+            errors.Add("Identity column warning percent must be a whole number from 1 to 100.", AlertIdentityCapacityWarningBox);
+        if (int.TryParse(AlertIdentityCapacityCriticalBox.Text, out var identityCritical) && identityCritical <= 100
+            && identityCritical >= (identityWarningOk ? identityWarning : 1))
+            row.IdentityCapacityCriticalPercent = identityCritical;
+        else
+            errors.Add("Identity column critical percent must be a whole number up to 100 and not below the warning percent.", AlertIdentityCapacityCriticalBox);
+
         if (WholeNumberBox(AlertLongRunningJobMultiplierBox, 2, 20, "Agent jobs running over (x historical average)", errors, out var multValue))
             row.LongRunningJobMultiplier = multValue;
         /* #10165: the absolute limit. A refused box stops the save instead of resetting to 0, which would silently turn the limit off. */
@@ -1581,6 +1595,8 @@ public partial class SettingsWindow : Window
         AlertLongRunningJobMultiplierBox.Text = "3";
         AlertLongRunningJobMaxMinutesBox.Text = "0";
         AlertFailedJobLookbackBox.Text = "60";
+        AlertIdentityCapacityWarningBox.Text = "70";
+        AlertIdentityCapacityCriticalBox.Text = "90";
         AlertBackupOverdueHoursBox.Text = "168";
         AlertLogBackupOverdueMinutesBox.Text = "60";
         AlertCheckDbOverdueHoursBox.Text = "336";
@@ -1881,6 +1897,8 @@ public partial class SettingsWindow : Window
         AlertLongRunningJobMaxMinutesBox.IsEnabled = enabled;
         AlertFailedJobCheckBox.IsEnabled = enabled;
         AlertIdentityCapacityCheckBox.IsEnabled = enabled;
+        AlertIdentityCapacityWarningBox.IsEnabled = enabled;
+        AlertIdentityCapacityCriticalBox.IsEnabled = enabled;
         AlertFailedJobLookbackBox.IsEnabled = enabled;
         UpdateAlertPreviewText();
     }
@@ -2420,7 +2438,7 @@ public partial class SettingsWindow : Window
             }
             else
             {
-                MessageBox.Show($"Failed to send test email:\n\n{error}", "Test Email Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show($"Failed to send test email:\n\n{error}\n\nCheck the SMTP server, port and login on the Delivery tab in Settings.", "Test Email Failed", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
         finally
@@ -2513,12 +2531,12 @@ public partial class SettingsWindow : Window
             }
             else
             {
-                MessageBox.Show($"Failed to send PagerDuty test notification:\n\n{error}", "Test Webhook Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show($"Failed to send PagerDuty test notification:\n\n{error}\n\nCheck the PagerDuty routing key on the Delivery tab in Settings.", "Test Webhook Failed", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"Failed to send PagerDuty test notification:\n\n{ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show($"Failed to send PagerDuty test notification:\n\n{ex.Message}\n\nCheck the PagerDuty routing key on the Delivery tab in Settings.", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -2549,12 +2567,12 @@ public partial class SettingsWindow : Window
             }
             else
             {
-                MessageBox.Show($"Failed to send Teams test notification:\n\n{error}", "Test Webhook Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show($"Failed to send Teams test notification:\n\n{error}\n\nCheck the Teams webhook URL on the Delivery tab in Settings.", "Test Webhook Failed", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"Failed to send Teams test notification:\n\n{ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show($"Failed to send Teams test notification:\n\n{ex.Message}\n\nCheck the Teams webhook URL on the Delivery tab in Settings.", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -2585,12 +2603,12 @@ public partial class SettingsWindow : Window
             }
             else
             {
-                MessageBox.Show($"Failed to send Slack test notification:\n\n{error}", "Test Webhook Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show($"Failed to send Slack test notification:\n\n{error}\n\nCheck the Slack webhook URL on the Delivery tab in Settings.", "Test Webhook Failed", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"Failed to send Slack test notification:\n\n{ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show($"Failed to send Slack test notification:\n\n{ex.Message}\n\nCheck the Slack webhook URL on the Delivery tab in Settings.", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -2649,12 +2667,12 @@ public partial class SettingsWindow : Window
             }
             else
             {
-                MessageBox.Show($"Failed to send generic webhook test notification:\n\n{error}", "Test Webhook Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageBox.Show($"Failed to send generic webhook test notification:\n\n{error}\n\nCheck the generic webhook URL on the Delivery tab in Settings.", "Test Webhook Failed", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
         catch (Exception ex)
         {
-            MessageBox.Show($"Failed to send generic webhook test notification:\n\n{ex.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show($"Failed to send generic webhook test notification:\n\n{ex.Message}\n\nCheck the generic webhook URL on the Delivery tab in Settings.", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally
         {
@@ -2762,7 +2780,7 @@ public partial class SettingsWindow : Window
            the dialog's banner already said could not happen. */
         if (_dataService is not null && _dataService.IsReadOnly)
         {
-            InAppMessage.Show(this, "Settings", "Your viewer preferences were saved. The monitoring settings are read-only on this seat, so they were left as they are.");
+            InAppMessage.Show(this, "Settings", "Your viewer preferences were saved. This is a read-only connection, so the monitoring settings were left as they are.");
             return;
         }
 

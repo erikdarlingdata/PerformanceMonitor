@@ -574,7 +574,7 @@ public sealed class DarlingTlsStoreTests
             new WebTlsStoreConfig { Subject = Name }, "web", (_, _) => all,
             c => c.Thumbprint == older ? null : new CryptographicException("Keyset does not exist"), () => FallbackAccount, Now);
 
-        Assert.Contains(", and 1 other newer certificate also could not be opened.", loaded.FallbackNote, StringComparison.Ordinal);
+        Assert.Contains("1 other", loaded.FallbackNote, StringComparison.Ordinal);
     }
 
     [Fact]

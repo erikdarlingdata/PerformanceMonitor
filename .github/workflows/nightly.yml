@@ -595,12 +595,11 @@ jobs:
     # re-dispatch (from_schedule=true) runs only when dev changed in the last 24h.
     if: (needs.check.outputs.has_changes == 'true' || inputs.from_schedule != true) && inputs.map_only != true && inputs.firstcall_job_only != true
     runs-on: windows-latest
-    # Cold pg-runtime fetch + the fetched build + one shard of the live-PG suite. From numbers (#9015, #10394): the job runs
-    # 5.5 to 7.9 minutes longer than the test step (6.7 on every leg of run 47227216511, 12-03). Those setup numbers were
-    # measured when each leg restored and built Darling.Tests itself, so they are an upper bound for a leg that fetches the
-    # build from build-darling (#10404). 65 minutes is the 44-minute step plus that setup with 13 minutes to spare, and
-    # still bounds a cluster that never comes up (pg_ctl -w).
-    timeout-minutes: 65
+    # Cold pg-runtime fetch + the fetched build + one shard of the live-PG suite. The test step has its own 44 minutes, and the
+    # rest of the job took 1.1 to 1.6 minutes on every leg of run 51616161903 (12-24), so 50 leaves the uploads over 4 minutes
+    # after a step timeout. When the runner itself is lost, no step timeout fires and this limit is what ends the job: at 65 one
+    # lost runner held a nightly for over an hour (#13073). It also bounds a cluster that never comes up (pg_ctl -w).
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -767,7 +766,7 @@ jobs:
       # outgrown the weights table last rebuilt in #11715, which left the slowest leg 17 to 18% over the mean by the fitted model. The table
       # is now the mean of those two runs: replayed on each run it leaves the six legs within 2% of each other, and packing one
       # run with the table built from the other leaves the slowest leg 6 to 11% over the mean, about 30.7 minutes. 30.7 is 70%
-      # of 44, the bar. The job's timeout is 65: the job runs 5.5 to 7.9 minutes longer than the step. A job timeout would
+      # of 44, the bar. The job's timeout is 50, above this one: a job timeout would
       # cancel the job and leave the uploads pending; a step timeout fails only this step.
       - name: Run Darling PG tests
         timeout-minutes: 44
