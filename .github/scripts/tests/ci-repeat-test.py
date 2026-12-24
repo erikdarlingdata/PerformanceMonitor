@@ -390,12 +390,13 @@ r = w.start()
 check("a shared const taken back since the earlier run is still a changed const", (used(r), "TestA" in r["ran"]), (False, True))
 
 TWO_LINES = '    public const string Sql =\n        "{}";'
-for name, before, after in (("edited", "one", "two"), ("taken back", "one", "base")):
+for name, before, after in (("edited", "base", "two"), ("taken back", "one", "base")):
     w = world(f"const-continued-{after}")
     w.edit("dev", SHARED, 5, TWO_LINES.format("base"))
     w.git("checkout", "-q", "pr")
     w.git("merge", "-q", "-m", "m", "dev")
-    w.edit("pr", SHARED, 6, f'        "{before}";')
+    if before != "base":
+        w.edit("pr", SHARED, 6, f'        "{before}";')
     w.edit("pr", SHARED, 25, "// pr")
     w.start()
     w.finish("success")
@@ -418,7 +419,7 @@ check("the linked file is counted", "for the 1 files changed since and the 1 fil
 
 w = world("linked-declared-on-dev")
 w.edit("pr", C, 5, "// pr")
-w.edit("dev", B, 7, "public class Bravo {")
+w.edit("dev", B, 30, "public class Bravo {")  # below the fix, so no hunk header shows it
 w.git("checkout", "-q", "pr")
 w.git("merge", "-q", "-m", "m", "dev")
 w.edit("pr", A, 9, "var x = Bravo.Run();")
@@ -442,10 +443,10 @@ FOO_COVERS = {"FooTests": [], "FooMate": [], "FooUser": [FOO_BASE], "FooOther": 
 FOO_MAP = {**MAP, "files": FOO_FILES, "classes": {**MAP["classes"], "darling": {**MAP["classes"]["darling"], **{
     c: {"own": FOO_FILES.index(FOO if c == "FooTests" else TESTS), "files": [FOO_FILES.index(f) for f in fs], "seconds": 60.0}
     for c, fs in FOO_COVERS.items()}}}}
-FOO_CATALOG = {**CATALOG, "files": {FOO: {"suite": "darling", "classes": ["FooTests"], "tests": ["FooTests"], "safe": True}},
+FOO_CATALOG = {**CATALOG, "files": {FOO: {"suite": "darling", "classes": ["FooNew", "FooTests"], "tests": ["FooNew", "FooTests"], "safe": True}},
                "classes": {**CATALOG["classes"], "darling": {**CATALOG["classes"]["darling"], "FooTests": {"Collection=foo"},
-                                                             "FooMate": {"Collection=foo"}, "FooUser": set(), "FooOther": set()}},
-               "darling_weights": {**CATALOG["darling_weights"], **{c: 60 for c in FOO_COVERS}}}
+                                                             "FooMate": {"Collection=foo"}, "FooNew": set(), "FooUser": set(), "FooOther": set()}},
+               "darling_weights": {**CATALOG["darling_weights"], "FooNew": 60, **{c: 60 for c in FOO_COVERS}}}
 FOO_START = {"test_map": FOO_MAP, "catalog": FOO_CATALOG}
 w = world("own-tests")
 w.write("dev", {FOO: "// foo\n", FOO_BASE: "// base\n"})
@@ -457,8 +458,11 @@ w.finish("success")
 w.edit("pr", B, 20, "// fix")
 r = w.start(**FOO_START)
 check("the classes in the pull request's test files, their collection mates and the users of its test helpers run", r["ran"],
-      ["FooMate", "FooTests", "FooUser", "GuardD", "GuardL", "TestAB", "TestB"])
+      ["FooMate", "FooNew", "FooTests", "FooUser", "GuardD", "GuardL", "TestAB", "TestB"])
 check("they are counted as their own reason", "3 are in or use test files of this pull request" in r["repeat_note"], True)
+w.finish("success")
+check("they run when only dev was merged too, also a class the map does not hold", w.start(**FOO_START)["ran"],
+      ["FooMate", "FooNew", "FooTests", "FooUser", "GuardD", "GuardL"])
 
 # --- a plan with no class list ----------------------------------------------------------------------------------------
 w = world("no-map")
