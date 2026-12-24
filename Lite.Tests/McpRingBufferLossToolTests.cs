@@ -314,6 +314,45 @@ VALUES ($1, $2, $3, $4, $2, 'rpc_completed', 'testdb', 'EXEC p', 5000000)",
         }
     }
 
+    /* #13034: the event reads say the same clause in their message, and a watched window that lost nothing keeps its plain sentence. */
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EmptyEventReads_SayAnUncountedSpanInTheirMessage(bool uncounted)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedDeadlockAsync(Anchor.AddDays(-3));
+        await SeedBlockedReportAsync(Anchor.AddDays(-3));
+        for (var minutes = 24 * 60; minutes >= 0; minutes -= 10)
+        {
+            var note = uncounted && minutes == 120 ? UncountedNote : null;
+            await SeedRunAsync(DeadlocksCollector.Instance.Name, Anchor.AddMinutes(-minutes), note);
+            await SeedRunAsync(BlockedProcessReportCollector.Instance.Name, Anchor.AddMinutes(-minutes), note);
+        }
+
+        foreach (var (answer, quiet) in new[]
+        {
+            (await McpBlockingTools.GetBlockedProcessReports(Service(), _serverManager, ServerName, 24, 15, as_of: AsOf), "No blocked process reports found in this window"),
+            (await McpBlockingTools.GetDeadlocks(Service(), _serverManager, ServerName, 24, 15, as_of: AsOf), "No deadlocks found in this window"),
+            (await McpBlockingTools.GetDeadlockDetail(Service(), _serverManager, ServerName, 24, 5, as_of: AsOf), "No deadlock XML available in this window"),
+            (await McpBlockingTools.GetBlockedProcessXml(Service(), _serverManager, ServerName, 24, 5, as_of: AsOf), "No blocked process report XML available in this window"),
+        })
+        {
+            var root = Root(answer);
+            var message = root.GetProperty("message").GetString()!;
+            Assert.Equal(uncounted, root.GetProperty("hints").TryGetProperty("ring_buffer_loss", out _));
+            if (uncounted)
+            {
+                Assert.StartsWith(quiet + ", but the collector run at ", message, StringComparison.Ordinal);
+                Assert.Contains("different capture session", message, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.Equal(quiet + ".", message);
+            }
+        }
+    }
+
     [Fact]
     public async Task GetBlockingTrend_WithRowsAndLoss_TopLevelKey()
     {

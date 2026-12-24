@@ -266,6 +266,43 @@ VALUES ($1,$2,$3,$4,$2,'rpc_completed','testdb',5000000,'EXEC p')",
             }
         });
 
+    /* #13034: the event reads say the same clause in their message, and a watched window that lost nothing keeps its plain sentence. */
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EmptyEventReads_SayAnUncountedSpanInTheirMessage_AgainstDevPostgres(bool uncounted) =>
+        await RunAsync("events-restart-" + uncounted, async (c, ds, name, end) =>
+        {
+            for (var hours = 0; hours <= 24; hours++)
+            {
+                var note = uncounted && hours == 3 ? UncountedNote : null;
+                await SeedRunAsync(DeadlocksCollector.Instance.Name, end.AddHours(-hours).AddMinutes(-2), note, c, name);
+                await SeedRunAsync(BlockedProcessReportCollector.Instance.Name, end.AddHours(-hours).AddMinutes(-2), note, c, name);
+            }
+
+            foreach (var (answer, quiet) in new[]
+            {
+                (await DarlingMcpBlockingTools.GetBlocking(ds, name, 24, 15, as_of: AsOf(end)), "No blocking events found in this window"),
+                (await DarlingMcpBlockingTools.GetDeadlocks(ds, name, 24, 15, as_of: AsOf(end)), "No deadlocks found in this window"),
+                (await DarlingMcpBlockingTools.GetDeadlockDetail(ds, name, 24, 5, as_of: AsOf(end)), "No deadlock XML available in this window"),
+                (await DarlingMcpBlockingTools.GetBlockedProcessXml(ds, name, 24, 5, as_of: AsOf(end)), "No blocked process report XML available in this window"),
+            })
+            {
+                var root = Parse(answer);
+                var message = root.GetProperty("message").GetString()!;
+                Assert.Equal(uncounted, root.GetProperty("hints").TryGetProperty("ring_buffer_loss", out _));
+                if (uncounted)
+                {
+                    Assert.StartsWith(quiet + ", but the collector run at ", message, StringComparison.Ordinal);
+                    Assert.Contains("different capture session", message, StringComparison.Ordinal);
+                }
+                else
+                {
+                    Assert.Equal(quiet + ".", message);
+                }
+            }
+        });
+
     [Fact]
     public async Task GetBlockingTrend_WithRowsAndLoss_TopLevelKey_AgainstDevPostgres() =>
         await RunAsync("trend-rows", async (c, ds, name, end) =>
