@@ -150,16 +150,18 @@ public static class PgIndexCandidateComposition
         return sources.All(s => s.State == "not_collected") ? "not_collected" : "empty";
     }
 
-    /// <summary>The MCP message for a status: the window, and the sources that were not read clean.</summary>
-    public static string StatusMessage(string status, IReadOnlyList<SourceResult> sources, int hoursBack, DateTime end)
+    /// <summary>The MCP message for a status: the window, and the sources that were not read clean. <paramref name="notWatched"/> (#13018) says
+    /// which part of the range a source watched and replaces the true negative.</summary>
+    public static string StatusMessage(string status, IReadOnlyList<SourceResult> sources, int hoursBack, DateTime end, string? notWatched = null)
     {
         var cannot = sources.Where(s => s.State is "not_collected" or "precondition" or "unavailable").Select(s => s.Name).ToList();
         var tail = cannot.Count == 0 ? "" : $" Not read clean: {string.Join(", ", cannot)} (see sources).";
         return status switch
         {
             "ok" => $"Index candidates for the {hoursBack}-hour window ending {Format(end)}, none checked against the planner.{tail}",
+            "empty" when notWatched is not null => $"No index candidate in the {hoursBack}-hour window ending {Format(end)}. {notWatched}{tail}",
             "empty" => $"Every source that can run read clean in the {hoursBack}-hour window ending {Format(end)} and found no index candidate, so this is a true negative for those sources.{tail}",
-            _ => $"No index candidate in the {hoursBack}-hour window ending {Format(end)}, and this is NOT an all-clear: {string.Join("; ", sources.Select(s => $"{s.Name} {s.State}"))}.{tail}",
+            _ => $"No index candidate in the {hoursBack}-hour window ending {Format(end)}, and this is NOT an all-clear: {string.Join("; ", sources.Select(s => $"{s.Name} {s.State}"))}.{(notWatched is null ? "" : " " + notWatched)}{tail}",
         };
     }
 }

@@ -60,6 +60,15 @@ internal readonly record struct McpWindowNotice(string? EffectiveStart, bool Win
         return at < 0 ? text : QuietUnlessCut(factual: text[..(at + factualEnd.Length)], coveredClaim: text[(at + factualEnd.Length)..]);
     }
 
+    /// <summary>The sentence an <c>unavailable</c> text ends on (#13018): why nothing was watched, else <paramref name="otherwise"/>.</summary>
+    internal string WatchSentenceOr(string otherwise) => WatchSentence ?? otherwise;
+
+    /// <summary>
+    /// This notice for an <c>unavailable</c> answer (#13018). A slow collector's last run before the range counts as watching it, but no
+    /// row of the range was read, so <c>all_clear</c> is left out there.
+    /// </summary>
+    internal McpWindowNotice WithoutAllClear() => WindowState == "all_clear" ? this with { WindowState = null } : this;
+
     /// <summary>Adds the window keys to hints built by hand: none for a failed probe, the watched-range keys only when it was judged (#12948).</summary>
     internal void AddTo(IDictionary<string, object?> hints)
     {

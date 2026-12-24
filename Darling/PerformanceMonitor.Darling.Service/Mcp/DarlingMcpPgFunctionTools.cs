@@ -81,7 +81,8 @@ public sealed class DarlingMcpPgFunctionTools
                 () => DarlingMcpWindowNotice.Probe(postgres, CollectorTable, resolved.ServerName, start, windowEnd, cancellationToken),
                 start, windowEnd, CollectorTable,
                 "The totals cover only the captures that exist.",
-                emptyAnswer: page.Rows.Count == 0, cancellationToken: cancellationToken);
+                emptyAnswer: page.Rows.Count == 0, cancellationToken: cancellationToken,
+                watched: DarlingMcpWindowNotice.WatchedByTable(postgres, CollectorTable, resolved.ServerName, start, windowEnd, null, cancellationToken));
             var trackFunctions = await DarlingPgFunctionStatsReader.GetTrackFunctionsAsync(postgres, resolved.ServerId, windowEnd, cancellationToken);
 
             if (page.Rows.Count == 0)
@@ -109,13 +110,15 @@ public sealed class DarlingMcpPgFunctionTools
                     answer = cleanRun is { } ranAt
                         ? McpHelpers.Status(
                             "empty",
-                            $"No function activity{where} in the {hours_back}-hour window ending {Format(windowEnd)}. The pg_function_stats collector completed a clean run at {Format(ranAt)}. {setting} " +
-                            "A function needs two captures in the window before its activity is counted.",
+                            notice.QuietUnlessCut(
+                                factual: $"No function activity{where} in the {hours_back}-hour window ending {Format(windowEnd)}",
+                                coveredClaim: ".",
+                                tail: $" The pg_function_stats collector completed a clean run at {Format(ranAt)}. {setting} A function needs two captures in the window before its activity is counted."),
                             notice.AsHints())
                         : McpHelpers.Status(
                             "unavailable",
-                            $"No pg_function_stats capture{where} in the {hours_back}-hour window ending {Format(windowEnd)}, and no clean run of the collector is logged in it. {setting} get_collection_log shows its runs.",
-                            notice.AsHints());
+                            $"No pg_function_stats capture{where} in the {hours_back}-hour window ending {Format(windowEnd)}, and no clean run of the collector is logged in it. {notice.WatchSentenceOr("")}{(notice.WatchSentence is null ? "" : " ")}{setting} get_collection_log shows its runs.",
+                            notice.WithoutAllClear().AsHints());
                 }
 
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd,

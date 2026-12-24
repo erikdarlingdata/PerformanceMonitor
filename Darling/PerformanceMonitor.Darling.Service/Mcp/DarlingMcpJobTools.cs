@@ -225,7 +225,7 @@ public sealed class DarlingMcpJobTools
             var notice = DarlingServerResolver.WebAllowedServerIds is not null ? McpWindowNotice.Unavailable : await DarlingMcpWindowNotice.ReadEventAsync(
                 () => DataWindowFloor.GetAsync(postgres, [source], scopedNames, requestedStart, windowEnd, McpCommandDeadlines.ReadSeconds, cancellationToken),
                 rows.Count > 0 ? rows[^1].RunDateTimeUtc : null, requestedStart, windowEnd, "job_history", emptyAnswer: rows.Count == 0, cancellationToken: cancellationToken,
-                /* #12948: one named server is judged. A fleet answer has no single collector to judge. */
+                /* #12948: one named server is judged here, the fleet below (#13018). */
                 watched: scopedNames is [var scopedName] ? DarlingMcpWindowNotice.WatchedByTable(postgres, "job_history", scopedName, requestedStart, windowEnd, null, cancellationToken) : null);
 
             if (rows.Count == 0)
@@ -245,7 +245,14 @@ public sealed class DarlingMcpJobTools
 
                 /* An empty answer is where "the Agent was stopped" matters most, so its hints carry the Agent state too. */
                 var emptyHints = new Dictionary<string, object?>();
+                List<Dictionary<string, object?>>? notWatched = null;
+                if (scope is null)
+                {
+                    (notice, notWatched) = await JudgeFleetAsync(postgres, notice, answerNames, requestedStart, windowEnd, cancellationToken);
+                }
+
                 notice.AddTo(emptyHints);
+                if (notWatched is { Count: > 0 }) emptyHints["servers_not_watched"] = notWatched;
                 await AddAgentStateAsync(postgres, emptyHints, scope, answerNames, windowEnd, cancellationToken);
                 return McpHelpers.WatchedStatus(McpHelpers.Status("empty", notice.QuietUnlessCut(factual: "No job runs matched in the requested time range", coveredClaim: "."), emptyHints));
             }
@@ -296,6 +303,62 @@ public sealed class DarlingMcpJobTools
         {
             return McpHelpers.FormatError("get_job_history", ex);
         }
+    }
+
+    /// <summary>How many servers the fleet sentence names. <c>hints.servers_not_watched</c> lists every one.</summary>
+    private const int MaxNamedNotWatched = 10;
+
+    /// <summary>
+    /// #13018: an empty fleet answer judged for every server that can have an Agent, in one read. The notice says how many servers were not
+    /// watched for the whole range and names them, and its state is <c>partly_watched</c> while one server watched a part of it.
+    /// </summary>
+    private static async Task<(McpWindowNotice Notice, List<Dictionary<string, object?>>? NotWatched)> JudgeFleetAsync(
+        NpgsqlDataSource postgres, McpWindowNotice notice, IReadOnlyDictionary<int, string> answerNames, DateTime start, DateTime end,
+        CancellationToken cancellationToken)
+    {
+        var allowed = DarlingServerResolver.WebAllowedServerIds;
+        var servers = answerNames.Where(s => allowed is null || allowed.Contains(s.Key)).Select(s => (ServerId: s.Key, ServerName: s.Value)).ToList();
+        var noAgent = await DarlingEngineCapability.NotCollectedReasonsAsync(postgres, servers, "job_history", cancellationToken);
+        servers.RemoveAll(s => noAgent.ContainsKey(s.ServerId));
+        if (servers.Count == 0)
+        {
+            return (notice, null);
+        }
+
+        /* The runs alone decide here, so no server costs a read of its own. Purged rows are the fleet's row floor's to say (below). */
+        var verdicts = await CardWatchReader.JudgePairsAsync(
+            postgres, servers.Select(s => (s.ServerId, "job_history")).ToList(), (_, _) => true, start, end,
+            McpCommandDeadlines.ReadSeconds, cancellationToken: cancellationToken);
+        var missed = servers
+            .Select(s => (s.ServerName, Verdict: verdicts.GetValueOrDefault((s.ServerId, "job_history"), WatchVerdict.Unknown)))
+            .Where(s => !s.Verdict.IsAllClear)
+            .OrderBy(s => s.ServerName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (missed.Count == 0)
+        {
+            return (notice.Judged(new WatchVerdict(WatchKind.AllClear, null), end), null);
+        }
+
+        var names = string.Join(", ", missed.Take(MaxNamedNotWatched).Select(s => s.ServerName))
+            + (missed.Count > MaxNamedNotWatched ? $" and {missed.Count - MaxNamedNotWatched} more (hints.servers_not_watched lists them all)" : "");
+        var nobodyWatched = missed.Count == servers.Count && missed.All(s => s.Verdict.Kind != WatchKind.PartlyWatched);
+        var states = missed.Select(s => s.Verdict.State).Distinct().ToList();
+        var sentence = nobodyWatched
+            ? $"No server was watched in this range, so this is not an all-clear: {names}."
+            : $"The job_history collector did not watch the whole range on {missed.Count} of {CountText.Plural(servers.Count, "server")}, so a run there can be missing: {names}.";
+        var notHeld = DarlingMcpWindowNotice.HoldsNothing(notice);
+        if (!nobodyWatched && notice.TruncationNote is { } floorNote)
+        {
+            sentence += " " + floorNote;
+        }
+
+        return (
+            new McpWindowNotice(nobodyWatched || notHeld ? null : notice.EffectiveStart ?? McpHelpers.FormatEffectiveStart(start), true, sentence)
+            {
+                WindowState = nobodyWatched ? (states.Count == 1 ? states[0] : "not_watched") : notHeld ? "not_held" : "partly_watched",
+                WatchSentence = sentence,
+            },
+            missed.Select(s => new Dictionary<string, object?> { ["server"] = s.ServerName, ["window_state"] = s.Verdict.State }).ToList());
     }
 
     /// <summary>

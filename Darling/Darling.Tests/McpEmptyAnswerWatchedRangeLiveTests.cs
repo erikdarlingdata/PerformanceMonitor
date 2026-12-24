@@ -7,6 +7,9 @@
  */
 
 using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -174,6 +177,188 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
             Assert.DoesNotContain(falseClaim, message, StringComparison.Ordinal);
             Assert.Contains(says, message, StringComparison.Ordinal);
         });
+    }
+
+    private const int OlderReadsId = -1301801;
+    private const string OlderReadsServer = "pg-older-reads";
+
+    /// <summary>The #13018 reads and their collectors. A week is long enough for the daily one to stop inside it.</summary>
+    private static readonly (string Read, string[] Collectors)[] OlderReads =
+    [
+        ("subscriptions", ["pg_subscription_stats"]),
+        ("progress", ["pg_progress"]),
+        ("autovacuum_workers", ["pg_autovacuum_workers"]),
+        ("top_functions", ["pg_function_stats"]),
+        ("index_candidates", ["pg_predicate_stats", "pg_index_gaps"]),
+        ("index_gaps", ["pg_index_gaps"]),
+        ("cron_jobs", ["pg_cron_job_runs"]),
+    ];
+
+    private static Task<string> OlderReadAsync(NpgsqlDataSource postgres, string read, int hours, string? asOf, CancellationToken ct) => read switch
+    {
+        "subscriptions" => DarlingMcpPgSubscriptionTools.GetPgSubscriptions(postgres, OlderReadsServer, hours, as_of: asOf, cancellationToken: ct),
+        "progress" => DarlingMcpPgProgressTools.GetPgProgress(postgres, OlderReadsServer, hours, as_of: asOf, cancellationToken: ct),
+        "autovacuum_workers" => DarlingMcpPgAutovacuumWorkersTools.GetPgAutovacuumWorkers(postgres, OlderReadsServer, hours, asOf, cancellationToken: ct),
+        "top_functions" => DarlingMcpPgFunctionTools.GetPgTopFunctions(postgres, OlderReadsServer, hours, as_of: asOf, cancellationToken: ct),
+        "index_candidates" => DarlingMcpPgIndexCandidateTools.GetPgIndexCandidates(postgres, OlderReadsServer, hours, as_of: asOf, cancellationToken: ct),
+        "index_gaps" => DarlingMcpPgIndexGapsTools.GetPgIndexGaps(postgres, OlderReadsServer, hours, as_of: asOf, cancellationToken: ct),
+        "cron_jobs" => DarlingMcpPgCronTools.GetPgCronJobs(postgres, OlderReadsServer, hours, as_of: asOf, cancellationToken: ct),
+        _ => throw new ArgumentOutOfRangeException(nameof(read), read, null)
+    };
+
+    private static string? StateOf(JsonElement root) =>
+        root.TryGetProperty("hints", out var hints) && hints.TryGetProperty("window_state", out var state) ? state.GetString() : null;
+
+    /// <summary>
+    /// Runs <paramref name="body"/> on an own store holding a registered PostgreSQL server that has pg_cron, idle autovacuum samples eight and six
+    /// days before <c>end</c>, and another collector that ran a minute ago, so the server is not offline.
+    /// </summary>
+    private static async Task WithOlderReadsServerAsync(Func<NpgsqlConnection, NpgsqlDataSource, DateTime, CancellationToken, Task> body)
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live watched-range tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PerformanceMonitor.Darling.Storage.PgMigrations.MigrateAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var end = WindowFloorLiveHarness.AnchorNow();
+        await DarlingMcpTestData.RegisterServerAsync(connection, OlderReadsId, OlderReadsServer, ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "UPDATE servers SET created_date = $2, engine_kind = 'postgres', postgres_major_version = 17, sql_major_version = NULL WHERE server_id = $1", OlderReadsId, DarlingMcpTestData.Naive(end.AddDays(-40)));
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            "INSERT INTO pg_extension_availability (collection_id, collection_time, server_id, server_name, database_name, extension_name, state, is_monitoring_relevant) VALUES ($1, $2, $3, $4, 'postgres', 'pg_cron', 'installed', TRUE)",
+            CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddMinutes(-5)), OlderReadsId, OlderReadsServer);
+        foreach (var daysBack in new[] { 8, 6 })
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO pg_autovacuum_workers (collection_id, collection_time, server_id, server_name, workers_running, max_workers, autovacuum_on, readable) VALUES ($1, $2, $3, $4, 0, 3, true, true)",
+                CollectionIdGenerator.Next(), DarlingMcpTestData.Naive(end.AddDays(-daysBack)), OlderReadsId, OlderReadsServer);
+        }
+        await OlderRunsAsync(connection, ["pg_server_properties"], end.AddMinutes(-1), end.AddMinutes(-1), ct);
+        await body(connection, postgres, end, ct);
+    }
+
+    /// <summary>Hourly clean runs that stored nothing.</summary>
+    private static Task OlderRunsAsync(NpgsqlConnection connection, string[] collectors, DateTime from, DateTime to, CancellationToken ct) =>
+        DarlingMcpTestData.ExecAsync(connection, ct,
+            @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT row_number() OVER () + (SELECT COALESCE(MAX(log_id), 0) FROM collection_log), $1, $2, c, t, 12, 'SUCCESS', 0
+FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, interval '1 hour') AS t",
+            OlderReadsId, OlderReadsServer, collectors, DarlingMcpTestData.Naive(from), DarlingMcpTestData.Naive(to));
+
+    /// <summary>
+    /// #13018: over a week whose collector ran to the end each read answers <c>empty</c>. When the collector stopped after two and a half days the
+    /// same read names where the watched part ends.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheOlderPostgresReads_ClaimAQuietWeek_OnlyWhenTheirCollectorRanToItsEnd(bool ranToTheEnd) =>
+        await WithOlderReadsServerAsync(async (connection, postgres, end, ct) =>
+        {
+            var lastRun = ranToTheEnd ? end : end.AddHours(-108);
+            await OlderRunsAsync(connection, OlderReads.SelectMany(r => r.Collectors).Distinct().ToArray(), end.AddDays(-8), lastRun, ct);
+
+            var answers = new List<(string Read, string Json)>();
+            foreach (var (read, _) in OlderReads)
+            {
+                answers.Add((read, await OlderReadAsync(postgres, read, 168, null, ct)));
+            }
+
+            var stoppedAt = lastRun.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            Assert.All(answers, answer =>
+            {
+                var root = JsonDocument.Parse(answer.Json).RootElement;
+                Assert.True("empty" == root.GetProperty("status").GetString(), answer.Json);
+                Assert.True(ranToTheEnd ? StateOf(root) is null or "all_clear" : StateOf(root) == "partly_watched", $"{answer.Read}: {answer.Json}");
+                Assert.True(ranToTheEnd || root.GetProperty("message").GetString()!.Contains(stoppedAt, StringComparison.Ordinal),
+                    $"{answer.Read} does not say where the watched part ends: {answer.Json}");
+            });
+            /* The setup hint stays beside the sentence. */
+            Assert.Contains("track_functions", answers.Single(a => a.Read == "top_functions").Json, StringComparison.Ordinal);
+        });
+
+    /// <summary>#13018: a day ten days ago with every collector off is not answered by the clean runs of today. The daily
+    /// collector ran six hours before that day, which is on its schedule, so its range is not called unwatched.</summary>
+    [Fact]
+    public async Task TheOlderPostgresReads_OverAPastDayWithNoRuns_AreUnavailable_WhateverRanToday() =>
+        await WithOlderReadsServerAsync(async (connection, postgres, end, ct) =>
+        {
+            await OlderRunsAsync(connection, OlderReads.SelectMany(r => r.Collectors).Distinct().ToArray(), end.AddHours(-3), end, ct);
+            var asOf = end.AddDays(-10).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+            await OlderRunsAsync(connection, ["pg_index_gaps"], end.AddDays(-10).AddHours(-30), end.AddDays(-10).AddHours(-30), ct);
+            /* The server itself was collected then. */
+            await OlderRunsAsync(connection, ["pg_server_properties"], end.AddDays(-10).AddHours(-2), end.AddDays(-10), ct);
+
+            var answers = new List<string>();
+            foreach (var (read, _) in OlderReads)
+            {
+                var root = JsonDocument.Parse(await OlderReadAsync(postgres, read, 24, asOf, ct)).RootElement;
+                answers.Add($"{root.GetProperty("status").GetString()} {read}{(StateOf(root) == "not_watched" ? " not_watched" : "")}");
+            }
+
+            /* The index candidates read gives its reason per source and has no window state here. */
+            Assert.Equal(OlderReads.Select(r => $"unavailable {r.Read}{(r.Read is "index_gaps" or "index_candidates" ? "" : " not_watched")}"), answers);
+        });
+
+    /// <summary>
+    /// #13018: the fleet form of get_job_history. Nine of ten servers whose collector stopped are named, all ten stopped is unavailable, and
+    /// a server that has no Agent is not counted among them.
+    /// </summary>
+    [Fact]
+    public async Task AnEmptyFleetJobHistory_NamesTheServersNobodyWatched_AndIsUnavailableWhenThatIsAllOfThem()
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live watched-range tests.");
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PerformanceMonitor.Darling.Storage.PgMigrations.MigrateAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var end = WindowFloorLiveHarness.AnchorNow();
+        var names = Enumerable.Range(0, 10).Select(i => $"jobs-{i}").ToArray();
+        foreach (var name in names.Append("jobs-azure"))
+        {
+            var id = ServerIdHelper.GetDeterministicHashCode(name);
+            await DarlingMcpTestData.RegisterServerAsync(connection, id, name, ct);
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2, sql_engine_edition = $3 WHERE server_id = $1",
+                id, DarlingMcpTestData.Naive(end.AddDays(-30)), name == "jobs-azure" ? 5 : 3);
+            if (name != "jobs-azure")
+            {
+                await SeedRunsAsync(connection, name, "job_history", end.AddHours(-26), end, "SUCCESS", null, ct);
+            }
+        }
+
+        async Task<(string? Status, string? State, string[] Named)> ReadAsync()
+        {
+            var root = JsonDocument.Parse(await DarlingMcpJobTools.GetJobHistory(postgres, cancellationToken: ct)).RootElement;
+            var named = root.GetProperty("hints").TryGetProperty("servers_not_watched", out var list)
+                ? list.EnumerateArray().Select(s => s.GetProperty("server").GetString()!).ToArray() : [];
+            Assert.All(named, n => Assert.Contains(n, root.GetProperty("message").GetString()!, StringComparison.Ordinal));
+            return (root.GetProperty("status").GetString(), StateOf(root), named);
+        }
+
+        async Task StopAsync(string name) => await DarlingMcpTestData.ExecAsync(connection, ct,
+            "DELETE FROM collection_log WHERE server_name = $1", name);
+
+        var watched = await ReadAsync();
+        Assert.Equal(("empty", "all_clear"), (watched.Status, watched.State));
+        Assert.Empty(watched.Named);
+
+        foreach (var name in names.Skip(1)) await StopAsync(name);
+        var nine = await ReadAsync();
+        Assert.Equal(("empty", "partly_watched"), (nine.Status, nine.State));
+        Assert.Equal(names.Skip(1), nine.Named);
+
+        await StopAsync(names[0]);
+        var none = await ReadAsync();
+        Assert.Equal(("unavailable", "not_watched"), (none.Status, none.State));
+        Assert.Equal(names, none.Named);
     }
 
     private static Task<string> CallAsync(NpgsqlDataSource postgres, string name, string read, CancellationToken ct, string? asOf = null) => read switch

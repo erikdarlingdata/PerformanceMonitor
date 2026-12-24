@@ -74,7 +74,8 @@ public sealed class DarlingMcpPgSubscriptionTools
                 () => DarlingMcpWindowNotice.Probe(postgres, CollectorTable, resolved.ServerName, start, windowEnd, cancellationToken),
                 start, windowEnd, CollectorTable,
                 "apply_errors_in_window and sync_errors_in_window cover only effective_start onward.",
-                emptyAnswer: stored.Count == 0, cancellationToken: cancellationToken);
+                emptyAnswer: stored.Count == 0, cancellationToken: cancellationToken,
+                watched: DarlingMcpWindowNotice.WatchedByTable(postgres, CollectorTable, resolved.ServerName, start, windowEnd, null, cancellationToken));
 
             if (stored.Count == 0)
             {
@@ -86,8 +87,9 @@ public sealed class DarlingMcpPgSubscriptionTools
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd,
                     DarlingMcpWindowNotice.FinishEmpty(McpHelpers.Status(
                         "empty",
-                        $"No logical replication subscription{which} on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. " +
-                        "A server that is only a publisher, or has no logical replication, has none, and that is the expected answer there.",
+                        notice.QuietUnlessCut(
+                            factual: $"No logical replication subscription{which} on {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
+                            coveredClaim: ". A server that is only a publisher, or has no logical replication, has none, and that is the expected answer there."),
                         notice.AsHints()), notice),
                     cancellationToken, start);
             }

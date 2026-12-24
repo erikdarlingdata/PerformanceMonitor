@@ -85,7 +85,8 @@ public sealed class DarlingMcpPgIndexGapsTools
                 () => DarlingMcpWindowNotice.Probe(postgres, CollectorTable, resolved.ServerName, start, windowEnd, cancellationToken),
                 start, windowEnd, CollectorTable,
                 "Only the newest capture in the window is read, so a short history changes nothing but the age of what is shown.",
-                emptyAnswer: stored.Count == 0, cancellationToken: cancellationToken);
+                emptyAnswer: stored.Count == 0, cancellationToken: cancellationToken,
+                watched: DarlingMcpWindowNotice.WatchedByTable(postgres, CollectorTable, resolved.ServerName, start, windowEnd, null, cancellationToken));
 
             if (stored.Count == 0)
             {
@@ -100,15 +101,17 @@ public sealed class DarlingMcpPgIndexGapsTools
                 var answer = cleanRun is { } ranAt
                     ? McpHelpers.Status(
                         "empty",
-                        $"No duplicate index, overlapping index or foreign key without an index{where} in the {hours_back}-hour window ending {Format(windowEnd)}. " +
-                        $"The pg_index_gaps collector completed a clean run at {Format(ranAt)} and found none, so this is a true negative.",
+                        notice.QuietUnlessCut(
+                            factual: $"No duplicate index, overlapping index or foreign key without an index{where} in the {hours_back}-hour window ending {Format(windowEnd)}. " +
+                                $"The pg_index_gaps collector completed a clean run at {Format(ranAt)} and found none",
+                            coveredClaim: ", so this is a true negative."),
                         notice.AsHints())
                     : McpHelpers.Status(
                         "unavailable",
                         $"No pg_index_gaps capture{where} in the {hours_back}-hour window ending {Format(windowEnd)}, and no clean run of the pg_index_gaps collector is logged in that window, so this is NOT an all-clear. " +
                         "The collector runs once a day per database and stores a row only for a finding: a server added today, or a window under a day, can be empty because it has not run yet. " +
                         "get_collection_log shows its runs. Widen hours_back to at least 48.",
-                        notice.AsHints());
+                        notice.WithoutAllClear().AsHints());
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd,
                     DarlingMcpWindowNotice.FinishEmpty(answer, notice),
                     cancellationToken, start);
