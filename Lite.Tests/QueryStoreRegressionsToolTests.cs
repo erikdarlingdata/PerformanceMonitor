@@ -375,6 +375,33 @@ public sealed class QueryStoreRegressionsToolTests : IClassFixture<SharedDuckDbF
         Assert.DoesNotContain("dropped by retention", message, StringComparison.Ordinal);
     }
 
+    /// <summary>#13018: the plain Query Store reads of a range before the server's history say where it starts. A watched, quiet range stays empty. Darling's twin has the same.</summary>
+    [Theory]
+    [InlineData("top", false)]
+    [InlineData("top", true)]
+    [InlineData("trend", false)]
+    [InlineData("trend", true)]
+    public async Task AnOldRange_OfAServerWithHistory_SaysWhereTheHistoryIs(string tool, bool watched)
+    {
+        var service = new LocalDataService(_duckDb);
+        var held = Truncate(DateTime.UtcNow).AddDays(-1);
+        await SeedAsync(held, 100, 1000, 1000, intervalId: 1);
+        if (watched)
+        {
+            await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_store", 24 * 8);
+        }
+
+        var asOf = held.AddDays(-4).ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
+        var root = Root(tool == "top"
+            ? await McpQueryTools.GetQueryStoreTop(service, _serverManager, ServerName, 24, as_of: asOf)
+            : await McpQueryTools.GetQueryStoreDurationTrend(service, _serverManager, ServerName, 24, as_of: asOf));
+        var message = root.GetProperty("message").GetString()!;
+
+        Assert.DoesNotContain("may not be enabled", message, StringComparison.Ordinal);
+        Assert.Equal((watched ? "empty" : "unavailable", message), (root.GetProperty("status").GetString(), message));
+        Assert.Equal(!watched, message.Contains($"can be read from {held:yyyy-MM-dd HH:mm}Z", StringComparison.Ordinal));
+    }
+
     /// <summary>#13018: samples older than the window and its baseline are samples. Only a server with none gets "no sample stored yet". Darling's twin has the same.</summary>
     [Theory]
     [InlineData(true)]
