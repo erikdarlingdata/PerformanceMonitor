@@ -323,6 +323,7 @@ function protectionFact(key, label) {
     key,
     label,
     display: (r) => protectionFactText(r[key]),
+    copyValue: (r) => protectionFactText(r[key]),
     sortValue: (r) => (r[key] && r[key].overdue ? 0 : 1),
     cellClass: (r) => (r[key] && r[key].overdue ? "sev-High" : null),
   };
