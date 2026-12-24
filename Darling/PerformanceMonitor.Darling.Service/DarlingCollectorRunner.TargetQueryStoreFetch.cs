@@ -551,6 +551,11 @@ AND   collection_time >= $3", storeConnection))
                 selection.PersistentPlanIds?.Count ?? 0);
             return selection;
         }
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException && stopToken.IsCancellationRequested)
+        {
+            /* #13049: the service is stopping, so a fault here is the stop and not a failed read. */
+            throw new OperationCanceledException(ex.Message, ex, stopToken);
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger?.LogWarning(ex,
@@ -1548,6 +1553,11 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                     nextMsPerPlan);
             }
         }
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException && stopToken.IsCancellationRequested)
+        {
+            /* #13049: SqlClient reports a cancelled command as its own error. The service is stopping, so nothing failed. */
+            throw new OperationCanceledException(ex.Message, ex, stopToken);
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             /* #2816: the probe stamp is unreachable once its own await throws, so stamp it here instead.
@@ -2027,6 +2037,11 @@ ORDER BY plan_id, runtime_stats_interval_id, execution_type_desc, replica_role, 
                     QueryStoreReadBudget.TextFetchWidth(QueryStoreTextFetchBudgetSpan, nextMsPerText, TextFetchIdsPerStatement, firstChunk: true),
                     nextMsPerText);
             }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException && stopToken.IsCancellationRequested)
+        {
+            /* #13049: SqlClient reports a cancelled command as its own error. The service is stopping, so nothing failed. */
+            throw new OperationCanceledException(ex.Message, ex, stopToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
