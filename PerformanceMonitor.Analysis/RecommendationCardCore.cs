@@ -200,13 +200,39 @@ public sealed class RecommendationCardCore
     }
 
     /// <summary>
-    /// The card heading for a finding before it is put in words: the advice headline, else the root fact key.
+    /// The card heading for a finding: the advice headline, else the root fact key. A per-query finding adds its query hash and
+    /// database (#13056), because several of them share one headline. The headline itself stays without them: notifications print it.
     /// </summary>
     public static string TitleFor(AnalysisFinding finding)
     {
         ArgumentNullException.ThrowIfNull(finding);
         var advice = FactAdvice.GetComposedForFinding(finding);
-        return !string.IsNullOrEmpty(advice?.Headline) ? advice!.Headline : finding.RootFactKey;
+        if (string.IsNullOrEmpty(advice?.Headline))
+            return finding.RootFactKey;
+
+        return advice.Headline + QueryLabel(finding);
+    }
+
+    /// <summary>
+    /// The title without the query <see cref="TitleFor"/> added, for <see cref="AppendCoFired"/>: findings about several queries count once there,
+    /// so they do not push the other findings out of its three names.
+    /// </summary>
+    public static string CoFiredTitleFor(AnalysisFinding finding, string title)
+    {
+        ArgumentNullException.ThrowIfNull(finding);
+        ArgumentNullException.ThrowIfNull(title);
+        var label = QueryLabel(finding);
+        return label.Length > 0 && title.EndsWith(label, StringComparison.Ordinal) ? title[..^label.Length] : title;
+    }
+
+    private static string QueryLabel(AnalysisFinding finding)
+    {
+        var key = finding.RootFactKey ?? string.Empty;
+        if (!key.StartsWith(FactIdentity.SqlServerBadActorPrefix, StringComparison.Ordinal) || key.Length == FactIdentity.SqlServerBadActorPrefix.Length)
+            return string.Empty;
+
+        var query = $": query {key[FactIdentity.SqlServerBadActorPrefix.Length..]}";
+        return string.IsNullOrEmpty(finding.DatabaseName) ? query : $"{query} in {finding.DatabaseName}";
     }
 
     /// <summary>
