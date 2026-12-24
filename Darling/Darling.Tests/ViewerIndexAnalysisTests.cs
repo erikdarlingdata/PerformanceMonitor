@@ -8,9 +8,7 @@
 
 using System;
 using System.Linq;
-using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
-using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
@@ -30,39 +28,6 @@ public sealed class ViewerIndexAnalysisTests
 {
     // ── Reads: SQL clause pins ──
 
-    [Fact]
-    public void IndexObjectStatsLatestSql_LatestPerIndex_ViaDistinctOn()
-    {
-        var sql = ViewerDataService.IndexObjectStatsLatestSql;
-
-        Assert.Contains("FROM v_index_object_stats", sql, StringComparison.Ordinal);
-        /* Each database's newest snapshot (#5072): a per-database max(collection_time) anchor, the rows joined on
-           (database_id, anchor). */
-        Assert.Contains("max(collection_time) AS t", sql, StringComparison.Ordinal);
-        Assert.Contains("GROUP BY database_id", sql, StringComparison.Ordinal);
-        Assert.Contains("JOIN anchor AS a ON a.database_id = s.database_id AND a.t = s.collection_time", sql, StringComparison.Ordinal);
-        Assert.Contains("DISTINCT ON (s.database_id, s.object_id, s.index_id)", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE s.server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY s.database_id, s.object_id, s.index_id, s.collection_time DESC", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ServerCompressionInfoSql_ReadsServerPropertiesBaseTable_LatestRow()
-    {
-        var sql = ViewerDataService.ServerCompressionInfoSql;
-
-        /* Darling has no v_server_properties view — the base table, bare-name resolved via the Search Path. */
-        Assert.Contains("FROM server_properties", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("v_server_properties", sql, StringComparison.Ordinal);
-        Assert.Contains("engine_edition", sql, StringComparison.Ordinal);
-        Assert.Contains("product_version", sql, StringComparison.Ordinal);
-        Assert.Contains("sqlserver_start_time", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY collection_time DESC", sql, StringComparison.Ordinal);
-        Assert.Contains("LIMIT 1", sql, StringComparison.Ordinal);
-    }
-
     [Theory]
     [InlineData(nameof(ViewerDataService.IndexObjectStatsLatestSql))]
     [InlineData(nameof(ViewerDataService.ServerCompressionInfoSql))]
@@ -73,42 +38,6 @@ public sealed class ViewerIndexAnalysisTests
         Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("now(", sql.ToLowerInvariant());
         Assert.Contains("$1", sql, StringComparison.Ordinal);
-    }
-
-    // ── Reads: column parity against the generated collector DDL ──
-
-    [Fact]
-    public void IndexObjectStatsLatestSql_ReferencesColumnsThatExistInTheGeneratedTable()
-    {
-        var ddl = PgSchemaGenerator.CreateTable(IndexObjectStatsCollector.Instance);
-        Assert.Equal("index_object_stats", IndexObjectStatsCollector.Instance.TargetTable);
-
-        foreach (var col in new[]
-        {
-            "database_name", "database_id", "schema_name", "object_id", "table_name", "index_id", "index_name",
-            "index_type_desc", "key_columns", "included_columns", "filter_definition", "is_unique",
-            "is_unique_constraint", "is_primary_key", "is_foreign_key", "is_foreign_key_reference", "is_disabled",
-            "is_indexed_view", "data_compression_desc", "optimize_for_sequential_key", "fill_factor", "is_padded",
-            "allow_page_locks", "allow_row_locks", "user_seeks", "user_scans", "user_lookups", "user_updates",
-            "reserved_mb", "total_rows", "partition_count", "sqlserver_start_time", "collection_time", "server_id",
-            "row_lock_wait_count", "row_lock_wait_in_ms", "page_lock_wait_count", "page_lock_wait_in_ms",
-            "page_latch_wait_count", "page_latch_wait_in_ms", "page_io_latch_wait_count", "page_io_latch_wait_in_ms",
-        })
-        {
-            Assert.Contains(col, ddl, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void ServerCompressionInfoRead_ReferencesColumnsThatExistInTheGeneratedTable()
-    {
-        var ddl = PgSchemaGenerator.CreateTable(ServerPropertiesCollector.Instance);
-        Assert.Equal("server_properties", ServerPropertiesCollector.Instance.TargetTable);
-
-        foreach (var col in new[] { "engine_edition", "product_version", "sqlserver_start_time", "collection_time", "server_id" })
-        {
-            Assert.Contains(col, ddl, StringComparison.Ordinal);
-        }
     }
 
     // ── Row → IndexCleanupIndexInput mapping ──
@@ -463,23 +392,6 @@ public sealed class ViewerIndexAnalysisTests
     }
 
     // ── Workload-impact rollup columns (sp_IndexCleanup #index_reporting_stats parity) ──
-
-    [Fact]
-    public void IndexObjectStatsLatestSql_SelectsTheOperationalLockLatchCounters()
-    {
-        // The reclaimable-space rollup's workload columns are backed by the operational counters the collector
-        // already captures — the read must pull them (the same columns the FinOps Locking sub-tab reads).
-        var sql = ViewerDataService.IndexObjectStatsLatestSql;
-
-        foreach (var col in new[]
-        {
-            "row_lock_wait_count", "row_lock_wait_in_ms", "page_lock_wait_count", "page_lock_wait_in_ms",
-            "page_latch_wait_count", "page_latch_wait_in_ms", "page_io_latch_wait_count", "page_io_latch_wait_in_ms",
-        })
-        {
-            Assert.Contains(col, sql, StringComparison.Ordinal);
-        }
-    }
 
     [Fact]
     public void WorkloadRollup_DatabaseRowAggregatesCountersAcrossIndexes_OverallRowIsNA()

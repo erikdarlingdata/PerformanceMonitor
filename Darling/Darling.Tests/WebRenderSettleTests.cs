@@ -222,4 +222,14 @@ public sealed class WebRenderSettleTests
         Assert.True(run.GetProperty("during").GetBoolean());
         Assert.False(run.GetProperty("after").GetBoolean());
     }
+
+    /// <summary>#12810: the poll does not draw the period comparison again, because that repeats every read of the report.</summary>
+    [Fact]
+    public void ThePeriodComparison_IsDrawnOnce_HoweverLongItStaysOpen()
+    {
+        if (!TryRun("periodComparison", out var run)) return;
+
+        Assert.Equal("pgCompare", run.GetProperty("route").GetString());
+        Assert.Equal(1, run.GetProperty("renders").GetInt32());
+    }
 }

@@ -90,7 +90,8 @@ public sealed class SystemHealthEntryRow(SystemHealthRecord record)
         records.OrderByDescending(r => r.EventTime).Select(r => new SystemHealthEntryRow(r)).ToList();
 }
 
-/// <summary>One scheduler-monitor utilization sample (Scheduler Issues sub-tab), flagged the way sp_HealthParser flags this section: SQL CPU pinned, other-process CPU high, or memory utilization low.</summary>
+/// <summary>One row of the Scheduler Issues sub-tab: a scheduler problem event, or a utilization sample with SQL CPU pinned,
+/// other-process CPU high, or memory utilization low.</summary>
 public sealed class SchedulerIssueRow(SchedulerIssueRecord record)
 {
     public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
@@ -102,6 +103,14 @@ public sealed class SchedulerIssueRow(SchedulerIssueRecord record)
     public int? MemoryUtilization => record.MemoryUtilization;
     public long? PageFaults => record.PageFaults;
     public decimal? WorkingSetDeltaMb => record.WorkingSetDeltaMb;
+    public string Problem => record.ProblemLabel;
+    public int? NodeId => record.NodeId;
+    public string? Scheduler => record.Scheduler;
+    public string? ProblemKind => record.Problem;
+    public string? Opcode => record.Opcode;
+    public int? WorkerUtilization => record.WorkerUtilization;
+    public long? UserModeTimeMs => record.UserModeTimeMs;
+    public long? KernelModeTimeMs => record.KernelModeTimeMs;
 }
 
 /// <summary>
@@ -343,16 +352,18 @@ public partial class LocalDataService
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
+        var types = SystemHealthParser.StoredTypes(eventType);
         command.CommandText = @"
 SELECT
     event_xml
-FROM " + StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL") + @" AS ev
+FROM " + StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $2 AND event_time <= $3 AND " + EventTypeIn(4, types.Length) + " AND event_xml IS NOT NULL") + @" AS ev
 ORDER BY event_time DESC";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startUtc });
         command.Parameters.Add(new DuckDBParameter { Value = endUtc });
-        command.Parameters.Add(new DuckDBParameter { Value = eventType });
+        foreach (var type in types)
+            command.Parameters.Add(new DuckDBParameter { Value = type });
 
         var xmls = new List<string>();
         using var reader = await command.ExecuteReaderAsync();
@@ -362,9 +373,13 @@ ORDER BY event_time DESC";
         return xmls;
     }
 
+    /// <summary>An <c>event_type IN</c> test over <paramref name="count"/> parameters numbered from <paramref name="first"/>.</summary>
+    private static string EventTypeIn(int first, int count) =>
+        "event_type IN (" + string.Join(", ", Enumerable.Range(first, count).Select(i => "$" + i)) + ")";
+
     // ── Scheduler Issues ──
 
-    /// <summary>Significant scheduler-monitor warnings (WARNING status) for the window, newest first.</summary>
+    /// <summary>Scheduler problem events and the utilization samples <see cref="SystemHealthSignificance"/> finds significant, for the window, newest first.</summary>
     public async Task<List<SchedulerIssueRow>> GetSchedulerIssuesAsync(int serverId, int hoursBack = 24, DateTime? fromDate = null, DateTime? toDate = null, DateTime? asOfUtc = null)
     {
         using var _q = TimeQuery("GetSchedulerIssuesAsync", "v_system_health_events scheduler_monitor shred");
@@ -824,15 +839,17 @@ AND   event_xml IS NOT NULL";
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
+        var types = SystemHealthParser.StoredTypes(eventType);
         command.CommandText = @"
 SELECT MAX(collection_time)
 FROM v_system_health_events
 WHERE server_id = $1
-AND   event_type = $2
+AND   " + EventTypeIn(2, types.Length) + @"
 AND   event_xml IS NOT NULL";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
-        command.Parameters.Add(new DuckDBParameter { Value = eventType });
+        foreach (var type in types)
+            command.Parameters.Add(new DuckDBParameter { Value = type });
         return await command.ExecuteScalarAsync() is DateTime stamp ? stamp : null;
     }
 
@@ -962,14 +979,16 @@ ORDER BY cl.collection_time";
         using var connection = await OpenConnectionAsync();
         using var command = connection.CreateCommand();
 
+        var types = SystemHealthParser.StoredTypes(eventType);
         command.CommandText = @"
 SELECT COUNT(*)
-FROM " + StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $2 AND event_time <= $3 AND event_type = $4 AND event_xml IS NOT NULL") + @" AS ev";
+FROM " + StoredEventCopies.SystemHealthEvents("server_id = $1 AND event_time > $2 AND event_time <= $3 AND " + EventTypeIn(4, types.Length) + " AND event_xml IS NOT NULL") + @" AS ev";
 
         command.Parameters.Add(new DuckDBParameter { Value = serverId });
         command.Parameters.Add(new DuckDBParameter { Value = startTime });
         command.Parameters.Add(new DuckDBParameter { Value = endTime });
-        command.Parameters.Add(new DuckDBParameter { Value = eventType });
+        foreach (var type in types)
+            command.Parameters.Add(new DuckDBParameter { Value = type });
         return Convert.ToInt32(await command.ExecuteScalarAsync());
     }
 

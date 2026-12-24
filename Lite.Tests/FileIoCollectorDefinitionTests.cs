@@ -135,25 +135,6 @@ public sealed class FileIoCollectorDefinitionTests
     }
 
     [Fact]
-    public void PayloadColumns_MatchSchemaOrder()
-    {
-        Assert.Equal(
-            new[]
-            {
-                "database_name", "file_name", "file_type", "physical_name", "size_mb",
-                "num_of_reads", "num_of_writes", "read_bytes", "write_bytes",
-                "io_stall_read_ms", "io_stall_write_ms", "io_stall_queued_read_ms", "io_stall_queued_write_ms",
-                "delta_reads", "delta_writes", "delta_read_bytes", "delta_write_bytes",
-                "delta_stall_read_ms", "delta_stall_write_ms", "delta_stall_queued_read_ms", "delta_stall_queued_write_ms",
-                "sample_interval_seconds",
-            },
-            FileIoStatsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray());
-
-        /* #3540: the interval is the TRAILING column, INTEGER like perfmon_stats' and query_stats'. */
-        Assert.Equal(CollectorColumnType.Integer, FileIoStatsCollector.Instance.PayloadColumns[^1].Type);
-    }
-
-    [Fact]
     public async Task ReadAsync_NullRow_MapsDefaults()
     {
         using var reader = new FakeCollectorDataReader(

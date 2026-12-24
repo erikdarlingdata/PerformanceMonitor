@@ -98,7 +98,7 @@ public sealed class AnalysisAsOfSplitLiveTests
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #11347 as_of split live tests.");
 
-        var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct, emptyStore: true);
+        var scratch = await ScratchPostgres.CreateAsync(baseCs!, ct);
         var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, ct);

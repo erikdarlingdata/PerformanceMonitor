@@ -32,6 +32,7 @@ internal static class PgTimelineModel
         Read<DarlingPgBlockingReader.PgBlockingChainRow> Blocking,
         Read<DarlingPgDeadlockReader.PgDeadlockRow> Deadlocks,
         Read<DarlingPgServerConfigReader.PgConfigChangeRow> Config,
+        Read<DarlingPgSchemaChangesReader.PgSchemaChangeRow> Schema,
         Read<DarlingPgLogEventReader.PgLogEventRow> Logs,
         Read<DarlingPgLogEventReader.PgLogEventRow> Vacuum,
         Read<DarlingPgInstanceEventsReader.PgInstanceEventRow> Events,
@@ -51,6 +52,7 @@ internal static class PgTimelineModel
 
     internal sealed record Model(IReadOnlyList<Strip> Strips, IReadOnlyList<Row> Rows);
 
+    internal const int SchemaLimit = 50;
     internal const int LogsLimit = 50;
     internal const int VacuumLimit = 100;
     internal const int EventsLimit = 50;
@@ -110,6 +112,9 @@ internal static class PgTimelineModel
                 reads.Deadlocks.Rows.Select(r => new Mark(r.OccurredAtUtc, "Deadlock"))),
             MakeRow("config", "Config changes", "#ffb74d", reads.Config.Status, NoneReported,
                 reads.Config.Rows.Select(r => new Mark(r.ChangedAtUtc, r.Name + (r.NewValue is null ? "" : " = " + r.NewValue)))),
+            MakeRow("schema", "Schema changes", "#64b5f6", reads.Schema.Status, NoneReported,
+                reads.Schema.Rows.Select(r => new Mark(r.DetectedAt, $"{PgDisplay.SchemaChangeKind(r.ChangeKind)} {PgDisplay.SchemaChangeObject(r)}".Trim())),
+                reads.Schema.Truncated ? SchemaLimit : 0),
             MakeRow("restarts", "Restarts", "#ef5350", restartStatus, "None in this window.", restarts),
             MakeRow("logs", "Log errors", "#ef5350", reads.Logs.Status, NoneReported,
                 reads.Logs.Rows.Select(r => new Mark(r.OccurredAtUtc, r.Severity + " " + r.Family)),

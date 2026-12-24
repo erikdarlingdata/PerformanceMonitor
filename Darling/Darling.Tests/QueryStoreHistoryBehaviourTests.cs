@@ -151,6 +151,15 @@ public sealed class QueryStoreHistoryBehaviourTests
         Assert.Equal(1, r.GetProperty("cells").GetInt32());
     }
 
+    /// <summary>#13120: a history or plan read that answers while the refreshed grid waits off the page settles that grid, so it reaches the page.</summary>
+    [Fact]
+    public void AReadThatAnswersWhileTheRefreshedGridWaits_LetsThatGridReachThePage()
+    {
+        var r = Run("refreshWhileReading");
+        Assert.All(new[] { "history", "plan", "planBesideAnotherGrid" }, name =>
+            Assert.Equal(name + ": {\"landed\":true,\"loading\":0,\"closes\":true}", name + ": " + r.GetProperty(name).GetRawText()));
+    }
+
     [Fact]
     public void WhenTheLastCellForAKeyIsGone_TheKeyLeavesTheRedrawMap()
     {

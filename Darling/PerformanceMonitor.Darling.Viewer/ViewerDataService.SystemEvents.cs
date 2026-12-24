@@ -78,7 +78,8 @@ public sealed class SystemHealthEntryRow(SystemHealthRecord record)
         records.OrderByDescending(r => r.EventTime).Select(r => new SystemHealthEntryRow(r)).ToList();
 }
 
-/// <summary>One scheduler-monitor utilization sample (Scheduler Issues sub-tab), flagged the way sp_HealthParser flags this section: SQL CPU pinned, other-process CPU high, or memory utilization low.</summary>
+/// <summary>One row of the Scheduler Issues sub-tab: a scheduler problem event, or a utilization sample with SQL CPU pinned,
+/// other-process CPU high, or memory utilization low.</summary>
 public sealed class SchedulerIssueRow(SchedulerIssueRecord record)
 {
     public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
@@ -90,6 +91,9 @@ public sealed class SchedulerIssueRow(SchedulerIssueRecord record)
     public int? MemoryUtilization => record.MemoryUtilization;
     public long? PageFaults => record.PageFaults;
     public decimal? WorkingSetDeltaMb => record.WorkingSetDeltaMb;
+    public string Problem => record.ProblemLabel;
+    public int? NodeId => record.NodeId;
+    public string? Scheduler => record.Scheduler;
 }
 
 /// <summary>
@@ -326,7 +330,7 @@ public sealed partial class ViewerDataService
         WHERE server_id = $1
         AND   event_time > $2
         AND   event_time <= $3
-        AND   event_type = $4
+        AND   event_type = ANY($4)
         AND   event_xml IS NOT NULL
         AND   collection_time >= $5
         ORDER BY event_time DESC
@@ -339,7 +343,7 @@ public sealed partial class ViewerDataService
         command.Parameters.Add(new NpgsqlParameter<int> { TypedValue = serverId });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(startUtc, DateTimeKind.Unspecified) });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
-        command.Parameters.Add(new NpgsqlParameter<string> { TypedValue = eventType });
+        command.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = SystemHealthParser.StoredTypes(eventType) });
         command.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = EventWindowFloor.For(startUtc) });
     }
 
@@ -361,7 +365,7 @@ public sealed partial class ViewerDataService
 
     // ── Scheduler Issues ──
 
-    /// <summary>Significant scheduler-monitor warnings (WARNING status) for the window, newest first.</summary>
+    /// <summary>Scheduler problem events and the utilization samples <see cref="SystemEventSignificance"/> finds significant, for the window, newest first.</summary>
     public async Task<List<SchedulerIssueRow>> GetSchedulerIssuesAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {

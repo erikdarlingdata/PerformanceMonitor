@@ -101,7 +101,7 @@ WHERE server_id = $1;";
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #8567 backlog index test (it mints its own scratch database).");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = await MigratedConnectionAsync(scratch, ct);
 
         var index = await ReadIndexAsync(connection, ct);
@@ -144,7 +144,7 @@ WHERE server_id = $1;";
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #8567 backlog index test (it mints its own scratch database).");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = await MigratedConnectionAsync(scratch, ct);
 
         await using (var servers = new NpgsqlCommand(ServersSql, connection))

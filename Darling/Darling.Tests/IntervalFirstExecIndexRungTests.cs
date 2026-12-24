@@ -94,7 +94,7 @@ public sealed class IntervalFirstExecIndexRungTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         var bodySucceeded = false;
         try
         {
@@ -133,7 +133,7 @@ public sealed class IntervalFirstExecIndexRungTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         var bodySucceeded = false;
         try
         {
@@ -169,7 +169,7 @@ public sealed class IntervalFirstExecIndexRungTests
 
         var ct = TestContext.Current.CancellationToken;
 
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         var bodySucceeded = false;
         try
         {

@@ -22,6 +22,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runShots } from "./shots.mjs";
 import { runLayout } from "./layout.mjs";
+import { runMemory } from "./memory.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const baseUrl = (process.env.UI_SMOKE_URL || "http://127.0.0.1:5153").replace(/\/+$/, "");
@@ -332,6 +333,19 @@ if ((process.env.UI_SMOKE_LAYOUT || "on").toLowerCase() !== "off" && (!only.leng
   for (const f of alignFailures) console.log(`LAYOUT ${f.page} @${f.width} ${f.check} ${f.selector} : ${f.detail}`);
   layout.failures.push(...alignFailures);
 }
+
+/* The memory pass (#13107): every page refreshed 15 times, its elements and listeners counted on the way. UI_SMOKE_MEMORY=off skips it. A failure fails the run. */
+let memory = { failures: [], rows: [], seconds: 0 };
+if ((process.env.UI_SMOKE_MEMORY || "on").toLowerCase() !== "off") {
+  try {
+    memory = await runMemory({ config, baseUrl, outDir, only, settle, browser, sessionCookie: process.env.UI_SMOKE_SESSION_COOKIE });
+  } catch (e) {
+    memory.failures.push({ page: "-", check: "memory-stage-threw", detail: e && e.message ? e.message.split("\n")[0] : String(e) });
+  }
+  for (const f of memory.failures) console.log(`MEMORY ${f.page} ${f.check}: ${f.detail}`);
+  for (const f of memory.exempted || []) console.log(`MEMORY-EXEMPT ${f.page} ${f.check}: ${f.detail} (exempt: ${f.reason})`);
+  console.log(`memory: ${memory.rows.length} pages in ${memory.seconds}s, ${memory.failures.length} failures; Refresh does not redraw: ${(memory.skipped || []).join(", ") || "none"}`);
+}
 await browser.close();
 
 /* Screenshot baselines (#5744): the pages marked "screenshot" in pages.json, in Playwright's own pinned Chromium. A throw out of the
@@ -350,11 +364,11 @@ if ((process.env.UI_SMOKE_SHOTS || "compare").toLowerCase() === "compare" && (sh
   console.log(`screenshots: ${shots.length - differ} matched, ${differ} differ (advisory), ${shotProblems.length} problems`);
 }
 
-writeFileSync(join(outDir, "report.json"), JSON.stringify({ pages: results, screenshotProblems: shotProblems, screenshots: shots, layout }, null, 2));
+writeFileSync(join(outDir, "report.json"), JSON.stringify({ pages: results, screenshotProblems: shotProblems, screenshots: shots, layout, memory }, null, 2));
 const failed = results.filter((r) => r.problems.length);
 console.log(`\nui-smoke: ${results.length - failed.length}/${results.length} pages clean, ${results.filter((r) => r.flaked).length} flaked`);
 if (results.length === 0) {
   console.log("ui-smoke: no page ran.");
   process.exit(1);
 }
-process.exit(failed.length || shotProblems.length || layout.failures.length ? 1 : 0);
+process.exit(failed.length || shotProblems.length || layout.failures.length || memory.failures.length ? 1 : 0);

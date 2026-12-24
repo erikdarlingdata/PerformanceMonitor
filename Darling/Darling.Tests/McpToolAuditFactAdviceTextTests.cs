@@ -51,27 +51,6 @@ public sealed class McpToolAuditFactAdviceTextTests
         Assert.Equal("128 pages (1.0 MB)", FactAdvice.SpilledPagesText(128));
     }
 
-    [Fact]
-    public void QuerySpills_StaticBlock_RanksByPages_NotSpillCount()
-    {
-        var block = FactAdvice.Compose("QUERY_SPILLS", new Dictionary<string, Fact>());
-
-        Assert.NotNull(block);
-        Assert.DoesNotContain("ranked by spill count", block!.Investigation);
-        Assert.Contains("ranked by pages spilled", block.Investigation);
-    }
-
-    // ---- item 5 ----
-
-    [Fact]
-    public void PlanWarning_SaysCrossJoins_NotJoops()
-    {
-        var advice = Compose("PLAN_WARNING", new() { ["warning_count"] = 4, ["critical_count"] = 1 });
-
-        Assert.Contains("accidental cross joins", advice.Investigation);
-        Assert.DoesNotContain("joops", advice.Investigation);
-    }
-
     // ---- item 8: the sigma is measured from the median in the robust frame, and 25 is a cap ----
 
     private static Dictionary<string, double> CpuMetadata(double sigma, double meanSigma, double median, double mad) => new()

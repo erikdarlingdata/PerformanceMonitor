@@ -157,7 +157,7 @@ public sealed class IoHashBucketCoveringIndexesLiveTests
     private static async Task WithStoreAsync(bool seed, Func<NpgsqlConnection, string, string, string, CancellationToken, Task> body)
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
         await using var c = new NpgsqlConnection(scratch.ConnectionString);
         await c.OpenAsync(ct);
         var bodySucceeded = false;

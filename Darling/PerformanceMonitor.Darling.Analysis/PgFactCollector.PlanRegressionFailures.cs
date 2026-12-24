@@ -165,7 +165,7 @@ public sealed partial class PgFactCollector
             QueryStoreIntervalWide.TopMinWindow, FactCommandTimeoutSeconds, _logger, legacyRows: QueryStoreIntervalWide.LegacyRows.Allow, context.CancellationToken);
         if (plan.DecisionError is { } decisionError)
         {
-            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, _postgres, [context.ServerId], AsNaive(context.TimeRangeEnd), FactCommandTimeoutSeconds, context.CancellationToken);
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(decisionError, connection, aborted: null, [context.ServerId], AsNaive(context.TimeRangeEnd), FactCommandTimeoutSeconds, context.CancellationToken);
         }
 
         var useWide = plan.UseTable;

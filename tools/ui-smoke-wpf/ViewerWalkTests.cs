@@ -30,7 +30,8 @@ public sealed class ViewerWalkTests : WalkBase
     public void Walk_OverviewWaitStatsAndQueries_ShowTheSeededServer() => Walk();
 
     /// <summary>The four auto-sized edit dialogs (#8804): each is opened from its list window, shot with its screen position
-    /// logged ("DIALOG ..." lines), and closed. The notification route dialog is reached through Settings.</summary>
+    /// logged ("DIALOG ..." lines), and closed. The notification route dialog is reached through Settings.
+    /// The mute rule dialog is also driven (<see cref="WalkBase.DriveMuteRules"/>).</summary>
     protected override void ExtraSteps(AutomationElement main)
     {
         // #8842: the two screens the dialogs below never reach. Each runs under Safely, so a screen that does not open fails the
@@ -42,11 +43,7 @@ public sealed class ViewerWalkTests : WalkBase
 
         Safely("viewer mute dialog", () =>
         {
-            var rules = OpenWindow("Mute Rules window", () => Find(main, "ManageMuteRulesButton").AsButton().Invoke(), "RulesGrid");
-            var dialog = OpenWindow("mute dialog", () => Find(rules, "AddRuleButton").AsButton().Invoke(), "ExpirationCombo");
-            ShotDialog("40-viewer-mute-dialog", dialog);
-            CloseWindow("close mute dialog", dialog, "ExpirationCombo");
-            CloseWindow("close Mute Rules window", rules, "RulesGrid");
+            DriveMuteRules("40-viewer", () => Find(main, "ManageMuteRulesButton").AsButton().Invoke());
         });
 
         Safely("viewer alert rule dialog", () =>
