@@ -2524,7 +2524,8 @@ public sealed class McpQueryTools
         {
             var verdict = await watched();
             notice = notice.Judged(verdict, windowEnd);
-            answer = WithWatchSentence(answer, verdict, windowEnd);
+            /* #13036: the verdict is the worst of several collectors, so the opening is true whatever the worst one watched. */
+            answer = WithWatchSentence(answer, verdict, windowEnd, keepOpening: true);
         }
 
         return WithWindowNotice(answer, notice, requestedStart, windowEnd);

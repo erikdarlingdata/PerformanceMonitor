@@ -1433,4 +1433,22 @@ internal static class McpHelpers
         sentence is null ? text
             : string.IsNullOrEmpty(effectiveStart) ? sentence
             : text + " " + sentence;
+
+    /// <summary>
+    /// #13036: the message of an empty read over two collectors when only one of them watched any of the range: that one's
+    /// <c>claim</c> (without its closing period), then what the other one cannot say. Null when both watched some of it or neither did.
+    /// </summary>
+    public static string? OneHalfWatched(string claimA, WatchVerdict watchA, string claimB, WatchVerdict watchB)
+    {
+        ArgumentNullException.ThrowIfNull(watchA);
+        ArgumentNullException.ThrowIfNull(watchB);
+        var a = watchA.Kind <= WatchKind.PartlyWatched;
+        if (a == watchB.Kind <= WatchKind.PartlyWatched)
+        {
+            return null;
+        }
+
+        var (claim, watched, other) = a ? (claimA, watchA, watchB) : (claimB, watchB, watchA);
+        return claim + "." + (watched.IsAllClear ? "" : " " + watched.Sentence) + " " + other.Sentence;
+    }
 }
