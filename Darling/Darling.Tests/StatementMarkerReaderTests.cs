@@ -210,7 +210,7 @@ public sealed class StatementMarkerReaderTests
             File.Copy(PathTo("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "mute-context.js"), copy);
             var script =
                 "import { mutePrefillParams } from " + JsonSerializer.Serialize(new Uri(copy).AbsoluteUri) + ";"
-                + "const row = (d) => ({ server_id: 1, server_name: 'S', metric_name: 'Blocking Detected', detail_text: d });"
+                + "const row = (d) => ({ server_id: 1, server_name: 'S', metric_name: 'Long-Running Query', detail_text: d });"
                 + "console.log(JSON.stringify({"
                 + " marker: mutePrefillParams(row('  Blocked Query: " + Marker + "\\n  Wait Type: LCK_M_X\\n')),"
                 + " plain: mutePrefillParams(row('  Blocked Query: " + Plain + "\\n')) }));";

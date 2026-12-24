@@ -592,7 +592,7 @@ RETURNING id, name, definition, description, enabled, version, created_at, updat
         if (currentVersion != expectedVersion)
         {
             return new CustomAlertRuleResult.Conflict(
-                $"This rule was changed by someone else (current version {currentVersion}). Reload it and re-apply your edit.");
+                $"This rule was changed by someone else (current version {currentVersion}). Reload it and re-apply your edit.", StaleVersion: true);
         }
 
         // Version matched and the row was NOT already enabled, so the ONLY clause that could have blocked the
@@ -606,7 +606,7 @@ RETURNING id, name, definition, description, enabled, version, created_at, updat
         // should have fired. Reaching here means the row changed between the update and this probe — report a
         // concurrency conflict rather than inventing a cap error.
         return new CustomAlertRuleResult.Conflict(
-            $"This rule was changed by someone else (current version {currentVersion}). Reload it and re-apply your edit.");
+            $"This rule was changed by someone else (current version {currentVersion}). Reload it and re-apply your edit.", StaleVersion: true);
     }
 
     /// <summary>Deletes a rule (its <c>custom_alert_state</c> rows cascade). Returns
@@ -633,7 +633,7 @@ RETURNING id, name, definition, description, enabled, version, created_at, updat
 
         var currentVersion = Convert.ToInt32(current, CultureInfo.InvariantCulture);
         return new CustomAlertRuleResult.Conflict(
-            $"This rule was changed by someone else (current version {currentVersion}). Reload it and re-apply your edit.");
+            $"This rule was changed by someone else (current version {currentVersion}). Reload it and re-apply your edit.", StaleVersion: true);
     }
 
     /// <summary>
@@ -738,7 +738,8 @@ public abstract record CustomAlertRuleResult
 
     public sealed record NotFound : CustomAlertRuleResult;
 
-    public sealed record Conflict(string Message) : CustomAlertRuleResult;
+    /// <param name="StaleVersion">True when the caller's version is behind the stored one.</param>
+    public sealed record Conflict(string Message, bool StaleVersion = false) : CustomAlertRuleResult;
 
     public sealed record Invalid(string Message) : CustomAlertRuleResult;
 }

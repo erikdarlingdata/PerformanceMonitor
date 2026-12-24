@@ -154,7 +154,7 @@ export const POSTGRES_TAB_REACH = {
   },
   timeline: {
     reachReads: [
-      "get_alert_history", "get_pg_autovacuum_health", "get_pg_blocking", "get_pg_checkpoint_trend", "get_pg_cpu_utilization", "get_pg_deadlocks",
+      "get_alert_history", "get_pg_blocking", "get_pg_checkpoint_trend", "get_pg_cpu_utilization", "get_pg_deadlocks",
       "get_pg_instance_events", "get_pg_log_events", "get_pg_server_config_changes", "get_pg_server_trend", "get_pg_wait_load_trend"
     ]
   }

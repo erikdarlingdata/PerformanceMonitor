@@ -23,12 +23,17 @@ namespace PerformanceMonitor.Darling.Viewer;
 /// <summary>One line of the rule list: the store's summary joined with the rule's scope and how many servers it is firing on.</summary>
 public sealed record AlertRuleRow(
     long Id, int Version, string Name, bool Enabled, string Status, string ScopeText, string ExpiryText, string StateText,
-    string LastFiredText, string UpdatedBy, DateTime? ExpiresAtUtc = null)
+    string LastFiredText, string UpdatedBy, DateTime? ExpiresAtUtc = null, string MetricText = "", string ConditionText = "", string Description = "")
 {
     public string Summary => $"{Name} ({Status})";
 
+    /// <summary>#12805: the description on one line for its cell, null when the rule has none (no empty tooltip).</summary>
+    public string? DescriptionLine => Description.Length == 0 ? null : Description.ReplaceLineEndings(" ");
+
+    public string? DescriptionTip => Description.Length == 0 ? null : Description;
+
     /// <summary>Builds the row text from the store's summary and the scope text; pure, so a test can check what the list says.</summary>
-    public static AlertRuleRow From(CustomAlertRuleSummary rule, string scopeText, int firingServers, DateTime nowUtc)
+    public static AlertRuleRow From(CustomAlertRuleSummary rule, string scopeText, int firingServers, DateTime nowUtc, string metricText = "", string conditionText = "")
     {
         var expired = rule.IsExpiredAt(nowUtc);
         var status = expired ? "Expired" : rule.Enabled ? "Active" : "Paused";
@@ -38,7 +43,7 @@ public sealed record AlertRuleRow(
             rule.ExpiresAtUtc is { } at ? at.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "Never",
             state,
             rule.LastFired is { } fired ? fired.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "Never",
-            rule.UpdatedBy ?? "", rule.ExpiresAtUtc);
+            rule.UpdatedBy ?? "", rule.ExpiresAtUtc, metricText, conditionText, rule.Description ?? "");
     }
 }
 
@@ -94,8 +99,8 @@ public partial class AlertRulesWindow : Window
             var rows = new List<AlertRuleRow>();
             foreach (var summary in summaries)
             {
-                var scope = await ScopeTextAsync(summary.Id);
-                rows.Add(AlertRuleRow.From(summary, scope, firing.TryGetValue(summary.Id, out var count) ? count : 0, now));
+                var (scope, metric, condition) = await DefinitionTextAsync(summary.Id);
+                rows.Add(AlertRuleRow.From(summary, scope, firing.TryGetValue(summary.Id, out var count) ? count : 0, now, metric, condition));
             }
 
             _rows.Clear();
@@ -112,20 +117,21 @@ public partial class AlertRulesWindow : Window
         }
     }
 
-    private async Task<string> ScopeTextAsync(long id)
+    private async Task<(string Scope, string Metric, string Condition)> DefinitionTextAsync(long id)
     {
         var result = await _dataService.GetCustomAlertRuleAsync(id);
         if (result is not CustomAlertRuleResult.Ok { Rule: { } rule } || AlertRuleEditorModel.Load(rule.DefinitionJson) is not { } form)
         {
-            return "";
+            return ("", "", "");
         }
 
-        return form.Scope switch
+        var scope = form.Scope switch
         {
             AlertRuleScopeKind.Servers => string.Join(", ", form.Servers),
             AlertRuleScopeKind.Tag => $"Tag: {_tags.FirstOrDefault(t => t.Id == form.TagId)?.Name ?? $"#{form.TagId} (not found)"}",
             _ => "All servers",
         };
+        return (scope, AlertRuleEditorModel.DescribeMetric(rule.DefinitionJson), AlertRuleEditorModel.DescribeCondition(rule.DefinitionJson));
     }
 
     private async void NewRule_Click(object sender, RoutedEventArgs e) => await AddAsync(null);
@@ -146,7 +152,9 @@ public partial class AlertRulesWindow : Window
 
     private async Task AddAsync(CustomAlertTemplate? template)
     {
-        var dialog = new AlertRuleEditDialog(_serverNames, _tags, null, template) { Owner = this };
+        var dialog = new AlertRuleEditDialog(_serverNames, _tags, null, template, async d => SaveRefusal(
+            await _dataService.CreateCustomAlertRuleAsync(
+                d.RuleName, d.Description, d.DefinitionJson, d.RuleEnabled, d.ExpiresAtUtc))) { Owner = this, TestRequest = args => _dataService.RequestAlertRuleTestAsync(args) };
         if (dialog.ShowDialog() != true)
         {
             return;
@@ -154,20 +162,18 @@ public partial class AlertRulesWindow : Window
 
         try
         {
-            var result = await _dataService.CreateCustomAlertRuleAsync(
-                dialog.RuleName, dialog.Description, dialog.DefinitionJson, dialog.RuleEnabled, dialog.ExpiresAtUtc);
-            if (!Report(result, "Could not save the alert rule"))
-            {
-                return;
-            }
-
             await LoadRulesAsync();
         }
         catch (Exception ex)
         {
-            ShowError("Could not save the alert rule", ex);
+            ShowError("Could not load the alert rules", ex);
         }
     }
+
+    /// <summary>What the open edit dialog shows for a save's result, or null when it was saved (#12951).</summary>
+    internal static string? SaveRefusal(CustomAlertRuleResult result) => result is CustomAlertRuleResult.Conflict { StaleVersion: true }
+        ? "Someone else saved this rule first, so nothing was saved. Close this window and open the rule again."
+        : ViewerDataService.CustomAlertRuleRefusal(result);
 
     private async void EditRule_Click(object sender, RoutedEventArgs e)
     {
@@ -188,15 +194,11 @@ public partial class AlertRulesWindow : Window
                 return;
             }
 
-            var dialog = new AlertRuleEditDialog(_serverNames, _tags, rule) { Owner = this };
-            if (dialog.ShowDialog() != true)
-            {
-                return;
-            }
-
-            var result = await _dataService.UpdateCustomAlertRuleAsync(
-                rule.Id, dialog.RuleName, dialog.Description, dialog.DefinitionJson, dialog.RuleEnabled, rule.Version, dialog.ExpiresAtUtc);
-            Report(result, "Could not update the alert rule");
+            var dialog = new AlertRuleEditDialog(_serverNames, _tags, rule, save: async d => SaveRefusal(
+                await _dataService.UpdateCustomAlertRuleAsync(
+                    rule.Id, d.RuleName, d.Description, d.DefinitionJson, d.RuleEnabled, rule.Version, d.ExpiresAtUtc))) { Owner = this, TestRequest = args => _dataService.RequestAlertRuleTestAsync(args) };
+            dialog.ShowDialog();
+            /* Reloaded on Cancel too: a refused save means the list is behind the store. */
             await LoadRulesAsync();
         }
         catch (Exception ex)

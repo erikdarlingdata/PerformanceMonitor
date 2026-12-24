@@ -561,7 +561,7 @@ VALUES ($1,$2,$3,$4,$5,'ONLINE',$6,$7,NULL,$8,$9,$10,$11,$12,$13,$14)",
 
             Assert.Equal("unavailable", web.GetProperty("status").GetString());
             Assert.Equal(ViewerDatabaseProtectionRead.Unavailable, read.Status);
-            Assert.StartsWith("No database protection capture in the 24-hour window ending ", read.Message, StringComparison.Ordinal);
+            Assert.Equal($"Nothing has been collected from {ServerName} yet.", read.Message);
             Assert.Equal(read.Message, ViewerDatabaseProtectionText.StatusLine(read));
             return 0;
         });

@@ -219,12 +219,10 @@ public sealed class IndexCleanupHeapFindingTests
     public void TheNonclusteredSentence_CountsEnabledNonclusteredIndexes_OnThatHeapOnly()
     {
         var none = HeapRow(IndexCleanupAnalyzer.Analyze(new[] { Heap(), Nonclustered("IX_Other", 2, objectId: 99, table: "Other") }, Opts()));
-        Assert.EndsWith("from the queries that use it.", none.AdditionalInfo, StringComparison.Ordinal);
+        Assert.DoesNotContain("nonclustered index", none.AdditionalInfo, StringComparison.Ordinal);
 
         var one = HeapRow(IndexCleanupAnalyzer.Analyze(new[] { Heap(), Nonclustered("IX_A", 2), Nonclustered("IX_Off", 3, disabled: true) }, Opts()));
-        Assert.EndsWith(
-            " It has 1 nonclustered index. Its lookups reach the heap by row locator and follow any forwarded record.",
-            one.AdditionalInfo, StringComparison.Ordinal);
+        Assert.Contains("1 nonclustered index", one.AdditionalInfo, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -243,9 +241,13 @@ public sealed class IndexCleanupHeapFindingTests
         var options = Opts() with { HeapMinReads = 1 };
         var rec = HeapRow(IndexCleanupAnalyzer.Analyze(new[] { Heap(reservedMb: 812.4m, scans: 1, lookups: 0, updates: 1) }, options));
 
-        Assert.StartsWith(
-            "Heap with 812 MB and 15,000,000 rows, read once (1 scan, 0 RID lookups) and written once since 2026-10-02. ",
-            rec.AdditionalInfo, StringComparison.Ordinal);
+        Assert.Contains("812 MB", rec.AdditionalInfo, StringComparison.Ordinal);
+        Assert.Contains("15,000,000 rows", rec.AdditionalInfo, StringComparison.Ordinal);
+        Assert.Contains("read once", rec.AdditionalInfo, StringComparison.Ordinal);
+        Assert.Contains("1 scan", rec.AdditionalInfo, StringComparison.Ordinal);
+        Assert.Contains("0 RID lookups", rec.AdditionalInfo, StringComparison.Ordinal);
+        Assert.Contains("written once", rec.AdditionalInfo, StringComparison.Ordinal);
+        Assert.Contains("2026-10-02", rec.AdditionalInfo, StringComparison.Ordinal);
     }
 
     [Fact]

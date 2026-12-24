@@ -5,7 +5,7 @@
  WindowStartupLocation="CenterOwner" ShowInTaskbar="False" Background="{DynamicResource BackgroundDarkBrush}">
  <Grid Margin="16">
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-  <TextBlock Text="Read-only web access for teams. Select tag subtrees or explicitly grant All servers. Tokens use the existing dashboard sign-in form."
+  <TextBlock Text="Read-only web access for teams." ToolTip="Select tag subtrees or grant All servers. Tokens use the dashboard sign-in form."
    TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,12"/>
   <Grid Grid.Row="1" x:Name="EditorPanel">
    <Grid.ColumnDefinitions><ColumnDefinition Width="230"/><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -21,7 +21,7 @@
     <StackPanel x:Name="DetailsPanel">
      <TextBlock Text="Group name" Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
      <TextBox x:Name="NameBox" AutomationProperties.Name="Group name" MaxLength="64" Margin="0,0,0,8"/>
-     <TextBlock Text="Use letters, digits, dots, underscores, colons or hyphens. Names are fixed at creation; delete and recreate to rename."
+     <TextBlock Text="Letters, digits, dots, underscores, colons or hyphens. Names can't be changed." ToolTip="To rename a group, delete it and create it again."
       TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,0,8"/>
      <CheckBox x:Name="EnabledBox" Content="_Enabled" IsChecked="True" Margin="0,0,0,12"/>
      <RadioButton x:Name="TagsRadio" Content="Selected _tags and their descendants" GroupName="Scope" IsChecked="True"
@@ -43,7 +43,7 @@
       <TextBlock Text="New token" FontWeight="SemiBold" Foreground="{DynamicResource ForegroundBrush}"/>
       <TextBox x:Name="TokenBox" IsReadOnly="True" FontFamily="Consolas" TextWrapping="Wrap"
        AutomationProperties.Name="New web token" Margin="0,6,0,6"/>
-      <TextBlock Text="Copy the token now. It is shown once and is not stored in a readable form; rotate the token if it is lost."
+      <TextBlock Text="Copy the token now. It is shown once and can't be read again. Rotate it if lost."
        TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}"/>
       <Button Content="Clear token from this window" Click="ClearToken_Click" HorizontalAlignment="Left" Margin="0,6,0,8"/>
      </StackPanel>

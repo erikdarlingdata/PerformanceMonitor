@@ -275,6 +275,17 @@ public sealed class InvestigationsPageTests
     /// <summary>#7987: leaving the page while the reason box has the focus, then opening it again, keeps the reason and does not move
     /// the focus into the box. The poll's rebuild on the page still gives the box its focus back (#7956).</summary>
     [Fact]
+    public void AReasonOverTheLimit_StaysWhole_ShowsItsCount_AndIsRefusedInWords()
+    {
+        var reason = Run().GetProperty("longReason");
+        Assert.False(reason.GetProperty("cuts").GetBoolean());
+        Assert.Equal("501 of 500 characters", Assert.Single(Strings(reason.GetProperty("count"))));
+        Assert.Equal(0, reason.GetProperty("puts").GetInt32());
+        Assert.True(reason.GetProperty("kept").GetBoolean());
+        Assert.Equal("The request was not closed. The reason has 501 characters and the limit is 500.", reason.GetProperty("status").GetString());
+    }
+
+    [Fact]
     public void LeavingThePageWithTheReasonBoxFocused_DoesNotMoveTheFocusIntoTheBoxOnReturn()
     {
         var left = Run().GetProperty("leftFocused");

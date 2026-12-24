@@ -884,6 +884,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
             Assert.Contains("0xE2EDATAHASH", q, StringComparison.Ordinal);   /* the planted query surfaced */
             AssertServerEnvelope(await DarlingMcpDataTools.GetTopProceduresByCpu(postgres, ServerName), "procedures");
             AssertServerEnvelope(await DarlingMcpDataTools.GetQueryStoreTop(postgres, ServerName), "queries");
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_store", DateTime.UtcNow.AddHours(-24), DateTime.UtcNow, ct);
             await AssertQueryStoreOutcomesAsync(postgres, cs!, ct);
 
             /* database_name filter narrows without erroring. */

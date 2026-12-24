@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Data;
 using System.Diagnostics;
@@ -22,19 +23,41 @@ public partial class DuckDbInitializer
     /// archive cycle.
     /// <para>Takes the READ lock (#4262): callers holding no lock would otherwise let this connection outlive a
     /// concurrent <see cref="ResetDatabaseAsync"/> and attach the reopened sentinel to the OLD handle. A caller that
-    /// holds the write lock must call <see cref="CreateArchiveViewsCoreAsync"/>, because <see cref="s_dbLock"/> is
-    /// <see cref="LockRecursionPolicy.NoRecursion"/>.</para>
+    /// holds the write lock goes straight to <see cref="CreateArchiveViewsCoreAsync"/>. A caller must not hold the read lock:
+    /// waiting for the gate with it can deadlock behind a queued writer.</para>
+    /// <para>Rebuilds run one after the other (#12954): the loser of a conflict between two would replace a good view with a
+    /// table-only one.</para>
     /// </summary>
     public async Task CreateArchiveViewsAsync()
     {
-        using var readLock = AcquireReadLock();
-        await CreateArchiveViewsCoreAsync();
+        /* A write-lock holder already excludes every other rebuild. Waiting here would deadlock with a rebuild that waits for the read lock. */
+        if (s_dbLock.IsWriteLockHeld)
+        {
+            await CreateArchiveViewsCoreAsync();
+            return;
+        }
+
+        await s_archiveViewGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            /* Taken after the wait, which can resume on another thread: the lock belongs to the thread that enters it. */
+            using var readLock = AcquireReadLock();
+            await CreateArchiveViewsCoreAsync();
+        }
+        finally
+        {
+            s_archiveViewGate.Release();
+        }
     }
 
     /* Test seam (#4720): invoked at the start of every archive-view rebuild, before the connection opens.
        A test records IsWriteLockHeldForTests in it to see whether the rebuild holds the write lock, or throws
        from it to stand in for a rebuild that fails. */
     internal Action? OnArchiveViewRebuildForTests { get; set; }
+
+    /* Test seam (#12954, #12967): invoked with the rebuild's connection before each try to build a table's view, except the table-only
+       fallback. A test holds a rebuild between two views in it, or throws from it to make that try fail. */
+    internal Action<DuckDBConnection, string>? BeforeArchiveViewForTests { get; set; }
 
     /// <summary>
     /// The lock-free body of <see cref="CreateArchiveViewsAsync"/> (#4262), for a caller that already holds the write
@@ -62,6 +85,14 @@ public partial class DuckDbInitializer
     /// cache what the <c>v_{table}</c> views return, and a cached value is valid only for the generation it was read in.
     /// </summary>
     internal long ArchiveViewGeneration => Interlocked.Read(ref _archiveViewGeneration);
+
+    /* The parquet source each table's view was last built over, "" with no files. No entry: the view leaves files out. */
+    private readonly ConcurrentDictionary<string, string> _viewSources = new();
+
+    /// <summary>False when the <c>v_</c> view of <paramref name="table"/> does not read all of <paramref name="globs"/>: it leaves files out
+    /// (#12596, or the table-only fallback), or the table's first file came after it. A read of the files can then see rows the pages do not show.</summary>
+    internal bool ArchiveViewReads(string table, List<string> globs)
+        => _viewSources.TryGetValue(table, out var source) && source == (globs.Count == 0 ? "" : ParquetSourceSql(globs));
 
     private async Task CreateArchiveViewsBodyAsync()
     {
@@ -106,52 +137,79 @@ public partial class DuckDbInitializer
             var hasParquetFiles = false;
             /* The hot rows of the table: its vh_ view when a text column is diverted (#9241), else the table itself. */
             var hot = LiteTextDimensions.HotSource(table);
-            try
-            {
-                var parquetGlobs = ArchiveParquetGlobs(table);
-                hasParquetFiles = parquetGlobs.Count > 0;
 
-                using var cmd = connection.CreateCommand();
-                cmd.CommandText = hasParquetFiles
-                    ? ArchiveViewSql(table, hot, ParquetSourceSql(parquetGlobs))
-                    : TableOnlyViewSql(table, hot);
-                await cmd.ExecuteNonQueryAsync();
-            }
-            catch (Exception ex)
+            /* #12967: an archive file held for a moment (a virus scanner, a backup) fails a build and can be read right after it, so the
+               build gets a second try before the archived rows are given up. */
+            Exception? failure = null;
+            for (var attempt = 1; attempt <= 2; attempt++)
             {
-                if (hasParquetFiles && await TryCreateViewOverReadableFilesAsync(connection, table, hot)) continue;
-
-                /* Schema mismatch between hot table and old parquet — fall back to table-only view */
-                _logger?.LogWarning(ex, "Failed to create archive view for {Table}, using table-only view", table);
                 try
                 {
-                    try
-                    {
-                        /* #12596: the same hot relation as the normal view, so the current rows keep the text a vh_ view resolves. */
-                        await CreateTableOnlyViewAsync(connection, table, hot);
-                    }
-                    catch (Exception hotEx) when (hot != table)
-                    {
-                        /* The vh_ view could not be built (logged above): the table's inline text is all there is. */
-                        _logger?.LogDebug(hotEx, "Could not build v_{Table} over {Source}", table, hot);
-                        await CreateTableOnlyViewAsync(connection, table, table);
-                    }
+                    var parquetGlobs = ArchiveParquetGlobs(table);
+                    hasParquetFiles = parquetGlobs.Count > 0;
+                    var source = hasParquetFiles ? ParquetSourceSql(parquetGlobs) : "";
 
-                    if (hasParquetFiles)
-                    {
-                        _logger?.LogWarning(
-                            "Archive view v_{Table} was built table-only while parquet files exist for it: archived rows are invisible to queries and to the collectors' watermark fallback until the view is rebuilt",
-                            table);
-                    }
+                    await BuildViewAsync(connection, table, hasParquetFiles
+                        ? ArchiveViewSql(table, hot, source)
+                        : TableOnlyViewSql(table, hot));
+                    _viewSources[table] = source;
+                    failure = null;
+                    break;
                 }
-                catch (Exception fallbackEx)
+                catch (Exception ex)
                 {
-                    _logger?.LogError(fallbackEx, "Failed to create fallback view for {Table}", table);
+                    _viewSources.TryRemove(table, out _);
+                    failure = ex;
                 }
+
+                if (hasParquetFiles && await TryCreateViewOverReadableFilesAsync(connection, table, hot))
+                {
+                    failure = null;
+                    break;
+                }
+            }
+
+            if (failure is null) continue;
+
+            /* Schema mismatch between hot table and old parquet — fall back to table-only view */
+            _logger?.LogWarning(failure, "Failed to create archive view for {Table}, using table-only view", table);
+            try
+            {
+                try
+                {
+                    /* #12596: the same hot relation as the normal view, so the current rows keep the text a vh_ view resolves. */
+                    await CreateTableOnlyViewAsync(connection, table, hot);
+                }
+                catch (Exception hotEx) when (hot != table)
+                {
+                    /* The vh_ view could not be built (logged above): the table's inline text is all there is. */
+                    _logger?.LogDebug(hotEx, "Could not build v_{Table} over {Source}", table, hot);
+                    await CreateTableOnlyViewAsync(connection, table, table);
+                }
+
+                if (hasParquetFiles)
+                {
+                    _logger?.LogWarning(
+                        "Archive view v_{Table} was built table-only while parquet files exist for it: archived rows are invisible to queries and to the collectors' watermark fallback until the view is rebuilt",
+                        table);
+                }
+            }
+            catch (Exception fallbackEx)
+            {
+                _logger?.LogError(fallbackEx, "Failed to create fallback view for {Table}", table);
             }
         }
 
         _logger?.LogDebug("Archive views created/refreshed for {Count} tables", ArchivableTables.Length);
+    }
+
+    private async Task BuildViewAsync(DuckDBConnection connection, string table, string sql)
+    {
+        BeforeArchiveViewForTests?.Invoke(connection, table);
+
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        await command.ExecuteNonQueryAsync();
     }
 
     /* The view of a table's hot rows and its archived rows. */
@@ -245,9 +303,7 @@ QUALIFY ROW_NUMBER() OVER (PARTITION BY {dedupKey} ORDER BY collection_time {(Ar
 
         try
         {
-            using var command = connection.CreateCommand();
-            command.CommandText = ArchiveViewSql(table, hot, ParquetSourceSql(readable));
-            await command.ExecuteNonQueryAsync();
+            await BuildViewAsync(connection, table, ArchiveViewSql(table, hot, ParquetSourceSql(readable)));
         }
         catch (Exception ex)
         {

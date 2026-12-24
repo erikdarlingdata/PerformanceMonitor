@@ -30,6 +30,11 @@ namespace PerformanceMonitor.Darling.Service.Mcp;
 [McpServerToolType]
 public sealed class DarlingMcpPgLogEventTools
 {
+    /// <summary>The setup hint an empty answer keeps when its range was not watched to the end (#12948).</summary>
+    private const string CutSettingsNote = " A family whose setting is off on the target is empty too (log_connections / log_disconnections for connection, "
+        + "log_lock_waits for lock_wait, log_temp_files for temp_file, log_autovacuum_min_duration for autovacuum, log_min_duration_statement for "
+        + "slow_statement, log_checkpoints for checkpoint): get_pg_server_config carries them.";
+
     /// <summary>The message widths the slow_statement reply steps down through when it runs past the response budget (#12049), widest first.</summary>
     private static readonly int[] SlowStatementMessageWidths = { 1000, 500, 300, 200, 120, 80 };
 
@@ -107,17 +112,26 @@ public sealed class DarlingMcpPgLogEventTools
                    turns "no events" into not-collected WITH THE REASON. Then the honest quiet answer, which
                    names the settings a family depends on, because an all-off target is the likeliest
                    reason a log has nothing for a family and nothing else on this surface says so. */
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, await DarlingEngineCapability.NotCollectedStatusAsync(
+                var answer = await DarlingEngineCapability.NotCollectedStatusAsync(
                     postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
                     ?? await DarlingRuntimePrecondition.StatusAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken)
+                        postgres, resolved.ServerId, resolved.DisplayName, "pg_log_events", cancellationToken);
+                if (answer is null)
+                {
                     /* #4966: not_collected and the precondition stay bare; a quiet answer carries the window keys under hints. */
-                    ?? McpHelpers.Status(
-                        "empty",
-                        EmptyMessage(familyFilter, minRank, severityLabel, resolved.DisplayName, McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))),
-                        (await DarlingMcpWindowNotice.ReadEventAsync(
-                            () => DarlingMcpWindowNotice.Probe(postgres, "pg_log_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
-                            null, windowStart, windowEnd, "pg_log_events", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken)).AsHints()), cancellationToken, windowStart);
+                    var emptyNotice = await DarlingMcpWindowNotice.ReadEventAsync(
+                        () => DarlingMcpWindowNotice.Probe(postgres, "pg_log_events", resolved.ServerName, windowStart, windowEnd, cancellationToken),
+                        null, windowStart, windowEnd, "pg_log_events", emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
+                        watched: DarlingMcpWindowNotice.WatchedByTable(postgres, "pg_log_events", resolved.ServerName, windowStart, windowEnd, logger, cancellationToken));
+                    var inTheLast = McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"));
+                    var text = EmptyMessage(familyFilter, minRank, severityLabel, resolved.DisplayName, inTheLast);
+                    /* A severity filter that excludes the family's rows claims nothing about the range, so that text stands. */
+                    var claimsNothing = (familyFilter == PgLogFamilies.Lifecycle && minRank > 1) || (familyFilter == PgLogFamilies.Corruption && minRank > 3);
+                    answer = McpHelpers.Status("empty", claimsNothing ? text : emptyNotice.QuietUnlessCutAfter(text, inTheLast)
+                        + (emptyNotice.WindowTruncated && familyFilter is not (PgLogFamilies.Lifecycle or PgLogFamilies.Corruption) ? CutSettingsNote : string.Empty), emptyNotice.AsHints());
+                }
+
+                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, answer, cancellationToken, windowStart);
             }
 
             /* #12049: the analysis beside the page. The slow-statement family's slowest executions, per-statement roll-up and hourly

@@ -1,0 +1,171 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor Lite.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+using DuckDB.NET.Data;
+using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
+using PerformanceMonitor.WatchedRangeTests;
+using PerformanceMonitorLite.Services;
+using Xunit;
+
+namespace PerformanceMonitorLite.Tests;
+
+/// <summary>The one rule for how much of a range was watched (#12948), and Lite's read of the shared planted log.</summary>
+public sealed class WatchedRangeTests : IClassFixture<SharedDuckDbFixture>
+{
+    private const int ServerId = 129481;
+    private static readonly DateTime End = new(2026, 5, 2, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly DateTime Start = End.AddHours(-24);
+    private readonly SharedDuckDbFixture _fixture;
+
+    public WatchedRangeTests(SharedDuckDbFixture fixture)
+    {
+        _fixture = fixture;
+        fixture.ResetData();
+    }
+
+    private static WatchedRange Held(bool catchesUp = false) => new(
+        "waiting_tasks", Start, End, 1, catchesUp, FirstOkUtc: Start, LastOkUtc: End, OkRuns: 100, TypicalMinutes: 1,
+        HeldFromUtc: Start, RowsStored: 5);
+
+    [Fact]
+    public void EachStateOfTheRule_GivesItsKind()
+    {
+        var none = Held() with { FirstOkUtc = null, LastOkUtc = null, OkRuns = 0, HeldFromUtc = null, RowsStored = null };
+        var hole = Held() with { HoleCount = 1, HoleFromUtc = Start.AddHours(2), HoleToUtc = Start.AddHours(8) };
+        var caughtUp = hole with { CatchesUp = true };
+        var stoppedThenCaughtUp = Held(catchesUp: true) with { LastOkUtc = End.AddHours(-3), NextOkUtc = End.AddMinutes(5) };
+        var lateStart = Held(catchesUp: true) with { FirstOkUtc = Start.AddHours(5), PriorOkUtc = Start.AddHours(-2) };
+        var daily = Held() with { IntervalMinutes = 1440, FirstOkUtc = Start.AddHours(-20), LastOkUtc = Start.AddHours(-20), OkRuns = 0, RowsStored = null };
+        var dailyFailed = daily with { OtherRuns = 1, LastOtherStatus = "ERROR", LastOtherUtc = Start.AddHours(4) };
+        var notStarted = none with { StartUtc = End.AddHours(1) };
+        var historyEdge = Held() with { FirstOkUtc = Start.AddHours(5), LogFromUtc = Start.AddHours(5).AddMinutes(-1) };
+        var thresholdOff = none with { CollectorName = "blocked_process_report", CatchesUp = true, OtherRuns = 3, LostRuns = 3, LastOtherStatus = "SUCCESS", LastOtherUtc = End };
+        var limit = TimeSpan.FromHours(1);
+        var freshHole = caughtUp with { FreshHoleCount = 1, FreshHoleFromUtc = Start.AddHours(3), FreshHoleToUtc = Start.AddHours(6) };
+        foreach (var (name, range, kind) in new (string, WatchedRange, WatchKind)[]
+        {
+            ("held", Held(), WatchKind.AllClear),
+            ("added after the range", none with { ServerAddedUtc = End.AddHours(1) }, WatchKind.NotWatched),
+            ("older than the run history", none with { LogFromUtc = End.AddDays(1) }, WatchKind.NotHeld),
+            ("every run failed", none with { OtherRuns = 3, LastOtherStatus = "ERROR", LastOtherUtc = End }, WatchKind.EveryRunFailed),
+            ("no run", none, WatchKind.NotWatched),
+            ("rows purged", Held() with { HeldFromUtc = null }, WatchKind.NotHeld),
+            ("no row was ever stored", Held() with { HeldFromUtc = null, RowsStored = 0 }, WatchKind.AllClear),
+            ("a daily run before the range, and the rows of that time were purged", daily with { HeldFromUtc = null }, WatchKind.NotHeld),
+            ("first rows purged", Held() with { HeldFromUtc = Start.AddHours(5) }, WatchKind.PartlyWatched),
+            ("server added inside", Held() with { FirstOkUtc = Start.AddHours(5), ServerAddedUtc = Start.AddHours(5) }, WatchKind.PartlyWatched),
+            ("stopped", Held() with { LastOkUtc = Start.AddHours(2) }, WatchKind.PartlyWatched),
+            ("a last run one gap old", Held() with { LastOkUtc = End.AddMinutes(-90) }, WatchKind.AllClear),
+            ("stopped, then caught up", stoppedThenCaughtUp, WatchKind.AllClear),
+            ("a hole", hole, WatchKind.PartlyWatched),
+            ("a hole that was caught up", caughtUp, WatchKind.AllClear),
+            ("a hole whose session was missing", caughtUp with { LostRuns = 1 }, WatchKind.PartlyWatched),
+            ("a slower schedule", hole with { TypicalMinutes = 240 }, WatchKind.AllClear),
+            ("a daily collector", daily, WatchKind.AllClear),
+            ("a daily collector whose run failed", dailyFailed, WatchKind.EveryRunFailed),
+            ("a failed run that was caught up", dailyFailed with { CatchesUp = true, NextOkUtc = End.AddHours(1) }, WatchKind.AllClear),
+            ("a failed run after a missing session", dailyFailed with { CatchesUp = true, NextOkUtc = End.AddHours(1), LostRuns = 1 }, WatchKind.EveryRunFailed),
+            ("a daily collector on a server added inside", daily with { FirstOkUtc = Start.AddHours(20), LastOkUtc = Start.AddHours(20), OkRuns = 1, ServerAddedUtc = Start.AddHours(20) }, WatchKind.PartlyWatched),
+            ("a late start that was caught up", lateStart, WatchKind.AllClear),
+            ("a late start with no run before it", lateStart with { PriorOkUtc = null }, WatchKind.PartlyWatched),
+            ("down over the whole range, then caught up", none with { CatchesUp = true, PriorOkUtc = Start.AddHours(-2), NextOkUtc = End.AddMinutes(5), HeldFromUtc = Start }, WatchKind.AllClear),
+            ("down over the whole range, then caught up, and those rows were purged", none with { CatchesUp = true, PriorOkUtc = Start.AddHours(-2), NextOkUtc = End.AddMinutes(5) }, WatchKind.NotHeld),
+            ("a hole past the catch-up limit", caughtUp with { MaxCatchup = limit }, WatchKind.PartlyWatched),
+            ("a late start past the limit", lateStart with { MaxCatchup = limit }, WatchKind.PartlyWatched),
+            ("a late end past the limit", stoppedThenCaughtUp with { MaxCatchup = limit }, WatchKind.PartlyWatched),
+            ("no run in or just before a short range, then caught up", none with { CatchesUp = true, StartUtc = End.AddMinutes(-10), PriorOkUtc = End.AddHours(-1), NextOkUtc = End.AddMinutes(2), HeldFromUtc = End.AddHours(-1) }, WatchKind.AllClear),
+            ("a start before the run history", historyEdge, WatchKind.PartlyWatched),
+            ("the blocked process threshold at 0", thresholdOff, WatchKind.EveryRunFailed),
+            ("not started", notStarted, WatchKind.NotWatched),
+            ("a late start at a fresh run", lateStart with { PriorOkUtc = null, FirstOkFresh = true }, WatchKind.PartlyWatched),
+            ("a late start at a fresh run, with a run before it", lateStart with { FirstOkFresh = true }, WatchKind.PartlyWatched),
+            ("a late start that was caught up, then a restart", lateStart with { NextOkUtc = End.AddMinutes(5), NextOkFresh = true }, WatchKind.AllClear),
+            ("stopped, then a fresh run", stoppedThenCaughtUp with { NextOkFresh = true }, WatchKind.PartlyWatched),
+            ("down over the whole range, then a fresh run", none with { CatchesUp = true, PriorOkUtc = Start.AddHours(-2), NextOkUtc = End.AddMinutes(5), HeldFromUtc = Start, NextOkFresh = true }, WatchKind.NotWatched),
+            ("a hole that ends at a fresh run", freshHole, WatchKind.PartlyWatched),
+            ("a caught up night, then a restart with no pause", caughtUp with { FreshHoleFromUtc = End.AddHours(-2), FreshHoleToUtc = End.AddHours(-2).AddMinutes(1) }, WatchKind.AllClear),
+            ("fresh runs with no pause", Held(catchesUp: true) with { FirstOkFresh = true, NextOkUtc = End.AddMinutes(1), NextOkFresh = true }, WatchKind.AllClear),
+            ("a fresh run on a slower schedule", freshHole with { TypicalMinutes = 240 }, WatchKind.AllClear),
+            ("a fresh run and a lost run", freshHole with { LostRuns = 1 }, WatchKind.PartlyWatched),
+        })
+        {
+            var verdict = range.Judge();
+            Assert.True(kind == verdict.Kind, $"{name}: expected {kind}, got {verdict.Kind} ({verdict.Sentence})");
+            Assert.Equal(kind == WatchKind.AllClear, verdict.Sentence is null);
+        }
+
+        Assert.Equal("This range has not started yet, so nothing was watched.", notStarted.Judge().Sentence);
+        Assert.EndsWith(" The longest gap in it is 3:00 to 6:00.", freshHole.Judge(t => t.ToString("H:mm")).Sentence, StringComparison.Ordinal);
+        Assert.EndsWith(" The longest gap in it is 2:00 to 8:00.", (freshHole with { LostRuns = 1 }).Judge(t => t.ToString("H:mm")).Sentence, StringComparison.Ordinal);
+        var stopped = Held() with { LastOkUtc = Start.AddHours(2) };
+        Assert.Equal("Only 2026-05-01 00:00:00 UTC to 2026-05-01 02:00:00 UTC was watched, and nothing was found in it.", stopped.Judge().Sentence);
+        Assert.Equal("Only 0:00 to 2:00 was watched.", stopped.Judge(t => t.Hour + ":00", overRows: true).Sentence);
+
+        /* #13041: one good run is one time. */
+        var once = Held() with { FirstOkUtc = Start.AddHours(4), LastOkUtc = Start.AddHours(4), OkRuns = 1 };
+        Assert.Equal("Only 2026-05-01 04:00:00 UTC was watched, and nothing was found in it.", once.Judge().Sentence);
+        Assert.Equal("The run history starts at 2026-05-01 04:00:00 UTC, so only 2026-05-01 04:00:00 UTC is known to have been watched, and nothing was found in it.",
+            (once with { LogFromUtc = Start.AddHours(4) }).Judge().Sentence);
+        Assert.Equal("The run history starts at 4:59, so only 5:00 to 0:00 is known to have been watched, and nothing was found in it.", historyEdge.Judge(t => t.ToString("H:mm")).Sentence);
+        Assert.Equal("The run history starts at 4:59, so only 5:00 to 0:00 is known to have been watched.", historyEdge.Judge(t => t.ToString("H:mm"), overRows: true).Sentence);
+        Assert.StartsWith("Only 2026-05-01 05:00:00 UTC to ", (historyEdge with { ServerAddedUtc = Start.AddHours(5) }).Judge().Sentence, StringComparison.Ordinal);
+        Assert.StartsWith("Only 2026-05-01 05:00:00 UTC to ", (historyEdge with { LogFromUtc = Start.AddHours(2) }).Judge().Sentence, StringComparison.Ordinal);
+        Assert.True(historyEdge.Judge().OnlyOlderPartUnknown);
+        Assert.False((historyEdge with { LastOkUtc = Start.AddHours(10) }).Judge().OnlyOlderPartUnknown);
+        Assert.False((historyEdge with { HoleCount = 1, HoleFromUtc = Start.AddHours(8), HoleToUtc = Start.AddHours(16) }).Judge().OnlyOlderPartUnknown);
+        Assert.Equal(WatchKind.AllClear, WatchVerdict.Either(stopped.Judge(), Held().Judge()).Kind);
+        Assert.Equal(WatchKind.PartlyWatched, WatchVerdict.Both(stopped.Judge(), Held().Judge()).Kind);
+    }
+
+    [Fact]
+    public void EveryCatalogCollector_HasAnInterval() =>
+        Assert.All(CollectorCatalog.All, c => Assert.Contains(c.Name, CollectorScheduleDefaults.All.Keys));
+
+    [Fact]
+    public async Task TheDuckDbRead_JudgesThePlantedLog()
+    {
+        var now = DateTime.UtcNow;
+        var end = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, DateTimeKind.Utc);
+        var service = new LocalDataService(_fixture.DuckDb);
+        using (_fixture.DuckDb.AcquireReadLock())
+        using (var connection = _fixture.DuckDb.CreateConnection())
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            var id = 129480000L;
+            foreach (var run in WatchedRangePlantedLog.Runs)
+            {
+                using var insert = connection.CreateCommand();
+                insert.CommandText = @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, error_message, rows_collected)
+VALUES ($1, $2, 'WatchedSrv', $3, $4, 10, $5, $6, 0)";
+                foreach (var value in new object?[] { id++, ServerId, run.Collector, DateTime.SpecifyKind(end.AddHours(-run.HoursBefore), DateTimeKind.Unspecified), run.Status, run.Note })
+                {
+                    insert.Parameters.Add(new DuckDBParameter { Value = value ?? DBNull.Value });
+                }
+
+                await insert.ExecuteNonQueryAsync(TestContext.Current.CancellationToken);
+            }
+        }
+
+        var read = new System.Collections.Generic.Dictionary<(string, int), WatchedRange?>();
+        foreach (var hours in new[] { 4, 24 })
+        {
+            foreach (var collector in WatchedRangePlantedLog.Runs.Select(r => r.Collector).Append("memory_grant_stats").Distinct())
+            {
+                read[(collector, hours)] = await service.GetWatchedRangeAsync(ServerId, collector, end.AddHours(-hours), end);
+            }
+        }
+
+        WatchedRangePlantedLog.Check((collector, hours) => read[(collector, hours)], end);
+        WatchedRangePlantedLog.CheckBetweenTwoRuns(await service.GetWatchedRangeAsync(ServerId, "deadlocks", end.AddHours(-7.7), end.AddHours(-7.1)));
+    }
+}

@@ -52,29 +52,18 @@ public sealed partial class McpAlertTools
             ? McpHelpers.Status("unavailable", "Mute rules cannot be changed until Lite restarts: an earlier database reset's saved-settings restore is pending and finishes at the next Lite start.")
             : McpHelpers.Status("unavailable", "The store refused the write, so nothing was saved. Lite's log has the reason.");
 
-    /// <summary>The refusal for a pattern the rule's metric never carries (the window hides that box and drops it on Save), or null.</summary>
-    internal static string? PatternScopeRefusal(MuteRule rule, out string parameter)
+    /// <summary>The refusal for a pattern the rule's metric never carries, or null. An update passes the stored rule, so a pattern
+    /// left as it was on an unchanged metric does not block the other fields (#12952).</summary>
+    internal static string? PatternScopeRefusal(MuteRule rule, out string parameter, MuteRule? stored = null)
     {
-        var metric = rule.MetricName;
         parameter = "metric_name";
-        (string Name, string? Value, bool Allowed)[] fields =
-        [
-            ("database_pattern", rule.DatabasePattern, MuteRulePatternFields.AllowsDatabase(metric)),
-            ("query_text_pattern", rule.QueryTextPattern, MuteRulePatternFields.AllowsQueryText(metric)),
-            ("wait_type_pattern", rule.WaitTypePattern, MuteRulePatternFields.AllowsWaitType(metric)),
-            ("job_name_pattern", rule.JobNamePattern, MuteRulePatternFields.AllowsJobName(metric)),
-            ("client_app_pattern", rule.ClientAppPattern, MuteRulePatternFields.AllowsClientApp(metric)),
-        ];
-        foreach (var (name, value, allowed) in fields)
+        if (MuteRulePatternFields.Unusable(rule, stored) is not { } field)
         {
-            if (value is not null && !allowed)
-            {
-                parameter = name;
-                return $"{name} does not apply to the metric '{metric}': its alerts do not carry that dimension, so the rule would match nothing. Clear {name}, or change metric_name.";
-            }
+            return null;
         }
 
-        return null;
+        parameter = MuteRulePatternFields.WireName(field);
+        return $"{parameter} does not apply to the metric '{rule.MetricName}': its alerts do not carry that dimension, so the rule would match nothing. Clear {parameter}, or change metric_name.";
     }
 
     private static bool TryParseUtc(string text, out DateTime utc)
@@ -480,9 +469,7 @@ public sealed partial class McpAlertTools
                 change.Apply(merged);
             }
 
-            /* The scope check runs only when the call moves the metric or a pattern, so an old rule's other fields stay editable. */
-            if (changes.Any(c => c.Field is "metric_name" || c.Field.EndsWith("_pattern", StringComparison.Ordinal))
-                && PatternScopeRefusal(merged, out var scopeParameter) is { } scopeProblem)
+            if (PatternScopeRefusal(merged, out var scopeParameter, existing) is { } scopeProblem)
             {
                 return Invalid(scopeParameter, scopeProblem);
             }

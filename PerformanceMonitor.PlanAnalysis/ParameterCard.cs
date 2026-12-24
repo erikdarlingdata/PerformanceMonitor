@@ -101,7 +101,8 @@ public static partial class ParameterCard
     /// order: the no-parameters/local-variables state or the all-compiled-null cause (OPTIMIZE FOR UNKNOWN,
     /// OPTION(RECOMPILE), or neither), then unresolved variables. <paramref name="maskedStatementText"/> must have
     /// comments and string literals blanked (<see cref="PlanAnalyzer.MaskCommentsAndLiterals"/>, #4524) so a hint
-    /// inside either does not count as code.
+    /// inside either does not count as code. A name that a procedure header in <paramref name="statementText"/> declares
+    /// is a parameter, so neither variable line lists it (#12920).
     /// </summary>
     public static List<ParameterCardAnnotation> Annotations(
         IReadOnlyList<PlanParameter> parameters,
@@ -116,6 +117,9 @@ public static partial class ParameterCard
         var namedUnknown = VariableReferenceScanner.OptimizeForUnknownNames(maskedStatementText);
         bool IsNamed(string name) => namedUnknown.Contains(name, StringComparer.OrdinalIgnoreCase);
 
+        var headerNames = VariableReferenceScanner.HeaderDeclaredNames(statementText)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         if (parameters.Count == 0)
         {
             // A plan can write no parameter list at all when every value is UNKNOWN.
@@ -123,7 +127,7 @@ public static partial class ParameterCard
             if (given.Count > 0)
                 annotations.Add(OptimizeForUnknownNote(given));
 
-            var unexplained = unresolvedVariables.Except(given).ToList();
+            var unexplained = unresolvedVariables.Except(given).Where(n => !headerNames.Contains(n)).ToList();
             if (unexplained.Count > 0)
             {
                 annotations.Add(new ParameterCardAnnotation(
@@ -156,10 +160,11 @@ public static partial class ParameterCard
                         ParameterCardAnnotationTone.Warning));
         }
 
-        if (unresolvedVariables.Count > 0)
+        var missing = unresolvedVariables.Where(n => !headerNames.Contains(n)).ToList();
+        if (missing.Count > 0)
         {
             annotations.Add(new ParameterCardAnnotation(
-                $"Unresolved variables: {string.Join(", ", unresolvedVariables)}, not in parameter list",
+                $"Unresolved variables: {string.Join(", ", missing)}, not in parameter list",
                 ParameterCardAnnotationTone.Warning));
         }
 

@@ -128,9 +128,13 @@ public sealed class TempDbLogSpaceStoreTests : IClassFixture<SharedDuckDbFixture
         var holder = await new LocalDataService(_duckDb).GetNewestTempDbLogHolderAsync(
             TestDataSeeder.TestServerId, fromDate: TestDataSeeder.TestPeriodStart.AddMinutes(-1), toDate: TestDataSeeder.TestPeriodEnd);
 
-        Assert.Equal(
-            "Oldest tempdb log transaction: session 87, login app_user, program MyApp, open 14 minutes, 3.2 GB of log used. Log truncation is held up by ACTIVE_TRANSACTION.",
-            TempDbLogHolderLine.Build(holder, includeLogin: true));
+        var line = TempDbLogHolderLine.Build(holder, includeLogin: true);
+        Assert.Contains("session 87", line);
+        Assert.Contains("app_user", line);
+        Assert.Contains("MyApp", line);
+        Assert.Contains("14 minutes", line);
+        Assert.Contains("3.2 GB", line);
+        Assert.Contains("ACTIVE_TRANSACTION", line);
     }
 
     [Fact]

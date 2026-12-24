@@ -16,7 +16,7 @@ import { pageRangePicker, windowOfSpec } from "../page-range.js";
 import { relativeSpec } from "../time-range.js";
 import { zoomableLineChart, chartZoomScope } from "../charts.js";
 import { pgPlanCell } from "./pg-plan-viewer.js";
-import { buildPgQueryBody } from "./pg-query-parts.js";
+import { buildPgQueryBody, pgQueryDetailOf } from "./pg-query-parts.js";
 import { pgQueryReadParams, pgQueryHref } from "./pg-query-link.js";
 import { loadPgPlanCompare } from "./pg-plan-compare-view.js";
 
@@ -74,11 +74,11 @@ async function load(body, route) {
     mount(body, errorStrip(res.message));
     return;
   }
-  if (res.kind !== "data" || !res.data) {
+  const d = pgQueryDetailOf(res);
+  if (!d) {
     mount(body, emptyStrip(res.message || "No data for this statement."));
     return;
   }
-  const d = res.data;
   const plans = d.plans && d.plans.status === "ok" ? await plansByHash(route, w) : new Map();
   if (token !== loadToken) return;
   const page = buildPgQueryBody(d, {

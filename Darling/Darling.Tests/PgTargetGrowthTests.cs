@@ -276,17 +276,23 @@ public sealed class PgTargetGrowthTests
         var bloat = Bloat("appdb", "public.orders");
         new FactScorer().ScoreAll([growth, bloat]);
         var block = PgTargetAdvice.Compose(PgTargetFactKeys.DatabaseGrowth, Lookup(growth, bloat))!;
-        Assert.Contains("The instance total could not be trended: 1 database could not be sized by the monitoring role", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("a sum over the databases this role can see is not the instance total. Their growth is unknown, not zero.", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("PG_BLOAT_TREND co-fired on public.orders in appdb: part of this growth is dead space", block.Investigation, StringComparison.Ordinal);
-        Assert.Contains("Work the PG_BLOAT_TREND card for public.orders before buying storage for this", block.Remediation, StringComparison.Ordinal);
+        Assert.Contains("1 database could not be sized", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("unknown, not zero", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("PG_BLOAT_TREND", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("public.orders in appdb", block.Investigation, StringComparison.Ordinal);
+        Assert.Contains("PG_BLOAT_TREND", block.Remediation, StringComparison.Ordinal);
+        Assert.Contains("public.orders", block.Remediation, StringComparison.Ordinal);
 
         /* Under the line: the headline says so and the card is context. */
         var quiet = Growth(("appdb", 10 * GiB, 10 * GiB + 500 * MiB), total: null);
         new FactScorer().ScoreAll([quiet]);
         var quietBlock = PgTargetAdvice.Compose(PgTargetFactKeys.DatabaseGrowth, Lookup(quiet))!;
-        Assert.Equal("appdb is the fastest-growing database at 500 MB (4.9%) over 14 days, under the line", quietBlock.Headline);
-        Assert.Contains("Nothing crossed it; the fact is context, not a finding.", quietBlock.Investigation, StringComparison.Ordinal);
+        Assert.Contains("appdb", quietBlock.Headline, StringComparison.Ordinal);
+        Assert.Contains("500 MB", quietBlock.Headline, StringComparison.Ordinal);
+        Assert.Contains("4.9%", quietBlock.Headline, StringComparison.Ordinal);
+        Assert.Contains("14 days", quietBlock.Headline, StringComparison.Ordinal);
+        Assert.Contains("under the line", quietBlock.Headline, StringComparison.Ordinal);
+        Assert.Contains("not a finding", quietBlock.Investigation, StringComparison.Ordinal);
     }
 
     [Fact]

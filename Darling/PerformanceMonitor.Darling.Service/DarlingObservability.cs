@@ -460,6 +460,12 @@ ON CONFLICT (server_id) DO UPDATE SET
                 message = message.Substring(0, 4000);
             }
 
+            /* A monitored server's error text; after the cut, so a pair the cut split is repaired too (#12893). */
+            if (message is not null)
+            {
+                message = PgCollectorRowWriter.StorableText(message);
+            }
+
             await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.Observability, cancellationToken);
             using var command = new NpgsqlCommand(InsertCollectionLogSql, connection);
             command.CommandTimeout = ServiceCommandDeadlines.CollectionSweepSeconds;
@@ -479,7 +485,7 @@ ON CONFLICT (server_id) DO UPDATE SET
             /* All three NULL together or all three set: a slowest item with no count cannot be turned into
                the dominance ratio the columns exist for, so half an answer is worse than none. */
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = fanout.HasValue ? fanout.Value.ItemCount : (object)DBNull.Value });
-            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = fanout.HasValue ? fanout.Value.SlowestItem : (object)DBNull.Value });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = fanout.HasValue ? PgCollectorRowWriter.StorableText(fanout.Value.SlowestItem) : (object)DBNull.Value });
             command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = fanout.HasValue ? fanout.Value.SlowestItemMs : (object)DBNull.Value });
 
             /* V108, and all three NULL together or all three set for the same reason as the fanout triple
@@ -597,6 +603,12 @@ ON CONFLICT (server_id) DO UPDATE SET
                 text = text.Substring(0, 4000);
             }
 
+            /* A monitored server's error text; after the cut, so a pair the cut split is repaired too (#12893). */
+            if (text is not null)
+            {
+                text = PgCollectorRowWriter.StorableText(text);
+            }
+
             var elapsed = durationMs > int.MaxValue ? int.MaxValue : (int)durationMs;
 
             await using var connection = await postgres.OpenConnectionAsync(StoreSessionNames.Observability, cancellationToken);
@@ -698,6 +710,12 @@ ON CONFLICT (server_id) DO UPDATE SET
             if (text is not null && text.Length > 4000)
             {
                 text = text.Substring(0, 4000);
+            }
+
+            /* A monitored server's error text; after the cut, so a pair the cut split is repaired too (#12893). */
+            if (text is not null)
+            {
+                text = PgCollectorRowWriter.StorableText(text);
             }
 
             var (elapsed, target, storage) = SplitSweepPhases(durationMs, targetMs);

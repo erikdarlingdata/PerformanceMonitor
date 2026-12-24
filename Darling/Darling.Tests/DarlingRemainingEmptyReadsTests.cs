@@ -79,6 +79,7 @@ public sealed class DarlingRemainingEmptyReadsTests
             /* ── collected, but outside the window: the opposite next move ── */
             await SeedWaitAsync(connection, ct, HoursAgo(48), "CXPACKET", 5000L);
             await RecordRunAsync(connection, ct, "wait_stats");
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "wait_stats", HoursAgo(3), MinutesAgo(1), ct);
 
             var quiet = JsonDocument.Parse(
                 await DarlingMcpDataTools.GetWaitTypes(postgres, ServerName, 1)).RootElement;

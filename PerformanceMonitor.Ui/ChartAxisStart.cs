@@ -99,6 +99,9 @@ namespace PerformanceMonitor.Ui
         /// [start, end]. It has no collected point, so it never decides where the axis starts (#7386).</summary>
         public static T Baseline<T>(T series) where T : IPlottable => PaddedFrom(series, double.NaN);
 
+        /// <summary>True for a series marked by <see cref="Baseline"/>: it plots no collected point.</summary>
+        public static bool IsBaseline(IPlottable series) => Claims.TryGetValue(series, out var claim) && double.IsNaN(claim.Value);
+
         /// <summary>Marks a series whose first and last points are padding at the window edges (a zero at the picked start so the line
         /// reaches the left edge) and whose first collected point is at <paramref name="firstRealOa"/>. The padding never decides where
         /// the axis starts (#7386). NaN means the series has no collected point at all.</summary>
@@ -141,6 +144,13 @@ namespace PerformanceMonitor.Ui
         /// <summary><see cref="XStart(double, double, DateTime?, Plot[])"/> as instants.</summary>
         public static DateTime XStart(DateTime pickedStart, DateTime pickedEnd, DateTime? dataStart, params Plot[] plots) =>
             XStart(pickedStart, pickedEnd, CoverPlotted(dataStart, plots));
+
+        /// <summary>The axis start for a chart whose first point can be an interval that began before the picked start and reaches into
+        /// the range (#13035). That point moves the start back to itself less its run-in. Any later point leaves it as given.</summary>
+        public static double CoverFirstInterval(Plot plot, double axisStartOa, double pickedStartOa, double pickedEndOa) =>
+            EarliestPlotted(plot)?.ToOADate() is double first && first < pickedStartOa
+                ? first - ((pickedEndOa - first) / RunInDivisor)
+                : axisStartOa;
 
         /// <summary>For a chart a shared renderer drew with an axis start chosen before it plotted: moves the left edge back to the
         /// start <see cref="XStart(double, double, DateTime?, Plot[])"/> gives now that the points are on the plot. Returns true when it

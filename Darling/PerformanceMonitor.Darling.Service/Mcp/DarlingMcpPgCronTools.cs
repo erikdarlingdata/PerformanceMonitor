@@ -81,7 +81,8 @@ public sealed class DarlingMcpPgCronTools
                 () => DarlingMcpWindowNotice.Probe(postgres, CollectorTable, resolved.ServerName, start, windowEnd, cancellationToken),
                 start, windowEnd, CollectorTable,
                 "Runs before effective_start are not counted, so a short history understates runs and failures.",
-                emptyAnswer: stored.Count == 0, cancellationToken: cancellationToken);
+                emptyAnswer: stored.Count == 0, cancellationToken: cancellationToken,
+                watched: DarlingMcpWindowNotice.WatchedByTable(postgres, CollectorTable, resolved.ServerName, start, windowEnd, null, cancellationToken));
 
             if (stored.Count == 0)
             {
@@ -98,7 +99,7 @@ public sealed class DarlingMcpPgCronTools
                         "The module also has to be in shared_preload_libraries first, which takes a server restart. The collector reads every database, so it needs no connection setting, and it starts collecting on the first cycle after the extension exists.");
                 }
 
-                var latest = await DarlingRuntimePrecondition.LatestStatusAsync(postgres, resolved.ServerId, CollectorTable, cancellationToken);
+                var latest = await DarlingRuntimePrecondition.LatestStatusInWindowAsync(postgres, resolved.ServerId, CollectorTable, start, windowEnd, cancellationToken);
                 if (installed > 0 && string.Equals(latest, CollectorRuntimePrecondition.DegradedStatus, StringComparison.OrdinalIgnoreCase))
                 {
                     return McpHelpers.Status(CollectorRuntimePrecondition.StatusWord,
@@ -110,7 +111,9 @@ public sealed class DarlingMcpPgCronTools
                 {
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd,
                         McpHelpers.Status("empty",
-                            $"pg_cron is installed on {resolved.DisplayName} and its newest collection found no job and no finished run in the {hours_back}-hour window ending {Format(windowEnd)}.",
+                            notice.QuietUnlessCut(
+                                factual: $"pg_cron is installed on {resolved.DisplayName}. No job and no finished run is stored for the {hours_back}-hour window ending {Format(windowEnd)}",
+                                coveredClaim: ", and the newest collection found none."),
                             notice.AsHints()),
                         cancellationToken, start);
                 }
@@ -122,14 +125,19 @@ public sealed class DarlingMcpPgCronTools
                 {
                     return McpHelpers.Status("unavailable",
                         $"No pg_cron job is stored in the {hours_back}-hour window ending {Format(windowEnd)}, and the newest run of the pg_cron_job_runs collector on {resolved.DisplayName} failed. " +
-                        "This is not an all-clear. get_collection_log with collector_name pg_cron_job_runs shows the error.",
-                        notice.AsHints());
+                        $"This is not an all-clear. {notice.WatchSentenceOr("")}{(notice.WatchSentence is null ? "" : " ")}get_collection_log with collector_name pg_cron_job_runs shows the error.",
+                        notice.WithoutAllClear(ranInside: true).AsHints());
                 }
 
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd,
                     McpHelpers.Status("unavailable",
-                        $"No pg_cron job is stored in the {hours_back}-hour window ending {Format(windowEnd)}. The pg_cron_job_runs collector runs every 5 minutes, so a target registered a moment ago has none yet.",
-                        notice.AsHints()),
+                        $"No pg_cron job is stored in the {hours_back}-hour window ending {Format(windowEnd)}. "
+                        + notice.WatchSentenceOr(latest is null
+                            ? "No finished run of the pg_cron_job_runs collector was found in it. Widen hours_back, or wait for the first run on a target registered a moment ago."
+                            : $"The newest run of the pg_cron_job_runs collector in it logged {latest}"
+                                + (installed == 0 ? ", but the collected extension list does not show whether pg_cron is installed" : "")
+                                + ". get_collection_log shows its runs."),
+                        notice.WithoutAllClear(ranInside: latest is not null).AsHints()),
                     cancellationToken, start);
             }
 

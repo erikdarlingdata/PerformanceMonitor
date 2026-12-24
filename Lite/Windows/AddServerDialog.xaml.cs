@@ -942,9 +942,8 @@ public partial class AddServerDialog : Window
            so a DIFFERENT server can already hold the one this save would derive, and both would collect into one
            history. Checked before the connection test, so a save that will be refused does not wait on a login.
 
-           The check runs on a copy that carries the form's identity, not on AddedServer: an edit changes the live
-           server object in place further down, and a refusal after that would leave the running list already
-           renamed. An edit that keeps its id passes even when another server already shares it (a pair saved before
+           The check runs on a copy that carries the form's identity, not on AddedServer, which is the live
+           server object. An edit that keeps its id passes even when another server already shares it (a pair saved before
            this check stays editable), and the same server again reads as already monitored. */
         var isEdit = AddedServer != null && Title == "Edit SQL Server";
         var candidate = new ServerConnection
@@ -1020,42 +1019,44 @@ public partial class AddServerDialog : Window
             if (AddedServer != null && Title == "Edit SQL Server")
             {
                 /* Editing existing server */
-                AddedServer.ServerName = serverName;
-                AddedServer.DisplayName = displayName;
-                AddedServer.AuthenticationType = authenticationType;
-                AddedServer.AzureClientId = authenticationType == AuthenticationTypes.ServicePrincipal
+                /* A copy: a refused or failed save leaves the server that collectors hold as it is (#12972). */
+                var edited = AddedServer.CopyForEdit();
+                edited.ServerName = serverName;
+                edited.DisplayName = displayName;
+                edited.AuthenticationType = authenticationType;
+                edited.AzureClientId = authenticationType == AuthenticationTypes.ServicePrincipal
                     ? (string.IsNullOrWhiteSpace(AzureClientIdBox.Text) ? null : AzureClientIdBox.Text.Trim())
                     : null;
-                AddedServer.AzureTenantId = authenticationType == AuthenticationTypes.ServicePrincipal
+                edited.AzureTenantId = authenticationType == AuthenticationTypes.ServicePrincipal
                     ? (string.IsNullOrWhiteSpace(AzureTenantIdBox.Text) ? null : AzureTenantIdBox.Text.Trim())
                     : null;
-                AddedServer.ManagedIdentityClientId = authenticationType == AuthenticationTypes.ManagedIdentity
+                edited.ManagedIdentityClientId = authenticationType == AuthenticationTypes.ManagedIdentity
                     ? (string.IsNullOrWhiteSpace(ManagedIdentityClientIdBox.Text) ? null : ManagedIdentityClientIdBox.Text.Trim())
                     : null;
-                AddedServer.IsEnabled = EnabledCheckBox.IsChecked == true;
-                AddedServer.TrustServerCertificate = TrustCertCheckBox.IsChecked == true;
-                AddedServer.EncryptMode = GetSelectedEncryptMode();
-                AddedServer.IsFavorite = FavoriteCheckBox.IsChecked == true;
-                AddedServer.Description = DescriptionTextBox.Text.Trim();
-                AddedServer.DatabaseName = string.IsNullOrWhiteSpace(DatabaseNameBox.Text) ? null : DatabaseNameBox.Text.Trim();
-                AddedServer.UtilityDatabase = string.IsNullOrWhiteSpace(UtilityDatabaseBox.Text) ? null : UtilityDatabaseBox.Text.Trim();
-                AddedServer.QueryStoreReplica = string.IsNullOrWhiteSpace(QueryStoreReplicaBox.Text) ? null : QueryStoreReplicaBox.Text.Trim();
-                AddedServer.ReadOnlyIntent = ReadOnlyIntentCheckBox.IsChecked == true;
-                AddedServer.MultiSubnetFailover = MultiSubnetFailoverCheckBox.IsChecked == true;
-                AddedServer.MonthlyCostUsd = monthlyCostValue;
-                AddedServer.AlertDeliveryModeOverride = GetSelectedDeliveryOverride();
+                edited.IsEnabled = EnabledCheckBox.IsChecked == true;
+                edited.TrustServerCertificate = TrustCertCheckBox.IsChecked == true;
+                edited.EncryptMode = GetSelectedEncryptMode();
+                edited.IsFavorite = FavoriteCheckBox.IsChecked == true;
+                edited.Description = DescriptionTextBox.Text.Trim();
+                edited.DatabaseName = string.IsNullOrWhiteSpace(DatabaseNameBox.Text) ? null : DatabaseNameBox.Text.Trim();
+                edited.UtilityDatabase = string.IsNullOrWhiteSpace(UtilityDatabaseBox.Text) ? null : UtilityDatabaseBox.Text.Trim();
+                edited.QueryStoreReplica = string.IsNullOrWhiteSpace(QueryStoreReplicaBox.Text) ? null : QueryStoreReplicaBox.Text.Trim();
+                edited.ReadOnlyIntent = ReadOnlyIntentCheckBox.IsChecked == true;
+                edited.MultiSubnetFailover = MultiSubnetFailoverCheckBox.IsChecked == true;
+                edited.MonthlyCostUsd = monthlyCostValue;
+                edited.AlertDeliveryModeOverride = GetSelectedDeliveryOverride();
 
-                AddedServer.CredentialProfileId = useProfile ? selectedProfile!.Id : null;
+                edited.CredentialProfileId = useProfile ? selectedProfile!.Id : null;
 
                 /* #9640: the write Save makes is shared with the edit_server MCP tool, so the two store an edit the same way. */
-                ServerEditSave.Persist(_serverManager, AddedServer, useProfile, username, password);
+                ServerEditSave.Persist(_serverManager, edited, useProfile, username, password);
             }
             else
             {
                 /* Adding new server */
                 var monthlyCost = monthlyCostValue;
 
-                AddedServer = new ServerConnection
+                var added = new ServerConnection
                 {
                     ServerName = serverName,
                     DisplayName = displayName,
@@ -1087,12 +1088,14 @@ public partial class AddServerDialog : Window
                 if (useProfile)
                 {
                     // Profile-backed: store no per-server secret; the profile supplies credentials.
-                    _serverManager.AddServer(AddedServer, null, null);
+                    _serverManager.AddServer(added, null, null);
                 }
                 else
                 {
-                    _serverManager.AddServer(AddedServer, username, password);
+                    _serverManager.AddServer(added, username, password);
                 }
+
+                AddedServer = added;
             }
 
             if (azureReplicaNote is not null)

@@ -88,7 +88,7 @@ public sealed class QueryStoreSlicerTableLiveTests
         await AssertSameAsRawAsync(WindowStart.AddDays(-22), WindowStart.AddDays(8), new[] { "qsA" }, "30 days, the other database");
         await AssertSameAsRawAsync(WindowStart.AddDays(1), WindowStart.AddDays(9), null, "8 days that start after the first row");
 
-        /* The table is what answers: a change made to the table alone shows in the points of a 30 day window and not in a 6 day one. */
+        /* The table is what answers: a change made to the table alone shows in the points of a 30 day window. */
         var start = WindowStart.AddDays(-22);
         var end = WindowStart.AddDays(8);
         var before = Lines(await viewer.GetQueryStoreSlicerDataAsync(ServerId, start, end, null, ct));
@@ -104,14 +104,18 @@ public sealed class QueryStoreSlicerTableLiveTests
         var rawAfter = Lines(await viewer.ReadQueryStatsSlicerAsync(ViewerDataService.QueryStoreSlicerSql, ServerId, start, end, null, ct));
         Assert.Equal(before, rawAfter);
 
-        /* The read names the source that answered: the table's plan over the 30 day window, and no plan under the slicer's seven days. */
+        /* The read names the source that answered: the table's plan over the 30 day window, and no plan for a recent
+           window under the slicer's seven days. */
         var tableRead = await viewer.GetQueryStoreSlicerWithReachAsync(ServerId, start, end, null, ct);
         Assert.Equal(viaTable, Lines(tableRead.Buckets));
         Assert.True(tableRead.Plan is { UseTable: true, EffectiveStart: not null }, "the 30 day slicer read reports the interval table's plan and the start it served from");
-        Assert.Null((await viewer.GetQueryStoreSlicerWithReachAsync(ServerId, WindowStart, WindowStart.AddDays(6), null, ct)).Plan);
+        var now = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified);
+        Assert.Null((await viewer.GetQueryStoreSlicerWithReachAsync(ServerId, now.AddDays(-3), now, null, ct)).Plan);
 
+        /* Six days that start before raw's retention read the table too: this store has no raw chunk floor (#12998). */
         var sixDays = Lines(await viewer.GetQueryStoreSlicerDataAsync(ServerId, WindowStart, WindowStart.AddDays(6), null, ct));
-        Assert.Equal(Lines(await viewer.ReadQueryStatsSlicerAsync(ViewerDataService.QueryStoreSlicerSql, ServerId, WindowStart, WindowStart.AddDays(6), null, ct)), sixDays);
+        Assert.NotEmpty(sixDays);
+        Assert.NotEqual(Lines(await viewer.ReadQueryStatsSlicerAsync(ViewerDataService.QueryStoreSlicerSql, ServerId, WindowStart, WindowStart.AddDays(6), null, ct)), sixDays);
 
         /* A pending batch makes the gate say no: the points are raw's again, with the table still changed. */
         await using (var pending = new NpgsqlCommand(

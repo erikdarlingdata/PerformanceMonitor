@@ -79,7 +79,7 @@ public sealed class LiveClockCensusTests
         ["QueryStoreBackfillCutChunkLiveTests.cs"] = "Fixed June dates. The one test that follows the real clock waits until the floor is 3 minutes clear of a boundary.",
         ["QueryStoreBackgroundIndexesLiveTests.cs"] = "Seeds from SQL now() and compares the same store before and after the indexes, so the chunk layout is the same on both sides.",
         ["QueryStoreIntervalPurgeRowCappedTests.cs"] = "Plain tables, fixed dates for the plan asserts, and whole-day margins around the retention horizon.",
-        ["QueryStoreIntervalWideGridLiveTests.cs"] = "Fixed 15 September window; the clock is only a write stamp.",
+        ["QueryStoreIntervalWideGridLiveTests.cs"] = "Fixed 15 September window; the clock is a write stamp and the end of a recent short window that must read raw.",
         ["QueryStoreTopLiteralEndStraddleLiveTests.cs"] = "Fixed 15 September window; the clock is only a write stamp.",
         ["QueryStoreTopMcpLiveTests.cs"] = "Fixed 15 September window; the clock is only a write stamp.",
         ["QueryTagMapBuilderLiveTests.cs"] = "The one EXPLAIN is of the rebuild's page statement over the two sightings tables, which are plain tables: the plan is a ctid range of one heap and no chunk is chosen, wherever the rows' times fall. The clock is only a collection stamp.",

@@ -186,6 +186,10 @@ public sealed class ChartRenderHelper
         DrawNote(chart, label, yAxisLabel, pinToPlotCenter);
     }
 
+    /// <summary>An empty chart whose sentence is the caller's own, where "No … data in this window" would mislead.</summary>
+    public void RefreshSentenceChart(ScottPlot.WPF.WpfPlot chart, string sentence, string yAxisLabel)
+        => DrawNote(chart, sentence, yAxisLabel, pinToPlotCenter: false);
+
     /// <summary>The sentence a chart shows between the moment its tab is picked and the moment its first read returns (#8647).</summary>
     public const string LoadingSentence = "Loading...";
 

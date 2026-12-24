@@ -54,7 +54,10 @@ const PAGE_FOR_TOOLS = [
   /* #7402: the slots read is the Slots section, so a message on the Replication tab's own Connected Replicas panel points at that section, not at the page the reader is already on. */
   ["the Slots section of the Replication tab", ["get_pg_replication_slots"]],
   ["the Replication tab", ["get_pg_replication_stats"]],
-  ["the Vacuum tab", ["get_pg_autovacuum_health", "get_pg_progress", "get_pg_session_states", "get_pg_wraparound_risk", "get_pg_xmin_horizon"]],
+  /* These two are named from other panels on the Vacuum tab, so each points at its section. */
+  ["the Horizon Holders section of the Vacuum tab", ["get_pg_xmin_horizon"]],
+  ["the Freeze Floor Tables section of the Vacuum tab", ["get_pg_wraparound_tables"]],
+  ["the Vacuum tab", ["get_pg_autovacuum_health", "get_pg_progress", "get_pg_session_states", "get_pg_wraparound_risk"]],
   ["the Waits tab", ["get_pg_wait_sampling", "get_pg_wait_stats", "get_pg_wait_trend", "get_pg_wait_load_trend", "get_pg_kernel_stats"]],
   ["the I/O tab", ["get_pg_io_stats", "get_pg_io_trend", "get_pg_buffer_usage", "get_pg_write_stats"]],
   ["the Activity tab", ["get_pg_blocking", "get_pg_capacity_forecast", "get_pg_connections", "get_pg_connection_trend", "get_pg_deadlocks", "get_pg_database_stats", "get_pg_database_trend", "get_pg_top_queries", "get_pg_top_functions", "get_pg_plans", "get_pg_plan_capture_readiness", "get_pg_log_events", "get_pg_instance_events", "get_pg_lock_stats",
@@ -81,9 +84,9 @@ export const MEASUREMENT_LABELS = [
   "plans_over_cap", "plans_reused", "plans_shared", "pool_buffers", "postmaster_epoch_changes", "raise_shaped_deadlocks_skipped", "relation_scan_skipped", "report_xml_empty", "report_xml_unparsed",
   "ring_buffer_events_hidden", "ring_buffer_events_limit", "ring_buffer_evicted", "ring_buffer_limit_below_setting",
   "ring_buffer_loss_at_least", "ring_buffer_loss_unknown", "ring_buffer_loss_window_s", "ring_buffer_memory_capped",
-  "ring_buffer_truncated", "shred_gated", "slow_statements_dropped", "statement_scrub_ms",
+  "ring_buffer_truncated", "shred_gated", "slow_statements_dropped", "sql_server_restarted", "statement_scrub_ms",
   "statement_scrub_named", "statement_scrub_timeouts", "statement_scrub_unjudged", "statements_dealloc",
-  "statements_epoch_changes", "summary_missing", "tempdb_autogrows_dropped", "xe_session_dropped",
+  "statements_epoch_changes", "summary_missing", "tempdb_autogrows_dropped", "xe_session_dropped", "xe_session_restarted",
 ];
 const LABEL_SET = new Set(MEASUREMENT_LABELS);
 
@@ -540,7 +543,7 @@ export function awsRdsNotCollectedLine(text) {
     The mark opens with "This is a" because a runtime-precondition sentence (an extension that is not installed, a skipped
     source) says "not a permanent engine capability gap": matching the bare phrase turned that fixable state into "does not
     apply to this kind of server" (release walk, PG18 OS CPU by Query). */
-const ENGINE_GATE_MARK = "This is a permanent engine capability gap";
+export const ENGINE_GATE_MARK = "This is a permanent engine capability gap";
 
 /** #7548: the grant that lets the monitoring login read pg_stats, said once for the panels that need it. */
 const PG_STATS_GRANT = "Run GRANT pg_read_all_data TO <login> on PostgreSQL 14 and above, or GRANT SELECT on the tables on 13.";

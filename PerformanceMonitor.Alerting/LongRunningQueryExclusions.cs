@@ -65,6 +65,14 @@ public sealed record LongRunningQueryExclusions(IReadOnlyList<string> ProgramNam
     public static LongRunningQueryExclusions From(IEnumerable<string>? programNamePrefixes, IEnumerable<string>? logins) =>
         new(Normalize(programNamePrefixes), Normalize(logins));
 
+    /// <summary>Most entries one list takes from a write that arrives as a whole.</summary>
+    public const int MaxEntries = 256;
+
+    /// <summary>The refusal text for a write that arrives as a whole (the MCP and web writes), or null when the list is
+    /// acceptable. Each entry becomes a condition of the alert's read, so the list is bounded as the other exclusion lists are.</summary>
+    public static string? Refusal(IEnumerable<string>? raw, string field) =>
+        raw is not null && raw.Skip(MaxEntries).Any() ? $"'{field}' holds more than {MaxEntries} entries." : null;
+
     /// <summary>
     /// Trims, drops blanks and de-duplicates case-insensitively, keeping first-seen order, as <c>excludedDatabases</c> gets
     /// on its way into the store, so <c>"HammerDB, hammerdb , "</c> typed in a Settings window and a JSON array through MCP

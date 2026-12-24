@@ -98,6 +98,21 @@ AND ABS(DATEDIFF_BIG(MILLISECOND, @last_created, @ring_created)) <= 1000";
             ? created
             : null;
 
+    /// <summary>1 when the capture session was created or restarted since the last run, so its buffer started empty (#13020). A run that
+    /// stores a ring position says so with <see cref="RingBufferLossAccounting.UnknownMeasurement"/> instead.</summary>
+    public const string SessionRestartedMeasurement = "xe_session_restarted";
+
+    /// <summary>Stages <see cref="SessionRestartedMeasurement"/> when the stored create time and <paramref name="created"/> are both known and differ.</summary>
+    public static void StageRestart(CollectorContext context, DateTime? created)
+    {
+        if (created is { } current
+            && ReadOwnCreated(context.State, context.CurrentDatabaseName) is { } prior
+            && (current - prior).Duration() > RingBufferLoss.RestartTolerance)
+        {
+            context.StagedItemMeasurements.Measure(SessionRestartedMeasurement, 1);
+        }
+    }
+
     /// <summary>Stages <paramref name="created"/> under <see cref="CreatedKeyFor"/>, blank when the run read none. Call beside <see cref="StageCount"/>.</summary>
     public static void StageOwnCreated(CollectorContext context, DateTime? created) =>
         context.StagedItemState[CreatedKeyFor(context.CurrentDatabaseName)] =

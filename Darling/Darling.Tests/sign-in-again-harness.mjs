@@ -24,6 +24,7 @@ const context = vm.createContext({
   mount: (parent, nodes) => { if (parent === "main") drawn = flat(nodes); },
   main: "main", serverList: "serverList", viewList: "viewList", statusbar: "statusbar",
   clearViewGroups: () => {},
+  keepEditsAfterSessionExpiry: () => false,
   location: {
     pathname: "/", search: "?x=1", hash: "#/job-history",
     assign: (u) => calls.assign.push(u),
