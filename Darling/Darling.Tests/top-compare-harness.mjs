@@ -160,10 +160,8 @@ async function page(tc) {
     await flush();
   };
   const inMemory = async () => {
-    await flush();
-    gc();
-    await flush();
-    gc();
+    /* An async collection runs with no script on the stack, which would keep what its frames point at. */
+    for (let i = 0; i < 3; i++) { await flush(); await gc({ type: "major", execution: "async" }); }
     return made.filter((m) => m.ref.deref()).map((m) => m.name).sort();
   };
 
