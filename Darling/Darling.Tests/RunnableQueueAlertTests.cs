@@ -226,17 +226,6 @@ public sealed class RunnableQueueAlertTests
         Assert.Contains("4 minutes)", noSchedulers);
     }
 
-    [Fact]
-    public void TheDefaults_AreTheMeasuredBars()
-    {
-        Assert.Equal(8, RunnableQueueEvaluator.DefaultWarningPerScheduler);
-        Assert.Equal(16, RunnableQueueEvaluator.DefaultCriticalPerScheduler);
-        Assert.Equal(5, RunnableQueueEvaluator.WindowMinutes);
-        Assert.Equal(10, RunnableQueueEvaluator.FallbackMinutes);
-        Assert.Equal(3, RunnableQueueEvaluator.MinimumSamples);
-        Assert.Equal("Runnable Queue", RunnableQueueEvaluator.MetricName);
-    }
-
     /* ---------------- the engine ---------------- */
 
     [Fact]

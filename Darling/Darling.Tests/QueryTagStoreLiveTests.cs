@@ -420,7 +420,7 @@ public sealed class QueryTagStoreGrantLiveTests
         var connectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "Set DARLING_TEST_PG to a Postgres connection string, owner/superuser, to run the query-tag grant live tests.");
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(connectionString!, ct);
         var bodySucceeded = false;
         try
         {

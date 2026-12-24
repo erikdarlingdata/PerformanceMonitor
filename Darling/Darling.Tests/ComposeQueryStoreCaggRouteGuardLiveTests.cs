@@ -19,10 +19,8 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #6807: the wide-table read guard (#5582) sizes <c>query_store_interval_wide</c>, so it must run only for a panel whose compiled text
-/// reads that table. A window older than <c>RetentionTierRouter.RawMaxAge</c> (3 days) routes to the corrected hourly rollup, which never
-/// touches the wide table, so a fleet-sized wide-table estimate must not refuse it. The same store, with the same fleet-sized estimate,
-/// still refuses a one-day panel that does read the wide table.
+/// #6807, #13096: a wide-table estimate over the read guard's limit (#5582) refuses a one-day panel, which has no other source. A window older than
+/// <c>RetentionTierRouter.RawMaxAge</c> has the corrected hourly rollup, so the same estimate sends it there and refuses nothing.
 /// </summary>
 /* #1776 own-store: deliberately NOT [Collection("live-postgres")]. Every test here reaches DARLING_TEST_PG only to CREATE and DROP its
    own database through ScratchPostgres and works entirely inside it. */
@@ -85,7 +83,7 @@ CROSS JOIN generate_series(0, 2) AS q", ct);
             Assert.True(refused.Payload is null, "a one-day panel that reads the wide table must be refused at this estimate; it ran");
             Assert.StartsWith("This panel needs about ", refused.Error, StringComparison.Ordinal);
 
-            /* The panel: seven days, module-filtered, all servers. The router sends it to the rollup, so the wide-table guard does not apply. */
+            /* The panel: seven days, module-filtered, all servers. The guard refuses the wide-table read, and the rollup answers. */
             var sevenDays = new JsonObject { ["panel"] = JsonNode.Parse(PanelJson), ["hours"] = 168 };
             var ran = await DarlingWebEndpoints.RunComposedPanelAsync(source, sevenDays, ct);
             Assert.True(ran.Payload is not null, "a seven-day panel that reads the rollup must not be refused by the wide-table guard: " + ran.Error);

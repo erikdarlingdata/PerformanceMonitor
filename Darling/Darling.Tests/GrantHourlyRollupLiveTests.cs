@@ -231,7 +231,7 @@ public sealed class GrantHourlyRollupLiveTests
     public async Task AStoreWithTheExtensionAndAPlainQueryStats_ReadsV354AsDone_AndAHypertableWithoutTheAggregateDoesNot()
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
         await using var c = new NpgsqlConnection(scratch.ConnectionString);
         await c.OpenAsync(ct);
         var bodySucceeded = false;
@@ -275,7 +275,7 @@ public sealed class GrantHourlyRollupLiveTests
     private static async Task WithTimescaleStoreAsync(Func<NpgsqlConnection, CancellationToken, Task> body)
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(RequireLivePostgres(), ct);
         await using var c = new NpgsqlConnection(scratch.ConnectionString);
         await c.OpenAsync(ct);
         var bodySucceeded = false;

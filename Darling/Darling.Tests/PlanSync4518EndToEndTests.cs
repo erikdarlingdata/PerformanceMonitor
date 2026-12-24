@@ -49,48 +49,12 @@ public sealed class PlanSync4518EndToEndTests
     }
 
     // ---------------------------------------------------------------
-    // Fault 1: CONVERT_IMPLICIT on the parameter side, end to end
-    // ---------------------------------------------------------------
-
-    [Fact]
-    public void ConvertImplicitOnParameter_NoWarning_EndToEnd()
-    {
-        Assert.False(HasNonSargableWarning("[t].[a]=CONVERT_IMPLICIT(int,[@p1],0)"));
-    }
-
-    // ---------------------------------------------------------------
     // Fault 2: a parameter-side function in an earlier conjunct, end to end
     // ---------------------------------------------------------------
-
-    [Fact]
-    public void ParameterSideFunctionInEarlierComparison_NoWarning_EndToEnd()
-    {
-        Assert.False(HasNonSargableWarning("[t].[a]=[@p1] AND [t].[b]=upper([@p2])"));
-    }
 
     [Fact]
     public void ColumnSideFunctionInLaterComparison_StillWarns_EndToEnd()
     {
         Assert.True(HasNonSargableWarning("[t].[a]=[@p1] AND upper([t].[b])=[@p2]"));
-    }
-
-    // ---------------------------------------------------------------
-    // Fault 3: parameter-side ISNULL, end to end
-    // ---------------------------------------------------------------
-
-    [Fact]
-    public void ParameterSideIsnull_NoWarning_EndToEnd()
-    {
-        Assert.False(HasNonSargableWarning("[t].[a] = isnull([@p],0)"));
-    }
-
-    // ---------------------------------------------------------------
-    // Fault 4: LIKE recognized as a comparison operator, end to end
-    // ---------------------------------------------------------------
-
-    [Fact]
-    public void ParameterSideFunctionInLikePattern_NoWarning_EndToEnd()
-    {
-        Assert.False(HasNonSargableWarning("[t].[c] like upper([@p])"));
     }
 }

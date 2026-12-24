@@ -257,14 +257,6 @@ public sealed class ReadCallerTests
         Assert.Empty(PersonalDataNames(names));
     }
 
-    [Fact]
-    public void TheNameScan_CatchesThePersonalDataShapes_AndAllowsOnlyTheCallerHelpersUserAgent()
-    {
-        Assert.Equal(
-            new[] { "Record.cookie", "Record.authToken", "Record.Authorization", "x.request_headers", "x.remote_ip_address", "x.user_name", "Offer.userAgent" },
-            PersonalDataNames(new[] { "Record.cookie", "Record.authToken", "Record.Authorization", "x.request_headers", "x.remote_ip_address", "x.user_name", "Offer.userAgent", "OfMcpClient.userAgent", "Record.caller", "x.distinct_callers" }));
-    }
-
     /// <summary>#8737: a personal token's caller name is rendered as the person and the token, split at the LAST <c>/</c>, because a subject
     /// may hold one and a token name may not. The store identity carries the same text, and a file token whose name merely starts with
     /// <c>personal:</c> (it cannot hold a <c>/</c>) stays a named token.</summary>

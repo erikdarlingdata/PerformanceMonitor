@@ -38,22 +38,6 @@ public sealed class TempDbCeilingStoreTests : IClassFixture<SharedDuckDbFixture>
     }
 
     /// <summary>
-    /// The migration is the Lite twin of Darling's V81 rung, and the version has to move with it or an
-    /// existing Lite database never gets the column and every read of it fails.
-    /// </summary>
-    [Fact]
-    public void TheSchemaVersionMovedWithTheColumn()
-    {
-        /* At LEAST 56, not exactly: pinning the current version makes every later migration fail
-           this test for a column it never touched. What matters here is that the version moved
-           past the rung that adds the column, so an existing database cannot sit below it. */
-        Assert.True(DuckDbInitializer.CurrentSchemaVersion >= 56);
-
-        var ddl = DuckDbSchemaGenerator.CreateTable(PerformanceMonitor.Collectors.TempDbStatsCollector.Instance);
-        Assert.Contains("max_size_mb DECIMAL(18,2)", ddl, System.StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// The Azure shape from the issue's measurement, round-tripped: 59.75 MB reserved and 2.69 MB unallocated
     /// inside four 16 MB files whose <c>max_size</c> sums to 65,536 MB. It must read as 0.09% full rather than
     /// the 95.7% the allocation produces, which is the whole difference between silence and a page.

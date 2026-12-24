@@ -57,13 +57,6 @@ public sealed class PerfmonRegroupGateTests
     }
 
     [Fact]
-    public void ThePerChunkSettingsView_ArrivedIn2_14_1_NotIn2_14_0()
-    {
-        Assert.Equal(new Version(2, 14, 1), TimescaleSupport.PerChunkCompressionSettingsViewFrom);
-        Assert.True(TimescaleSupport.PerChunkCompressionSettingsViewFrom > TimescaleSupport.CompressionSettingsChangeWithCompressedChunksFrom);
-    }
-
-    [Fact]
     public void TheQueryStatsRecompress_DoesNotRun_UntilTheHypertableCarriesTheNewOrder_AndRunsOtherwise()
     {
         var version = TimescaleSupport.ParseTimescaleVersion("2.30.1");

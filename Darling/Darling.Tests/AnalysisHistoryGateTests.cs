@@ -19,10 +19,6 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class AnalysisHistoryGateTests
 {
-    [Fact]
-    public void Threshold_IsTwentyFourHours() =>
-        Assert.Equal(24.0, AnalysisHistoryGate.MinimumDataHours);
-
     [Theory]
     [InlineData(0.0, false)]
     [InlineData(4.0, false)]

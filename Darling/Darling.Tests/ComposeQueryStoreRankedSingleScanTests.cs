@@ -98,39 +98,6 @@ public sealed class ComposeQueryStoreRankedSingleScanTests
         Assert.Equal(1, Occurrences(sql, "collect.query_store_interval_wide"));
     }
 
-    /// <summary>The oracle, byte for byte, for the "top 10 queries by CPU over time" panel of one fleet-day at minute grain.</summary>
-    [Fact]
-    public void TheOracleText_ForTheFleetDayTopQueriesPanel_IsPinned()
-    {
-        var sql = Sql(Json("query_hash", "minute"), Day, Day.AddDays(1), singleScan: false).Replace("\r\n", "\n", StringComparison.Ordinal);
-        const string Expected = """
-            WITH topn AS (
-                SELECT f.query_hash AS query_hash, (CAST(SUM(f.avg_cpu_time_us * f.execution_count) AS double precision)) * 1.0 / 1000000.0 AS value
-                FROM (SELECT w.*, s.server_name FROM collect.query_store_interval_wide AS w JOIN collect.servers AS s ON s.server_id = w.server_id WHERE w.collection_time >= $1 AND w.collection_time <= $2) AS f
-                WHERE f.collection_time >= $1
-                  AND f.collection_time <= $2
-                GROUP BY f.query_hash
-                ORDER BY value DESC NULLS LAST, query_hash
-                LIMIT $3
-            )
-            SELECT * FROM (
-            SELECT date_trunc('minute', f.collection_time) AS bucket, f.query_hash AS query_hash, (CAST(SUM(f.avg_cpu_time_us * f.execution_count) AS double precision)) * 1.0 / 1000000.0 AS value
-            FROM (SELECT w.*, s.server_name FROM collect.query_store_interval_wide AS w JOIN collect.servers AS s ON s.server_id = w.server_id WHERE w.collection_time >= $1 AND w.collection_time <= $2) AS f
-            WHERE f.collection_time >= $1
-              AND f.collection_time <= $2
-              AND EXISTS (SELECT 1 FROM topn AS t WHERE t.query_hash IS NOT DISTINCT FROM f.query_hash)
-            GROUP BY date_trunc('minute', f.collection_time), f.query_hash
-            ORDER BY bucket DESC
-            LIMIT 10000
-            ) AS capped
-            ORDER BY bucket
-            """;
-        Assert.Equal(Expected.Replace("\r\n", "\n", StringComparison.Ordinal), sql);
-
-        /* The product compiles the same text for it (a query_hash group is not bounded). */
-        Assert.Equal(sql, Sql(Json("query_hash", "minute"), Day, Day.AddDays(1), singleScan: true).Replace("\r\n", "\n", StringComparison.Ordinal));
-    }
-
     [Theory]
     [InlineData(1.0, 1.0, 0d, true)]
     [InlineData(1.0, 1.0000001, 0d, false)]

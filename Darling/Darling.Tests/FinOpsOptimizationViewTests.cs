@@ -605,7 +605,7 @@ public sealed class FinOpsOptimizationViewLiveTests
     public async Task IdleDatabases_AreJudgedFromTheHourlyRollup_WhenRawRetentionIsShorterThanTheWindow()
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(Cs()!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(Cs()!, ct);
         await using var c = new NpgsqlConnection(scratch.ConnectionString);
         await c.OpenAsync(ct);
         await PgMigrations.MigrateAsync(c, ct);

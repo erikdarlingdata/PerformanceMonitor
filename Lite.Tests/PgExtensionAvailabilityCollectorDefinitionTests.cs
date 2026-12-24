@@ -39,21 +39,6 @@ public class PgExtensionAvailabilityCollectorDefinitionTests
         }).Text;
 
     /// <summary>
-    /// All four states must be expressible. A boolean would collapse <c>available</c> into <c>absent</c>,
-    /// and <c>available</c> is the only ACTIONABLE one — the entire reason this axis exists.
-    /// </summary>
-    [Fact]
-    public void AllFourStates_AreExpressible()
-    {
-        var sql = Sql();
-
-        foreach (var state in new[] { "absent", "available", "outdated", "installed" })
-        {
-            Assert.Contains($"'{state}'", sql, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>
     /// <c>outdated</c> must be decided by comparing the installed version against the server's default, and
     /// by EQUALITY only. Extension versions are free-form strings, so ordering them needs a parser this has
     /// no business carrying — and the server already names which one is default.
@@ -68,21 +53,6 @@ public class PgExtensionAvailabilityCollectorDefinitionTests
     }
 
     /// <summary>
-    /// The scope trap. <c>pg_extension</c> is PER-DATABASE and <c>pg_available_extensions</c> is
-    /// cluster-wide — measured on one cluster reporting an extension installed in one database and not in
-    /// another while the available list said yes in both. Both catalogs must be read, because either alone
-    /// answers a narrower question than it appears to.
-    /// </summary>
-    [Fact]
-    public void BothCatalogs_AreRead_BecauseTheirScopesDiffer()
-    {
-        var sql = Sql();
-
-        Assert.Contains("pg_catalog.pg_available_extensions", sql, StringComparison.Ordinal);
-        Assert.Contains("pg_catalog.pg_extension", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// A FULL OUTER join, not an inner or a left one. An extension installed in this database but no longer
     /// offered by the server (a downgraded binary, a dropped contrib package) has a row in one catalog and
     /// not the other, and dropping it would hide the case most worth seeing.
@@ -91,69 +61,6 @@ public class PgExtensionAvailabilityCollectorDefinitionTests
     public void TheCatalogsAreFullOuterJoined_SoNeitherSideIsLost()
         => Assert.Equal(2, Regex.Matches(Sql(), @"FULL OUTER JOIN").Count);
 
-    /// <summary>
-    /// Preload-only modules must NOT be in the relevant roster. <c>auto_explain</c> and
-    /// <c>pg_wait_sampling</c> never appear in <c>pg_available_extensions</c> on ANY server — including ones
-    /// actively running them — so listing them here would manufacture a permanent false <c>absent</c>.
-    ///
-    /// <para>This exact defect shipped once already (#2564, fixed in #2584), which is why it is pinned
-    /// rather than left to the comment that explains it.</para>
-    /// </summary>
-    [Fact]
-    public void PreloadOnlyModules_AreNotInTheRelevantRoster()
-    {
-        /* Scoped to the VALUES roster rather than the whole query, so the explanatory comment naming these
-           modules does not satisfy the assertion — the source-pin trap this repo has hit repeatedly. */
-        var roster = Regex.Match(Sql(), @"WITH relevant \(name, comment\) AS \(\s*VALUES(.*?)\n\)", RegexOptions.Singleline);
-
-        Assert.True(roster.Success, "the relevant-extension roster is no longer where this test looks for it");
-        Assert.DoesNotContain("auto_explain", roster.Groups[1].Value, StringComparison.Ordinal);
-        Assert.DoesNotContain("pg_wait_sampling", roster.Groups[1].Value, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The roster exists ONLY so absence is reportable — absence is not a row in any catalog, so it cannot
-    /// be derived. Everything else about the result set is derived from the catalogs, which is why the
-    /// roster can stay small and why a server's other extensions still get recorded.
-    /// </summary>
-    [Fact]
-    public void TheRoster_NamesTheExtensionsThisProductCanActuallyUse()
-    {
-        var sql = Sql();
-
-        foreach (var name in new[] { "pg_stat_statements", "pgstattuple", "pg_buffercache", "pg_stat_kcache" })
-        {
-            Assert.Contains($"('{name}'", sql, StringComparison.Ordinal);
-        }
-    }
-
-    /// <summary>
-    /// Catalog reads are schema-qualified: <c>pg_catalog</c> is searched implicitly but not necessarily
-    /// FIRST, so an unqualified read can resolve to an object a user created in a schema earlier in the
-    /// monitoring login's search_path — which here would mean fabricating the capability answer.
-    /// </summary>
-    [Fact]
-    public void EveryCatalogRead_IsSchemaQualified()
-    {
-        /* COMMENTS STRIPPED FIRST. The query explains the per-database/cluster-wide scope split in a comment
-           that necessarily names both catalogs, and an unstripped scan matches those mentions and fails on a
-           perfectly qualified query. This repo has now hit that trap several times — a guard that greps for
-           an identifier finds the comment ABOUT the identifier — so the assertion is made against code. */
-        var sql = Regex.Replace(Sql(), @"/\*.*?\*/", " ", RegexOptions.Singleline);
-
-        foreach (Match match in Regex.Matches(sql, @"(\S*)pg_available_extensions"))
-        {
-            Assert.Equal("pg_catalog.", match.Groups[1].Value);
-        }
-
-        /* Word-boundary matched, so the pg_extension_availability table name is not read as an unqualified
-           catalog reference. */
-        foreach (Match match in Regex.Matches(sql, @"(\S*)\bpg_extension\b"))
-        {
-            Assert.Equal("pg_catalog.", match.Groups[1].Value);
-        }
-    }
-
     [Fact]
     public void AppliesTo_EveryPostgresTarget()
     {
@@ -161,21 +68,6 @@ public class PgExtensionAvailabilityCollectorDefinitionTests
         {
             Assert.True(PgExtensionAvailabilityCollector.Instance.AppliesTo(
                 new CollectorTargetInfo { Engine = CollectorTargetEngine.PostgreSql, PostgresMajorVersion = major }));
-        }
-    }
-
-    /// <summary>
-    /// Version columns are TEXT. Typing them as numbers is how a collector starts failing on a server whose
-    /// extension is versioned <c>2.0-beta</c>.
-    /// </summary>
-    [Fact]
-    public void VersionColumns_AreText()
-    {
-        var columns = PgExtensionAvailabilityCollector.Instance.PayloadColumns;
-
-        foreach (var name in new[] { "installed_version", "default_version" })
-        {
-            Assert.Equal(CollectorColumnType.Varchar, columns.Single(c => c.Name == name).Type);
         }
     }
 

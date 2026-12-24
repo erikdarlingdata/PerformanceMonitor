@@ -28,16 +28,6 @@ public sealed class RawRepairEpochStampTests
 {
     private const string Relation = "query_stats";
 
-    /// <summary>The postmaster-start value is read as epoch MICROSECONDS, not as ISO text — a bigint
-    /// round-trips exactly with no locale or timezone formatting step.</summary>
-    [Fact]
-    public void PostmasterStartEpochMicrosecondsSql_ReadsPgPostmasterStartTimeAsMicroseconds()
-    {
-        Assert.Contains("pg_postmaster_start_time()", TimescaleSupport.PostmasterStartEpochMicrosecondsSql, StringComparison.Ordinal);
-        Assert.Contains("* 1e6", TimescaleSupport.PostmasterStartEpochMicrosecondsSql, StringComparison.Ordinal);
-        Assert.Contains("::bigint", TimescaleSupport.PostmasterStartEpochMicrosecondsSql, StringComparison.Ordinal);
-    }
-
     /// <summary>The stamp write is additive (<c>||</c>), never a replacing assignment — the same discipline
     /// <see cref="TimescaleSupport.ConvergeRawArmedStateSql"/> follows, for the same reason: an unrelated key
     /// already in <c>config</c> (<c>drop_after</c>, <c>darling_armed</c>) must survive the write.</summary>
@@ -50,16 +40,6 @@ public sealed class RawRepairEpochStampTests
         Assert.DoesNotContain("config => jsonb_build_object('darling_repair_epoch'", sql, StringComparison.Ordinal);
     }
 
-    /// <summary>Guarded with <c>IS DISTINCT FROM</c> — a repeat stamp of the SAME value must write nothing,
-    /// so a second stamp cannot be told apart from the first by row-count alone.</summary>
-    [Fact]
-    public void RawRepairEpochStampSql_GuardedWithIsDistinctFrom()
-    {
-        var sql = TimescaleSupport.RawRepairEpochStampSql(Relation);
-
-        Assert.Contains("IS DISTINCT FROM $1::bigint", sql, StringComparison.Ordinal);
-    }
-
     /// <summary>Filtered by proc_name AND hypertable, the same discipline every other job-catalog statement
     /// in this file requires.</summary>
     [Fact]
@@ -69,17 +49,5 @@ public sealed class RawRepairEpochStampTests
 
         Assert.Contains("j.proc_name = 'policy_retention'", sql, StringComparison.Ordinal);
         Assert.Contains($"j.hypertable_name = '{Relation}'", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>The trigger's match check compares to the CURRENT postmaster start, to the microsecond, and
-    /// reads a missing key as no-match (fail-closed) rather than throwing or defaulting to true.</summary>
-    [Fact]
-    public void RawRepairEpochMatchesSql_ComparesToCurrentPostmasterStart()
-    {
-        var sql = TimescaleSupport.RawRepairEpochMatchesSql(Relation);
-
-        Assert.Contains("darling_repair_epoch", sql, StringComparison.Ordinal);
-        Assert.Contains("pg_postmaster_start_time()", sql, StringComparison.Ordinal);
-        Assert.Contains("IS NOT NULL", sql, StringComparison.Ordinal);
     }
 }

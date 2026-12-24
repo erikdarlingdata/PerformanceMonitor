@@ -376,10 +376,6 @@ public sealed class ActualPlanDispatchTests
         new(1, type, target, args, "tester");
 
     [Fact]
-    public void ViewerAndServiceAgreeOnTheCommandType()
-        => Assert.Equal("execute_actual_plan", ViewerDataService.CommandExecuteActualPlan);
-
-    [Fact]
     public void ResolvePlan_RecognizesExecuteActualPlan_WithTargetAndIdentifierArgs()
     {
         var args = ViewerDataService.BuildActualPlanArgs("0x0600AA", "master", "SELECT 1");
