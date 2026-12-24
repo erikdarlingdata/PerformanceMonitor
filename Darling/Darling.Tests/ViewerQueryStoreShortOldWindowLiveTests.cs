@@ -12,6 +12,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 using static Darling.Tests.QueryStoreShortOldWindowLiveTests;
@@ -256,13 +257,8 @@ public sealed class ViewerQueryStoreShortOldWindowLiveTests
             ["history"] = async end => (await viewer.GetQueryStoreHistoryAsync(ServerId, "qsA", 1, S, end, ct)).Count.ToString(),
             ["comparison"] = async end => (await viewer.GetQueryStoreComparisonAsync(ServerId, S.AddDays(5), S.AddDays(5).AddHours(6), S, end, cancellationToken: ct))
                 .Any(r => r.BaselineExecutionCount > 0).ToString(),
+            ["trend"] = async end => (await viewer.GetQueryStoreDurationTrendAsync(ServerId, S.AddDays(-2), end, literalEndUtc: end, cancellationToken: ct)).Points.Count > 0 ? "True" : "False",
         };
-
-        /* The trend's gate chooses raw for a fixed end before the table's applied point, so only a failed decision reaches the rule here. */
-        if (fault != BrokenRead)
-        {
-            reads["trend"] = async end => (await viewer.GetQueryStoreDurationTrendAsync(ServerId, S.AddDays(-2), end, literalEndUtc: end, cancellationToken: ct)).Points.Count > 0 ? "True" : "False";
-        }
 
         var held = await AnswersAsync(reads, End);
         /* ViewerQueryStoreRawStartLiveTests covers the comparison that raw answers: its rows need Windows. */
@@ -271,7 +267,7 @@ public sealed class ViewerQueryStoreShortOldWindowLiveTests
             () => Assert.Equal("1,2,6", held["grid"]),
             () => Assert.Equal("1", held["history"]),
             () => Assert.DoesNotContain(held["comparison"], new[] { nameof(PostgresException), nameof(InvalidOperationException), nameof(NpgsqlException) }),
-            () => Assert.Equal(("True", "True"), (held["slicer"], held.GetValueOrDefault("trend", "True"))));
+            () => Assert.Equal(("True", "True"), (held["slicer"], held["trend"])));
 
         await DropDaySFromRawAsync(rig, ct);
         Assert.All(await AnswersAsync(reads, End), answer => Assert.Equal((answer.Key, nameof(PostgresException)), (answer.Key, answer.Value)));
@@ -300,6 +296,70 @@ public sealed class ViewerQueryStoreShortOldWindowLiveTests
         await Assert.ThrowsAsync<PostgresException>(() => viewer.GetQueryStoreWindowFloorAsync(ServerId, S, End, ct));
 
         Assert.Equal(1, await RowsAsync());
+    }
+
+    /// <summary>#13062: the duration trend on a store with no hourly rollup draws the same points after raw drops the range.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Trend_KeepsAShortRange_AfterRawDropsIt(bool timescale)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct, timescale: timescale);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+        async Task<(DateTime, double)[]> ReadAsync() =>
+            (await viewer.GetQueryStoreDurationTrendAsync(ServerId, S, End, literalEndUtc: End, cancellationToken: ct)).Points.Select(p => (p.CollectionTime, p.Value)).ToArray();
+
+        var before = await ReadAsync();
+        Assert.Equal([S.AddHours(1), S.AddHours(2)], before.Select(p => p.Item1));
+        await DropDaySFromRawAsync(rig, ct);
+
+        Assert.Equal(before, await ReadAsync());
+    }
+
+    /// <summary>#13062: a table row with no interval start has no place in the trend, so where raw no longer holds the range the table does not answer.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData(", collection_time = @at")]
+    public async Task Trend_LeavesTheTableAlone_WhenARowHasNoIntervalStart(string collectedLater)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct, timescale: false);
+        await DropDaySFromRawAsync(rig, ct);
+        await ExecAsync(rig, $"UPDATE collect.query_store_interval_wide SET interval_start_time_utc = NULL{collectedLater} WHERE server_id = @server_id AND query_id = 1", End.AddHours(1), ct);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+
+        var trend = await viewer.GetQueryStoreDurationTrendAsync(ServerId, S, End, literalEndUtc: End, cancellationToken: ct);
+
+        Assert.False(trend.FromTable);
+        Assert.Empty(trend.Points);
+    }
+
+    /// <summary>#13062: query 6's interval is collected in two hours, at 10 executions and then at 25. The hourly rollup counts it in both, and the chart says so.</summary>
+    [Fact]
+    public async Task Trend_FromTheHourlyRollup_SaysThatAnIntervalCountsInEachHour()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct);
+        await WriteAsync(rig, 6, S.AddHours(3), ct, collectedAfterMinutes: 30, executions: 10);
+        await WriteAsync(rig, 6, S.AddHours(3), ct, collectedAfterMinutes: 70, executions: 25);
+        await ExecAsync(rig, "SELECT _timescaledb_functions.stop_background_workers()", null, ct);
+        await TimescaleSupport.EnsureContinuousAggregatesAsync(rig.Connection, null, ct);
+        foreach (var view in new[] { TimescaleSupport.QueryStoreStatsIntervalHourlyView, TimescaleSupport.QueryStoreStatsCorrectedHourlyView })
+        {
+            await ExecAsync(rig, $"CALL refresh_continuous_aggregate('collect.{view}'::regclass, '{S.AddDays(-1):s}'::timestamp, '{S.AddDays(2):s}'::timestamp)", null, ct);
+        }
+
+        await DropDaySFromRawAsync(rig, ct);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+
+        var trend = await viewer.GetQueryStoreDurationTrendAsync(ServerId, S, End, literalEndUtc: End, cancellationToken: ct);
+
+        /* Queries 1 and 2 ran 3 times each. Every run takes 0.8 ms and every point covers an hour. */
+        Assert.Equal((10 + 25 + 6) * 0.8, trend.Points.Sum(p => p.Value) * 3600, 6);
+        Assert.True(trend.Route.UseRollup);
+        Assert.Contains(ViewerServerTab.StraddlingIntervalNote, ViewerServerTab.DescribeQueryStoreTrendCoverage(trend), StringComparison.Ordinal);
+        Assert.Contains(ViewerServerTab.StraddlingIntervalNote, ViewerServerTab.ShortTrendCoverage(trend, null), StringComparison.Ordinal);
     }
 
     [Fact]
