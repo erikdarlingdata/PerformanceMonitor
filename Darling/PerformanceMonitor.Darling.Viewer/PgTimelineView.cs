@@ -281,7 +281,6 @@ public sealed class PgTimelineView : UserControl
         var colors = ChartStyle.GetThemeColors();
         chart.Plot.FigureBackground.Color = colors.FigureBackground;
         chart.Plot.DataBackground.Color = colors.DataBackground;
-        chart.Plot.Axes.Color(colors.Text);
         chart.Plot.Grid.MajorLineColor = colors.Grid;
         chart.Plot.Legend.IsVisible = false;
 
@@ -297,8 +296,9 @@ public sealed class PgTimelineView : UserControl
         }
 
         chart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
+        chart.Plot.Axes.Color(colors.Text); // after the time axis, which is a new one
         chart.Plot.Axes.SetLimits(startUtc.ToOADate(), endUtc.ToOADate(), 0, strip.Max ?? (high > 0 ? high * 1.1 : 1));
-        chart.Plot.Layout.Fixed(new ScottPlot.PixelPadding((float)LeftGutter, (float)RightGutter, 20, 4));
+        chart.Plot.Layout.Fixed(new ScottPlot.PixelPadding((float)LeftGutter, (float)RightGutter, 20, 8));
         chart.UserInputProcessor.Disable();
         chart.Refresh();
         return chart;

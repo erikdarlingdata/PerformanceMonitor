@@ -11,20 +11,23 @@
          timeline the web's Fleet Sweeps page shows (both read FleetSweepStore and build their rows with
          FleetSweepPresentation). Top: the sweeps swept inside the picked span, newest first (the web's
          Timeline). Middle: the selected sweep in full (the newest when none is selected, as on the web).
-         Then the watch-item worklist, and last the store host card. The wording is the web page's. -->
-    <Grid>
+         Then the watch-item worklist, and last the store host card. The wording is the web page's.
+         A window too short for the rows' least heights scrolls the page (SizePage). -->
+    <ScrollViewer x:Name="PageScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                  Focusable="False" PreviewMouseWheel="StoreHostScroll_PreviewMouseWheel" SizeChanged="PagePart_SizeChanged">
+    <Grid x:Name="PageGrid">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*" MinHeight="120"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="2.2*" MinHeight="160"/>
+            <RowDefinition x:Name="DetailRow" Height="2.2*" MinHeight="160"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*" MinHeight="120"/>
+            <RowDefinition Height="*" MinHeight="100"/>
             <RowDefinition Height="Auto"/>
-            <RowDefinition Height="1.5*" MinHeight="120"/>
+            <RowDefinition Height="1.5*" MinHeight="80"/>
         </Grid.RowDefinitions>
 
-        <WrapPanel Grid.Row="0" Orientation="Horizontal" Margin="10,8" MinHeight="36">
+        <WrapPanel Grid.Row="0" Orientation="Horizontal" Margin="10,8" MinHeight="36" SizeChanged="PagePart_SizeChanged">
             <TextBlock Text="Fleet Sweeps" VerticalAlignment="Center" Margin="0,0,10,0" FontWeight="Bold" FontSize="14"
                        Foreground="{DynamicResource ForegroundBrush}"/>
             <TextBlock Text="Span:" VerticalAlignment="Center" Margin="5,0,4,0"
@@ -75,7 +78,7 @@
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
-            <StackPanel x:Name="DetailHeaderPanel" Grid.Row="0" Visibility="Collapsed">
+            <StackPanel x:Name="DetailHeaderPanel" Grid.Row="0" Visibility="Collapsed" SizeChanged="PagePart_SizeChanged">
                 <TextBlock x:Name="DetailTitle" FontWeight="Bold" FontSize="13" Foreground="{DynamicResource ForegroundBrush}"/>
                 <TextBlock x:Name="DetailSummary" Margin="0,2,0,4" TextWrapping="Wrap" Foreground="{DynamicResource ForegroundMutedBrush}"/>
                 <TextBlock Text="A band covers what happened in the sweep's span. Fleet Overview shows the state now." Margin="0,0,0,4" TextWrapping="Wrap"
@@ -219,4 +222,5 @@
             <local:StoreHostPanel x:Name="StoreHost"/>
         </ScrollViewer>
     </Grid>
+    </ScrollViewer>
 </UserControl>

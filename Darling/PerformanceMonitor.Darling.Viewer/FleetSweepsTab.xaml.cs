@@ -42,6 +42,19 @@ public partial class FleetSweepsTab : UserControl
         TimeRangePickerControl.Value = TimeRangeSpec.Relative(TimeSpan.FromHours(1));
     }
 
+    /// <summary>The least height of the four detail tabs under the sweep's header and banners.</summary>
+    private const double DetailTabsMinHeight = 130;
+
+    private void PagePart_SizeChanged(object sender, SizeChangedEventArgs e) => SizePage();
+
+    /// <summary>Keeps <see cref="DetailTabsMinHeight"/> under the header, and gives the page its rows' least height when the window is shorter (#12805).</summary>
+    private void SizePage()
+    {
+        DetailRow.MinHeight = Math.Max(160, DetailHeaderPanel.ActualHeight + DetailTabsMinHeight);
+        var least = PageGrid.RowDefinitions.Sum(row => row.Height.IsAuto ? row.ActualHeight : row.MinHeight);
+        PageGrid.Height = Math.Max(PageScrollViewer.ActualHeight, least);
+    }
+
     /// <summary>Wires the data service.</summary>
     public void Initialize(ViewerDataService dataService) => _dataService = dataService;
 

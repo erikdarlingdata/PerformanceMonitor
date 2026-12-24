@@ -418,7 +418,7 @@
                                 <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
                             <!-- The figure that decides a low-CPU day's verdict: at 60% or more the day reads UNDER PROVISIONED. -->
-                            <DataGridTextColumn Binding="{Binding StolenMemoryPct, StringFormat='{}{0:N1}', TargetNullValue='-'}" Width="Auto" MinWidth="110">
+                            <DataGridTextColumn Binding="{Binding StolenMemoryPct, StringFormat='{}{0:N1}', TargetNullValue='--'}" Width="Auto" MinWidth="110">
                                 <DataGridTextColumn.Header>
                                     <TextBlock Text="Stolen Mem %" FontWeight="Bold" ToolTip="Stolen memory as a share of total server memory, averaged over the day. At 60% or more the day reads UNDER PROVISIONED even at low CPU."/>
                                 </DataGridTextColumn.Header>
@@ -462,7 +462,7 @@
                                                 <Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style>
                                             </DataGridTextColumn.ElementStyle>
                                         </DataGridTextColumn>
-                                        <DataGridTextColumn Header="IO %" Binding="{Binding PctIo, StringFormat='{}{0:N1}'}" Width="60">
+                                        <DataGridTextColumn Header="I/O %" Binding="{Binding PctIo, StringFormat='{}{0:N1}'}" Width="60">
                                             <DataGridTextColumn.ElementStyle>
                                                 <Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style>
                                             </DataGridTextColumn.ElementStyle>
@@ -498,7 +498,7 @@
                                                 <Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style>
                                             </DataGridTextColumn.ElementStyle>
                                         </DataGridTextColumn>
-                                        <DataGridTextColumn Header="Avg IO (MB)" Binding="{Binding AvgIoMb, StringFormat='{}{0:N2}'}" Width="Auto" MinWidth="105">
+                                        <DataGridTextColumn Header="Avg I/O (MB)" Binding="{Binding AvgIoMb, StringFormat='{}{0:N2}'}" Width="Auto" MinWidth="105">
                                             <DataGridTextColumn.ElementStyle>
                                                 <Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style>
                                             </DataGridTextColumn.ElementStyle>
@@ -762,7 +762,7 @@
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="PctIoShare" Click="FilterButton_Click" Margin="0,0,4,0"/>
-                                        <TextBlock Text="IO %" FontWeight="Bold" VerticalAlignment="Center"/>
+                                        <TextBlock Text="I/O %" FontWeight="Bold" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle>
@@ -2122,7 +2122,7 @@
                     <TextBlock Text="From collected data." Margin="16,0,0,0" VerticalAlignment="Center" FontSize="11" Foreground="{DynamicResource ForegroundDimBrush}"/>
                 </StackPanel>
 
-                <!-- Skipped-databases note (#5558) and the no-data message share the row -->
+                <!-- The cost note and the skipped-databases note (#5558) share the row -->
                 <StackPanel Grid.Row="1">
                     <!-- #12805: says why Est. Savings is blank; shown only while the cost is not set. -->
                     <TextBlock x:Name="RecommendationsNoCostNote" Visibility="Collapsed" TextWrapping="Wrap"
@@ -2131,9 +2131,6 @@
                     <TextBlock x:Name="RecommendationsSecondaryNoteText" Visibility="Collapsed" TextWrapping="Wrap"
                                Margin="10,0,10,4" FontSize="11"
                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
-                    <TextBlock Style="{DynamicResource EmptyHint}" x:Name="RecommendationsNoDataMessage"
-                               Text="No recommendations, or not enough data yet."
-                               Margin="10,0" Visibility="Collapsed"/>
                 </StackPanel>
 
                 <!-- Recommendations DataGrid -->
@@ -2230,7 +2227,7 @@
                             </DataGridTextColumn.ElementStyle>
                         </DataGridTextColumn>
                         <!-- No savings estimate (no monthly cost set for the server) reads as a dash with a tooltip naming the setting. -->
-                        <DataGridTextColumn Binding="{Binding EstMonthlySavings, StringFormat='${0:N0}', TargetNullValue='-'}" MinWidth="170" Width="Auto" SortMemberPath="EstMonthlySavings">
+                        <DataGridTextColumn Binding="{Binding EstMonthlySavings, StringFormat='${0:N0}', TargetNullValue='--'}" MinWidth="170" Width="Auto" SortMemberPath="EstMonthlySavings">
                             <DataGridTextColumn.Header>
                                 <StackPanel Orientation="Horizontal" Background="Transparent" ToolTip="Estimated monthly savings in dollars if the finding is acted on, from this server's Monthly Cost. A dash means no estimate: no monthly cost is set.">
                                     <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="EstMonthlySavings" Click="FilterButton_Click" Margin="0,0,4,0"/>
@@ -2250,6 +2247,9 @@
                         </DataGridTextColumn>
                     </DataGrid.Columns>
                 </DataGrid>
+
+                <TextBlock Grid.Row="2" Style="{DynamicResource EmptyHint}" x:Name="RecommendationsNoDataMessage"
+                           Text="No recommendations, or not enough data yet." Visibility="Collapsed"/>
             </Grid>
         </TabItem>
 
@@ -3257,7 +3257,7 @@
                                 </DataGridTextColumn.Header>
                                 <DataGridTextColumn.ElementStyle><Style TargetType="TextBlock"><Setter Property="HorizontalAlignment" Value="Right"/></Style></DataGridTextColumn.ElementStyle>
                             </DataGridTextColumn>
-                            <DataGridTextColumn Binding="{Binding IdleDbCount, TargetNullValue='-'}" Width="105">
+                            <DataGridTextColumn Binding="{Binding IdleDbCount, TargetNullValue='--'}" Width="105">
                                 <DataGridTextColumn.Header>
                                     <StackPanel Orientation="Horizontal">
                                         <Button Style="{DynamicResource ColumnFilterButtonStyle}" Tag="IdleDbCount" Click="FilterButton_Click" Margin="0,0,4,0"/>

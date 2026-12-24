@@ -1376,7 +1376,7 @@ public partial class FinOpsTab : UserControl
                 ? await EmptyRangeTextAsync(_dataService, serverId, "query_stats", ExpensiveQueriesNoneFound, hoursBack, await SelectedServerDayZoneAsync(serverId))
                 : ExpensiveQueriesNoneFound;
             if (_loads.Superseded(nameof(LoadExpensiveQueriesAsync), gen)) return;
-            ExpensiveQueriesNoDataMessage.Text = emptyText;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(ExpensiveQueriesNoDataMessage, emptyText);
 
             // Compute proportional cost shares — scaled to time window
             if (_currentServerMonthlyCost > 0 && data.Count > 0)
