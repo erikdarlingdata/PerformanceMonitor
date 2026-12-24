@@ -52,7 +52,7 @@ SELECT azure_resource_id
 FROM config_monitored_servers
 WHERE azure_resource_id IS NOT NULL";
 
-    /// <summary>The registry's Patroni addresses (#12875, store version 408), for the name set. An older store adds nothing.</summary>
+    /// <summary>The registry's Patroni addresses (#12875, store version 409), for the name set. An older store adds nothing.</summary>
     internal const string RegistryPatroniSql = @"
 SELECT patroni_urls
 FROM config_monitored_servers
@@ -77,8 +77,8 @@ FROM config_monitored_servers
 WHERE query_store_replica IS NOT NULL";
 
     /// <summary>
-    /// The registry's PgBouncer addresses and login (#12844, store version 406), for the name set: the store keeps them after
-    /// darling.json drops them. A store older than 406 adds nothing instead of refusing the bundle.
+    /// The registry's PgBouncer addresses and login (#12844, store version 407), for the name set: the store keeps them after
+    /// darling.json drops them. A store older than 407 adds nothing instead of refusing the bundle.
     /// </summary>
     internal const string RegistryPgBouncerSql = @"
 SELECT pgbouncer_addresses, pgbouncer_username

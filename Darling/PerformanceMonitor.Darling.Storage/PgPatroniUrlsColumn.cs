@@ -9,20 +9,20 @@
 namespace PerformanceMonitor.Darling.Storage;
 
 /// <summary>
-/// V408 (#12875): <c>config.config_monitored_servers.patroni_urls</c>, one nullable text column with no default, so the script is catalog-only.
+/// V409 (#12875): <c>config.config_monitored_servers.patroni_urls</c>, one nullable text column with no default, so the script is catalog-only.
 /// NULL means no Patroni read. The CHECK bounds the length behind a <c>pg_constraint</c> guard; the exact rules live in <c>PatroniUrlsSetting</c>.
 /// </summary>
 public static class PgPatroniUrlsColumn
 {
     /// <summary>The store schema version that has this column.</summary>
-    public const int Version = 408;
+    public const int Version = 409;
 
     /// <summary>The name of the guarded CHECK on the addresses.</summary>
     public const string ConstraintName = "config_monitored_servers_patroni_urls_check";
 
     /// <summary>The rung's script: one catalog-only column and the guarded length CHECK.</summary>
     public const string MigrationSql = """
-/* V408 (#12875): a PostgreSQL server's Patroni addresses. */
+/* V409 (#12875): a PostgreSQL server's Patroni addresses. */
 ALTER TABLE config.config_monitored_servers ADD COLUMN IF NOT EXISTS patroni_urls text;
 DO $$
 BEGIN

@@ -522,7 +522,7 @@ public sealed class PgLogEventMetricsRungTests
         /* 46 since #12769: pg_connection_stats (V400). */
         /* 47 since #12809: pg_schema_changes (V402). */
         /* 48 since #12816: pg_security_checks (V403). */
-        /* 50 since #12875: pg_patroni_cluster and pg_patroni_history (V407). */
+        /* 50 since #12875: pg_patroni_cluster and pg_patroni_history (V408). */
         Assert.Equal(50, CollectorCatalog.All.Count(c => c.TargetEngine == CollectorTargetEngine.PostgreSql));
         Assert.Equal(30, CollectorScheduleDefaults.All["pg_log_events"].RetentionDays);
         Assert.Contains(

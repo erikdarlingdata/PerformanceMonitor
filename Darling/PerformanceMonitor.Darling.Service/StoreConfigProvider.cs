@@ -981,7 +981,7 @@ FROM config_monitored_servers", connection) { CommandTimeout = ServiceCommandDea
                     XeSessionDatabases = ReadTextArray(reader, 18),
                     /* V390 (#12299): compared, so a darling.json id that differs from the store's is reported. */
                     AzureResourceId = reader.IsDBNull(19) ? null : reader.GetString(19),
-                    /* V408 (#12875): compared, so darling.json addresses that differ from the store's are reported. */
+                    /* V409 (#12875): compared, so darling.json addresses that differ from the store's are reported. */
                     PatroniUrls = reader.IsDBNull(20) ? null : reader.GetString(20),
                 },
                 /* NOT NULL DEFAULT TRUE in the table, so the guard is for a store mid-migration; an unknown
@@ -2094,7 +2094,7 @@ ON CONFLICT (server_id) DO NOTHING", connection, transaction) { CommandTimeout =
             AddTextArray(command, server.XeSessionDatabases);
             /* V390 (#12299): the Azure resource id, trimmed with blank as NULL. Seeded for a NEW row only. NULL is every server nobody set one on. */
             AddNullableText(command, AzureResourceSettings.Normalize(server.AzureResourceId));
-            /* V406 (#12844): the PgBouncer settings. An entry the rules refuse seeds none of them. */
+            /* V407 (#12844): the PgBouncer settings. An entry the rules refuse seeds none of them. */
             var pgBouncer = Targets.PgBouncerSettings.Validate(server, config.Servers.TakeWhile(s => !ReferenceEquals(s, server))) is null
                 ? server
                 : null;
@@ -2102,7 +2102,7 @@ ON CONFLICT (server_id) DO NOTHING", connection, transaction) { CommandTimeout =
             AddNullableText(command, Targets.PgBouncerSettings.Normalize(pgBouncer?.PgBouncerUsername) is null ? null : pgBouncer!.PgBouncerUsername);
             AddNullableText(command, Targets.PgBouncerSettings.Normalize(pgBouncer?.PgBouncerEncryptedPassword) is null ? null : pgBouncer!.PgBouncerEncryptedPassword);
             AddNullableText(command, Targets.PgBouncerSettings.Normalize(pgBouncer?.PgBouncerEncryptMode));
-            /* V408 (#12875): the Patroni addresses, for a NEW row only. */
+            /* V409 (#12875): the Patroni addresses, for a NEW row only. */
             AddNullableText(command, PatroniUrlsSetting.Normalize(server.PatroniUrls));
             await command.ExecuteNonQueryAsync(ct);
         }
@@ -2940,12 +2940,12 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
             XeSessionDatabases = ReadTextArray(reader, 25),
             /* V390 (#12299): the Azure resource id. Nullable with no default: NULL is every server nobody set one on, and no Azure Monitor read runs. */
             AzureResourceId = reader.IsDBNull(27) ? null : reader.GetString(27),
-            /* V406 (#12844): the PgBouncer settings. NULL is every server nobody set one up on. */
+            /* V407 (#12844): the PgBouncer settings. NULL is every server nobody set one up on. */
             PgBouncer = reader.IsDBNull(28) ? null : reader.GetString(28),
             PgBouncerUsername = reader.IsDBNull(29) ? null : reader.GetString(29),
             PgBouncerEncryptedPassword = reader.IsDBNull(30) ? null : reader.GetString(30),
             PgBouncerEncryptMode = reader.IsDBNull(31) ? null : reader.GetString(31),
-            /* V408 (#12875): NULL is every server with no Patroni read. */
+            /* V409 (#12875): NULL is every server with no Patroni read. */
             PatroniUrls = reader.IsDBNull(32) ? null : reader.GetString(32),
         };
 

@@ -20,7 +20,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// #12875 (V408): <c>patroni_urls</c> seeded from darling.json, read back by the provider, written through its function by the web and mcp
+/// #12875 (V409): <c>patroni_urls</c> seeded from darling.json, read back by the provider, written through its function by the web and mcp
 /// roles only, readable by the viewer, and bounded by the CHECK. #1776 own-store: the test mints its own database through <c>ScratchPostgres</c>.
 /// </summary>
 [Collection("pg-cluster-roles")]

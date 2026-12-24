@@ -1428,15 +1428,15 @@ END $$;";
         new Migration(PgSchemaChangesTable.Version, "pg-schema-changes", PgSchemaChangesTable.MigrationSql),
         /* V403 (#12816): collect.pg_security_checks, a new table, so a rollback reads nothing differently. */
         new Migration(PgSecurityChecksTable.Version, "pg-security-checks", PgSecurityChecksTable.MigrationSql),
-        /* V404: collect.pg_instance_cluster gains four nullable columns with no default and no backfill, a catalog change only. An older build never names them, so a rollback reads nothing differently. */
+        /* V405: collect.pg_instance_cluster gains four nullable columns with no default and no backfill, a catalog change only. An older build never names them, so a rollback reads nothing differently. */
         new Migration(PgInstanceClusterCost.Version, "pg-instance-cluster-cost", PgInstanceClusterCost.MigrationSql),
-        /* V405 (#12817): collect.pg_log_events gains one nullable column with no default and no backfill, a catalog change only. */
+        /* V406 (#12817): collect.pg_log_events gains one nullable column with no default and no backfill, a catalog change only. */
         new Migration(PgLogClientAddressColumn.Version, "pg-log-client-address", PgLogClientAddressColumn.MigrationSql),
-        /* V406 (#12844): config.config_monitored_servers gains four nullable PgBouncer columns with no default and no backfill, a catalog change only. */
+        /* V407 (#12844): config.config_monitored_servers gains four nullable PgBouncer columns with no default and no backfill, a catalog change only. */
         new Migration(PgBouncerSettingColumns.Version, "pgbouncer-settings", PgBouncerSettingColumns.MigrationSql),
-        /* V407 (#12875): collect.pg_patroni_cluster and collect.pg_patroni_history, two new tables, so a rollback reads nothing differently. */
+        /* V408 (#12875): collect.pg_patroni_cluster and collect.pg_patroni_history, two new tables, so a rollback reads nothing differently. */
         new Migration(PgPatroniTables.Version, "pg-patroni", PgPatroniTables.MigrationSql),
-        /* V408 (#12875): config.config_monitored_servers.patroni_urls, one nullable text column with no default and no backfill, a catalog change only, plus a guarded length CHECK. An older build never names the column, so a rollback reads nothing differently. */
+        /* V409 (#12875): config.config_monitored_servers.patroni_urls, one nullable text column with no default and no backfill, a catalog change only, plus a guarded length CHECK. An older build never names the column, so a rollback reads nothing differently. */
         new Migration(PgPatroniUrlsColumn.Version, "pg-patroni-urls", PgPatroniUrlsColumn.MigrationSql),
     };
 }
