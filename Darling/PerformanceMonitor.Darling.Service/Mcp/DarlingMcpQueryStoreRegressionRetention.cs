@@ -11,6 +11,7 @@ using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Npgsql;
+using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
@@ -46,9 +47,9 @@ internal static class RetentionCause
     }
 
     /// <summary>#6877: the answer for a window that ENDS before the kept data starts, which an <c>as_of</c> replay can ask for. Null unless the data
-    /// starts at or after the window's end (less the slack) and the server was monitored before the window began. The sentence says the window's data
-    /// may have been dropped by retention, never that it was.</summary>
-    internal static async Task<(string Message, DateTime Floor)?> ForWindowAsync(
+    /// starts at or after the window's end (less the slack). For a server monitored before the window began the sentence says the window's data
+    /// may have been dropped by retention, never that it was. For any other it makes no such claim (#13018).</summary>
+    internal static async Task<(string Message, DateTime Floor, bool MonitoredBefore)?> ForWindowAsync(
         NpgsqlDataSource postgres, int serverId, DateTime windowStart, DateTime windowEnd, DateTime? floor, bool fromTables,
         CancellationToken cancellationToken)
     {
@@ -70,12 +71,12 @@ internal static class RetentionCause
 
         if (!await CollectedBeforeAsync(postgres, serverId, windowStart, registrationStandsIn: true, cancellationToken))
         {
-            return null;
+            return (CollectorRuntimePrecondition.QueryStoreRangeBeforeHistoryMessage(windowStart, windowEnd, kept, DataKind(fromTables)), kept, false);
         }
 
         return ($"This window ({Date(windowStart)} to {Date(windowEnd)}) is older than this server's {DataKind(fromTables)}, which starts {Date(kept)}, "
             + "so there is nothing to compare. This server was already being monitored before this window began, so the window's data may have been dropped by retention. "
-            + "get_collection_health shows whether the collector was running then.", kept);
+            + "get_collection_health shows whether the collector was running then.", kept, true);
     }
 
     /// <summary>The answer for a database filter, reached only when the server has a baseline. The kept data starts inside the baseline

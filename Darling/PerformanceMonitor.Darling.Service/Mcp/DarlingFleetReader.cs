@@ -187,7 +187,8 @@ SELECT
     pressure.waiter_count,
     pressure.timeout_error_count,
     pressure.forced_grant_count,
-    pressure.granted_memory_mb
+    pressure.granted_memory_mb,
+    pressure.read_at
 FROM servers AS s
 CROSS JOIN LATERAL
 (
@@ -203,7 +204,8 @@ CROSS JOIN LATERAL
         CAST(COALESCE(SUM(m.waiter_count), 0) AS bigint) AS waiter_count,
         CAST(COALESCE(SUM(m.timeout_error_count_delta), 0) AS bigint) AS timeout_error_count,
         CAST(COALESCE(SUM(m.forced_grant_count_delta), 0) AS bigint) AS forced_grant_count,
-        CAST(COALESCE(SUM(m.granted_memory_mb), 0) AS double precision) AS granted_memory_mb
+        CAST(COALESCE(SUM(m.granted_memory_mb), 0) AS double precision) AS granted_memory_mb,
+        MAX(m.collection_time) AS read_at
     FROM v_memory_grant_stats AS m
     WHERE m.server_id = s.server_id
     AND   m.collection_time = latest.collection_time
@@ -1046,6 +1048,9 @@ AND   c.column_name IS NOT NULL";
             : (int?)null;
 
         var hasMemoryPressure = pressure.WaiterCount > 0 || pressure.TimeoutCount > 0 || pressure.ForcedCount > 0;
+        /* #13018: the read takes the newest grant snapshot whatever its age, so it is a reading for this card only when it was taken in the
+           card's window. No snapshot, or an older one, is not measured. */
+        var memoryNotRead = isPostgres || !(pressure.ReadAt >= now - deadlockWindow);
         var maxBlockedSeconds = maxBlockingWaitMs / 1000.0;
 
         /* The two DMV-sourced readings, with "not measured" expressed as null for an engine that has no
@@ -1062,7 +1067,7 @@ AND   c.column_name IS NOT NULL";
            series has had no difference taken, so the band reads Unknown there rather than a Healthy
            computed from an empty set. That is also what keeps #3539 A6's card - an online PostgreSQL
            target nothing has collected from - measuring nothing. */
-        var memoryPressureForBand = ServerMetricSources.DmvSourced(hasMemoryPressure, isPostgres);
+        var memoryPressureForBand = ServerMetricSources.DmvSourced(hasMemoryPressure, memoryNotRead);
         /* #7616: a PostgreSQL target's blocking is the number of its per-minute captures that saw any blocking, read from the capture
            and banded by ServerHealthClassifier.PostgresBlockingSeverity. No capture in the window is not measured: Unknown, shown
            as n/a, never a 0 (#7654), and neither is a 0 over a window its collector did not watch to the end (#12948). SQL Server keeps its waits. */
@@ -1180,9 +1185,9 @@ AND   c.column_name IS NOT NULL";
             MemoryMb = memory.MemoryMb ?? (isPostgres ? pgCpu.HostMemoryMb : null),
             BufferPoolMb = memory.BufferPoolMb,
             GrantedMemoryMb = pressure.GrantedMemoryMb,
-            MemoryWaiterCount = ServerMetricSources.DmvSourced(pressure.WaiterCount, isPostgres),
-            MemoryTimeoutCount = ServerMetricSources.DmvSourced(pressure.TimeoutCount, isPostgres),
-            MemoryForcedCount = ServerMetricSources.DmvSourced(pressure.ForcedCount, isPostgres),
+            MemoryWaiterCount = ServerMetricSources.DmvSourced(pressure.WaiterCount, memoryNotRead),
+            MemoryTimeoutCount = ServerMetricSources.DmvSourced(pressure.TimeoutCount, memoryNotRead),
+            MemoryForcedCount = ServerMetricSources.DmvSourced(pressure.ForcedCount, memoryNotRead),
             HasMemoryPressure = memoryPressureForBand,
             MemorySeverity = ServerHealthClassifier.MemorySeverity(memoryPressureForBand),
             BlockingCount = blockingCount,
@@ -1958,7 +1963,8 @@ FROM (
                 reader.IsDBNull(1) ? 0 : Convert.ToInt64(reader.GetValue(1)),
                 reader.IsDBNull(2) ? 0 : Convert.ToInt64(reader.GetValue(2)),
                 reader.IsDBNull(3) ? 0 : Convert.ToInt64(reader.GetValue(3)),
-                reader.IsDBNull(4) ? null : Convert.ToDouble(reader.GetValue(4)));
+                reader.IsDBNull(4) ? null : Convert.ToDouble(reader.GetValue(4)),
+                reader.IsDBNull(5) ? null : reader.GetDateTime(5));
         }
 
         return map;
@@ -2572,7 +2578,7 @@ FROM (
         double? InstanceCpuPercent, double? AcuUtilizationPercent, double? MaxConfiguredAcu,
         double? HostCpuPercent = null, double? HostMemoryMb = null, bool HasCapacityHistory = false);
     internal readonly record struct MemoryRow(double? MemoryMb, double? BufferPoolMb);
-    internal readonly record struct MemoryPressureRow(long WaiterCount, long TimeoutCount, long ForcedCount, double? GrantedMemoryMb);
+    internal readonly record struct MemoryPressureRow(long WaiterCount, long TimeoutCount, long ForcedCount, double? GrantedMemoryMb, DateTime? ReadAt);
     internal readonly record struct ThreadsRow(int? TotalThreads, int? CurrentWorkers, int RunnableTasks, long WorkQueue);
     /// <summary>One server's blocking in the window. <c>BandCount</c> / <c>BandMaxWait</c> are the blocking WAITS (#5644) of the source
     /// chosen in each hour and their longest, the count the card shows and bands on (#7028). <c>PeakSnapshotWaitMs</c> is the gated snapshot
@@ -2883,7 +2889,7 @@ public sealed class FleetServerCard
     [JsonPropertyName("granted_memory_mb")] public double? GrantedMemoryMb { get; init; }
     /* #7560: the four memory-grant readings below are null on a PostgreSQL target, as cpu_percent is when nothing measured
        it. PostgreSQL has no resource-semaphore view, so the old false and zeros read as "no memory pressure" when nothing
-       was looked at. memory_severity already read Unknown there. */
+       was looked at. memory_severity already read Unknown there. #13018: null too when no grant snapshot was taken in the card's window. */
     [JsonPropertyName("memory_waiter_count")] public long? MemoryWaiterCount { get; init; }
     [JsonPropertyName("memory_timeout_count")] public long? MemoryTimeoutCount { get; init; }
     [JsonPropertyName("memory_forced_count")] public long? MemoryForcedCount { get; init; }

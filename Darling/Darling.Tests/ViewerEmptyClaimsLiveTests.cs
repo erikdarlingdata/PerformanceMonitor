@@ -182,6 +182,72 @@ public sealed class ViewerEmptyClaimsLiveTests
         }
     }
 
+    /// <summary>
+    /// #13018: the memory dot is a reading only when a grant snapshot was taken in the card's window. The service card, the Viewer's fleet card
+    /// and its one-server card agree, and a server with another calm reading keeps its Healthy band without it.
+    /// </summary>
+    [Fact]
+    public async Task ACardsMemorySeverity_IsAReading_OnlyFromASnapshotInItsWindow()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live memory severity table.");
+
+        const int Quiet = 9321, Waiters = 9322, Stale = 9323, Never = 9324, Postgres = 9325, StaleWaiters = 9326;
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+
+        var now = DateTime.UtcNow;
+        await using (var seed = new NpgsqlCommand("""
+            WITH s AS (
+                INSERT INTO collect.servers (server_id, server_name, display_name, is_enabled, sql_major_version, engine_kind, created_date, modified_date)
+                SELECT id, 's' || id, 's' || id, TRUE, 16, CASE WHEN id = 9325 THEN 'postgres' END, $1 - INTERVAL '30 days', $1 - INTERVAL '30 days'
+                FROM generate_series(9321, 9326) AS id
+            ), l AS (
+                INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+                SELECT row_number() OVER (), id, 's' || id, 'cpu_utilization', $1 - make_interval(mins => m), 10, 'SUCCESS', 1
+                FROM generate_series(9321, 9326) AS id, generate_series(1, 60) AS m WHERE id <> 9324
+            ), c AS (
+                INSERT INTO collect.cpu_utilization_stats (collection_id, collection_time, server_id, server_name, sample_time, sqlserver_cpu_utilization, other_process_cpu_utilization)
+                SELECT id, $1 - INTERVAL '1 minute', id, 's' || id, $1 - INTERVAL '1 minute', 10, 5
+                FROM unnest(ARRAY[9321, 9322, 9323, 9326]) AS id
+            )
+            INSERT INTO collect.memory_grant_stats (collection_id, collection_time, server_id, server_name, resource_semaphore_id, pool_id, granted_memory_mb, waiter_count, timeout_error_count_delta, forced_grant_count_delta)
+            SELECT id, $1 - make_interval(mins => mins), id, 's' || id, 0, 1, 100, waiters, 0, 0
+            FROM (VALUES (9321, 1, 0), (9322, 1, 3), (9323, 360, 0), (9326, 360, 3)) AS g(id, mins, waiters)
+            """, connection))
+        {
+            seed.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(now, DateTimeKind.Unspecified) });
+            await seed.ExecuteNonQueryAsync(ct);
+        }
+
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+        int[] ids = [Quiet, Waiters, Stale, Never, Postgres, StaleWaiters];
+        var tiers = await viewer.GetDeadlockRateThresholdsAsync(ct);
+        var service = await DarlingFleetReader.GetFleetOverviewAsync(postgres, now.AddHours(-1), now, nowUtc: now, cancellationToken: ct);
+        var fleet = await viewer.GetServerSummariesAsync(ids.Select(id => new DarlingServer(id, "s" + id, "s" + id, true, null)).ToList(), now, tiers, ct);
+
+        foreach (var (id, expected) in new[]
+        {
+            (Quiet, HealthSeverity.Healthy), (Waiters, HealthSeverity.Critical), (Stale, HealthSeverity.Unknown),
+            (StaleWaiters, HealthSeverity.Unknown), (Never, HealthSeverity.Unknown), (Postgres, HealthSeverity.Unknown),
+        })
+        {
+            var card = service.Cards.Single(c => c.ServerId == id);
+            var one = await viewer.GetServerSummaryAsync(id, "s" + id, tiers, ct);
+            Assert.Equal((id, expected, expected, expected), (id, card.MemorySeverity, fleet.Cards[id].MemorySeverity, one.MemorySeverity));
+            Assert.Equal(expected != HealthSeverity.Unknown, card.MemoryWaiterCount.HasValue);
+            Assert.Equal(expected != HealthSeverity.Unknown, card.HasMemoryPressure.HasValue);
+        }
+
+        Assert.Equal(
+            new[] { FleetHealthBand.Healthy, FleetHealthBand.Healthy, FleetHealthBand.Healthy },
+            new[] { Quiet, Stale, StaleWaiters }.Select(id => service.Cards.Single(c => c.ServerId == id).Band).ToArray());
+    }
+
     [Fact]
     public void Recommendations_AreAllClear_OnlyAfterAnAnalysisPass()
     {

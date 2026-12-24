@@ -81,7 +81,8 @@ SELECT
     CAST(COALESCE(SUM(waiter_count), 0) AS bigint),
     CAST(COALESCE(SUM(timeout_error_count_delta), 0) AS bigint),
     CAST(COALESCE(SUM(forced_grant_count_delta), 0) AS bigint),
-    CAST(COALESCE(SUM(granted_memory_mb), 0) AS double precision)
+    CAST(COALESCE(SUM(granted_memory_mb), 0) AS double precision),
+    MAX(collection_time)
 FROM v_memory_grant_stats
 WHERE server_id = $1
 AND   COALESCE(resource_semaphore_id, 0) = 0 /* #7676: the small-query semaphore (id 1) is collected too; the Dashboard's filter now lives here */
@@ -302,6 +303,7 @@ LIMIT 1";
         long requestsWaitingForThreads = 0;
 
         long memoryWaiterCount = 0;
+        var memoryPressureRead = false;
         long memoryTimeoutCount = 0;
         long memoryForcedCount = 0;
         double? grantedMemoryMb = null;
@@ -383,6 +385,7 @@ LIMIT 1";
                 memoryTimeoutCount = reader.IsDBNull(1) ? 0 : Convert.ToInt64(reader.GetValue(1));
                 memoryForcedCount = reader.IsDBNull(2) ? 0 : Convert.ToInt64(reader.GetValue(2));
                 grantedMemoryMb = reader.IsDBNull(3) ? null : Convert.ToDouble(reader.GetValue(3));
+                memoryPressureRead = !reader.IsDBNull(4) && reader.GetDateTime(4) >= windowStart;
             }
         }
 
@@ -582,6 +585,7 @@ LIMIT 1";
             BufferPoolMb = bufferPoolMb,
             GrantedMemoryMb = grantedMemoryMb,
             MemoryWaiterCount = memoryWaiterCount,
+            MemoryPressureRead = memoryPressureRead,
             MemoryTimeoutCount = memoryTimeoutCount,
             MemoryForcedCount = memoryForcedCount,
             BlockingCount = blockingCount,
@@ -1113,7 +1117,7 @@ public sealed class ServerSummaryItem
         get
         {
             if (IsOffline) return "";
-            if (HasMemoryPressure)
+            if (MemoryPressureForBand == true)
             {
                 var parts = new List<string>();
                 if (MemoryWaiterCount > 0) parts.Add($"{MemoryWaiterCount} grant waiter{(MemoryWaiterCount == 1 ? "" : "s")}");
@@ -1137,6 +1141,9 @@ public sealed class ServerSummaryItem
 
     /// <summary>#12948: whether a blocking collector watched the card's window to its end. A zero shows only then.</summary>
     public bool BlockingWatched { get; set; } = true;
+
+    /// <summary>#13018: whether the newest resource-semaphore snapshot was taken in the card's window. An older one, or none, is not a reading.</summary>
+    public bool MemoryPressureRead { get; set; } = true;
 
     /// <summary>#12948: <see cref="BlockingWatched"/> for the deadlock count.</summary>
     public bool DeadlocksWatched { get; set; } = true;
@@ -1411,8 +1418,8 @@ public sealed class ServerSummaryItem
        #3539 - see DeadlockCountForBand. */
 
     /// <summary>Resource-semaphore pressure as a BANDABLE reading — null when this target's engine has no
-    /// semaphore to read (every PostgreSQL target).</summary>
-    public bool? MemoryPressureForBand => ServerMetricSources.DmvSourced(HasMemoryPressure, IsPostgres);
+    /// semaphore to read (every PostgreSQL target), or when no snapshot was taken in the card's window (#13018).</summary>
+    public bool? MemoryPressureForBand => ServerMetricSources.DmvSourced(HasMemoryPressure, IsPostgres || !MemoryPressureRead);
 
     /// <summary>Blocking as a BANDABLE reading - null when this card reads no blocking source for this engine, or when it counted zero over a window nothing watched (#12948). It is
     /// the wait count the card shows (<see cref="BlockingCount"/>, #5644 W1 and #7028): the unit the blocking alerts
