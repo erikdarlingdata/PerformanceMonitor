@@ -74,7 +74,7 @@ public sealed class DarlingMcpPgTrendTools
             /* The window-floor probe (#7010) windows on the rows the arm read: the web's listed source for this read is the sampler's
                table, and on the engine arm that would report an Aurora target as holding no collection, or never as truncated. */
             Task<McpWindowNotice> WindowNoticeAsync(bool emptyAnswer) => engineCounters
-                ? DarlingMcpWindowNotice.ReadForCollectorTableAsync(postgres, "pg_wait_stats", resolved.ServerName, start, windowEnd, emptyAnswer, logger, cancellationToken)
+                ? DarlingMcpWindowNotice.ReadForCollectorTableAsync(postgres, WebDataStartNote.EngineCounterTableByRead["get_pg_wait_trend"], resolved.ServerName, start, windowEnd, emptyAnswer, logger, cancellationToken)
                 : DarlingMcpWindowNotice.ReadForToolAsync(postgres, "get_pg_wait_trend", resolved.ServerName, start, windowEnd, emptyAnswer, logger, cancellationToken);
 
             /* With no event named, follow the one that actually dominates this server rather than a name
@@ -262,7 +262,7 @@ public sealed class DarlingMcpPgTrendTools
                 postgres, resolved.ServerId, start, windowEnd, bucketMinutes, arm, cancellationToken);
 
             Task<McpWindowNotice> WindowNoticeAsync(bool emptyAnswer) => engineCounters
-                ? DarlingMcpWindowNotice.ReadForCollectorTableAsync(postgres, "pg_wait_stats", resolved.ServerName, start, windowEnd, emptyAnswer, logger, cancellationToken)
+                ? DarlingMcpWindowNotice.ReadForCollectorTableAsync(postgres, WebDataStartNote.EngineCounterTableByRead["get_pg_wait_load_trend"], resolved.ServerName, start, windowEnd, emptyAnswer, logger, cancellationToken)
                 : DarlingMcpWindowNotice.ReadForToolAsync(postgres, "get_pg_wait_load_trend", resolved.ServerName, start, windowEnd, emptyAnswer, logger, cancellationToken);
 
             if (buckets.Count == 0)

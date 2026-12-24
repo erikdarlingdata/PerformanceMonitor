@@ -28,6 +28,8 @@ internal static class WatchedRangePlantedLog
 
     internal const string SessionRestartedNote = "xe_session_restarted=1 shred_gated=0";
 
+    internal const string ServerRestartedNote = "sql_server_restarted=1";
+
     /// <summary>One run, with its age in hours at the end of the range.</summary>
     internal sealed record Run(string Collector, double HoursBefore, string Status = "SUCCESS", string? Note = null);
 
@@ -78,6 +80,10 @@ internal static class WatchedRangePlantedLog
         .. Hourly("pg_instance_events", 19, 0),
         .. Hourly("pg_wait_insights", 24, 8),
         new("pg_wait_insights", -0.25, Note: SessionRestartedNote),
+        /* SQL Server restarted in the pause (#13026). system_health_events has the same runs without the note. */
+        new("pg_cron_job_runs", 26),
+        new("pg_cron_job_runs", 20, Note: ServerRestartedNote),
+        .. Hourly("pg_cron_job_runs", 19, 0),
         .. Hourly("ssrs_execution_log", 24, 15),
         .. Hourly("ssrs_execution_log", 8, 4),
         new("ssrs_execution_log", 3, Note: LossUnknownNote),
@@ -139,6 +145,7 @@ internal static class WatchedRangePlantedLog
             read("memory_pressure_events", 24)!.Judge(t => $"{(end - t).TotalHours:0}").Sentence, StringComparison.Ordinal);
         Expect("pg_instance_events", 24, WatchKind.PartlyWatched, 20, 0);
         Expect("pg_wait_insights", 24, WatchKind.PartlyWatched, 24, 8);
+        Expect("pg_cron_job_runs", 24, WatchKind.PartlyWatched, 20, 0);
         Expect("ssrs_execution_log", 24, WatchKind.AllClear, 24, 0);
     }
 }

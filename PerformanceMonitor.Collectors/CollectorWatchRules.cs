@@ -36,11 +36,13 @@ public static class CollectorWatchRules
     public const string LostRunPredicateSql =
         "(status = 'SESSION_MISSING' OR " + ThresholdOffPredicateSql + " OR " + SessionUnavailablePredicateSql + ")";
 
-    /// <summary>A run whose capture session was created or restarted since the run before, so it caught up on nothing older than the session
-    /// (#13020). Reads <c>error_message</c>. LIKE takes each underscore as any character, and no other label fits either pattern.</summary>
+    /// <summary>A run whose capture session was created or restarted since the run before (#13020), or whose SQL Server restarted and emptied
+    /// the ring buffer it reads (#13026), so it caught up on nothing older than that. Reads <c>error_message</c>. LIKE takes each underscore as
+    /// any character, and no other label fits any of these patterns.</summary>
     public const string RestartedRunPredicateSql =
         "(COALESCE(error_message, '') LIKE '%" + RingBufferLossAccounting.UnknownMeasurement + "=%'"
-        + " OR COALESCE(error_message, '') LIKE '%" + XeShredGate.SessionRestartedMeasurement + "=%')";
+        + " OR COALESCE(error_message, '') LIKE '%" + XeShredGate.SessionRestartedMeasurement + "=%'"
+        + " OR COALESCE(error_message, '') LIKE '%" + MemoryPressureEventsCollector.ServerRestartedMeasurement + "=%')";
 
     /// <summary>Both products log a session they could not create as PERMISSIONS, and Lite also as ERROR, so the message tells. A refused
     /// read counts only when the session is not running: a session the login cannot read still records (#12948).</summary>
