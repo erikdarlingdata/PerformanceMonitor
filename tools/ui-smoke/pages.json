@@ -411,6 +411,10 @@
       }
     },
     {
+      "name": "ui-pg-compare",
+      "hash": "#/pg-compare?server=ui-pg&hours=1&with=previous"
+    },
+    {
       "name": "ui-pg-timeline",
       "hash": "#/server/ui-pg/timeline",
       "server": "ui-pg",

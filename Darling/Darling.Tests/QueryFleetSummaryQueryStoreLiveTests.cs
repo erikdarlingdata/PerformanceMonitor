@@ -191,13 +191,13 @@ public sealed class QueryFleetSummaryQueryStoreLiveTests
                 Assert.Equal(4, doc.RootElement.GetProperty("rows_returned").GetInt32());
             }
 
-            /* Seven days: no cut, no note, the same two Query Store rows, and the plan-cache rollup's old pair is gone. */
+            /* Seven days: no cut, only the note that the rollup counted (no exact hour is built here), the same two Query Store rows, and the plan-cache rollup's old pair is gone. */
             var week = await DarlingMcpQueryFleetSummaryTools.GetQueryFleetSummary(postgres, Hash, 168, cancellationToken: ct);
             using (var doc = JsonDocument.Parse(week))
             {
                 var qsPart = doc.RootElement.GetProperty("query_store");
                 Assert.False(qsPart.GetProperty("cut_to_7_days").GetBoolean());
-                Assert.Equal(JsonValueKind.Null, qsPart.GetProperty("note").ValueKind);
+                Assert.Equal(DarlingMcpQueryFleetSummaryTools.RollupCountingNote, qsPart.GetProperty("note").GetString());
                 Assert.Equal(2, qsPart.GetProperty("rows").GetInt32());
                 Assert.Equal(3, doc.RootElement.GetProperty("rows_returned").GetInt32());
             }

@@ -306,6 +306,16 @@ function dropSwap(job) {
 /* The lines flushSwaps put in a panel, so panelSlot can tell them from the page-wide line of showRefreshError. */
 const panelErrors = new WeakSet();
 
+/* The new panels flushSwaps left off the page because their read failed. */
+const turnedAway = new WeakSet();
+
+/** True when `node` sits in a new panel whose read failed, so the refresh kept the old panel and this one never reaches the page. */
+export function neverShown(node) {
+  let top = node;
+  while (top.parentNode) top = top.parentNode;
+  return turnedAway.has(top);
+}
+
 function flushSwaps() {
   flushScheduled = false;
   const jobs = swapQueue.splice(0);
@@ -313,8 +323,10 @@ function flushSwaps() {
   jobs.forEach((job) => {
     if (!Array.from(job.live.children || []).includes(job.old)) return;
     const failed = find(job.fresh, isError);
-    if (failed && !find(job.old, isError)) panelErrors.add(noteRefreshError(job.old, failed.textContent, 1));
-    else batch.push(job);
+    if (failed && !find(job.old, isError)) {
+      panelErrors.add(noteRefreshError(job.old, failed.textContent, 1));
+      turnedAway.add(job.fresh);
+    } else batch.push(job);
   });
   if (batch.length) {
     keepScroll(() => {
