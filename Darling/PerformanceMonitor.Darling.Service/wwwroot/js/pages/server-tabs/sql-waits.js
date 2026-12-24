@@ -8,7 +8,8 @@
 
 import { el, readToolWithinKeptHistory, keptWindowStrip, windowFloorStrip, mount, loadingStrip, errorStrip, readErrorStrip, emptyStrip, noticeStrip, chartNote, fmtInt, fmtPlain, fmtStatusWord, windowFromHours, plainEmptyStrip } from "../../util.js";
 import { estimatedPlotPx } from "../../trend-points.js";
-import { getPanelSignal, setPanelSignal, VIZ } from "../../panels.js";
+import { getPanelSignal, setPanelSignal, drawController, VIZ } from "../../panels.js";
+import { panelSlot } from "../../refresh-in-place.js";
 import { zoomableLineChart, chartZoomScope, CATEGORICAL_COLORS } from "../../charts.js";
 import { multiPicker, mergeSeriesRows } from "../../multi-picker.js";
 import { panelShell, discontinuityStrip, withWaitLink, withPanelSignal, pickerControl, tablePanelPlain } from "./shared.js";
@@ -166,15 +167,13 @@ export const waitingTasksMonitor = { include: false };
 
 /** The Waiting Tasks grid with its "Monitor statements" switch under the title. A pick draws the grid again; each draw aborts the one before it, as tagFilteredCard does. */
 export function waitingTasksPanel(server, ctx) {
-  const slot = el("div", {}, []);
-  slot.style.display = "contents";
+  const slot = panelSlot();
   let drawing = null;
   const draw = () => {
     if (drawing) drawing.abort();
-    const mine = new AbortController();
-    drawing = mine;
     const outer = getPanelSignal();
-    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
+    const mine = drawController(outer);
+    drawing = mine;
     const picker = el("div", { class: "picker-row" }, [
       pickerControl(
         "Monitor statements",
@@ -199,10 +198,10 @@ export function waitingTasksPanel(server, ctx) {
       picker
     );
     setPanelSignal(outer);
-    mount(slot, [card]);
+    slot.show([card]);
   };
   draw();
-  return slot;
+  return slot.outer;
 }
 
 export const LATCH_COLUMNS = [

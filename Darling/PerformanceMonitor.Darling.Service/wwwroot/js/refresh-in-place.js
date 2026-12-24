@@ -341,6 +341,27 @@ function swapUnit(old, fresh) {
   if (old.style && fresh.style) old.style.display = fresh.style.display;
 }
 
+/**
+ * The two nodes of a panel that draws itself again (a pick in its own picker): the panel function returns `outer` and draws through `show`,
+ * into `inner`. swapUnit moves only the children of `outer` to the page, so a draw into `outer` itself would miss the page (#13107).
+ * `show` also takes away the line a failed refresh left beside `inner`, because the new draw has a read of its own.
+ */
+export function panelSlot() {
+  const contents = (children) => {
+    const node = el("div", {}, children);
+    node.style.display = "contents";
+    return node;
+  };
+  const inner = contents([]);
+  const show = (nodes) => {
+    const box = inner.parentNode;
+    const failed = box && Array.from(box.children).find(isRefreshError);
+    if (failed) box.removeChild(failed);
+    mount(inner, nodes);
+  };
+  return { outer: contents([inner]), inner, show };
+}
+
 /** Run `done` once none of `nodes` has a loading strip left; at once when none has one now. Returns a cancel function. */
 export function whenSettled(nodes, done) {
   const pending = () => nodes.some((n) => !settled(n));

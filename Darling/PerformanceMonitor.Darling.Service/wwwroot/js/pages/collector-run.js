@@ -22,9 +22,10 @@ const GIVE_UP_MS = 15 * 60 * 1000;
 
 /* One run per server at a time on this page, so every button on it can lock while it goes. */
 const running = new Map();
-/* The buttons on the page for each server. The tab is drawn again on every auto-refresh and every window change, so
-   a button that left the page is dropped here the next time something changes. */
+/* The buttons drawn for each server, held weakly: the tab is drawn again on every auto-refresh and every window change, and a button this
+   list kept would keep the whole old grid with it (#13107). */
 const buttons = new Map();
+const buttonsOf = (server) => [...(buttons.get(server) || [])].map((ref) => ref.deref()).filter(Boolean);
 const bars = new Map();
 /* What the status line and the results table say for each server. Kept here, not in the elements, because the tab
    is rebuilt while a run goes (auto-refresh) and the run's last words must land on the page that is showing. */
@@ -38,17 +39,13 @@ function locked(server) {
 }
 
 function notify(server) {
-  const set = buttons.get(server);
-  if (!set) return;
-  for (const button of [...set]) {
-    if (!button.isConnected) set.delete(button);
-    else button.disabled = locked(server);
-  }
+  for (const button of buttonsOf(server)) button.disabled = locked(server);
 }
 
 function track(server, button) {
   const set = buttons.get(server) || new Set();
-  set.add(button);
+  for (const ref of set) if (!ref.deref()) set.delete(ref);
+  set.add(new WeakRef(button));
   buttons.set(server, set);
   button.disabled = locked(server);
   if (offline.has(server)) button.title = OFFLINE_TIP;
@@ -69,7 +66,7 @@ async function markOffline(server, button, note) {
   button.title = OFFLINE_TIP;
   note.textContent = " This server is offline, so a collector run would be skipped. Collection resumes on its own when it is reachable again.";
   notify(server);
-  for (const other of buttons.get(server) || []) other.title = OFFLINE_TIP;
+  for (const other of buttonsOf(server)) other.title = OFFLINE_TIP;
 }
 
 /* Draw what is known for the server into the bar that is on the page now (nothing for a read-only seat's empty bar). */
