@@ -182,6 +182,31 @@ public sealed class AttentionCollectorDefinitionTests
         Assert.Null(AttentionCollector.Instance.BuildQuery(MakeContext()).Parameters.Single(p => p.Name == "@last_created").Value);
     }
 
+    /* #13020: only a known create time that moved past the tolerance says the session restarted. */
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(3600, true)]
+    [InlineData(null, false)]
+    public async Task ReadAsync_StagesASessionRestart_OnlyWhenTheStoredCreateTimeDiffers(int? priorSecondsEarlier, bool expected)
+    {
+        var created = new DateTime(2026, 9, 1, 8, 30, 0);
+        var state = new Dictionary<string, string>();
+        if (priorSecondsEarlier is { } seconds)
+        {
+            state[XeShredGate.CreatedKeyFor(null)] = created.AddSeconds(-seconds).ToString("o");
+        }
+
+        var context = MakeContext(state: state);
+        using var reader = FakeCollectorDataReader.WithResultSets(
+            Array.Empty<object[]>(), new[] { new object[] { 9L, 40L, false, created, false } });
+        await AttentionCollector.Instance.ReadAsync(reader, context, CancellationToken.None);
+
+        Assert.DoesNotContain(context.Measurements, m => m.Label == "xe_session_restarted");
+        context.LandStagedItemState();
+        Assert.Equal(expected, context.Measurements.Any(m => m.Label == "xe_session_restarted" && m.Value == 1));
+    }
+
     [Theory]
     [InlineData(10L, 4L, 6L)]
     [InlineData(4L, 4L, 0L)]

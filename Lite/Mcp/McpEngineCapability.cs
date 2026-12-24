@@ -234,6 +234,10 @@ internal static class McpEngineCapability
     public static string PlanCorrectionNoRowsMessage(ServerManager serverManager, int storageServerId) =>
         PlanCorrectionCollector.NoRowsMessage(PvsTarget(serverManager, storageServerId));
 
+    /// <summary>#13036: whether this server's SQL Server version has automatic tuning (2017+, or an unknown version, which is assumed newest).</summary>
+    public static bool VersionHasAutomaticTuning(ServerManager serverManager, int storageServerId) =>
+        PlanCorrectionCollector.Instance.AppliesTo(PvsTarget(serverManager, storageServerId));
+
     /// <summary>
     /// #6178: the <c>not_collected</c> envelope for a read that covers every registered server and found nothing, when
     /// <paramref name="collectorName"/> cannot run on any of them (a fleet of only Azure SQL Databases). Returns the first server's

@@ -91,9 +91,10 @@ public sealed class QueryEventsDatabaseFilterLiveTests
             Assert.Equal(3, page.GetProperty("completions_returned").GetInt32());
             Assert.All(page.GetProperty("completions").EnumerateArray(), r => Assert.Contains(r.GetProperty("database_name").GetString(), new[] { DbA, DbB }));
 
+            await SeedWatchedAsync(postgres, "long_query_completions", start, end, ct);
             var miss = JsonDocument.Parse(await DarlingMcpLongQueryTools.GetLongQueryCompletions(
                 postgres, ServerName, 1, 100, asOf, DatabaseFilter.Of(["NoSuchDb", "NorThisOne"]), null, ct)).RootElement;
-            Assert.Equal("unavailable", miss.GetProperty("status").GetString());   /* no run is logged, so nothing was watched (#12948) */
+            Assert.Equal("empty", miss.GetProperty("status").GetString());
             Assert.Contains("for the chosen databases", miss.GetProperty("message").GetString(), StringComparison.Ordinal);
             var publicMiss = JsonDocument.Parse(await DarlingMcpLongQueryTools.GetLongQueryCompletions(
                 postgres, ServerName, 1, 100, DateTime.UtcNow.AddDays(-30).ToString("o"), null, false, null, null, ct)).RootElement;
@@ -141,9 +142,10 @@ public sealed class QueryEventsDatabaseFilterLiveTests
             Assert.Equal(4, page.GetProperty("recommendations_returned").GetInt32());
             Assert.Equal(new[] { DbA }, page.GetProperty("automatic_tuning").EnumerateArray().Select(t => t.GetProperty("database_name").GetString()).ToArray());
 
+            await SeedWatchedAsync(postgres, "plan_correction", start, end, ct);
             var miss = JsonDocument.Parse(await DarlingMcpPlanCorrectionTools.GetPlanCorrections(
                 postgres, ServerName, 1, 100, asOf, false, DatabaseFilter.Of(["NoSuchDb", "NorThisOne"]), null, ct)).RootElement;
-            Assert.Equal("unavailable", miss.GetProperty("status").GetString());   /* no run is logged, so nothing was watched (#12948) */
+            Assert.Equal("empty", miss.GetProperty("status").GetString());
             var message = miss.GetProperty("message").GetString()!;
             Assert.Contains("for the chosen databases", message, StringComparison.Ordinal);
             Assert.DoesNotContain("for this server", message, StringComparison.Ordinal);
@@ -233,6 +235,12 @@ public sealed class QueryEventsDatabaseFilterLiveTests
     /// fan-out runs were slowest on A (3 runs), B (1) and C (2); one query_store_stats plan row per database; one health row per
     /// database, B being a readable secondary (readonly_reason bit 8) and A and C recording.
     /// </summary>
+    private static async Task SeedWatchedAsync(NpgsqlDataSource postgres, string collector, DateTime start, DateTime end, CancellationToken ct)
+    {
+        await using var connection = await postgres.OpenConnectionAsync(ct);
+        await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, collector, start, end, ct);
+    }
+
     internal static async Task<DateTime> SeedAsync(string cs, CancellationToken ct)
     {
         using var connection = new NpgsqlConnection(cs);

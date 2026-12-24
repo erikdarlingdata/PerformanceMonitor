@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Text;
@@ -16,7 +17,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+using NpgsqlTypes;
 using PerformanceMonitor.Analysis;
+using PerformanceMonitor.Collectors;
 
 namespace PerformanceMonitor.Darling.Analysis;
 
@@ -34,6 +37,9 @@ namespace PerformanceMonitor.Darling.Analysis;
 /// lookback, then one numbered pass for only the databases not found. MATERIALIZED so the join reads both branches once.</para>
 /// <para>Every <c>VALUES</c> row casts its parameters (<c>$n::text, $n::bigint, $n::bigint</c>), because Postgres types an
 /// untyped one <c>unknown</c>. DuckDB infers, so Lite omits them.</para>
+/// <para>#13012: <c>query_store_stats</c> gets a row only for a plan that ran, so its forced state is as old as the plan's last run.
+/// <see cref="ForcedPlanCaptureSql"/> then reads the newest <c>query_store_forced_plans</c> capture, which lists every forced plan of a
+/// database, run or not, and <see cref="WithCapture"/> puts the newer of the two in the state. Darling only: Lite does not run that collector.</para>
 /// </summary>
 public static class DarlingForcePlanTargetStateReader
 {
@@ -188,6 +194,75 @@ LEFT JOIN enablement AS en
   ON  en.database_name = t.database_name
 ORDER BY t.database_name, t.query_id, t.plan_id";
 
+    /// <summary>
+    /// Per target database: its newest capture's marker row (<c>plan_id</c> NULL), then that capture's forced plans of the target queries ($3, $4).
+    /// <c>is_forced_since</c> is a plan's newest <c>query_store_stats</c> row after the capture. MATERIALIZED so the newest marker is found once per
+    /// database, not once per forced-plan row of the lookback.
+    /// </summary>
+    public const string ForcedPlanCaptureSql = @"
+WITH target_queries AS (
+    SELECT DISTINCT t.database_name, t.query_id
+    FROM unnest($3::text[], $4::bigint[]) AS t(database_name, query_id)
+),
+captures AS MATERIALIZED (
+    SELECT d.database_name, m.captured_at
+    FROM (SELECT DISTINCT database_name FROM target_queries) AS d
+    CROSS JOIN LATERAL (
+        SELECT MAX(q.collection_time) AS captured_at
+        FROM query_store_forced_plans AS q
+        WHERE q.server_id = $1
+        AND   q.database_name = d.database_name
+        AND   q.plan_id IS NULL
+        AND   q.collection_time > $2
+        AND   q.collection_time <= $5
+    ) AS m
+    WHERE m.captured_at IS NOT NULL
+),
+capture_rows AS (
+    SELECT
+        c.database_name,
+        c.captured_at,
+        COUNT(f.plan_id) OVER (PARTITION BY c.database_name) AS forced_plans,
+        f.query_id,
+        f.plan_id,
+        f.plan_forcing_type,
+        f.force_failure_count,
+        f.last_force_failure_reason
+    FROM captures AS c
+    JOIN query_store_forced_plans AS f
+      ON  f.server_id = $1
+      AND f.database_name = c.database_name
+      AND f.collection_time = c.captured_at
+      AND f.collection_time > $2
+      AND f.collection_time <= $5
+)
+SELECT
+    r.database_name,
+    r.captured_at,
+    r.forced_plans,
+    r.query_id,
+    r.plan_id,
+    r.plan_forcing_type,
+    r.force_failure_count,
+    r.last_force_failure_reason,
+    since.is_forced_plan AS is_forced_since
+FROM capture_rows AS r
+LEFT JOIN LATERAL (
+    SELECT s.is_forced_plan
+    FROM query_store_stats AS s
+    WHERE s.server_id = $1
+    AND   s.database_name = r.database_name
+    AND   s.query_id = r.query_id
+    AND   s.plan_id = r.plan_id
+    AND   s.collection_time > r.captured_at
+    AND   s.collection_time > $2
+    AND   s.collection_time <= $5
+    ORDER BY s.collection_time DESC
+    LIMIT 1
+) AS since ON TRUE
+WHERE r.plan_id IS NULL
+OR    EXISTS (SELECT 1 FROM target_queries AS t WHERE t.database_name = r.database_name AND t.query_id = r.query_id)";
+
     /// <summary>The typed <c>VALUES</c> row for target <paramref name="index"/> (0-based).</summary>
     public static string ValuesRow(int index) =>
         $"(${3 + index * 3}::text, ${4 + index * 3}::bigint, ${5 + index * 3}::bigint)";
@@ -230,14 +305,15 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
         DateTime? endUtc = null,
         CancellationToken cancellationToken = default)
     {
-        var (states, reason, _) = await TryReadWithFailureAsync(postgres, serverId, findings, commandTimeoutSeconds, nowUtc, endUtc, logger, cancellationToken);
+        var (states, reason, _) = await TryReadWithFailureAsync(postgres, serverId, findings, commandTimeoutSeconds, nowUtc, endUtc, logger, keepStatesWhenEnded: false, cancellationToken);
         return (states, reason);
     }
 
-    /// <summary><see cref="TryReadAsync"/> and the exception a failed read ended with (null when it did not fail), so a caller can tell why it failed.</summary>
+    /// <summary><see cref="TryReadAsync"/> and the exception a failed read ended with (null when it did not fail), so a caller can tell why it failed.
+    /// States beside a failure mean that only the capture read failed.</summary>
     private static async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason, Exception? Failure)> TryReadWithFailureAsync(
         NpgsqlDataSource postgres, int serverId, IEnumerable<AnalysisFinding> findings, int commandTimeoutSeconds,
-        DateTime? nowUtc, DateTime? endUtc, ILogger? logger, CancellationToken cancellationToken)
+        DateTime? nowUtc, DateTime? endUtc, ILogger? logger, bool keepStatesWhenEnded, CancellationToken cancellationToken)
     {
         var targets = new List<ForcePlanTarget>();
         foreach (var finding in findings)
@@ -251,7 +327,8 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
 
         try
         {
-            return (await ReadAsync(postgres, serverId, targets, nowUtc ?? DateTime.UtcNow, commandTimeoutSeconds, endUtc, cancellationToken), null, null);
+            var (states, captureFailure) = await ReadBothAsync(postgres, serverId, targets, nowUtc ?? DateTime.UtcNow, commandTimeoutSeconds, endUtc, logger, keepStatesWhenEnded, cancellationToken);
+            return (states, null, captureFailure);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -277,9 +354,10 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
 
     /// <summary>
     /// #10446: <see cref="TryReadAsync"/> for an on-demand pass's reply, which runs after the drill-downs and so ends at the pass's last
-    /// instant (<paramref name="passEnd"/>). The third element is true when that instant ended the read: the states are then null, the
-    /// reason is <see cref="LeftOutForTimeReason"/>, and the caller names the read in the reply's <c>reads_left_out</c>. A read that
-    /// failed for another reason keeps <see cref="TryReadAsync"/>'s answer.
+    /// instant (<paramref name="passEnd"/>). The third element is true when that instant ended the read: the reason is then
+    /// <see cref="LeftOutForTimeReason"/>, and the caller names the read in the reply's <c>reads_left_out</c>. The states are null, or
+    /// what the first statement read when the instant ended the capture read (#13012). A read that failed for another reason keeps
+    /// <see cref="TryReadAsync"/>'s answer.
     /// </summary>
     public static async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>? States, string? UnavailableReason, bool LeftOutForTime)> TryReadByAsync(
         NpgsqlDataSource postgres, int serverId, IEnumerable<AnalysisFinding> findings, int commandTimeoutSeconds,
@@ -287,11 +365,11 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
     {
         try
         {
-            var (states, reason, failure) = await TryReadWithFailureAsync(postgres, serverId, findings, commandTimeoutSeconds, null, null, logger, passEnd);
+            var (states, reason, failure) = await TryReadWithFailureAsync(postgres, serverId, findings, commandTimeoutSeconds, null, null, logger, keepStatesWhenEnded: true, passEnd);
             /* A read is left out for time only when the instant ended it. One that failed for its own reason just before the
                instant fired keeps its failed reason, so the reply does not say time ended a read that a fault ended. */
-            return states is null && passEnd.IsCancellationRequested && IsCancellation(failure)
-                ? (null, LeftOutForTimeReason, true)
+            return passEnd.IsCancellationRequested && IsCancellation(failure)
+                ? (states, LeftOutForTimeReason, true)
                 : (states, reason, false);
         }
         catch (OperationCanceledException) when (passEnd.IsCancellationRequested)
@@ -308,7 +386,8 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
     private static bool IsCancellation(Exception? failure) =>
         failure is OperationCanceledException;
 
-    /// <summary>Runs the statement. Distinct targets only (a finding can carry one key twice across replicas, #1882).</summary>
+    /// <summary>Runs both statements. Distinct targets only (a finding can carry one key twice across replicas, #1882). A failed capture
+    /// read does not throw: every state then carries <see cref="ForcePlanTargetState.ForcedPlansCaptureFailure"/>.</summary>
     /// <param name="commandTimeoutSeconds">The deadline regime of the CALLER, so it is required: the MCP tools pass
     /// <c>McpCommandDeadlines.ReadSeconds</c>, the Viewer its interactive read deadline, the force-plan bot (#3654)
     /// <c>ServiceCommandDeadlines.PostAnalysisForcePlanSeconds</c> (a timeout there journals <c>state_unavailable</c> and forces nothing),
@@ -317,7 +396,174 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
     /// <param name="endUtc">The newest <c>collection_time</c> to read, for a past instant. Null reads the newest row there is.</param>
     public static async Task<IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState>> ReadAsync(
         NpgsqlDataSource postgres, int serverId, IReadOnlyList<ForcePlanTarget> targets, DateTime nowUtc,
-        int commandTimeoutSeconds, DateTime? endUtc = null, CancellationToken cancellationToken = default)
+        int commandTimeoutSeconds, DateTime? endUtc = null, ILogger? logger = null, CancellationToken cancellationToken = default) =>
+        (await ReadBothAsync(postgres, serverId, targets, nowUtc, commandTimeoutSeconds, endUtc, logger, keepStatesWhenEnded: false, cancellationToken)).States;
+
+    /// <summary>The state from <see cref="SqlTemplate"/>, then the newest forced-plan capture over it. The two share one deadline.</summary>
+    private static async Task<(IReadOnlyDictionary<ForcePlanTargetKey, ForcePlanTargetState> States, Exception? CaptureFailure)> ReadBothAsync(
+        NpgsqlDataSource postgres, int serverId, IReadOnlyList<ForcePlanTarget> targets, DateTime nowUtc,
+        int commandTimeoutSeconds, DateTime? endUtc, ILogger? logger, bool keepStatesWhenEnded, CancellationToken cancellationToken)
+    {
+        var clock = Stopwatch.StartNew();
+        var states = await ReadStatsStatesAsync(postgres, serverId, targets, nowUtc, commandTimeoutSeconds, endUtc, cancellationToken);
+        if (states.Count == 0)
+        {
+            return (states, null);
+        }
+
+        try
+        {
+            var secondsLeft = commandTimeoutSeconds <= 0 ? commandTimeoutSeconds : Math.Max(1, commandTimeoutSeconds - (int)clock.Elapsed.TotalSeconds);
+            var captures = await ReadCapturesAsync(postgres, serverId, states.Keys, nowUtc, secondsLeft, endUtc, cancellationToken);
+            foreach (var key in states.Keys.ToList())
+            {
+                if (captures.TryGetValue(key.Database, out var capture))
+                {
+                    states[key] = WithCapture(key, states[key], capture);
+                }
+            }
+
+            return (states, null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && !keepStatesWhenEnded)
+        {
+            throw;
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+        {
+            /* A store from before V195, read by a newer Viewer, has no captures. */
+            return (states, null);
+        }
+        catch (Exception ex)
+        {
+            var ended = ex is OperationCanceledException && cancellationToken.IsCancellationRequested;
+            if (!ended)
+            {
+                logger?.LogWarning(ex, "The forced-plan capture read failed for server {ServerId}, so the forced state is as old as each plan's last run.", serverId);
+            }
+
+            var failure = ended ? "left out for time" : CollectionFailure.Describe(ex, CollectionFailureOutcome.Error);
+            foreach (var key in states.Keys.ToList())
+            {
+                states[key] = states[key] with { ForcedPlansCaptureFailure = failure };
+            }
+
+            return (states, ex);
+        }
+    }
+
+    /// <summary>One forced plan of a capture. <paramref name="RemovedSince"/>: a stats row newer than the capture says it is not forced any more.</summary>
+    private sealed record CapturedForce(long QueryId, long PlanId, string? ForcingType, long? FailureCount, string? FailureReason, bool RemovedSince);
+
+    /// <summary>A database's newest capture: its time, whether it stopped at the collector's row cap, and the forced plans of the target queries.</summary>
+    private sealed record ForcedPlanCapture(DateTime CapturedAtUtc, bool IsCut, List<CapturedForce> Forces);
+
+    private static async Task<Dictionary<string, ForcedPlanCapture>> ReadCapturesAsync(
+        NpgsqlDataSource postgres, int serverId, IEnumerable<ForcePlanTargetKey> keys, DateTime nowUtc, int commandTimeoutSeconds, DateTime? endUtc, CancellationToken cancellationToken)
+    {
+        var queries = keys.Select(k => (k.Database, k.QueryId)).Distinct().ToList();
+        await using var command = postgres.CreateCommand(ForcedPlanCaptureSql);
+        command.CommandTimeout = commandTimeoutSeconds;
+        command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, DateTime.SpecifyKind(nowUtc - ForcePlanTargetState.Lookback, DateTimeKind.Unspecified));
+        command.Parameters.AddWithValue(queries.Select(q => q.Database).ToArray());
+        command.Parameters.AddWithValue(queries.Select(q => q.QueryId).ToArray());
+        /* Npgsql sends DateTime.MaxValue as infinity: no upper bound, like the first statement without an end. */
+        command.Parameters.AddWithValue(NpgsqlDbType.Timestamp, endUtc is { } end ? DateTime.SpecifyKind(end, DateTimeKind.Unspecified) : DateTime.MaxValue);
+
+        var captures = new Dictionary<string, ForcedPlanCapture>(StringComparer.Ordinal);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var database = reader.GetString(0);
+            if (!captures.TryGetValue(database, out var capture))
+            {
+                capture = new ForcedPlanCapture(
+                    DateTime.SpecifyKind(reader.GetDateTime(1), DateTimeKind.Utc),
+                    reader.GetInt64(2) >= QueryStoreForcedPlansCollector.MaxRowsPerDatabase,
+                    new List<CapturedForce>());
+                captures.Add(database, capture);
+            }
+
+            if (!reader.IsDBNull(3) && !reader.IsDBNull(4))
+            {
+                capture.Forces.Add(new CapturedForce(
+                    reader.GetInt64(3), reader.GetInt64(4),
+                    reader.IsDBNull(5) ? null : reader.GetString(5),
+                    reader.IsDBNull(6) ? null : reader.GetInt64(6),
+                    reader.IsDBNull(7) ? null : reader.GetString(7),
+                    RemovedSince: !reader.IsDBNull(8) && !reader.GetBoolean(8)));
+            }
+        }
+
+        return captures;
+    }
+
+    /// <summary>
+    /// The stats state with the newest forced-plan capture of the database over it (#13012): a stats row counts only when it is newer than the
+    /// capture. SQL Server keeps one forced plan per query, so of two forced at different times the later force replaced the earlier one. A plan
+    /// that a cut capture does not list keeps its stats answer.
+    /// </summary>
+    private static ForcePlanTargetState WithCapture(ForcePlanTargetKey key, ForcePlanTargetState stats, ForcedPlanCapture capture)
+    {
+        var at = capture.CapturedAtUtc;
+        var state = stats with { ForcedPlansCapturedAtUtc = at, ForcedPlansCaptureIsCut = capture.IsCut };
+        var forces = capture.Forces.Where(f => f.QueryId == key.QueryId).ToList();
+
+        if (!(stats.PlanObservedAtUtc > at))
+        {
+            if (forces.Find(f => f.PlanId == key.PlanId) is { } own)
+            {
+                /* A new force starts the engine's failure count at 0, so the capture's own count replaces an older one. */
+                state = state with
+                {
+                    PlanIsForced = true,
+                    PlanForcingType = own.ForcingType,
+                    ForceFailureCount = own.FailureCount,
+                    LastForceFailureReason = own.FailureReason,
+                    PlanObservedAtUtc = at,
+                };
+            }
+            else if (!capture.IsCut)
+            {
+                /* The failure count stays: removing a force does not clear it, and only the stats row can say it. */
+                state = state with
+                {
+                    PlanIsForced = false,
+                    PlanForcingType = null,
+                    PlanObservedAtUtc = at,
+                    ForceFailureObservedAtUtc = stats.PlanObservedAtUtc,
+                };
+            }
+        }
+
+        if (!(stats.OtherForcedPlanObservedAtUtc > at))
+        {
+            var other = forces.Where(f => f.PlanId != key.PlanId && !f.RemovedSince).MinBy(f => f.PlanId);
+            if (other is not null || !capture.IsCut)
+            {
+                state = state with
+                {
+                    OtherForcedPlanId = other?.PlanId,
+                    OtherForcedPlanForcingType = other?.ForcingType,
+                    OtherForcedPlanObservedAtUtc = other is null ? null : at,
+                };
+            }
+        }
+
+        if (state.PlanIsForced == true && state.OtherForcedPlanObservedAtUtc is { } otherAt && state.PlanObservedAtUtc is { } planAt && otherAt != planAt)
+        {
+            state = otherAt > planAt
+                ? state with { PlanIsForced = false, PlanForcingType = null, PlanObservedAtUtc = otherAt, ForceFailureObservedAtUtc = planAt }
+                : state with { OtherForcedPlanId = null, OtherForcedPlanForcingType = null, OtherForcedPlanObservedAtUtc = null };
+        }
+
+        return state;
+    }
+
+    private static async Task<Dictionary<ForcePlanTargetKey, ForcePlanTargetState>> ReadStatsStatesAsync(
+        NpgsqlDataSource postgres, int serverId, IReadOnlyList<ForcePlanTarget> targets, DateTime nowUtc,
+        int commandTimeoutSeconds, DateTime? endUtc, CancellationToken cancellationToken)
     {
         var result = new Dictionary<ForcePlanTargetKey, ForcePlanTargetState>(ForcePlanTargetKey.Comparer);
         var keys = targets.Select(ForcePlanTargetKey.Of).Distinct(ForcePlanTargetKey.Comparer).ToList();

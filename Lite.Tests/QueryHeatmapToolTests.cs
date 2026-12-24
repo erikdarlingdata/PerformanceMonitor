@@ -123,6 +123,11 @@ public sealed class QueryHeatmapToolTests : IClassFixture<SharedDuckDbFixture>, 
         */
         await SeedAsync(baseNow.AddMinutes(-30), "0xIDLE", deltaExec: 0, deltaElapsed: 999_000);
 
+        /* #13021: with no run in the window the same rows are no true negative. */
+        var unwatched = Root(await McpQueryTools.GetQueryHeatmap(service, _serverManager, ServerName, 24));
+        Assert.Equal("unavailable", unwatched.GetProperty("status").GetString());
+
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_stats", 24);
         var idle = Root(await McpQueryTools.GetQueryHeatmap(service, _serverManager, ServerName, 24));
         Assert.Equal("empty", idle.GetProperty("status").GetString());
         var idleText = idle.GetProperty("message").GetString()!;

@@ -97,10 +97,46 @@ public partial class ViewerServerTab
             discontinuities = Array.Empty<BaselineDiscontinuity>();
         }
 
-        ClientStep(timer, "query duration chart draw", () => UpdateQueryDurationTrendChart(queryTrendsTask.Result.Duration, startUtc, endUtc, discontinuities));
-        ClientStep(timer, "procedure duration chart draw", () => UpdateProcDurationTrendChart(procDurationTask.Result, startUtc, endUtc, discontinuities));
-        ClientStep(timer, "Query Store duration chart draw", () => UpdateQueryStoreDurationTrendChart(queryStoreDurationTask.Result, startUtc, endUtc, discontinuities));
-        ClientStep(timer, "execution count chart draw", () => UpdateExecutionCountTrendChart(queryTrendsTask.Result.Executions, startUtc, endUtc, discontinuities));
+        var (duration, executions) = (queryTrendsTask.Result.Duration, queryTrendsTask.Result.Executions);
+        var (procedures, queryStore) = (procDurationTask.Result, queryStoreDurationTask.Result);
+
+        /* #13021: judged before the draw, so a refresh never flashes the plain empty sentence over a range nobody watched. */
+        var queriesUnwatched = duration.Points.Count > 0 && executions.Points.Count > 0 ? null
+            : await Timed(timer, "query trends watched range read", TrendUnwatchedAsync("query_stats", startUtc, endUtc, duration.Tier == PerformanceMonitor.Darling.Storage.RetentionTier.Raw));
+        var proceduresUnwatched = procedures.Points.Count > 0 ? null
+            : await Timed(timer, "procedure trend watched range read", TrendUnwatchedAsync("procedure_stats", startUtc, endUtc, procedures.Tier == PerformanceMonitor.Darling.Storage.RetentionTier.Raw));
+        var queryStoreUnwatched = queryStore.Points.Count > 0 ? null
+            : await Timed(timer, "Query Store trend watched range read", TrendUnwatchedAsync("query_store", startUtc, endUtc, !queryStore.Route.UseRollup));
+
+        ClientStep(timer, "query duration chart draw", () =>
+        {
+            UpdateQueryDurationTrendChart(duration, startUtc, endUtc, discontinuities);
+            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryDurationTrendChart, duration.Points.Count > 0 ? null : queriesUnwatched);
+        });
+        ClientStep(timer, "procedure duration chart draw", () =>
+        {
+            UpdateProcDurationTrendChart(procedures, startUtc, endUtc, discontinuities);
+            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(ProcDurationTrendChart, proceduresUnwatched);
+        });
+        ClientStep(timer, "Query Store duration chart draw", () =>
+        {
+            UpdateQueryStoreDurationTrendChart(queryStore, startUtc, endUtc, discontinuities);
+            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(QueryStoreDurationTrendChart, queryStoreUnwatched);
+        });
+        ClientStep(timer, "execution count chart draw", () =>
+        {
+            UpdateExecutionCountTrendChart(executions, startUtc, endUtc, discontinuities);
+            PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(ExecutionCountTrendChart, executions.Points.Count > 0 ? null : queriesUnwatched);
+        });
+    }
+
+    /// <summary>Why an empty trend chart is not an all-clear, or null (#13021): the engine gap or named skip first, then the watched range.</summary>
+    private async Task<string?> TrendUnwatchedAsync(string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw)
+    {
+        var (text, visibility) = await EngineGapStateAsync(collectorName, 0);
+        return visibility == System.Windows.Visibility.Visible
+            ? text
+            : await _dataService.EmptyRangeClaimAsync(_server.ServerId, collectorName, startUtc, endUtc, readRaw, ViewerReadScope.Current);
     }
 
     /// <summary>
