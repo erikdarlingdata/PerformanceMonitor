@@ -277,7 +277,7 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
             {
                 (2, "QueryStats", "query_stats", "query_hash", "delta_execution_count"),
                 (3, "ProcStats", "procedure_stats", "object_name", "delta_execution_count"),
-                (4, "QueryStore", "query_store_stats", "query_hash", "execution_count"),
+                (4, "QueryStore", "query_store_stats", "query_id, plan_id, query_hash", "execution_count"),
             })
             {
                 Find<System.Windows.Controls.TabControl>("QueriesSubTabControl").SelectedIndex = subTab;
@@ -289,7 +289,7 @@ VALUES ($1, $2, $3, $4, $5, 12, $6, 0)",
                 Assert.Equal(System.Windows.Visibility.Visible, Find<System.Windows.Controls.TextBlock>(name + "ComparisonBanner").Visibility);
 
                 /* One row in the baseline period only: the strip's sentence moves above the comparison rows. */
-                await _seed.ExecuteAsync($"INSERT INTO {table} (collection_id, collection_time, server_id, server_name, database_name, {key}, {count}) VALUES ($1, $2, $3, $4, 'db', 'k', 1)",
+                await _seed.ExecuteAsync($"INSERT INTO {table} (collection_id, collection_time, server_id, server_name, database_name, {key}, {count}) VALUES ($1, $2, $3, $4, 'db', {(name == "QueryStore" ? "1, 1, " : "")}'k', 1)",
                     _nextId++, from.AddHours(-6), _serverId, ServerName);
                 _seed.Flush();
                 await Call(tab, "Refresh" + name + "ComparisonAsync", from, Naive(_end));
