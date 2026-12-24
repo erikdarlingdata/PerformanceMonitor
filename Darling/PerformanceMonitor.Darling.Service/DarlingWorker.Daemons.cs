@@ -1856,7 +1856,7 @@ public sealed partial class DarlingWorker
     /// <see cref="ReadCollectorWatermarksAsync"/> is willing to look for a collector's last run. Two days,
     /// not one, so a floor-excluded row (a true last run 1–2 days back) can't be mistaken for never-run —
     /// see the method's own doc comment for why this is safe.</summary>
-    internal static readonly TimeSpan WatermarkFloorLookback = TimeSpan.FromDays(2);
+    internal static readonly TimeSpan WatermarkFloorLookback = PerformanceMonitor.Darling.Storage.CollectorRunTimeReads.LastRunLookback;
 
     /// <summary>$1 server_id, $2 the floor (<c>DateTime.UtcNow - WatermarkFloorLookback</c>), $3 collector names as a <c>text[]</c>
     /// (#4469/#4477). $2 is bound Unspecified to match the naive <c>timestamp</c> column, so TimescaleDB excludes old chunks with

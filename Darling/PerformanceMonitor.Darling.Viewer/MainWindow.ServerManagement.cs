@@ -359,10 +359,11 @@ public partial class MainWindow
             return;
         }
 
+        var scope = serverId.HasValue ? "" : " (all servers)";
         var failing = health.Where(h => h.HealthStatus == "FAILING" && !h.EngineGated).ToList();
         if (failing.Count > 0)
         {
-            CollectorHealthText.Text = $"Collectors: {failing.Count} erroring";
+            CollectorHealthText.Text = $"Collectors: {failing.Count} erroring{scope}";
             // #4635: the fixed OrangeRed (#FF4500) was 3.44:1 on Light's status bar, under WCAG AA's 4.5:1 text floor.
             /* #4679: a live reference, not a copy - a copy kept the old theme's colour after a theme switch until the next tick. No fallback: all three themes declare the key. */
             CollectorHealthText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "CriticalTextBrush");
@@ -378,7 +379,7 @@ public partial class MainWindow
                 tally = tally.Add(h.CollectorName, h.HealthStatus, h.ServerAlwaysOnOff, h.EngineGated);
             }
 
-            CollectorHealthText.Text = CollectorCountText.StatusBar(tally);
+            CollectorHealthText.Text = CollectorCountText.StatusBar(tally) + scope;
             CollectorHealthText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "ForegroundMutedBrush");
             /* #10317: no tooltip of its own, so the status bar part's style shows the whole count while the bar trims it. */
             CollectorHealthText.ClearValue(FrameworkElement.ToolTipProperty);
@@ -435,8 +436,8 @@ public partial class MainWindow
 
     // ── Server-row context menu (Toggle Favorite / Edit / Remove — no Connect/Disconnect) ─────
 
-    /// <summary>The <see cref="DarlingServer"/> behind a server-row context-menu click (mirrors Lite's resolver).</summary>
-    private static DarlingServer? GetServerFromContextMenu(object sender)
+    /// <summary>The <see cref="DarlingServer"/> behind a server-row or Overview-card context-menu click (mirrors Lite's resolver).</summary>
+    private DarlingServer? GetServerFromContextMenu(object sender)
     {
         if (sender is not MenuItem menuItem)
         {
@@ -445,7 +446,22 @@ public partial class MainWindow
 
         var contextMenu = menuItem.Parent as ContextMenu;
         var target = contextMenu?.PlacementTarget as FrameworkElement;
-        return (target?.DataContext as FleetServerRow)?.Server;
+        return target?.DataContext switch
+        {
+            FleetServerRow row => row.Server,
+            /* #12805: the Overview card's menu runs the sidebar row's handlers. */
+            ServerSummaryItem card => _fleet.Find(card.ServerId),
+            _ => null,
+        };
+    }
+
+    /// <summary>#12805: the Overview card's Silence / Unsilence pair, gated as the sidebar row's is.</summary>
+    private void OverviewCard_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ServerSummaryItem card, ContextMenu: { } menu })
+        {
+            ApplyServerRowWriteGate(menu, _fleet.Find(card.ServerId)?.IsSilenced == true, _dataService?.IsReadOnly == true);
+        }
     }
 
     private void ServerContextMenu_ToggleFavorite_Click(object sender, RoutedEventArgs e)

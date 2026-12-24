@@ -54,7 +54,7 @@ public sealed class EmptyChartsAndGapsTests
             var chart = new ScottPlot.WPF.WpfPlot();
             new SystemHealthChartRenderer(new ChartRenderHelper(), t => t, displayZone: null)
                 .RenderSickSpinlocksChart(chart, null, new List<SystemHealthRecord>(), Start.ToOADate(), Start.AddHours(1).ToOADate());
-            AssertEmptyLook(chart, "No Sick Spinlocks data in this window");
+            AssertEmptyLook(chart, "No sick spinlocks in this window.");
             Assert.DoesNotContain("No data for selected time range", chart.Plot.GetPlottables<ScottPlot.Plottables.Text>().Select(t => t.LabelText));
         });
 
@@ -169,7 +169,7 @@ public sealed class EmptyChartsAndGapsTests
             var renderer = new SystemHealthChartRenderer(new ChartRenderHelper(), t => t, () => TimeZoneInfo.Utc);
             double x0 = Start.ToOADate(), x1 = Start.AddHours(1).ToOADate();
             renderer.RenderCounterChart(chart, null, new List<SystemHealthRecord>(), r => r.BadPagesDetected, "Bad Pages", "#E57373", x0, x1);
-            AssertEmptyLook(chart, "No Bad Pages data in this window");
+            AssertEmptyLook(chart, "No bad pages in this window.");
 
             var rows = new List<SystemHealthRecord>
             {

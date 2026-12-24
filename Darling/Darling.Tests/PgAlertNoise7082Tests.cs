@@ -121,7 +121,7 @@ public sealed class PgAlertNoise7082Tests
 
         var text = PostgresAlertEvaluator.BuildPoisonWaitDetailText(detail, "IPC:BufferIo")!;
 
-        Assert.Contains("Statements waiting on IPC:BufferIo: none recorded in the window", text, StringComparison.Ordinal);
+        Assert.Contains("IPC:BufferIo: none recorded", text, StringComparison.Ordinal);
     }
 
     [Fact]

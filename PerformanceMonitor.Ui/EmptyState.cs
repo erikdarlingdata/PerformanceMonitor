@@ -9,10 +9,12 @@
 using System;
 using System.Linq;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Documents;
 using System.Windows.Media;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Ui;
 
@@ -20,13 +22,13 @@ namespace PerformanceMonitor.Ui;
 /// The "nothing here" text for a grid or chart that came back empty (Lite click-through F15), so a user can tell
 /// "nothing happened in this window" from "not collected". It is a <see cref="TextBlock"/> in the SAME grid cell as the
 /// surface, in the shared <c>EmptyHint</c> look, made the first time a surface is empty and only toggled afterwards.
-/// A cell that already holds a <c>*NoDataMessage</c> or other <c>*Message</c> element keeps it as the only text, so two
+/// A <c>*NoDataMessage</c> or other <c>*Message</c> element in the cell wins while it is visible with text, so two
 /// strings are never drawn over each other.
 /// </summary>
 public static class EmptyState
 {
     /// <summary>What a grid says when its caller gave no wording of its own.</summary>
-    public const string DefaultGridText = "No data in the selected time window.";
+    public const string DefaultGridText = "No data in this window.";
 
     /// <summary>The name given to the element this class makes, so it is found again and never doubled.</summary>
     public const string ElementName = "EmptyStateText";
@@ -58,12 +60,6 @@ public static class EmptyState
         var row = Grid.GetRow(anchor);
         var column = Grid.GetColumn(anchor);
 
-        if (parent.Children.OfType<TextBlock>().Any(t => t.Name.EndsWith("Message", System.StringComparison.Ordinal)
-                && Grid.GetRow(t) == row && Grid.GetColumn(t) == column))
-        {
-            return;
-        }
-
         var existing = parent.Children.OfType<TextBlock>().FirstOrDefault(t => t.Name == ElementName + "_" + SurfaceKey(surface));
 
         if (existing is null)
@@ -88,11 +84,129 @@ public static class EmptyState
             Grid.SetColumn(existing, column);
             Grid.SetRowSpan(existing, Grid.GetRowSpan(anchor));
             Grid.SetColumnSpan(existing, Grid.GetColumnSpan(anchor));
+            var messages = parent.Children.OfType<TextBlock>()
+                .Where(t => t.Name.EndsWith("Message", System.StringComparison.Ordinal)
+                    && Grid.GetRow(t) == row && Grid.GetColumn(t) == column)
+                .ToList();
             parent.Children.Add(existing);
+            if (messages.Count > 0)
+            {
+                YieldTo(existing, messages);
+            }
         }
 
-        existing.Text = text ?? GetText(surface) ?? DefaultGridText;
-        existing.Visibility = isEmpty ? Visibility.Visible : Visibility.Collapsed;
+        SetMessage(existing, text ?? GetText(surface) ?? DefaultGridText);
+        existing.IsHitTestVisible = existing.ToolTip is not null; // a tooltip needs the mouse
+        existing.SetValue(SurfaceEmptyProperty, isEmpty);
+        if (!BindingOperations.IsDataBound(existing, UIElement.VisibilityProperty))
+        {
+            existing.Visibility = isEmpty ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private static readonly DependencyProperty SurfaceEmptyProperty = DependencyProperty.RegisterAttached(
+        "SurfaceEmpty", typeof(bool), typeof(EmptyState), new PropertyMetadata(false));
+
+    /* The cell's own *Message elements appear and go after this call, so the visibility is bound to them (#12805).
+       Bindings, not DependencyPropertyDescriptor: see the #8535 note below. */
+    private static void YieldTo(TextBlock own, System.Collections.Generic.IReadOnlyList<TextBlock> messages)
+    {
+        var binding = new MultiBinding { Converter = new SilentCellConverter(), Mode = BindingMode.OneWay };
+        binding.Bindings.Add(new Binding { Source = own, Path = new PropertyPath(SurfaceEmptyProperty) });
+        foreach (var message in messages)
+        {
+            binding.Bindings.Add(new Binding { Source = message, Path = new PropertyPath(UIElement.VisibilityProperty) });
+            binding.Bindings.Add(new Binding { Source = message, Path = new PropertyPath(TextBlock.TextProperty) });
+        }
+
+        BindingOperations.SetBinding(own, UIElement.VisibilityProperty, binding);
+    }
+
+    /// <summary>Visible when the surface is empty and no message in the cell is visible with text.</summary>
+    private sealed class SilentCellConverter : IMultiValueConverter
+    {
+        public object Convert(object[] values, Type targetType, object parameter, System.Globalization.CultureInfo culture)
+        {
+            var show = values[0] is true;
+            for (var i = 1; show && i + 1 < values.Length; i += 2)
+            {
+                show = !(values[i] is Visibility.Visible && !string.IsNullOrWhiteSpace(values[i + 1] as string));
+            }
+
+            return show ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        public object[] ConvertBack(object value, Type[] targetTypes, object parameter, System.Globalization.CultureInfo culture)
+            => throw new NotSupportedException();
+    }
+
+    /// <summary>
+    /// #12805: sets a panel message. A long one shows its first sentence, with the whole text as the tooltip and as the
+    /// screen reader's help text.
+    /// </summary>
+    public static void SetMessage(TextBlock block, string? text) => SetShortened(block, text ?? "", null);
+
+    /// <summary>What a block shows for <paramref name="text"/> set through <see cref="SetMessage(TextBlock, string?)"/>.</summary>
+    public static string ShownText(string text) => CollectorWords.InWords(ShortText.FirstSentence(text));
+
+    /// <summary><see cref="SetMessage(TextBlock, string?)"/> for a message with a further explanation for the tooltip.</summary>
+    public static void SetShortened(TextBlock block, string text, string? detail)
+    {
+        var shown = ShortText.FirstSentence(text);
+        var shortened = shown.Length < text.Length;
+        var full = shortened && detail is not null ? text + "\n\n" + detail : shortened ? text : detail;
+
+        /* #12805: the screen says a collector's name as words. The tooltip and help text keep the original. */
+        var worded = ShownText(text);
+        if (full is null && worded != shown)
+        {
+            full = text;
+        }
+
+        block.Text = worded;
+
+        if (full is null)
+        {
+            /* Only what an earlier call here put on the block is taken off, so a XAML tooltip stays. */
+            if (AutomationProperties.GetHelpText(block).Length > 0)
+            {
+                block.ClearValue(FrameworkElement.ToolTipProperty);
+                block.ClearValue(FrameworkElement.CursorProperty);
+                block.ClearValue(AutomationProperties.HelpTextProperty);
+                block.ClearValue(UIElement.IsHitTestVisibleProperty);
+            }
+
+            return;
+        }
+
+        SetDetail(block, full);
+    }
+
+    private static void SetDetail(TextBlock block, string full)
+    {
+        block.ToolTip = new TextBlock { Text = full, TextWrapping = TextWrapping.Wrap, MaxWidth = 520 };
+        ToolTipService.SetShowDuration(block, 120000);
+        AutomationProperties.SetHelpText(block, full);
+        block.Cursor = System.Windows.Input.Cursors.Help;
+        block.IsHitTestVisible = true;
+    }
+
+    /// <summary>
+    /// #12805: adds the first sentence of <paramref name="text"/> to a message set through <see cref="SetMessage(TextBlock, string?)"/>.
+    /// The whole of both texts is the tooltip and the help text.
+    /// </summary>
+    public static void AddMessage(TextBlock block, string text)
+    {
+        var shown = block.Text;
+        var earlier = AutomationProperties.GetHelpText(block) is { Length: > 0 } help ? help : shown;
+        var first = CollectorWords.InWords(ShortText.FirstSentence(text, max: 0));
+        block.Text = shown.Length == 0 ? first : shown + " " + first;
+
+        var full = earlier.Length == 0 ? text : earlier + "\n\n" + text;
+        if (first != text || earlier != shown)
+        {
+            SetDetail(block, full);
+        }
     }
 
     /// <summary>What a surface says between the moment its tab is picked and the moment its first read returns (#8647).</summary>

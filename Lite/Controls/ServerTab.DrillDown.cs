@@ -175,6 +175,7 @@ public partial class ServerTab : UserControl
         await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, fromDate, toDate, overRows: snapshots.Count > 0, mine: mine);
         if (!mine.IsNewest) return;
         HideBannerSaidByStrip(ActiveQueriesSlicer, ActiveQueriesWindowTruncatedBanner, snapshots.Count);
+        await ShowSnapshotGridNoteAsync(snapshots.Count);
     }
 
     private async void OnBlockingDrillDown(DateTime time)
@@ -191,6 +192,8 @@ public partial class ServerTab : UserControl
         /* The drill window is the naive-UTC pair GetDrillWindow built (#4766), which the grid read above took as it is: the
            banner follows it, so it stops describing the last range read (#4966). */
         await RefreshCappedGridBannerAsync(QueryWindowRelation.BlockedProcessReports, BlockedProcessReportsWindowTruncatedBanner, fromDate, toDate, bprRead.Rows, LocalDataService.BlockedProcessReportGridCap, BlockedProcessRowTimeUtc, bprRead.CappedSourceStartUtc, mine: mine);
+        if (!mine.IsNewest) return;
+        await ShowBlockedProcessGridNoteAsync(bprRead.Rows.Count);
         /* #12948: the strip carries the grid's empty text. #13019: it is read with rows too, for a drill that no
            later load follows. */
         await LoadBlockingSlicerAsync(mine);
@@ -207,9 +210,12 @@ public partial class ServerTab : UserControl
         var dlr = await StripReadAsync("Deadlock", fromDate, () => Task.Run(() => _dataService.GetRecentDeadlocksAsync(_serverId, 0, fromDate, toDate)));
         var details = await ParseDeadlocksOffUiThreadAsync(dlr);
         if (!mine.TakeGrid()) return;
+        var ownText = PerformanceMonitor.Ui.EmptyState.GetText(DeadlockGrid) ?? PerformanceMonitor.Common.DeadlockGridEmptyText.NoDeadlocks;
         _deadlockFilterMgr!.UpdateData(details);
         /* Same as OnBlockingDrillDown (#4966): the banner follows the drill window's UTC pair. */
         await RefreshCappedGridBannerAsync(QueryWindowRelation.Deadlocks, DeadlocksWindowTruncatedBanner, fromDate, toDate, dlr, LocalDataService.DeadlockGridCap, DeadlockRowTimeUtc, mine: mine);
+        if (!mine.IsNewest) return;
+        await ShowGridNoteAsync(DeadlockGrid, "deadlocks", dlr.Count, ownText);
         await LoadDeadlockSlicerAsync(mine);
     }
 
@@ -242,6 +248,7 @@ public partial class ServerTab : UserControl
         await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.QuerySnapshots, ActiveQueriesWindowTruncatedBanner, fromDate, toDate, overRows: snapshots.Count > 0, mine: mine);
         if (!mine.IsNewest) return;
         HideBannerSaidByStrip(ActiveQueriesSlicer, ActiveQueriesWindowTruncatedBanner, snapshots.Count);
+        await ShowSnapshotGridNoteAsync(snapshots.Count);
     }
 
     /// <summary>

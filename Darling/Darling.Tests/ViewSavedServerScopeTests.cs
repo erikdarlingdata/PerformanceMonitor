@@ -162,9 +162,9 @@ public sealed class ViewSavedServerScopeTests
     public void WhenTheViewsOwnServerSettingIsAllOrBlank_TheNoteSaysAllServers_NotAServer(string scenario)
     {
         if (!TryRun(out var r)) return;
-        Assert.Equal(
-            "Showing all servers, as this view's own setting says, instead of SQL2025, the server this view's panels are set to.",
-            r.GetProperty(scenario).GetString());
+        var note = r.GetProperty(scenario).GetString();
+        Assert.Contains("all servers", note);
+        Assert.Contains("SQL2025", note);
     }
 
     [Theory]

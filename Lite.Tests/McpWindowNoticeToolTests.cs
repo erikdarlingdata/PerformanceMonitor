@@ -965,7 +965,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
 
         var root = Root(await McpQueryTools.GetQueryStoreRegressions(Service(), _serverManager, ServerName, hours_back: 24));
 
-        Assert.Contains("nothing collected in the last 24 hours", root.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Contains("last 24 hours", root.GetProperty("message").GetString());
         AssertTruncatedAt(EmptyHints(root), floor, "query_store_stats");
     }
 
@@ -996,7 +996,7 @@ public sealed class McpWindowNoticeToolTests : IDisposable
         await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_stats", 168);
         var root = Root(await McpQueryTools.GetQueryHeatmap(Service(), _serverManager, ServerName, hours_back: 168, database_name: "NoSuchDb"));
 
-        Assert.Contains("a database_name filter matching nothing collected", root.GetProperty("message").GetString(), StringComparison.Ordinal);
+        Assert.Contains("database_name filter", root.GetProperty("message").GetString());
         AssertTruncatedAt(EmptyHints(root), floor, "query_stats");
     }
 

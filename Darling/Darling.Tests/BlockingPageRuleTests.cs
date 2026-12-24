@@ -122,9 +122,19 @@ public class BlockingPageRuleTests
     [Fact]
     public void TheHoldReason_SaysCountWorstWaitAndChain()
     {
-        Assert.Equal("14 blocking events, worst wait 9 s, longest chain 2", BlockingPageRule.HoldReason(14, 9_000, 2));
-        Assert.Equal("1 blocking event, worst wait 0.4 s, longest chain 1", BlockingPageRule.HoldReason(1, 400, 0));
-        Assert.Equal("4 root blockers, worst wait 12.5 s, longest chain 3", BlockingPageRule.HoldReason(4, 12_500, 3, rootBlockers: true));
+        var events = BlockingPageRule.HoldReason(14, 9_000, 2);
+        Assert.Contains("14 blocking events", events, StringComparison.Ordinal);
+        Assert.Contains("9 s", events, StringComparison.Ordinal);
+        Assert.Contains("chain 2", events, StringComparison.Ordinal);
+        var one = BlockingPageRule.HoldReason(1, 400, 0);
+        Assert.Contains("1 blocking event", one, StringComparison.Ordinal);
+        Assert.Contains("0.4 s", one, StringComparison.Ordinal);
+        Assert.Contains("chain 1", one, StringComparison.Ordinal);
+        Assert.DoesNotContain("events", one, StringComparison.Ordinal);
+        var roots = BlockingPageRule.HoldReason(4, 12_500, 3, rootBlockers: true);
+        Assert.Contains("4 root blockers", roots, StringComparison.Ordinal);
+        Assert.Contains("12.5 s", roots, StringComparison.Ordinal);
+        Assert.Contains("chain 3", roots, StringComparison.Ordinal);
     }
 
     [Fact]

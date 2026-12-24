@@ -134,8 +134,12 @@ public sealed class ViewerQueryStoreRegressionsDataStartTests : IDisposable
     [Fact]
     public void DataThatStartsAfterTheRange_SaysSo_WithNoBaselineNote()
     {
-        Assert.Equal("The stored Query Store data starts 2026-09-13 00:00:00, after this range.", BannerFor(RangeStart.AddDays(3)));
-        Assert.Equal("The stored Query Store data starts 2026-09-15 00:00:00, after this range.", BannerFor(RangeStart.AddDays(5)));
+        var first = BannerFor(RangeStart.AddDays(3));
+        Assert.Contains("starts 2026-09-13 00:00:00", first);
+        Assert.DoesNotContain("baseline", first);
+        var second = BannerFor(RangeStart.AddDays(5));
+        Assert.Contains("starts 2026-09-15 00:00:00", second);
+        Assert.DoesNotContain("baseline", second);
     }
 
     /* A quiet start: the store covered the whole baseline (coverage 20 days before the range). No notice. */

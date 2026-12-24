@@ -124,7 +124,7 @@ public partial class AgentAlertsTab : UserControl
         }
     }
 
-    private void Show(ViewerAgentAlertsRead? read)
+    internal void Show(ViewerAgentAlertsRead? read)
     {
         if (read is null)
         {
@@ -135,14 +135,19 @@ public partial class AgentAlertsTab : UserControl
             return;
         }
 
+        PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, "", null); // takes the last read's tooltip off
         StatusLine.Text = ViewerAgentAlertsText.StatusLine(read);
+        if ((read.ShortMessage ?? read.Message) is { } brief)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, brief, read.ShortMessage is null ? null : read.Message);
+        }
         var gaps = ViewerAgentAlertsText.GapRows(read);
         var alerts = ViewerAgentAlertsText.AlertRows(read);
         GapsDataGrid.ItemsSource = gaps;
         GapWhichColumn.Visibility = gaps.Any(g => g.Which.Length > 0) ? Visibility.Visible : Visibility.Collapsed;
         AlertsDataGrid.ItemsSource = alerts;
-        GapsEmptyMessage.Text = ViewerAgentAlertsText.GapsEmptyText(read);
-        AlertsEmptyMessage.Text = ViewerAgentAlertsText.AlertsEmptyText(read);
+        PerformanceMonitor.Ui.EmptyState.SetMessage(GapsEmptyMessage, ViewerAgentAlertsText.GapsEmptyText(read));
+        PerformanceMonitor.Ui.EmptyState.SetMessage(AlertsEmptyMessage, ViewerAgentAlertsText.AlertsEmptyText(read));
         GapsEmptyMessage.Visibility = gaps.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         AlertsEmptyMessage.Visibility = alerts.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }

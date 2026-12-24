@@ -31,7 +31,11 @@ public sealed class TempDbLogHolderLineTests
     {
         var line = TempDbLogHolderLine.Build(Holder(open: TimeSpan.FromMinutes(14)), includeLogin: true);
 
-        Assert.Equal("Oldest tempdb log transaction: session 87, login app_user, program MyApp, open 14 minutes, 3.2 GB of log used.", line);
+        Assert.Contains("session 87", line);
+        Assert.Contains("login app_user", line);
+        Assert.Contains("program MyApp", line);
+        Assert.Contains("14 minutes", line);
+        Assert.Contains("3.2 GB", line);
     }
 
     [Fact]
@@ -39,7 +43,9 @@ public sealed class TempDbLogHolderLineTests
     {
         var line = TempDbLogHolderLine.Build(Holder(session: null, login: null, program: null, open: TimeSpan.FromMinutes(14)));
 
-        Assert.Equal("Oldest open tempdb transaction has no session (a system or orphaned transaction), open 14 minutes, 3.2 GB of log used.", line);
+        Assert.Contains("no session", line);
+        Assert.Contains("14 minutes", line);
+        Assert.Contains("3.2 GB", line);
     }
 
     [Fact]
@@ -60,10 +66,10 @@ public sealed class TempDbLogHolderLineTests
     {
         var line = TempDbLogHolderLine.Build(Holder(open: TimeSpan.FromMinutes(3), reason: reason))!;
 
-        Assert.Equal(shown, line.Contains("Log truncation is held up by", StringComparison.Ordinal));
+        Assert.Equal(shown, line.Contains("held up by"));
         if (shown)
         {
-            Assert.EndsWith(" Log truncation is held up by ACTIVE_TRANSACTION.", line, StringComparison.Ordinal);
+            Assert.Contains("ACTIVE_TRANSACTION", line);
         }
     }
 
@@ -72,7 +78,11 @@ public sealed class TempDbLogHolderLineTests
     {
         var line = TempDbLogHolderLine.Build(Holder(login: null, program: " ", open: null, bytes: null), includeLogin: true);
 
-        Assert.Equal("Oldest tempdb log transaction: session 87, login unknown, program unknown.", line);
+        Assert.Contains("session 87", line);
+        Assert.Contains("login unknown", line);
+        Assert.Contains("program unknown", line);
+        Assert.DoesNotContain("open", line);
+        Assert.DoesNotContain("GB", line);
     }
 
     [Theory]

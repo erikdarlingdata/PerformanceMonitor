@@ -22,7 +22,7 @@ public static class PgIndexCandidateNote
     private static string? StateText(string state) => state switch
     {
         "empty" => "was read clean and found nothing",
-        "unavailable" => "gave no answer for this range, so this is not an all-clear",
+        "unavailable" => "gave no answer for this range",
         "not_collected" => "is not collected on this server",
         "precondition" => "is waiting on a setup step on the monitored server",
         _ => null,
@@ -48,13 +48,14 @@ public static class PgIndexCandidateNote
             var count = total > listed ? $"The top {listed} of {total} ranked candidates" : $"{total} ranked candidates";
             /* A source that did not read clean costs candidates the list could have had, so it is named beside them. */
             return $"{count} for this window (best first), none checked against the planner yet. Tick up to {PgIndexCandidateSelection.MaxChecked} of one database "
-                 + "and press Check selected. Nothing is executed and no index is built." + SourceSentences(sources, onlyUnread: true) + tail;
+                 + "and press Check selected. Nothing is executed and no index is built." + SourceSentences(sources, onlyUnread: true)
+                 + (sources.Any(s => s.State == "unavailable") ? " This is not an all-clear." : string.Empty) + tail;
         }
 
         var status = PgIndexCandidateComposition.TopStatus(sources, 0);
         var head = status == "empty"
             ? "No index candidate in this window: every source that can run was read clean and found nothing."
-            : "No index candidate in this window, and this is NOT an all-clear.";
+            : "No index candidate in this window, and this is not an all-clear.";
         return head + SourceSentences(sources, onlyUnread: false) + tail;
     }
 
@@ -62,7 +63,7 @@ public static class PgIndexCandidateNote
     {
         var parts = sources
             .Where(s => StateText(s.State) is not null && (!onlyUnread || s.State is "unavailable" or "not_collected" or "precondition"))
-            .Select(s => $"{Label(s.Name)} {StateText(s.State)}" + (string.IsNullOrWhiteSpace(s.Reason) ? "." : $": {s.Reason}"));
+            .Select(s => $"{Label(s.Name)} {StateText(s.State)}" + (string.IsNullOrWhiteSpace(s.Reason) ? "." : $". {s.Reason}"));
         var text = string.Join(" ", parts);
         return text.Length == 0 ? string.Empty : " " + text;
     }

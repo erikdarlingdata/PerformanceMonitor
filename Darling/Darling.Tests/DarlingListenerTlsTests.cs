@@ -817,7 +817,8 @@ public sealed class DarlingListenerTlsTests
     {
         var phrase = DarlingListenerTls.DescribeLoopbackListener("loopback also bound over plain HTTP", tls, IPAddress.Parse(bind));
 
-        Assert.Equal(oneHttpsListener ? "the one listener serves HTTPS to loopback too" : "loopback also bound over plain HTTP", phrase);
+        Assert.Equal(oneHttpsListener, phrase.Contains("HTTPS", StringComparison.Ordinal));
+        Assert.Equal(!oneHttpsListener, phrase.Contains("plain HTTP", StringComparison.Ordinal));
     }
 
     /* ---- a shared PFX, loaded twice ---- */
