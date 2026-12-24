@@ -6,6 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
@@ -165,6 +166,49 @@ public sealed class PgCompareWebBehaviourTests
 
         Assert.Equal(0, plans.GetProperty("rows").GetInt32());
         Assert.Contains("Queries in more than one database are left out.", Strings(plans.GetProperty("notes")));
+    }
+
+    [Fact]
+    public void OnlyAPlanThatRan_CountsAsAChangedPlan_AndACutListIsNoted()
+    {
+        var r = Run("plans");
+
+        var row = Assert.Single(r.GetProperty("rows").EnumerateArray());
+        Assert.Equal(new[] { "q1", "h1", "h2" }, Strings(row));
+        Assert.Equal(r.GetProperty("notes").GetInt32() + 1, r.GetProperty("cutNotes").GetInt32());
+    }
+
+    private static JsonElement Config(JsonElement run) =>
+        run.GetProperty("sections").EnumerateArray().Single(s => s.GetProperty("id").GetString() == "config");
+
+    [Fact]
+    public void LastWeek_ReadsTheWholeEarlierPeriod_AndListsAChangeInIt()
+    {
+        var r = Run("lastweek");
+        var reads = r.GetProperty("asked").EnumerateArray()
+            .Where(a => a.GetProperty("tool").GetString() == "get_pg_server_config_changes")
+            .Select(a => (End: a.GetProperty("asOf").GetDateTime(), Hours: int.Parse(a.GetProperty("hours").GetString()!)))
+            .Where(a => a.Hours <= 168)
+            .ToArray();
+
+        Assert.Contains(reads, a => a.End >= new DateTime(2026, 3, 3, 12, 0, 0, DateTimeKind.Utc)
+            && a.End.AddHours(-a.Hours) <= new DateTime(2026, 3, 3, 11, 0, 0, DateTimeKind.Utc));
+        /* Four cells a row: newest first, and the change that both answers hold is listed once. */
+        var names = Strings(Config(r).GetProperty("cells")).Where((_, i) => i % 4 == 1);
+        Assert.Equal(new[] { "work_mem", "at_the_seam", "jit" }, names);
+        Assert.Contains("newest 2", Config(r).GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public void LastWeek_WhenTheEarlierReadFails_TheOtherRowsShow_AndTheMissingPartIsNamed()
+    {
+        var config = Config(Run("lastweekFailed"));
+        var text = config.GetProperty("text").GetString();
+
+        Assert.Contains("work_mem", Strings(config.GetProperty("cells")));
+        Assert.Contains("Earlier period", text);
+        Assert.Contains("config read broke", text);
+        Assert.DoesNotContain("No rows.", text);
     }
 
     [Fact]

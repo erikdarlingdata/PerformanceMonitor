@@ -11,15 +11,13 @@
 import { el, mount, loadingStrip, errorStrip, noticeStrip, noticeStripWithDetail, disclosure, localTime, onPageLeave, readToolWithinKeptHistory, storeHash } from "../util.js";
 import { downloadText } from "../grid-tools.js";
 import {
-  WITH_OPTIONS, SECTIONS, SAMPLED_WAITS, CONFIG_SECTION, sharedQueryIds, periods, sideOf, buildSection, buildConfigSection, periodText, reportMarkdown, wasText, compareHref, clampHours,
+  WITH_OPTIONS, SECTIONS, SAMPLED_WAITS, CONFIG_SECTION, sharedQueryIds, periods, sideOf, buildSection, configReads, buildConfigSection, periodText, reportMarkdown, wasText, compareHref, clampHours,
 } from "./pg-compare-model.js";
 
 let pageAbort = null;
 onPageLeave(() => {
   if (pageAbort) pageAbort.abort();
 });
-
-const HOUR = 3600000;
 
 /* The sections a batch reads at once, two reads each, so a report has at most four reads out. */
 const AT_ONCE = 2;
@@ -147,10 +145,9 @@ export async function renderPgCompare(main, route) {
     });
   }
 
-  /* One read over everything from the earlier period's start to the later one's end. */
-  const span = Math.round((p.later.endMs - p.earlier.startMs) / HOUR);
-  const config = await ask(CONFIG_SECTION.read, p.later, span, 100);
+  /* Everything from the earlier period's start to the later one's end. */
+  const config = await Promise.all(configReads(p).map(async (r) => ({ name: r.name, side: sideOf(await ask(CONFIG_SECTION.read, r.window, r.hours, 100)) })));
   if (signal.aborted) return;
-  show(buildConfigSection(sideOf(config), localTime));
+  show(buildConfigSection(config, localTime));
   save.disabled = false;
 }

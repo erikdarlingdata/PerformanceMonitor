@@ -55,6 +55,12 @@ if (scenario === "periods") {
   const mixed = model.sharedQueryIds([{ database_name: "a", queryid: "7" }], [{ database_name: "b", queryid: "7" }]);
   const s = model.buildSection(def("plans"), good({ plans: [inDb("a", "h1")] }), good({ plans: [inDb("a", "h1"), inDb("b", "h2")] }), mixed);
   out.plans = { rows: s.rows.length, notes: s.notes };
+} else if (scenario === "plans") {
+  const plan = (queryid, plan_hash, plan_source = "auto_explain") => ({ database_name: "a", queryid, plan_hash, plan_source, query_text: "q" + queryid });
+  const build = (before, after, more = {}) => model.buildSection(def("plans"), good({ plans: before, ...more }), good({ plans: after }));
+  out.rows = build([plan("1", "h1"), plan("2", "h1", "generic")], [plan("1", "h2"), plan("2", "h2")]).rows;
+  out.notes = build([plan("1", "h1")], [plan("1", "h2")]).notes.length;
+  out.cutNotes = build([plan("1", "h1")], [plan("1", "h2")], { truncated: true }).notes.length;
 } else if (scenario === "cap") {
   const before = [], after = [];
   for (let i = 1; i <= 25; i++) { before.push(query(String(i), 1, 1000)); after.push(query(String(i), 1, 1000 + i * (i % 2 ? 1 : -1))); }
@@ -78,7 +84,8 @@ if (scenario === "periods") {
   out.back = model.compareQueryRoute(model.compareHref(state));
   out.odd = model.compareQueryRoute("#/pg-compare?server=s&hours=99&with=never&end=nonsense");
   out.other = model.compareQueryRoute("#/pg-query?server=s");
-} else if (scenario === "page" || scenario === "sampled") {
+} else if (["page", "sampled", "lastweek", "lastweekFailed"].includes(scenario)) {
+  const lastWeek = scenario.startsWith("lastweek");
   const asked = [];
   globalThis.fetch = async (path, init) => {
     const u = new URL(path, "http://x");
@@ -94,12 +101,21 @@ if (scenario === "periods") {
       const row = (queryid, ms) => ({ event_type: "IO", wait_event: "DataFileRead", queryid, estimated_wait_ms: ms });
       body = { waits: later ? [row("1", 30), row("2", 20)] : [row("1", 10)] };
     }
-    if (tool === "get_pg_server_config_changes") body = { changes: [{ changed_at: "2026-03-10T10:00:00Z", name: "work_mem", old_value: "4MB", new_value: "8MB" }] };
+    if (tool === "get_pg_server_config_changes" && lastWeek) {
+      /* Answers as the server does: at most 168 hours, and the planted changes inside the window. */
+      const end = Date.parse(p.get("as_of")), start = end - Number(p.get("hours")) * 3600000;
+      const change = (changed_at, name) => ({ changed_at, name, old_value: "1", new_value: "2" });
+      const changes = [change("2026-03-10T11:30:00Z", "work_mem"), change("2026-03-03T12:00:00Z", "at_the_seam"), change("2026-03-03T11:30:00Z", "jit")]
+        .filter((c) => Date.parse(c.changed_at) >= start && Date.parse(c.changed_at) <= end);
+      if (Number(p.get("hours")) > 168) body = { status: "invalid", message: "hours_back value of " + p.get("hours") + " exceeds maximum of 168 hours." };
+      else if (scenario === "lastweekFailed" && !later) body = { status: "error", message: "config read broke" };
+      else body = { truncated: later, changes };
+    } else if (tool === "get_pg_server_config_changes") body = { changes: [{ changed_at: "2026-03-10T10:00:00Z", name: "work_mem", old_value: "4MB", new_value: "8MB" }] };
     return { ok: true, status: 200, url: path, headers: { get: () => null }, text: async () => JSON.stringify(body) };
   };
   const page = await import(pathToFileURL(root + "/pages/pg-compare.js").href);
   const main = new FakeNode("main");
-  await page.renderPgCompare(main, { server: "pg", end: "2026-03-10T12:00:00.000Z", hours: 1, with: "previous" });
+  await page.renderPgCompare(main, { server: "pg", end: "2026-03-10T12:00:00.000Z", hours: 1, with: lastWeek ? "lastweek" : "previous" });
   const all = (n, tag, found = []) => { if (n.tag === tag) found.push(n); n.children.forEach((c) => all(c, tag, found)); return found; };
   out.sections = all(main, "section").map((s) => ({ id: s.attrs["data-section"], text: s.textContent, cells: all(s, "td").map((c) => c.textContent) }));
   out.asked = asked;

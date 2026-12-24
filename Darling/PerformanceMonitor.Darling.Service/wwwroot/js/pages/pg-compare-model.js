@@ -6,9 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-/* #12810: the pure half of #/pg-compare. The two periods, the matching, the differences, the sorting and the Markdown.
-   The page (pg-compare.js) makes the reads and draws what buildReport returns, and the Markdown prints the same object,
-   so the two have the same rows in the same order. No page code, so a test can run it: the only import is the site's formatters.
+/* #12810: the pure half of #/pg-compare, without page code so a test can run it. The page (pg-compare.js) makes the reads,
+   and it and the Markdown show the same section objects, so both have the same rows in the same order.
    A cell is a string, {v, from, change} (a later value and the earlier one) or {v, more} (cut text and the whole of it). */
 import { fmtBytes, fmtInt, fmtMs, fmtNum } from "../util.js";
 
@@ -243,12 +242,12 @@ export function sharedQueryIds(...lists) {
   return new Set([...seen].filter(([, databases]) => databases.size > 1).map(([id]) => id));
 }
 
-/* Queries that ran under a plan shape in the later period which the earlier one did not hold. */
+/* Queries that ran under a plan shape in the later period which the earlier one did not hold. A generic plan is an estimate that never ran. */
 export function planChanges(earlierPlans, laterPlans, mixed = new Set()) {
   const byQuery = (rows) => {
     const map = new Map();
     for (const r of rows || []) {
-      if (!r || r.plan_hash == null) continue;
+      if (!r || r.plan_hash == null || r.plan_source === "generic") continue;
       const id = String(r.queryid);
       let q = map.get(id);
       if (!q) map.set(id, (q = { label: queryCell(r), hashes: new Set(), ms: 0 }));
@@ -317,7 +316,10 @@ export const SECTIONS = [
     id: "plans", title: "Changed plans", read: "get_pg_plans", limit: 100, none: "No plan was captured",
     headers: ["Query", "Earlier plans", "Later plans"],
     rows: (e, l, mixed) => planChanges(e.data.plans, l.data.plans, mixed),
-    note: (e, l, mixed) => (mixed && mixed.size ? "Queries in more than one database are left out." : null),
+    note: (e, l, mixed) => [
+      mixed && mixed.size ? "Queries in more than one database are left out." : null,
+      e.data.truncated || l.data.truncated ? "Only the top 100 plans of a period are read, so a plan below them can look new." : null,
+    ],
   },
 ];
 
@@ -333,6 +335,9 @@ export const SAMPLED_WAITS = {
   }),
   note: (e, l) => (e.data.truncated || l.data.truncated ? "Totals cover the top 1000 wait and query rows." : null),
 };
+
+/* The most hours get_pg_server_config_changes takes. */
+const CONFIG_MAX_HOURS = 168;
 
 export const CONFIG_SECTION = { id: "config", title: "Configuration changes", read: "get_pg_server_config_changes", headers: ["Changed at", "Setting", "Old", "New"] };
 
@@ -351,8 +356,7 @@ export function buildSection(def, earlier, later, mixed) {
     }
   }
   const rows = earlier.ok && later.ok ? def.rows(earlier, later, mixed) : null;
-  const note = rows && def.note ? def.note(earlier, later, mixed) : null;
-  if (note) notes.push(note);
+  if (rows && def.note) notes.push(...[def.note(earlier, later, mixed)].flat().filter(Boolean));
   return finish(def, notes, rows);
 }
 
@@ -369,23 +373,43 @@ function whyNote(prefix, def, side) {
   return { text: prefix + text, detail: side.why };
 }
 
-export function buildConfigSection(side, localTime) {
+/* The reads the configuration section makes, newest first. One covers both periods. When they reach back further than the read
+   does, a second one covers the earlier period, and `name` tells the two apart in a note. */
+export function configReads(p) {
+  const hoursOf = (w) => Math.round((w.endMs - w.startMs) / HOUR);
+  const span = hoursOf({ startMs: p.earlier.startMs, endMs: p.later.endMs });
+  if (span <= CONFIG_MAX_HOURS) return [{ name: "", window: p.later, hours: span }];
+  return [
+    { name: "After the earlier period", window: p.later, hours: CONFIG_MAX_HOURS },
+    { name: "Earlier period", window: p.earlier, hours: hoursOf(p.earlier) },
+  ];
+}
+
+/* `parts` holds {name, side} per read of configReads, in its order. */
+export function buildConfigSection(parts, localTime) {
   const notes = [];
-  let rows = null;
-  if (side.ok) {
-    if (side.partial) notes.push("Partly collected.");
-    rows = (side.data.changes || []).map((c) => [
-      localTime(c.changed_at),
-      [c.database_name, c.role_name, c.name].filter(Boolean).join(" "),
-      c.old_value ?? dash,
-      c.new_value ?? dash,
-    ]);
-  } else if (side.status === "empty") {
-    rows = [];
+  const say = (name, text) => notes.push(name ? name + ": " + text : text[0].toUpperCase() + text.slice(1));
+  const missing = parts.filter(({ side }) => !side.ok && side.status !== "empty");
+  if (missing.length === 2 && sameReason(missing[0].side, missing[1].side)) {
+    notes.push(whyNote("", CONFIG_SECTION, missing[0].side));
   } else {
-    notes.push(whyNote("", CONFIG_SECTION, side));
+    for (const { name, side } of missing) notes.push(whyNote(name ? name + ": " : "", CONFIG_SECTION, side));
   }
-  return finish(CONFIG_SECTION, notes, rows);
+  /* A change at the instant where the two reads meet is in both answers. */
+  const changes = new Map();
+  for (const { name, side } of parts.filter((x) => x.side.ok)) {
+    const list = side.data.changes || [];
+    if (side.partial) say(name, "partly collected.");
+    if (side.data.truncated) say(name, "only the newest " + list.length + " changes were read.");
+    for (const c of list) changes.set(JSON.stringify(c), c);
+  }
+  const rows = [...changes.values()].map((c) => [
+    localTime(c.changed_at),
+    [c.database_name, c.role_name, c.name].filter(Boolean).join(" "),
+    c.old_value ?? dash,
+    c.new_value ?? dash,
+  ]);
+  return finish(CONFIG_SECTION, notes, missing.length && !rows.length ? null : rows);
 }
 
 function finish(def, notes, rows) {
