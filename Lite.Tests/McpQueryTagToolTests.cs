@@ -139,6 +139,21 @@ public sealed class McpQueryTagToolTests : IClassFixture<SharedDuckDbFixture>
     }
 
     [Fact]
+    public async Task AListPastTheAssignmentLimit_SaysItIsCutInItsOwnField_AndCarriesNoMessage()
+    {
+        var tagId = await _data.CreateQueryTagAsync("Reports", null);
+        await ExecAsync($"INSERT INTO query_tag_assignments (id, tag_id, kind, query_hash, created_by) SELECT i, {tagId}, 'hash', printf('0x%016X', i), 'test' FROM range(1, {McpQueryTagTools.MaxListedAssignments + 2}) AS t(i)");
+
+        var list = Parse(await McpQueryTagTools.ListQueryTagsCore(_data, []));
+
+        Assert.Equal("ok", list.GetProperty("status").GetString());
+        Assert.True(list.GetProperty("truncated").GetBoolean());
+        Assert.False(list.TryGetProperty("message", out _));
+        Assert.False(string.IsNullOrEmpty(list.GetProperty("truncation_note").GetString()));
+        Assert.Single(list.GetProperty("tags").EnumerateArray());
+    }
+
+    [Fact]
     public async Task DeleteATagWithAssignments_WithoutConfirm_AnswersConfirmRequired_AndChangesNothing()
     {
         var tagId = await _data.CreateQueryTagAsync("Billing", null);

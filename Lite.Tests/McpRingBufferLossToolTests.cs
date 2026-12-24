@@ -33,6 +33,7 @@ public sealed class McpRingBufferLossToolTests : IDisposable
     private const string ServerName = "RingBufferLossServer";
     private const string AsOf = "2026-09-10T12:00:00Z";
     private const string LossNote = "ring_buffer_evicted=12 ring_buffer_loss_window_s=60 ring_buffer_events_limit=1000";
+    private const string UncountedNote = "ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60 ring_buffer_events_limit=1000";
     private static readonly DateTime Anchor = new(2026, 9, 10, 12, 0, 0, DateTimeKind.Utc);
 
     private readonly int _serverId;
@@ -247,13 +248,15 @@ VALUES ($1, $2, $3, $4, $2, 'rpc_completed', 'testdb', 'EXEC p', 5000000)",
         var message = Root(await McpBlockingTools.GetDeadlockTrend(Service(), _serverManager, ServerName, 24, AsOf)).GetProperty("message").GetString()!;
 
         Assert.DoesNotContain("all-clear", message, StringComparison.Ordinal);
-        Assert.Contains("hints.ring_buffer_loss", message, StringComparison.Ordinal);
+        Assert.Contains("lost", message, StringComparison.Ordinal);
     }
 
     [Fact]
     public async Task GetDeadlockTrend_EmptyCleanWindow_KeepsTheAllClear()
     {
         await _duckDb.InitializeFromTemplateAsync();
+        /* A run before the window, so the store holds all of it (#12940). */
+        await SeedRunAsync(DeadlocksCollector.Instance.Name, Anchor.AddHours(-25), null);
         await SeedRunAsync(DeadlocksCollector.Instance.Name, Anchor.AddHours(-3), null);
         await SeedRunAsync(DeadlocksCollector.Instance.Name, Anchor.AddMinutes(-2), null);
 
@@ -269,14 +272,85 @@ VALUES ($1, $2, $3, $4, $2, 'rpc_completed', 'testdb', 'EXEC p', 5000000)",
         /* Rows from before the window, so the store covers it and the answer takes its covered (all-clear) branch, not the cut one. */
         await SeedDeadlockAsync(Anchor.AddDays(-3));
         await SeedBlockedReportAsync(Anchor.AddDays(-3));
-        await SeedRunAsync(DeadlocksCollector.Instance.Name, Anchor.AddHours(-2), LossNote);
-        await SeedRunAsync(DeadlocksCollector.Instance.Name, Anchor.AddMinutes(-2), null);
+        /* #12948: both collectors ran through the whole window. */
+        for (var minutes = 24 * 60; minutes >= 0; minutes -= 10)
+        {
+            await SeedRunAsync(DeadlocksCollector.Instance.Name, Anchor.AddMinutes(-minutes), minutes == 120 ? LossNote : null);
+            await SeedRunAsync(BlockedProcessReportCollector.Instance.Name, Anchor.AddMinutes(-minutes), null);
+        }
 
         var message = Root(await McpHealthTools.GetBlockingStats(Service(), _serverManager, ServerName, 24, AsOf)).GetProperty("message").GetString()!;
 
         Assert.DoesNotContain("there was no blocking or deadlock", message, StringComparison.Ordinal);
         Assert.DoesNotContain("all-clear", message, StringComparison.Ordinal);
-        Assert.Contains("hints.ring_buffer_loss", message, StringComparison.Ordinal);
+        Assert.Contains("lost", message, StringComparison.Ordinal);
+    }
+
+    /* #13034: a run that met another capture session counted no loss, so nothing says "lost" or claims a restart, and its span still bars the all-clear. */
+    [Fact]
+    public async Task EmptyWindow_WithOnlyAnUncountedRun_SaysNeitherLostNorAllClear()
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedDeadlockAsync(Anchor.AddDays(-3));
+        await SeedBlockedReportAsync(Anchor.AddDays(-3));
+        for (var minutes = 24 * 60; minutes >= 0; minutes -= 10)
+        {
+            await SeedRunAsync(DeadlocksCollector.Instance.Name, Anchor.AddMinutes(-minutes), minutes == 120 ? UncountedNote : null);
+            await SeedRunAsync(BlockedProcessReportCollector.Instance.Name, Anchor.AddMinutes(-minutes), null);
+        }
+
+        foreach (var answer in new[]
+        {
+            await McpBlockingTools.GetDeadlockTrend(Service(), _serverManager, ServerName, 24, AsOf),
+            await McpHealthTools.GetBlockingStats(Service(), _serverManager, ServerName, 24, AsOf),
+        })
+        {
+            var message = Root(answer).GetProperty("message").GetString()!;
+            Assert.DoesNotContain("lost", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("hints.ring_buffer_loss", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("all-clear", message, StringComparison.Ordinal);
+            Assert.DoesNotContain("there was no blocking or deadlock", message, StringComparison.Ordinal);
+            Assert.Contains("different capture session", message, StringComparison.Ordinal);
+        }
+    }
+
+    /* #13034: the event reads say the same clause in their message, and a watched window that lost nothing keeps its plain sentence. */
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EmptyEventReads_SayAnUncountedSpanInTheirMessage(bool uncounted)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedDeadlockAsync(Anchor.AddDays(-3));
+        await SeedBlockedReportAsync(Anchor.AddDays(-3));
+        for (var minutes = 24 * 60; minutes >= 0; minutes -= 10)
+        {
+            var note = uncounted && minutes == 120 ? UncountedNote : null;
+            await SeedRunAsync(DeadlocksCollector.Instance.Name, Anchor.AddMinutes(-minutes), note);
+            await SeedRunAsync(BlockedProcessReportCollector.Instance.Name, Anchor.AddMinutes(-minutes), note);
+        }
+
+        foreach (var (answer, quiet) in new[]
+        {
+            (await McpBlockingTools.GetBlockedProcessReports(Service(), _serverManager, ServerName, 24, 15, as_of: AsOf), "No blocked process reports found in this window"),
+            (await McpBlockingTools.GetDeadlocks(Service(), _serverManager, ServerName, 24, 15, as_of: AsOf), "No deadlocks found in this window"),
+            (await McpBlockingTools.GetDeadlockDetail(Service(), _serverManager, ServerName, 24, 5, as_of: AsOf), "No deadlock XML available in this window"),
+            (await McpBlockingTools.GetBlockedProcessXml(Service(), _serverManager, ServerName, 24, 5, as_of: AsOf), "No blocked process report XML available in this window"),
+        })
+        {
+            var root = Root(answer);
+            var message = root.GetProperty("message").GetString()!;
+            Assert.Equal(uncounted, root.GetProperty("hints").TryGetProperty("ring_buffer_loss", out _));
+            if (uncounted)
+            {
+                Assert.StartsWith(quiet + ", but the collector run at ", message, StringComparison.Ordinal);
+                Assert.Contains("different capture session", message, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.Equal(quiet + ".", message);
+            }
+        }
     }
 
     [Fact]

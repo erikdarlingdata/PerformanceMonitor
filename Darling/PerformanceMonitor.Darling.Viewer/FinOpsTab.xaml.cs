@@ -191,7 +191,7 @@ public partial class FinOpsTab : UserControl
             }
         }
 
-        FinOpsNotCollectedText.Text = line ?? "";
+        PerformanceMonitor.Ui.EmptyState.SetMessage(FinOpsNotCollectedText, line ?? "");
         FinOpsNotCollectedText.Visibility = line is not null && !SelectedSubTabIsCrossServer ? Visibility.Visible : Visibility.Collapsed;
     }
 

@@ -17,7 +17,7 @@ namespace Lite.Tests;
 /// that used to be the byte-identical <c>FormatSessionSummary</c> in Lite (<c>ServerTab.SessionStats.cs</c>) and
 /// the Darling viewer (<c>ViewerServerTab.SessionStats.cs</c>). Drives the shared entry point directly over a
 /// stub <see cref="ISessionStatsPoint"/> — proving the collapsed shaping still renders "name (count)" for a
-/// named Top Application / Top Host, degrades a missing name (null or empty) to "N/A", keeps the distinct-
+/// named Top Application / Top Host, degrades a missing name (null or empty) to "--", keeps the distinct-
 /// databases count independently, and falls a null connection count back to 0. Pure — no DuckDB, no WPF.
 /// </summary>
 public class SessionStatsSummaryTests
@@ -46,9 +46,9 @@ public class SessionStatsSummaryTests
     {
         var (topApp, topHost, databases) = SessionStatsSummary.Format(null);
 
-        Assert.Equal("N/A", topApp);
-        Assert.Equal("N/A", topHost);
-        Assert.Equal("N/A", databases);
+        Assert.Equal("--", topApp);
+        Assert.Equal("--", topHost);
+        Assert.Equal("--", databases);
     }
 
     [Fact]
@@ -84,8 +84,8 @@ public class SessionStatsSummaryTests
 
         var (topApp, topHost, databases) = SessionStatsSummary.Format(point);
 
-        Assert.Equal("N/A", topApp);
-        Assert.Equal("N/A", topHost);
+        Assert.Equal("--", topApp);
+        Assert.Equal("--", topHost);
         Assert.Equal("3", databases);
     }
 
@@ -93,7 +93,7 @@ public class SessionStatsSummaryTests
     public void Format_NamedButNullConnectionCount_FallsBackToZero()
     {
         /* The `?? 0` branch: a named app/host whose connection count is null still renders "name (0)"
-           (no existing test reaches this — the missing-name case short-circuits to "N/A" before the count). */
+           (no existing test reaches this — the missing-name case short-circuits to "--" before the count). */
         var point = new StubPoint
         {
             TopApplicationName = "AppOnly",

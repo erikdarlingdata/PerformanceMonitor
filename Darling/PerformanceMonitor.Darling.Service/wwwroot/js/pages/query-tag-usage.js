@@ -19,7 +19,7 @@
  * All server text reaches the DOM through el()/textContent.
  */
 
-import { el, mount, clear, onPageLeave, readTool, readToolWithinKeptHistory, keptWindowStrip, loadingStrip, emptyStrip, noticeStrip, readErrorStrip, makeActivatable, fmtInt, fmtNum, retryOnceWhenBusy, busyRetryStrip, localTime, parseUtc } from "../util.js";
+import { el, mount, clear, onPageLeave, readTool, readToolWithinKeptHistory, keptWindowStrip, loadingStrip, emptyStrip, claimBlockedBy, claimStrip, dataClaimStrip, noticeStrip, readErrorStrip, makeActivatable, fmtInt, fmtNum, retryOnceWhenBusy, busyRetryStrip, localTime, parseUtc } from "../util.js";
 
 import { pageRangePicker, windowOfSpec } from "../page-range.js";
 import { plainText } from "../plain-text.js";
@@ -250,6 +250,11 @@ function isNotCollectedBlock(block) {
   return !!block && block.status === "not_collected";
 }
 
+/** #12948: a section whose range was not watched to its end is its sentence alone: a table of zeros would read as "none happened". */
+function isUnwatchedBlock(block) {
+  return !!block && !!block.window_state && !!block.message;
+}
+
 /** One section: its heading, then one table (a server) or one table per server with the fleet line (Fleet). */
 export function sectionCard(section, block, onTag, range = "this time range", servers = []) {
   const parts = [el("h3", {}, [section.title, el("span", { class: "panel-sub", text: block && block.source ? " " + sourceText(block.source) : "" })])];
@@ -268,14 +273,21 @@ export function sectionCard(section, block, onTag, range = "this time range", se
   if (block.window_truncated === true && Number.isInteger(block.backlog_hours_waiting) && block.backlog_hours_waiting > 0 && Number.isInteger(block.hours_left_out) && block.hours_left_out > 0) parts.push(el("div", { class: "muted", text: backlogText(block) }));
   if (edges) parts.push(el("div", { class: "muted", text: edges }));
   else if (block.tier === "hourly" && block.window_end && parseUtc(block.window_end)) parts.push(el("div", { class: "muted", text: "Read from the hourly rollup up to " + localTime(block.window_end) + "." }));
-  if (isEmptyBlock(block) && !Array.isArray(block.servers)) {
-    parts.push(emptyStrip(emptyText(block)));
+  /* #13005: a Query Store window in the past says which interval it does not count, also when it has no rows. */
+  if (typeof block.interval_note === "string" && block.interval_note) parts.push(el("div", { class: "muted", text: block.interval_note }));
+  if (isUnwatchedBlock(block) && !Array.isArray(block.servers)) {
+    parts.push(claimStrip(block.message));
     return el("div", { class: "panel", "data-section": section.name }, parts);
   }
-  const note = statusLine(block);
+  if (isEmptyBlock(block) && !Array.isArray(block.servers)) {
+    parts.push(dataClaimStrip(block) || emptyStrip(emptyText(block)));
+    return el("div", { class: "panel", "data-section": section.name }, parts);
+  }
+  /* An unwatched fleet section names one server; each server says its own sentence below. */
+  const note = isUnwatchedBlock(block) ? null : statusLine(block);
   if (note) parts.push(note);
   /* #12363: an unavailable PostgreSQL section is its sentence alone, with no table of zeros and no per-server repeat of it. */
-  if (pg && block.status === "unavailable") return el("div", { class: "panel", "data-section": section.name }, parts);
+  if (pg && block.status === "unavailable" && !isUnwatchedBlock(block)) return el("div", { class: "panel", "data-section": section.name }, parts);
   if (isNotCollectedBlock(block) && !Array.isArray(block.servers)) return el("div", { class: "panel", "data-section": section.name }, parts);
   if (Array.isArray(block.servers)) {
     /* #7402: the sections run in the sidebar's order (favourites first, then the display name), through the one shared helper, not the connection key's order. */
@@ -284,8 +296,12 @@ export function sectionCard(section, block, onTag, range = "this time range", se
     for (const { s } of orderServers(named)) {
       /* #6157: the heading is the display name of the server; the read names it by its connection key. */
       parts.push(el("h4", { text: displayNameFor(servers, s.server) }));
+      if (isUnwatchedBlock(s)) {
+        parts.push(claimStrip(s.message));
+        continue;
+      }
       if (isEmptyBlock(s)) {
-        parts.push(emptyStrip(emptyText(s)));
+        parts.push(dataClaimStrip(s) || emptyStrip(emptyText(s)));
         continue;
       }
       const sn = statusLine(s);
@@ -293,12 +309,14 @@ export function sectionCard(section, block, onTag, range = "this time range", se
       if (isNotCollectedBlock(s)) continue;
       parts.push(untaggedOnly(s) ? untaggedLine(s) : sectionTable(s, onTag));
     }
-    if (block.fleet_total && !isNotCollectedBlock(block)) {
+    if (block.fleet_total && !isNotCollectedBlock(block) && !isUnwatchedBlock(block)) {
       const keys = Object.keys(block.fleet_total);
       parts.push(
         el("div", { class: "fleet-total" }, [
           el("strong", { text: "Fleet total " }),
           el("span", { text: keys.map((k) => measureLabel(k) + " " + fmtFigure(block.fleet_total[k])).join(", ") }),
+          /* #12948: a server that was not watched adds a zero nobody measured. */
+          block.fleet_total_note ? el("span", { class: "muted", text: " (" + block.fleet_total_note + ")" }) : null,
         ])
       );
     }
@@ -444,7 +462,10 @@ export function renderQueryTagUsage(main) {
     const kept = keptWindowStrip(res);
     const sections = Array.isArray(data.sections) ? data.sections : [];
     const range = rangeText(w.hours);
-    if (res.kind === "empty" && sections.length === 0) return mount(body, [kept, emptyStrip("None in " + range + ".")]);
+    if (res.kind === "empty" && sections.length === 0) {
+      const claim = claimBlockedBy(res);
+      return mount(body, [kept, claim ? claimStrip(claim) : emptyStrip("None in " + range + ".")]);
+    }
     const cards = sectionCards(sections, openTag, range, knownServers);
     mount(body, [
       kept,

@@ -8,6 +8,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -47,7 +48,43 @@ public class DataImportService
         /// whose old hot database could not be read. False when cancelled at the retry prompt or failed before the copy.
         /// </summary>
         public bool ViewsRefreshed { get; init; }
+
+        /// <summary>The old database's tables that could not be exported (#12973).</summary>
+        public IReadOnlyList<string> FailedTables { get; init; } = [];
+
+        /// <summary>The parquet files that could not be copied (#12973).</summary>
+        public IReadOnlyList<string> FailedFiles { get; init; } = [];
+
+        /// <summary>True when the import ran to its end but left a table or a file behind.</summary>
+        public bool HasFailures => FailedTables.Count > 0 || FailedFiles.Count > 0;
     }
+
+    /// <summary>The closing message of an import that ran to its end (#12973).</summary>
+    internal static string ClosingMessage(ImportResult result) =>
+        (result.HasFailures ? "Import finished with problems.\n\n" : "Import completed successfully.\n\n")
+        + $"Tables flushed from old database: {result.TablesFlushed}\n"
+        + $"Parquet files imported: {result.FilesImported}\n\n"
+        + (result.HasFailures
+            ? FailureLines(result.FailedTables, result.FailedFiles) + "\n\nThe rest of the historical data is now available in all views."
+            : "Historical data is now available in all views.");
+
+    /// <summary>One line for the failed tables and one for the failed files, each naming at most five.</summary>
+    private static string FailureLines(IReadOnlyList<string> tables, IReadOnlyList<string> files)
+    {
+        var lines = new List<string>();
+        if (tables.Count > 0)
+        {
+            lines.Add($"Tables not imported (see the log): {Names(tables)}");
+        }
+        if (files.Count > 0)
+        {
+            lines.Add($"Files not imported (see the log): {Names(files)}");
+        }
+        return string.Join("\n", lines);
+    }
+
+    private static string Names(IReadOnlyList<string> names) =>
+        string.Join(", ", names.Take(5)) + (names.Count > 5 ? $" and {names.Count - 5} more" : "");
 
     /// <summary>
     /// Validates that the selected folder contains a monitor.duckdb file.
@@ -91,9 +128,10 @@ SELECT
 
     /// <summary>
     /// Opens the old DuckDB read-write to flush hot tables to parquet. <c>Failure</c> says why the open failed
-    /// (<see cref="DataImportOpenFailure.None"/> when it opened), and <c>OpenError</c> is the exception behind it.
+    /// (<see cref="DataImportOpenFailure.None"/> when it opened), and <c>OpenError</c> is the exception behind it. A table
+    /// that could not be exported is logged and named in <paramref name="failedTables"/>.
     /// </summary>
-    public static (DataImportOpenFailure Failure, int TablesFlushed, Exception? OpenError) FlushOldDatabase(string folderPath)
+    public static (DataImportOpenFailure Failure, int TablesFlushed, Exception? OpenError) FlushOldDatabase(string folderPath, List<string>? failedTables = null)
     {
         var dbPath = Path.Combine(folderPath, "monitor.duckdb");
         var archivePath = Path.Combine(folderPath, "archive");
@@ -161,6 +199,7 @@ SELECT
                 catch (Exception ex)
                 {
                     AppLogger.Warn("DataImport", $"Skipped flushing table {table}: {ex.Message}");
+                    failedTables?.Add(table);
                 }
             }
         }
@@ -174,9 +213,9 @@ SELECT
 
     /// <summary>
     /// Copies parquet files from the old install's archive folder, prefixed "imported_" to avoid name collisions.
-    /// Returns the count copied.
+    /// Returns the count copied. A file that could not be copied is logged and named in <paramref name="failedFiles"/>.
     /// </summary>
-    public int CopyParquetFiles(string sourceFolder)
+    public int CopyParquetFiles(string sourceFolder, List<string>? failedFiles = null)
     {
         var sourceArchive = Path.Combine(sourceFolder, "archive");
         if (!Directory.Exists(sourceArchive))
@@ -231,6 +270,7 @@ SELECT
             catch (Exception ex)
             {
                 AppLogger.Warn("DataImport", $"Failed to copy {Path.GetFileName(sourceFile)}: {ex.Message}");
+                failedFiles?.Add(Path.GetFileName(sourceFile));
             }
         }
 
@@ -332,7 +372,9 @@ SELECT
                it frees the file. A failure no known shape matches gets the same prompt, since that is the one remedy a
                user can try. A storage-version mismatch or a corrupt file is final: the hot data cannot be read, so the
                import goes on to the archive folder and reports the failure next to what it copied. */
-            var flush = FlushOldDatabaseForTests ?? FlushOldDatabase;
+            var failedTables = new List<string>();
+            var failedFiles = new List<string>();
+            var flush = FlushOldDatabaseForTests ?? (folder => FlushOldDatabase(folder, failedTables));
             var (failure, tablesFlushed, openError) = flush(sourceFolder);
             while (failure is DataImportOpenFailure.Locked or DataImportOpenFailure.Unknown)
             {
@@ -355,7 +397,7 @@ SELECT
             }
 
             /* Step 2: Copy parquet files */
-            var filesCopied = CopyParquetFiles(sourceFolder);
+            var filesCopied = CopyParquetFiles(sourceFolder, failedFiles);
 
             /* Step 3: Refresh archive views */
             await RefreshViewsAsync();
@@ -383,7 +425,9 @@ SELECT
                     Success = false,
                     FilesImported = filesCopied,
                     ViewsRefreshed = true,
-                    ErrorMessage = DataImportOpenFailureClassifier.UserMessage(failure, openError!, filesCopied)
+                    FailedFiles = failedFiles,
+                    ErrorMessage = DataImportOpenFailureClassifier.UserMessage(failure, openError!, filesCopied, failedFiles.Count)
+                        + (failedFiles.Count > 0 ? "\n\n" + FailureLines([], failedFiles) : "")
                 };
             }
 
@@ -394,7 +438,9 @@ SELECT
                 Success = true,
                 FilesImported = filesCopied,
                 TablesFlushed = tablesFlushed,
-                ViewsRefreshed = true
+                ViewsRefreshed = true,
+                FailedTables = failedTables,
+                FailedFiles = failedFiles
             };
         }
         catch (Exception ex)

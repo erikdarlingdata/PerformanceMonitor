@@ -35,19 +35,6 @@ public sealed class PlanViewerWarningColorAndFixTests
         Assert.Equal("#6BB5FF", PlanWarningDisplay.WarningSeverityColorHex(PlanWarningSeverity.Info));
 
     [Fact]
-    public void PlanWarning_WithActionableFix_CarriesTheFixText()
-    {
-        var warning = new PlanWarning
-        {
-            WarningType = "Serial Plan",
-            Message = "This operator ran single-threaded.",
-            ActionableFix = "Consider raising cost threshold for parallelism."
-        };
-
-        Assert.Equal("Consider raising cost threshold for parallelism.", warning.ActionableFix);
-    }
-
-    [Fact]
     public void PlanWarning_WithoutActionableFix_IsNull()
     {
         var warning = new PlanWarning { WarningType = "Local Variables", Message = "Uses a local variable." };

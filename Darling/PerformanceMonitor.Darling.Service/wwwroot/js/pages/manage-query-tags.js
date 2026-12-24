@@ -34,7 +34,7 @@
  */
 
 import { countWord } from "../plain-text.js";
-import { el, mount, apiGet, apiGetFleet, apiWrite, loadingStrip, errorStrip, emptyStrip } from "../util.js";
+import { el, mount, showRefusal, apiGet, apiGetFleet, apiWrite, loadingStrip, errorStrip, emptyStrip } from "../util.js";
 import { orderServers } from "../server-order.js";
 import { getSession } from "../views-api.js";
 import { PALETTE, safeColour, treeRows, subtreeIds, formToCreateBody, buildPatch } from "./manage-tags.js";
@@ -69,6 +69,13 @@ export function ruleToCreateBody(values) {
   body.enabled = !!values.enabled;
   if (values.server_id !== "" && values.server_id != null) body.server_id = Number(values.server_id);
   return body;
+}
+
+/** What to say about a priority the server would not take, or null. A blank one is refused: the server would keep or default it. */
+export function priorityRefusal(value) {
+  const text = String(value == null ? "" : value).trim();
+  const ok = /^[+-]?\d+$/.test(text) && Number(text) >= -2147483648 && Number(text) <= 2147483647;
+  return ok ? null : "Priority (lower runs first) must be a whole number from -2147483648 to 2147483647.";
 }
 
 /** The PATCH body for a rule: ONLY the fields that differ from the stored rule. A blank server is an explicit null. */
@@ -213,6 +220,7 @@ async function refresh(state) {
   if (!t) return mount(state.body, errorStrip(tagRes.message || "The query tags could not be read."));
   state.tags = (Array.isArray(t.tags) ? t.tags : []).map(tagRow);
   state.map = t.map || null;
+  state.listCut = t.truncated === true ? t.assignments_returned : null;
   const r = bodyOf(ruleRes);
   state.rulesError = r ? null : ruleRes.message || "The rules could not be read.";
   if (r) state.rules = Array.isArray(r.rules) ? r.rules : [];
@@ -269,7 +277,11 @@ function draw(state) {
   const tagsPart = state.tags.length
     ? el("div", { class: "tags-layout" }, [treeNode(state), el("div", { class: "tags-detail" }, [detailNode(state)])])
     : emptyStrip("No query tags are defined." + (state.canEdit ? " Use New root tag to create one." : ""));
-  mount(state.body, [mapLine, tagsPart, rulesNode(state)]);
+  /* #12912: a cut list says so; each tag's own count stays complete. */
+  const cutLine = state.listCut != null
+    ? el("div", { class: "meta", text: "Only the first " + state.listCut + " hand assignments are listed. The count on each tag is complete." })
+    : null;
+  mount(state.body, [mapLine, cutLine, tagsPart, rulesNode(state)]);
 }
 
 function drawNotice(state) {
@@ -561,9 +573,10 @@ function formNode() {
   if (form.kind !== "tag" && form.kind !== "rule") form.tagSelect = null;
   const resultBox = el("div", { class: "rule-test" }, form.testResult ? testNodes(form.testResult) : []);
   form.resultBox = resultBox;
+  form.bannerNode = form.banner ? el("div", { class: "strip error", role: "alert", text: form.banner }) : null;
   return el("div", { class: "card tag-form" }, [
     el("h3", { text: title }),
-    form.banner ? el("div", { class: "strip error", role: "alert", text: form.banner }) : null,
+    form.bannerNode,
     ...fields,
     el("div", { class: "form-actions" }, actions),
     resultBox,
@@ -585,6 +598,11 @@ function testNodes(r) {
 async function runTest() {
   if (!form || form.kind !== "rule" || form.testBusy) return;
   const f = form;
+  const refusal = priorityRefusal(f.values.priority);
+  if (refusal) {
+    f.testResult = { error: refusal };
+    return mount(f.resultBox, testNodes(f.testResult));
+  }
   f.testBusy = true;
   try {
     const res = await apiGet("/api/query-tag-rules/test?" + testQuery(f.values, f.values.server_id, ""));
@@ -596,12 +614,19 @@ async function runTest() {
   }
 }
 
+/** Redraws the form after a refused save and brings the refusal into view (#13014). */
+function drawRefused() {
+  mount(live.formBox, formNode());
+  showRefusal(form.bannerNode);
+}
+
 async function submit() {
   if (busy || !form) return;
   const f = form;
   setBusy(true);
   try {
-    f.banner = null;
+    f.banner = f.kind === "rule" ? priorityRefusal(f.values.priority) : null;
+    if (f.banner) return drawRefused();
     let res;
     if (f.kind === "tag") {
       if (f.mode === "create") res = await send("POST", "/api/query-tags", formToCreateBody(f.values));
@@ -622,7 +647,7 @@ async function submit() {
     if (form !== f) return;
     if (res.kind !== "ok") {
       f.banner = res.message;
-      return mount(live.formBox, formNode());
+      return drawRefused();
     }
     if (f.kind === "tag" && f.mode === "create" && res.body.tag && res.body.tag.tag_id != null) selectedId = res.body.tag.tag_id;
     const verb = res.status === "unchanged" ? "No change." : res.status === "moved" ? "Assignment moved to this tag." : f.kind === "tag" ? (f.mode === "create" ? "Tag created." : "Tag updated.") : f.kind === "assign" ? "Assignment saved." : f.mode === "create" ? "Rule created." : "Rule updated.";

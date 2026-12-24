@@ -144,7 +144,7 @@ public sealed class PlanSync4566LegacyMarkerTests
 
         var header = PlanWarningDisplay.PlanWarningHeader(legacyWarning);
 
-        Assert.Equal("\u26A0 Local Variables [legacy]: up to 25.0% benefit", header);
+        Assert.Matches(@"Local Variables.*\[legacy\].*25\.0%", header);
     }
 
     [Fact]

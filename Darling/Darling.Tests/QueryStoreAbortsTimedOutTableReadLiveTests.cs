@@ -218,9 +218,10 @@ CROSS JOIN LATERAL (SELECT 'Regular' AS typ, 10 AS runs
         Assert.True(cleared, "the read listed rows, so the probe never ran: " + text);
         Assert.False(answer.TryGetProperty("queries", out _), text);
         Assert.DoesNotContain("measured zero", answer.GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
-        /* The raw probe ran and found no run, so the empty chain answers (never-collected server, no Query Store state stored): not an
+        /* The raw probe ran and found no run, and no collector run is logged for the window (#12948): nobody watched it, and that is not an
            error from a faulted probe. */
-        Assert.True(answer.GetProperty("status").GetString() == "empty", text);
+        Assert.True(answer.GetProperty("status").GetString() == "unavailable", text);
+        Assert.Equal("not_held", answer.GetProperty("hints").GetProperty("window_state").GetString());
 
         /* Non-vacuous: with the pending row gone, the table serves the window and lists its failed runs. */
         var served = await AbortsAsync(source, ct);
@@ -283,6 +284,13 @@ CROSS JOIN LATERAL (SELECT 'Regular' AS typ, 10 AS runs
     [Fact]
     public Task AHealthyTableRead_WithNoFailedRun_IsStillAMeasuredZero() => RunLiveAsync(withFailures: false, async (_, source, ct) =>
     {
+        /* A zero is measured only over a range that somebody watched (#12948). */
+        var end = DateTime.SpecifyKind(DateTimeOffset.Parse(AsOf, System.Globalization.CultureInfo.InvariantCulture).UtcDateTime, DateTimeKind.Unspecified);
+        await using (var seed = await source.OpenConnectionAsync(ct))
+        {
+            await WindowFloorLiveHarness.SeedWatchedAsync(seed, ServerName, "query_store", end.AddHours(-HoursBack), end, ct);
+        }
+
         var answer = await AbortsAsync(source, ct);
         Assert.Equal("empty", answer.GetProperty("status").GetString());
         Assert.Contains("this is a measured zero", answer.GetProperty("message").GetString(), StringComparison.Ordinal);

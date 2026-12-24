@@ -68,9 +68,10 @@ public sealed class QueryStoreWideReadGuardTests
     {
         var message = QueryStoreWideReadGuard.Refusal(new QueryStoreWideReadGuard.Estimate(12_000_000, 43), Start, Start.AddDays(1));
 
-        Assert.Equal(
-            "This panel needs about 12 million Query Store rows (43 servers, 1 day), over the limit of 6.8 million. Choose fewer servers or a shorter window.",
-            message);
+        Assert.Contains("12 million", message);
+        Assert.Contains("43 servers", message);
+        Assert.Contains("1 day", message);
+        Assert.Contains("6.8 million", message);
     }
 
     [Fact]

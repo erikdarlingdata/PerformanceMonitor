@@ -168,9 +168,9 @@ public class ServerOverviewSortTests
     [InlineData("   ")]
     [InlineData("bogus")]
     [InlineData("5")]
-    public void ParseMode_UnrecognisedOrEmpty_FallsBackToCpu(string? token)
+    public void ParseMode_UnrecognisedOrEmpty_FallsBackToSeverity(string? token)
     {
-        Assert.Equal(ServerOverviewSortMode.Cpu, ServerOverviewSort.ParseMode(token));
+        Assert.Equal(ServerOverviewSortMode.Severity, ServerOverviewSort.ParseMode(token));
     }
 
     [Theory]
@@ -193,8 +193,8 @@ public class ServerOverviewSortTests
     }
 
     [Fact]
-    public void Default_IsCpu()
+    public void Default_IsSeverity()
     {
-        Assert.Equal(ServerOverviewSortMode.Cpu, ServerOverviewSort.Default);
+        Assert.Equal(ServerOverviewSortMode.Severity, ServerOverviewSort.Default);
     }
 }

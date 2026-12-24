@@ -496,6 +496,25 @@ WHERE route_id = $1";
             : ResolveValue(plaintext, null, slot, PasswordBinding.WebhookRouteRow(routeId), proxy, proxy, label, seal, refusal);
 
     /// <summary>
+    /// PURE: why a typed Slack bot token or app-level token (#12974) cannot be the one for <paramref name="slot"/>, or null: Slack starts a
+    /// bot token with <c>xoxb-</c> and an app-level token with <c>xapp-</c>. Null for another slot and for saved text, which has its own refusal. The
+    /// sentence never carries the value.
+    /// </summary>
+    public static string? SlackTokenRefusal(string slot, string? text, string label)
+    {
+        var prefix = slot switch
+        {
+            PasswordBinding.SlackBotTokenSlot => "xoxb-",
+            PasswordBinding.SlackAppTokenSlot => "xapp-",
+            _ => null,
+        };
+        var typed = text?.Trim() ?? "";
+        return prefix is null || PasswordSeal.IsSealed(typed) || typed.StartsWith(prefix, StringComparison.Ordinal)
+            ? null
+            : $"The {label} must start with {prefix}.";
+    }
+
+    /// <summary>
     /// Seals a new webhook value for the SETTINGS row (#6392): the Teams, Slack or generic URL, the PagerDuty routing key
     /// (<paramref name="slot"/> teams, slack, generic or pagerduty), or the generic headers (<c>generic_headers</c>, bound to <paramref name="boundUrl"/>,
     /// the generic URL as stored). Same shape rule and refusal words as the route values. Throws <see cref="NotificationRouteRefusedException"/>.

@@ -249,7 +249,7 @@ public sealed class AlwaysOnXeSessionsTests : IAsyncDisposable
 
         foreach (var note in new[] { outcome.DeadlockPartialNote, outcome.BlockedProcessPartialNote, outcome.AttentionPartialNote })
         {
-            Assert.Equal(expectNote, note?.Contains("matches no database on this server", StringComparison.Ordinal) ?? false);
+            Assert.Equal(expectNote, note?.Contains(XeSessionDatabaseList.MatchesNoDatabaseNote, StringComparison.Ordinal) ?? false);
         }
     }
 

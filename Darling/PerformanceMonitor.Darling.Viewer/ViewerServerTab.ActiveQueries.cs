@@ -30,6 +30,9 @@ public partial class ViewerServerTab
     private string _activeQueriesSlicerMetric = "Sessions";
     private List<TimeSliceBucket>? _activeQueriesSlicerData;
 
+    /// <summary>The newest load or drag of the snapshot grid: an older drag that finishes late writes nothing (#12948).</summary>
+    private int _snapshotGridLoad;
+
     /* Set around a programmatic drill-down navigation (heatmap / per-chart "Show Active Queries at This
        Time" / Overview lane) so the inner-tab AND sub-tab SelectionChanged auto-refreshes don't clobber the
        drill-down's own filtered read via an async race — Lite's _suppressActiveQueriesAutoRefresh. Gated in
@@ -61,6 +64,7 @@ public partial class ViewerServerTab
     private async Task LoadActiveQueriesAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
     {
         timer?.Surface = "Queries > Active Queries";
+        _snapshotGridLoad++;
         /* Deep-link shield (aggregate-tab "Open in Active Queries"): opening this server tab triggers the
            tab-activation refresh, which lands here over the toolbar window and would clobber the targeted
            read. Honor a pending deep-link window instead so a concurrent activation load uses the SAME
@@ -75,12 +79,13 @@ public partial class ViewerServerTab
             _ = timer?.Track("snapshot data start read", pendingDataStartTask);
             await AwaitReadWatchingProbeAsync(pendingReadTask, pendingDataStartTask, "Active Queries");
             var (pendingTotalCount, pendingSnapshots) = pendingReadTask.Result;
+            await SetGridEmptyTextAsync(QuerySnapshotsGrid, pendingSnapshots.Count, ActiveQueriesNote(pending.FromUtc, pending.ToUtc, timer), NoActiveQueriesText);
             _querySnapshotsFilterMgr!.UpdateData(pendingSnapshots);
             LatestSnapshotIndicator.Text = pendingSnapshots.Count < pendingTotalCount
                 ? $"{pending.Indicator}: Showing the newest 1,000 of {pendingTotalCount:N0}"
                 : pending.Indicator;
             UpdateTruncationBanner(QuerySnapshotsTruncationBanner, await DataStartOrNullAsync(pendingDataStartTask, "Active Queries"), pending.FromUtc);
-            await LoadActiveQueriesSlicerAsync(pending.FromUtc.AddHours(-1), pending.ToUtc.AddHours(1), timer);
+            await LoadActiveQueriesSlicerAsync(pending.FromUtc.AddHours(-1), pending.ToUtc.AddHours(1), ActiveQueriesNote(pending.FromUtc.AddHours(-1), pending.ToUtc.AddHours(1), timer), timer);
             return;
         }
 
@@ -93,19 +98,31 @@ public partial class ViewerServerTab
         _ = timer?.Track("snapshot data start read", dataStartTask);
         await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Active Queries");
         var (totalCount, snapshots) = dataReadTask.Result;
+        var note = ActiveQueriesNote(startUtc, endUtc, timer);
+        await SetGridEmptyTextAsync(QuerySnapshotsGrid, snapshots.Count, note, NoActiveQueriesText);
         ClientStep(timer, "snapshot grid bind", () => _querySnapshotsFilterMgr!.UpdateData(snapshots));
         LatestSnapshotIndicator.Text = snapshots.Count < totalCount ? $"Showing the newest 1,000 of {totalCount:N0}" : "";
         UpdateTruncationBanner(QuerySnapshotsTruncationBanner, await DataStartOrNullAsync(dataStartTask, "Active Queries"), startUtc);
-        await LoadActiveQueriesSlicerAsync(startUtc, endUtc, timer);
+        await LoadActiveQueriesSlicerAsync(startUtc, endUtc, note, timer);
     }
 
-    private async Task LoadActiveQueriesSlicerAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer = null)
+    /// <summary>For the newest stored batch, which has no range to judge.</summary>
+    private Task ShowSnapshotGridNoteAsync(int rowCount) =>
+        ShowGridNoteAsync(QuerySnapshotsGrid, "query_snapshots", rowCount, NoActiveQueriesText);
+
+    private const string NoActiveQueriesText = "No active queries in this window.";
+
+    /// <summary>The Active Queries range's <see cref="EmptyRangeNoteAsync"/>, read at most once: a grid and a slicer over one range share it.</summary>
+    private Lazy<Task<string?>> ActiveQueriesNote(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer) =>
+        new(() => Timed(timer, "watched range read", EmptyRangeNoteAsync("query_snapshots", startUtc, endUtc)));
+
+    private async Task LoadActiveQueriesSlicerAsync(DateTime startUtc, DateTime endUtc, Lazy<Task<string?>> note, ViewerLoadTimer? timer = null)
     {
         var data = await Timed(timer, "slicer read", _dataService.GetActiveQuerySlicerDataAsync(_server.ServerId, startUtc, endUtc, databaseNames: SelectedDatabaseFilter, includeMonitor: ActiveQueriesIncludeMonitor));
         _activeQueriesSlicerData = data;
         _activeQueriesSlicerMetric = "Sessions";
         if (data.Count == 0)
-            ActiveQueriesSlicer.ShowEmpty("No active query samples in the selected time window.");
+            ActiveQueriesSlicer.ShowEmpty(await note.Value ?? "No active query samples in this window.");
         else
             ActiveQueriesSlicer.LoadData(data, "Sessions", startUtc, endUtc, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(startUtc, endUtc));
     }
@@ -113,12 +130,26 @@ public partial class ViewerServerTab
     private async void OnActiveQueriesSlicerChanged(object? sender, SlicerRangeEventArgs e)
     {
         var timer = new ViewerLoadTimer();
+        var load = ++_snapshotGridLoad;
         try
         {
             var dataStartTask = _dataService.GetQuerySnapshotsDataStartAsync(_server.ServerId, e.StartUtc, e.EndUtc);
-            var dataReadTask = Timed(timer, "grid read", _dataService.GetLatestQuerySnapshotsAsync(_server.ServerId, e.ReadStartUtc, e.EndUtc, databaseNames: SelectedDatabaseFilter, includeMonitor: ActiveQueriesIncludeMonitor));
+            var dataReadTask = Timed(timer, "grid read", QueriesReadsOverride?.ActiveQueriesPick?.Invoke(e.ReadStartUtc, e.EndUtc) ?? _dataService.GetLatestQuerySnapshotsAsync(_server.ServerId, e.ReadStartUtc, e.EndUtc, databaseNames: SelectedDatabaseFilter, includeMonitor: ActiveQueriesIncludeMonitor));
             await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Active Queries");
             var (totalCount, snapshots) = dataReadTask.Result;
+            var note = ActiveQueriesNote(e.StartUtc, e.EndUtc, timer);
+            if (snapshots.Count == 0)
+            {
+                await note.Value;
+            }
+
+            /* #12948: a newer drag or load owns the grid, so this one's rows and words are dropped. */
+            if (load != _snapshotGridLoad)
+            {
+                return;
+            }
+
+            await SetGridEmptyTextAsync(QuerySnapshotsGrid, snapshots.Count, note, NoActiveQueriesText);
             _querySnapshotsFilterMgr!.UpdateData(snapshots);
             LatestSnapshotIndicator.Text = snapshots.Count < totalCount ? $"Showing the newest 1,000 of {totalCount:N0}" : "";
             UpdateTruncationBanner(QuerySnapshotsTruncationBanner, await DataStartOrNullAsync(dataStartTask, "Active Queries"), e.StartUtc);
@@ -126,7 +157,12 @@ public partial class ViewerServerTab
         catch (Exception ex)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in the status bar, never the driver's text. */
-            StatusChanged?.Invoke(ViewerRefreshFailure.Report($"{_server.DisplayName}: Active Queries", timer, ex, hasRange: true));
+            var failure = ViewerRefreshFailure.Report($"{_server.DisplayName}: Active Queries", timer, ex, hasRange: true);
+            /* #13019: an older drag's failure is logged only, a newer read owns the grid. */
+            if (load == _snapshotGridLoad)
+            {
+                StatusChanged?.Invoke(failure);
+            }
         }
     }
 
@@ -200,6 +236,7 @@ public partial class ViewerServerTab
 
             LatestSnapshotIndicator.Text = "Loading...";
             var (batchTime, rows) = await Timed(timer, "latest snapshot read", _dataService.GetLatestQuerySnapshotBatchAsync(_server.ServerId, databaseNames: SelectedDatabaseFilter, includeMonitor: ActiveQueriesIncludeMonitor));
+            EmptyState.SetText(QuerySnapshotsGrid, NoActiveQueriesText); /* a range's watched note does not describe the newest batch */
             _querySnapshotsFilterMgr!.UpdateData(rows);
             /* #4953: the grid now holds the newest stored batch, not the range the "Showing since" banner described, so the
                banner comes down (collapsed, text cleared). The next range read raises it again through UpdateTruncationBanner.
@@ -209,6 +246,7 @@ public partial class ViewerServerTab
             LatestSnapshotIndicator.Text = batchTime.HasValue
                 ? $"Latest snapshot: {ViewerTimeHelper.FormatForDisplay(batchTime.Value, "yyyy-MM-dd HH:mm:ss")}"
                 : "No snapshots stored";
+            await ShowSnapshotGridNoteAsync(rows.Count);
         }
         catch (Exception ex)
         {
@@ -364,16 +402,18 @@ public partial class ViewerServerTab
            or miss one it does: ask the probe about the window drawn here (fromUtc, not the toolbar's start), beside the
            rows read, and set the banner once they are bound, as the deep-link branch of LoadActiveQueriesAsync does for
            the same window (a deep link reaches both, and the two writes agree). */
+        _snapshotGridLoad++;
         var dataStartTask = Timed(timer, "data start", _dataService.GetQuerySnapshotsDataStartAsync(_server.ServerId, fromUtc, toUtc));
         var dataReadTask = Timed(timer, "grid read", _dataService.GetLatestQuerySnapshotsAsync(_server.ServerId, fromUtc, toUtc, databaseNames: SelectedDatabaseFilter, includeMonitor: ActiveQueriesIncludeMonitor));
         await AwaitReadWatchingProbeAsync(dataReadTask, dataStartTask, "Active Queries");
         var (totalCount, snapshots) = dataReadTask.Result;
+        await SetGridEmptyTextAsync(QuerySnapshotsGrid, snapshots.Count, ActiveQueriesNote(fromUtc, toUtc, timer), NoActiveQueriesText);
         _querySnapshotsFilterMgr!.UpdateData(snapshots);
         LatestSnapshotIndicator.Text = snapshots.Count < totalCount
             ? $"{indicator}: Showing the newest 1,000 of {totalCount:N0}"
             : indicator;
         UpdateTruncationBanner(QuerySnapshotsTruncationBanner, await DataStartOrNullAsync(dataStartTask, "Active Queries"), fromUtc);
 
-        await LoadActiveQueriesSlicerAsync(fromUtc.AddHours(-1), toUtc.AddHours(1), timer);
+        await LoadActiveQueriesSlicerAsync(fromUtc.AddHours(-1), toUtc.AddHours(1), ActiveQueriesNote(fromUtc.AddHours(-1), toUtc.AddHours(1), timer), timer);
     }
 }

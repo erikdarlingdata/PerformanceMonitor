@@ -495,7 +495,8 @@ public sealed class McpQueryTagTools
             };
             if (truncated)
             {
-                result["message"] = string.Create(CultureInfo.InvariantCulture, $"Only the first {MaxListedAssignments} hand assignments are listed; assignment_count on each tag is complete.");
+                /* #12912: not `message`, which stands for an answer with no data. */
+                result["truncation_note"] = string.Create(CultureInfo.InvariantCulture, $"Only the first {MaxListedAssignments} hand assignments are listed; assignment_count on each tag is complete.");
             }
 
             if (snapshot.Tags.Count == 0)

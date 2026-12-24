@@ -18,7 +18,7 @@
  * two sentences differ because "was not reported" is false for a collected 0. One bucket above 0 draws the chart. server-tabs.js appends systemEventsChartSpecs() to the fanout
  * that already makes the CPU chart, so every chart here shares that one fetch.
  */
-import { captionStrip, el, emptyStrip } from "../util.js";
+import { captionStrip, dataClaimStrip, el, emptyStrip } from "../util.js";
 import { VIZ } from "../panels.js";
 
 /** The counter charts, in the viewer's order. `key` is the chart read's per-bucket field. `empty` is the sentence for a counter no bucket carried, `zero` the one for a counter every bucket carried as 0. */
@@ -61,7 +61,7 @@ export function spinlockPoints(data) {
    bucket carried it, or its zero text when every bucket carried 0. */
 VIZ.healthCounter = (data, desc) => {
   const key = desc.series[0].key;
-  if (!counterHasData(getEntries(data, desc), key)) return emptyStrip(desc.emptyText);
+  if (!counterHasData(getEntries(data, desc), key)) return dataClaimStrip(data, desc) || emptyStrip(desc.emptyText);
   /* #7549: a counter that is 0 in every bucket says so in its own one line ("No bad pages were recorded in this window."), not the absent counter's "was reported" sentence, which would be false for a collected 0. */
   return VIZ.line(data, { ...desc, format: "int", allZeroText: desc.zeroText });
 };
@@ -79,7 +79,7 @@ export function spinlockTopCaption(data, shown) {
    when some were left out, or the empty text when none was reported. */
 VIZ.healthSpinlocks = (data, desc) => {
   const { points, series } = spinlockPoints(data);
-  if (!series.length) return emptyStrip(desc.emptyText);
+  if (!series.length) return dataClaimStrip(data, desc) || emptyStrip(desc.emptyText);
   const chart = VIZ.line({ spinlocks: points }, { ...desc, rowsKey: "spinlocks", series, format: "int" });
   const caption = spinlockTopCaption(data, series.length);
   return caption ? el("div", {}, [chart, captionStrip(caption)]) : chart;

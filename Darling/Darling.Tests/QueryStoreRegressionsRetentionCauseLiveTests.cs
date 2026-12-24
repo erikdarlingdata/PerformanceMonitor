@@ -192,7 +192,7 @@ WHERE NOT {(collectionGap ? "TRUE" : "FALSE")} OR t < now() - INTERVAL '10 days'
 
         Assert.Equal("unavailable", root.GetProperty("status").GetString());
         var message = root.GetProperty("message").GetString()!;
-        Assert.Contains("whole collected history falls inside the last 168 hours", message, StringComparison.Ordinal);
+        Assert.Contains("whole collected history falls in the last 168 hours", message, StringComparison.Ordinal);
         Assert.Contains("none older than the baseline lookback yet", message, StringComparison.Ordinal);
         Assert.DoesNotContain("raw Query Store data, which starts", message, StringComparison.Ordinal);
         Assert.True(root.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
@@ -277,9 +277,12 @@ WHERE NOT {(collectionGap ? "TRUE" : "FALSE")} OR t < now() - INTERVAL '10 days'
         Assert.Contains($"raw Query Store data, which starts {await OldestRawRowDateAsync(rig, ct)}, so there is no baseline to compare against", unchanged, StringComparison.Ordinal);
     }
 
-    /// <summary>#6877: a server whose first productive run is after the window still gets the first-interval answer, labelled as the server now.</summary>
+    /// <summary>
+    /// #13018: a server whose first productive run is after the window is told that the window lies before its history, with no claim that
+    /// retention dropped anything. Only a server with no sample at all, in raw or in the interval table, has "no sample stored yet".
+    /// </summary>
     [Fact]
-    public async Task AReplayWindowEndingBeforeTheRawData_OnAServerAddedAfterIt_StillSaysNoSampleStoredYet()
+    public async Task AReplayWindowEndingBeforeTheRawData_OnAServerAddedAfterIt_SaysSo_AndOnlyAnEmptyServerHasNoSample()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var rig = await StartAsync(collectorFromDaysBack: 2, ct);
@@ -289,9 +292,22 @@ WHERE NOT {(collectionGap ? "TRUE" : "FALSE")} OR t < now() - INTERVAL '10 days'
 
         Assert.Equal("unavailable", root.GetProperty("status").GetString());
         var message = root.GetProperty("message").GetString()!;
-        Assert.Contains("no Query Store sample has been stored yet", message, StringComparison.Ordinal);
-        Assert.Contains("That is this server's state now, not as of", message, StringComparison.Ordinal);
-        Assert.DoesNotContain("which starts", message, StringComparison.Ordinal);
+        Assert.Contains($"which starts {await OldestRawRowDateAsync(rig, ct)}", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("no Query Store sample has been stored yet", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("dropped by retention", message, StringComparison.Ordinal);
+        Assert.NotEqual(JsonValueKind.Null, root.GetProperty("hints").GetProperty("effective_start").ValueKind);
+
+        /* Raw is gone and one interval outlives it: still a server with history. */
+        await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(rig.Connection, "DELETE FROM collect.query_store_stats WHERE server_id = @server_id", null, ct);
+        await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(rig.Connection, "INSERT INTO collect.query_store_interval_wide (collection_time, server_id, first_execution_time) VALUES (now() - INTERVAL '1 day', @server_id, now() - INTERVAL '1 day')", null, ct);
+        Assert.DoesNotContain("no Query Store sample has been stored yet", await AnswerAsync(), StringComparison.Ordinal);
+
+        await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(rig.Connection, "DELETE FROM collect.query_store_interval_wide WHERE server_id = @server_id", null, ct);
+        var nothing = await AnswerAsync();
+        Assert.Contains("no Query Store sample has been stored yet", nothing, StringComparison.Ordinal);
+        Assert.Contains("That is this server's state now, not as of", nothing, StringComparison.Ordinal);
+
+        async Task<string> AnswerAsync() => JsonDocument.Parse(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(rig.Postgres, ServerName, 24, as_of: ReplayAsOf(6))).RootElement.GetProperty("message").GetString()!;
     }
 
     /// <summary>
@@ -313,7 +329,10 @@ WHERE NOT {(collectionGap ? "TRUE" : "FALSE")} OR t < now() - INTERVAL '10 days'
 
         await QueryStoreIntervalWideBelowFloorLiveTests.ExecAsync(rig.Connection, "UPDATE servers SET created_date = now() - INTERVAL '30 days' WHERE server_id = @server_id", null, ct);
         var registeredAfter = JsonDocument.Parse(await DarlingMcpQueryStoreRegressionTools.GetQueryStoreRegressions(rig.Postgres, ServerName, 24, as_of: ReplayAsOf(80))).RootElement;
-        Assert.Contains("no Query Store sample has been stored yet", registeredAfter.GetProperty("message").GetString()!, StringComparison.Ordinal);
+        var after = registeredAfter.GetProperty("message").GetString()!;
+        Assert.Contains("which starts", after, StringComparison.Ordinal);
+        Assert.DoesNotContain("dropped by retention", after, StringComparison.Ordinal);
+        Assert.DoesNotContain("no Query Store sample has been stored yet", after, StringComparison.Ordinal);
     }
 
     /// <summary>

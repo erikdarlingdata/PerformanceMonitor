@@ -59,14 +59,23 @@ public sealed class DarlingMcpPgIoTools
     /// <summary>
     /// #7459: the status and finding for a window with no pg_stat_io activity. The collector stores cumulative counters and the read differences them,
     /// so two or more successful runs with no movement is a measurement (empty), and fewer than two is a window nobody measured (unavailable).
+    /// #12948: "no counter moved" also needs a window watched to its end, else the watched-range sentence stands in its place.
     /// </summary>
-    internal static (string Status, string Finding) EmptyWindowAnswer(CollectorRunFacts runFacts, int hoursBack)
+    internal static (string Status, string Finding) EmptyWindowAnswer(CollectorRunFacts runFacts, int hoursBack, McpWindowNotice notice)
     {
         var runs = runFacts.SuccessfulRunsInWindow ?? 0;
         if (runs >= CollectorRunFacts.RunsForDeltaBaseline)
         {
-            return ("empty", string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                $"No (backend_type, object, context) combination recorded read, write, extend or hit activity in this window: the pg_io_stats collector ran successfully {CountText.Plural(runs, "time")} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} and no counter moved between them."));
+            return ("empty", notice.QuietUnlessCut(
+                factual: string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"No (backend_type, object, context) combination recorded read, write, extend or hit activity in this window: the pg_io_stats collector ran successfully {CountText.Plural(runs, "time")} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}"),
+                coveredClaim: " and no counter moved between them."));
+        }
+
+        /* #12948: with no part of the window watched, the sentence says why (every run failed, no run, not registered yet). */
+        if (notice is { WatchSentence: { } sentence, EffectiveStart: null })
+        {
+            return ("unavailable", sentence + " This is a collection gap, not an all-clear: check collection health.");
         }
 
         return ("unavailable", string.Create(System.Globalization.CultureInfo.InvariantCulture,
@@ -125,13 +134,13 @@ public sealed class DarlingMcpPgIoTools
                    the collector took at least two snapshots in it. With fewer, nobody looked and the word is unavailable. */
                 var runFacts = await DarlingCollectorRunFactsReader.ReadAsync(
                     postgres, resolved.ServerId, "pg_io_stats", now.AddHours(-hours_back), now, cancellationToken);
-                var (emptyStatus, emptyFinding) = EmptyWindowAnswer(runFacts, hours_back);
 
                 /* #4966: the nothing-found word is an empty answer, so it carries the window floor under hints. #7459: the unavailable word
                    is the same read with nothing found, so it asks the same probe (emptyAnswer is about the rows, not the word): with no
                    row and no run in the window the notice then says the window was not covered, instead of hints that call it covered. */
                 var emptyNotice = await DarlingMcpWindowNotice.ReadForToolAsync(
                     postgres, "get_pg_io_stats", resolved.ServerName, now.AddHours(-hours_back), now, emptyAnswer: true, logger, cancellationToken);
+                var (emptyStatus, emptyFinding) = EmptyWindowAnswer(runFacts, hours_back, emptyNotice);
                 return await DarlingServerOfflineNote.UnavailableOrEmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, windowEnd, DarlingMcpWindowNotice.FinishEmpty(JsonSerializer.Serialize(new
                 {
                     server = resolved.DisplayName,

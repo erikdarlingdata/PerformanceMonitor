@@ -114,6 +114,42 @@ public sealed class PgQueryPageBehaviourTests
         Assert.All(ok.GetProperty("tables").EnumerateArray().Skip(1), t => Assert.Equal(1, t.GetInt32()));
     }
 
+    /// <summary>#12903: an answer with no statement statistics still holds the statement's waits, plans and findings, and the whole page draws them.</summary>
+    [Fact]
+    public void AStatementWithNoStatisticsInTheWindow_StillShowsItsOtherParts()
+    {
+        var r = Run("noStatistics");
+        foreach (var name in new[] { "empty", "unreadable", "neverCollected" })
+        {
+            var page = r.GetProperty(name);
+            Assert.Contains("No statistics.", Str(page, "head"));
+            var parts = page.GetProperty("parts");
+            Assert.Equal(0, parts.GetProperty("Duration and calls").GetInt32());
+            Assert.All(new[] { "Waits", "Plans", "Predicates", "Findings" }, part => Assert.Equal(1, parts.GetProperty(part).GetInt32()));
+            Assert.True(page.GetProperty("readPlans").GetBoolean());
+        }
+
+        // #12897: the card says where the statistics start, unless the collector never succeeded in the window.
+        Assert.Contains("Statistics start late.", Str(r.GetProperty("empty"), "head"));
+        Assert.DoesNotContain("Statistics start late.", Str(r.GetProperty("neverCollected"), "text"));
+
+        var none = r.GetProperty("notCollected");
+        Assert.Equal("This engine has no such statistics.", Str(none, "text"));
+        Assert.Empty(none.GetProperty("parts").EnumerateObject());
+    }
+
+    /// <summary>#12897: the note is about the statement statistics, so only the card that shows them carries it.</summary>
+    [Fact]
+    public void AStatementWhoseStatisticsStartInsideTheWindow_SaysSoInItsCard()
+    {
+        var r = Run("lateStart");
+        string[] Texts(string name) => [.. r.GetProperty(name).EnumerateArray().Select(t => t.GetString()!)];
+
+        Assert.Contains("pg-query-head", Assert.Single(Texts("withNote")));
+        Assert.True(r.GetProperty("children").GetInt32() > 1);
+        Assert.Equal(0, r.GetProperty("coveredWithNote").GetInt32());
+    }
+
     [Fact]
     public void AnEstimatedShapeWithNoDurations_ShowsNoZeroMilliseconds()
     {

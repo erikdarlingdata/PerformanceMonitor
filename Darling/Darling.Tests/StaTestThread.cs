@@ -31,7 +31,8 @@ using Xunit;
 /// <para>
 /// <b>Drain.</b> After each body the thread closes any window the body left open and runs the dispatcher to application-idle,
 /// so work one test queued does not run during the next. An exception thrown by queued work (a timer tick, a Loaded handler)
-/// does not end the thread and the process: it is handed to the test whose body or drain ran it.
+/// does not end the thread and the process: it is handed to the test whose body or drain ran it, together with the body's own failure when
+/// there is one (#13013).
 /// </para>
 /// <para>
 /// <b>Hang guard.</b> A body that does not return within <see cref="HangGuard"/> fails the calling test, naming it. The shared
@@ -619,15 +620,27 @@ internal sealed class StaHost
             }
 
             ApplicationThemeGuard.ObserveAfterBody(applicationExistedBefore);
-            error?.Throw();
+            Exception[] strays;
             lock (_strays)
             {
-                if (_strays.Count > 0)
-                {
-                    var strays = _strays.ToArray();
-                    _strays.Clear();
-                    throw new AggregateException("Work the test queued on the dispatcher threw while the shared STA thread ran it (#5602):", strays);
-                }
+                strays = _strays.ToArray();
+                _strays.Clear();
+            }
+
+            if (strays.Length == 0)
+            {
+                error?.Throw();
+            }
+            else if (error is null)
+            {
+                throw new AggregateException("Work the test queued on the dispatcher threw while the shared STA thread ran it (#5602):", strays);
+            }
+            else
+            {
+                /* The queued work's exception is often why the body failed, so neither hides the other (#13013). */
+                throw new AggregateException(
+                    "The test body failed, and work queued on the dispatcher threw while the shared STA thread ran it (#13013):",
+                    [error.SourceException, .. strays]);
             }
         }
         finally

@@ -231,7 +231,7 @@ public sealed class ViewerQueryStoreRegressionsDataStartLiveTests
     /* The banner the tab's own step raises for the probe's answer on the range the store was built for: the call
        ViewerServerTab.LoadQueryStoreRegressionsAsync makes, on a real banner control. Null when the banner is hidden. */
     private static string? Banner(Store store, DateTime? coverage) =>
-        QueryGridSeed.ReadBanner(banner => ViewerServerTab.ShowQueryStoreRegressionsDataStartAsync(banner, Task.FromResult(coverage), store.Start));
+        QueryGridSeed.ReadBanner(banner => ViewerServerTab.ShowQueryStoreRegressionsDataStartAsync(banner, Task.FromResult(coverage), store.Start, store.End));
 
     private sealed class Store : IAsyncDisposable
     {

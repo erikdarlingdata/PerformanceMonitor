@@ -77,10 +77,10 @@ public static class ViewerCommandDeadlines
     public static int CurrentInteractiveReadSeconds => FanOutReadSeconds(ViewerReadFanOut.CurrentWidth);
 
     /// <summary>
-    /// #8549: the deadline for the Query Store interval-table read of the grid and the slicer, whose cold first run is long. On the
+    /// #8549: the deadline for the Query Store interval-table read of the grid, the slicer and the regressions (#13010), whose cold first run is long. On the
     /// larger field store a cold 30-day read took 15.3 s (1.8 s warm), missed <see cref="InteractiveReadSeconds"/>, and the Viewer
     /// then paid 11 s more for the raw-history fallback. This lets a cold table read under about 22 s answer from the table. Only
-    /// the two table statements take it. It stays under the managed store's 60 s server ceiling.
+    /// the three table statements take it. It stays under the managed store's 60 s server ceiling.
     /// </summary>
     public const int QueryStoreTableReadSeconds = 25;
 

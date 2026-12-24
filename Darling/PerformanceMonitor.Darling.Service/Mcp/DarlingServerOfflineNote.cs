@@ -178,7 +178,7 @@ internal static class DarlingServerOfflineNote
     /// #6155: turns an <c>empty</c> <paramref name="answer"/> for an offline server into an <c>unavailable</c> one opening with
     /// <see cref="LeadAsync"/>'s sentence, because an all-clear built from missing data is not a true negative.
     /// With <paramref name="windowStartUtc"/> and a collection inside the window (#7724) it is
-    /// <see cref="McpHelpers.CollectedThroughStatus"/> instead. Any other answer, a server that is not offline, and a window
+    /// <see cref="McpHelpers.OfflineEmptyAnswer"/>'s answer instead. Any other answer, a server that is not offline, and a window
     /// ending at or before the newest collection come back unchanged. But with <paramref name="snapshotCollector"/> and
     /// <paramref name="windowStartUtc"/> (#9339), an <c>empty</c> answer for a server that is not offline gains
     /// <see cref="CollectionGapNote"/> when the window holds skipped slots or that collector's failed runs.
@@ -203,15 +203,28 @@ internal static class DarlingServerOfflineNote
             if (snapshotCollector is not null && windowStartUtc is { } start)
             {
                 var gaps = await DarlingCollectionGapReader.ReadAsync(postgres, serverId, snapshotCollector, start, windowEndUtc, cancellationToken);
-                return CollectionGapNote.Apply(answer, snapshotCollector, gaps);
+                /* #12948: a run that is missing leaves no failed row to count, so the watched-range rule speaks too.
+                   #13036: it can replace the message, so the counted gaps go on after it. */
+                var watched = await CollectorWatchReader.JudgeAsync(postgres, serverId, null, snapshotCollector, start, windowEndUtc, cancellationToken: cancellationToken);
+                return McpHelpers.WatchedStatus(CollectionGapNote.Apply(DarlingMcpWindowNotice.WithWatchSentence(answer, watched, windowEndUtc), snapshotCollector, gaps));
             }
 
-            return answer;
+            return McpHelpers.WatchedStatus(answer);
         }
 
         /* #7724: the window holds a collection (the server went quiet partway through it), so say what was collected through, not that nothing is known.
            A caller that does not pass its window start keeps the offline sentence. */
-        return McpHelpers.OfflineEmptyAnswer(lead, newest, windowEndUtc, windowStartUtc, OfflineInsteadOfEmpty(lead)) ?? answer;
+        /* #13030: the newest collection can be another collector's, so the verdict the replaced answer carries on its own one is kept. */
+        var (unwatched, watchedTo) = McpHelpers.WatchOfAnswer(answer);
+        if (unwatched is null && watchedTo is null && snapshotCollector is not null && windowStartUtc is { } from && newest >= from && newest < windowEndUtc)
+        {
+            var verdict = await CollectorWatchReader.JudgeAsync(postgres, serverId, null, snapshotCollector, from, windowEndUtc, cancellationToken: cancellationToken);
+            var notice = default(McpWindowNotice).Judged(verdict, windowEndUtc);
+            (unwatched, watchedTo) = McpHelpers.WatchOf(notice.WindowState, notice.TruncationNote, notice.EffectiveEnd);
+        }
+
+        return McpHelpers.OfflineEmptyAnswer(lead, newest, windowEndUtc, windowStartUtc, OfflineInsteadOfEmpty(lead), unwatched, watchedTo)
+            ?? McpHelpers.WatchedStatus(answer);
     }
 
     /// <summary>
@@ -223,7 +236,7 @@ internal static class DarlingServerOfflineNote
         NpgsqlDataSource postgres, int serverId, string displayName, DateTime windowEndUtc, string answer, CancellationToken cancellationToken)
     {
         var lead = await LeadAsync(postgres, serverId, displayName, windowEndUtc, cancellationToken, windowEndUtc);
-        return lead is null ? answer : OfflineInsteadOfEmpty(lead);
+        return lead is null ? McpHelpers.WatchedStatus(answer) : OfflineInsteadOfEmpty(lead);
     }
 
     /// <summary>The <c>unavailable</c> answer that replaces an offline server's empty read.</summary>

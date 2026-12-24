@@ -155,7 +155,8 @@ public sealed class TrendBucketingLiveTests
 
             /* A name the store never collected is answered about the NAME. */
             var missing = Root(await DarlingMcpTrendTools.GetFileIoTrend(postgres, ServerName, 1, "2026-03-04T11:00:00Z", database_name: "dbNope"));
-            Assert.Equal("empty", missing.GetProperty("status").GetString());
+            /* #12948: no run of the collector is logged for the range, so nothing was watched. */
+            Assert.Equal("unavailable", missing.GetProperty("status").GetString());
             Assert.Contains("'dbNope'", missing.GetProperty("message").GetString()!, StringComparison.Ordinal);
             Assert.Contains("get_file_io_stats lists them", missing.GetProperty("message").GetString()!, StringComparison.Ordinal);
 

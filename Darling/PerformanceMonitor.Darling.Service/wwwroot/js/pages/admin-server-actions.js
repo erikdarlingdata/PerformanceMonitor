@@ -15,7 +15,7 @@
    Self-contained: admin.js hands this file its helpers, so a change here never touches that file's tab code. */
 
 import { VIZ } from "../panels.js";
-import { el, mount, errorStrip, noticeStrip, captionStrip, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
+import { el, mount, showRefusal, errorStrip, noticeStrip, captionStrip, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
 
 /** The registry's engine word as the page says it: sqlserver is SQL Server and postgres is PostgreSQL. Any other value is shown as it came. */
 export function engineWord(engine) {
@@ -121,6 +121,8 @@ export function serverActionOutcome(res) {
 let status = null;
 let busy = false;
 let pending = null;
+/* What the last draw put at the top of the tab for the person to read next: the Turn on question, or a refusal (#13014). */
+let attentionNode = null;
 /* Every switch button on screen (#6310). A click while another change is in flight used to hit `if (busy) return;` and vanish with no
    message (4 of 5 back-to-back off/on cycles lost a click). Now the buttons are disabled the moment a change starts, so a click can
    never be taken and dropped, and a "Saving" line shows until the answer is in; a button drawn mid-save is born disabled. */
@@ -148,8 +150,11 @@ export async function buildServerActions(body, generation, ctx) {
   if (!ctx.isCurrent(generation)) return;
   switchButtons.clear();
   const nodes = [];
-  if (status) nodes.push(status.isError ? errorStrip(status.message) : noticeStrip(status.message));
-  if (pending) nodes.push(warningPanel(pending, ctx));
+  const statusStrip = status ? (status.isError ? errorStrip(status.message) : noticeStrip(status.message)) : null;
+  if (statusStrip) nodes.push(statusStrip);
+  const question = pending ? warningPanel(pending, ctx) : null;
+  if (question) nodes.push(question);
+  attentionNode = question || (status && status.isError ? statusStrip : null);
   const bad = ctx.failure(res);
   if (bad) return mount(body, nodes.concat([bad]));
   const data = res.data || {};
@@ -177,11 +182,13 @@ export async function buildServerActions(body, generation, ctx) {
 }
 
 /** Turning a switch ON asks first: what it lets an agent do, what it needs, and that it is journaled. */
-function ask(row, ctx) {
+async function ask(row, ctx) {
   if (busy) return;
   pending = { row };
   status = null;
-  ctx.repaint();
+  await ctx.repaint();
+  /* The button pressed can be far down the list, and the question is above it. */
+  showRefusal(attentionNode);
 }
 
 function warningPanel(p, ctx) {
@@ -210,7 +217,8 @@ async function change(row, enabled, ctx) {
   } finally {
     setBusy(false);
   }
-  ctx.repaint();
+  await ctx.repaint();
+  showRefusal(attentionNode);
 }
 
 /** Clears the last answer; admin.js calls it when the person leaves the tab. */

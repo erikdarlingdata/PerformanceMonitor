@@ -515,7 +515,8 @@ public sealed class DarlingMcpPgIndexUsageTools
            "nothing happened" otherwise); not_collected, decided above, stays bare. */
         var notice = await DarlingMcpWindowNotice.ReadAsync(
             () => DarlingMcpWindowNotice.Probe(postgres, UsageTable, serverName, start, end, cancellationToken),
-            start, end, UsageTable, emptyAnswer: true, logger: logger, cancellationToken: cancellationToken);
+            start, end, UsageTable, emptyAnswer: true, logger: logger, cancellationToken: cancellationToken,
+            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, UsageTable, serverName, start, end, logger, cancellationToken));
 
         var hints = new Dictionary<string, object?>
         {
@@ -531,6 +532,11 @@ public sealed class DarlingMcpPgIndexUsageTools
             hints["effective_start"] = notice.EffectiveStart;
             hints["window_truncated"] = notice.WindowTruncated;
             hints["truncation_note"] = notice.TruncationNote;
+            if (notice.WindowState is { } state)
+            {
+                hints["effective_end"] = notice.EffectiveEnd;
+                hints["window_state"] = state;
+            }
         }
 
         /* This "empty" branch cannot be reached today: snapshots are counted from the same rows the read walks, so two or more
@@ -539,8 +545,7 @@ public sealed class DarlingMcpPgIndexUsageTools
         {
             return await DarlingServerOfflineNote.EmptyAsync(postgres, serverId, displayName, end, McpHelpers.Status(
                 "empty",
-                McpHelpers.QuietUnlessCut(
-                    notice is { IsUnavailable: false, WindowTruncated: true }, notice.EffectiveStart,
+                notice.QuietUnlessCut(
                     factual: $"No indexes were recorded for {displayName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))} even though "
                         + "collection ran - at least two snapshots exist. Every index on every collected database is "
                         + "under the collector's 64 KB size floor, which is the state of a schema whose indexes are "

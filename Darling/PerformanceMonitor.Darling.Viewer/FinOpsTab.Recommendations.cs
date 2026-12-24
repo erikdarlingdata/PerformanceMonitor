@@ -26,6 +26,7 @@ public partial class FinOpsTab
     {
         /* #8115: while the read runs the sub-tab says so; empty headers under the caption are otherwise the same picture as no findings. */
         FinOpsRecommendationsCountIndicator.Text = FinOpsRecommendationsCountText.Loading;
+        FinOpsRecommendationsNoCostNote.Visibility = _server.MonthlyCostUsd > 0 ? Visibility.Collapsed : Visibility.Visible;
         FinOpsRecommendationsNoDataMessage.Visibility = Visibility.Collapsed;
         try
         {

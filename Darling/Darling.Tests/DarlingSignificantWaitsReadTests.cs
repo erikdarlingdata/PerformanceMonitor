@@ -75,12 +75,12 @@ public sealed class DarlingSignificantWaitsReadTests
 
             var quiet = await DarlingMcpHealthParserTools.GetSignificantWaits(postgres, ServerName, hours_back: 1);
             var quietDoc = JsonDocument.Parse(quiet);
-            Assert.Equal("empty", quietDoc.RootElement.GetProperty("status").GetString());
+            Assert.Equal("unavailable", quietDoc.RootElement.GetProperty("status").GetString());
             var quietText = quietDoc.RootElement.GetProperty("message").GetString()!;
-            /* #4966: the only capture is 48 hours old, so the one-hour window is not covered: the cut sentence, not "widen". */
+            /* #12948: the only capture is 48 hours old and no run is logged in the hour, so nobody watched it: that sentence, not "widen". */
             Assert.True(quietDoc.RootElement.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
-            Assert.StartsWith("No wait_info events were captured for ", quietText, StringComparison.Ordinal);
-            Assert.EndsWith(". " + McpHelpers.CutWindowNothingReadMessage, quietText, StringComparison.Ordinal);
+            Assert.StartsWith("The system_health_events collector did not run in this range", quietText, StringComparison.Ordinal);
+            Assert.EndsWith("so nothing was watched.", quietText, StringComparison.Ordinal);
 
             /* Same zero rows as the branch above, and it must NOT reach for the same word. */
             Assert.DoesNotContain("EVER", quietText, StringComparison.Ordinal);
@@ -98,11 +98,11 @@ public sealed class DarlingSignificantWaitsReadTests
             var gatedDoc = JsonDocument.Parse(gated);
             Assert.Equal("empty", gatedDoc.RootElement.GetProperty("status").GetString());
             var gatedText = gatedDoc.RootElement.GetProperty("message").GetString()!;
-            /* #4966: the only other capture is 48 hours old, so the 4-hour window is cut and the healthy claim gives way. */
+            /* #4966, #12948: the only other capture is 48 hours old and no run is logged in the window, so the healthy claim gives way. */
             Assert.True(gatedDoc.RootElement.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
             Assert.Contains("none was significant", gatedText, StringComparison.Ordinal);
             Assert.Contains("500", gatedText, StringComparison.Ordinal);
-            Assert.EndsWith(". " + McpHelpers.CutWindowNothingMessage, gatedText, StringComparison.Ordinal);
+            Assert.EndsWith("so nothing was watched.", gatedText, StringComparison.Ordinal);
             Assert.DoesNotContain("healthy answer", gatedText, StringComparison.Ordinal);
 
             /* The three empty messages are three different sentences, not one sentence three times. */

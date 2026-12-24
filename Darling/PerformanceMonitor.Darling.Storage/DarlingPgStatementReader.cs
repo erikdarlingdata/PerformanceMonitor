@@ -438,7 +438,7 @@ public static class DarlingPgStatementReader
         LEFT JOIN collect.pg_statement_text AS txt
                ON  txt.server_id = $1
                AND txt.queryid = ranked.queryid
-        ORDER BY ranked.total_exec_time_ms DESC
+        ORDER BY ranked.total_exec_time_ms DESC, ranked.queryid, ranked.database_id
         LIMIT $4
         """;
 
@@ -452,7 +452,7 @@ public static class DarlingPgStatementReader
                    /* #12244: like the window total, a window aggregate over every key grp kept (rows after the window start, sampler sleep out, execution time above zero, service statements only when $5), taken before the cap, so a writer that is not on the page still counts. */
                    bool_or(reports_wal) OVER () AS window_reports_wal
             FROM grp
-            ORDER BY total_ms DESC
+            ORDER BY total_ms DESC, queryid, database_id
             LIMIT $4
         ),
         """);
@@ -727,7 +727,7 @@ public static class DarlingPgStatementReader
             FROM per_db
             WHERE statement_fingerprint IS NOT NULL
             GROUP BY statement_fingerprint
-            ORDER BY SUM(total_ms) DESC
+            ORDER BY SUM(total_ms) DESC, statement_fingerprint
             LIMIT $4
         )
         SELECT
@@ -748,7 +748,7 @@ public static class DarlingPgStatementReader
         LEFT JOIN collect.pg_statement_text AS txt
                ON  txt.server_id = $1
                AND txt.queryid = grouped.any_queryid
-        ORDER BY grouped.total_exec_time_ms DESC
+        ORDER BY grouped.total_exec_time_ms DESC, grouped.statement_fingerprint
         """;
 
     /// <summary>#12050: the page for <see cref="PgTopFingerprintsSql"/>, <paramref name="limit"/> fingerprints, heaviest first. Empty when none ranks.</summary>
