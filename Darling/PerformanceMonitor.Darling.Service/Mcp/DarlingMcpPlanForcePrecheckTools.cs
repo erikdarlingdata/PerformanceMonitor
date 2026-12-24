@@ -724,14 +724,14 @@ public sealed class DarlingMcpPlanForcePrecheckTools
         }
 
         if (state is not null && CaptureGap(state) is { } gap)
-            unknown.Add(new Unknown(CheckForcedPlanCapture, gap + ", so whether this or another plan of the query is forced is as old as each plan's last run (query_store_stats): a force added, moved or removed since then is not seen"));
+            unknown.Add(new Unknown(CheckForcedPlanCapture, gap + ". Whether this or another plan of the query is forced can be as old as each plan's last run (query_store_stats): a force added, moved or removed since then may not be seen"));
 
         return (state, compareState);
 
         static string? CaptureGap(ForcePlanTargetState s) =>
             s.ForcedPlansCaptureFailure is { } failure ? $"the newest forced-plan capture was not read ({failure})"
             : s.ForcedPlansCapturedAtUtc is not { } at ? $"query_store_forced_plans holds no capture of this database for the {ForcePlanTargetState.Lookback.TotalHours:0} hours before as_of"
-            : s.ForcedPlansCaptureIsCut && !(s.PlanIsForced == true && s.PlanObservedAtUtc >= at) ? $"the newest forced-plan capture ({FormatTime(at)}) stopped at {QueryStoreForcedPlansCollector.MaxRowsPerDatabase} forced plans and does not list this plan"
+            : s.ForcedPlansCaptureIsCut && !(s.PlanIsForced == true && s.PlanObservedAtUtc >= at) ? $"the newest forced-plan capture ({FormatTime(at)}) stopped at {QueryStoreForcedPlansCollector.MaxRowsPerDatabase} forced plans, so it may not list every forced plan"
             : null;
     }
 

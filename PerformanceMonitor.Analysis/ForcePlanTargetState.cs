@@ -148,6 +148,13 @@ public sealed record ForcePlanTargetState(
         PlanObservedAtUtc is null && OtherForcedPlanObservedAtUtc is null &&
         ApcObservedAtUtc is null && EnablementObservedAtUtc is null;
 
+    /// <summary>#13012: a forced-plan capture shows neither this plan nor another one forced, and nothing else was observed. Whether a force of this
+    /// plan failed before is then as unknown as with an empty state.</summary>
+    [JsonIgnore]
+    public bool OnlyACaptureSaysUnforced =>
+        ForcedPlansCapturedAtUtc is not null && PlanIsForced == false && ForceFailureCount is null &&
+        OtherForcedPlanObservedAtUtc is null && ApcObservedAtUtc is null && EnablementObservedAtUtc is null;
+
     /// <summary>FORCE_LAST_GOOD_PLAN is ON for this target's database (case-insensitive on the stored
     /// spelling; false when unknown — an unknown enablement never changes the verb).</summary>
     [JsonPropertyName("apc_is_on")]

@@ -625,14 +625,18 @@ public static class FactRemediation
             return null;
 
         if (states.TryGetValue(ForcePlanTargetKey.Of(target), out var found) && found is not null && !found.IsEmpty)
-            return found.ForcedPlansCaptureFailure is null ? null : $"{StateNotReadPrefix} {CaptureNotReadNote(found)}";
+            return CaptureNote(found) is { } note ? $"{StateNotReadPrefix} {note}" : null;
 
         return $"{StateNotReadPrefix} unknown: {NoStateRowInLookback}. {CheckBeforeForcing}";
     }
 
-    /// <summary>#13012: the note for a target whose forced state could not be checked against the newest forced-plan capture.</summary>
-    private static string CaptureNotReadNote(ForcePlanTargetState state) =>
-        $"unknown: the newest forced-plan capture was not read ({state.ForcedPlansCaptureFailure}), so whether this or another plan of the query is forced is as old as each plan's last run. {CheckBeforeForcing}";
+    /// <summary>#13012: the note for a target whose forced-plan capture was not read, or is all that was observed. Null for any other state.</summary>
+    private static string? CaptureNote(ForcePlanTargetState state) =>
+        state.ForcedPlansCaptureFailure is { } failure
+            ? $"unknown: the newest forced-plan capture was not read ({failure}), so whether this or another plan of the query is forced is as old as each plan's last run. {CheckBeforeForcing}"
+        : state.OnlyACaptureSaysUnforced
+            ? $"unknown: {NoStateRowInLookback}, so whether a force of this plan failed before is not known. {CheckBeforeForcing}"
+        : null;
 
     /// <summary>The comment line that names a target the store's state blocks (#8542) starts with this.</summary>
     public const string NotEligiblePrefix = "-- NOT ELIGIBLE:";
@@ -1052,7 +1056,7 @@ public static class FactRemediation
             }
             else
             {
-                note = state.ForcedPlansCaptureFailure is null ? null : CaptureNotReadNote(state);
+                note = CaptureNote(state);
             }
 
             var detailed = ForcePlanBlockers(t, state);

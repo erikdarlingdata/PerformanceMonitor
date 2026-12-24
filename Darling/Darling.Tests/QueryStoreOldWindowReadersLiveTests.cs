@@ -383,7 +383,7 @@ public sealed class QueryStoreOldWindowReadersLiveTests
     }
 
     /// <summary>#13012: the bot's own read. Plan 50 ran unforced, and the capture shows that plan 51 is forced since. When the capture cannot be read
-    /// the bot stands down too, and the journal's audit read keeps that line as written.</summary>
+    /// the bot stands down too, and the journal's audit read keeps that line as written. A force that the capture no longer lists does not block.</summary>
     [Fact]
     public async Task ThePlanForceBot_RefusesAPlan_WhenTheCaptureShowsAnotherForced_OrCannotBeRead()
     {
@@ -393,11 +393,12 @@ public sealed class QueryStoreOldWindowReadersLiveTests
         await AddPlanCorrectionAsync(rig, 5, S.AddHours(1), "Off", null, ct);
         await AddCaptureAsync(rig, S.AddHours(3), ct, (5, 51));
 
+        await WriteAsync(rig, 10, S.AddHours(1), ct, forced: true);
         await AddCaptureAsync(rig, S.AddHours(3), ct, "qsB");
 
-        async Task<string[]> BlockersAsync(string database)
+        async Task<string[]> BlockersAsync(string database, long query = 5)
         {
-            var target = new ForcePlanTarget(database, 5, 50);
+            var target = new ForcePlanTarget(database, query, query * 10);
             var (states, reason) = await new PgPlanForceActionStore(rig.Postgres).TryGetTargetStatesAsync(ServerId, [target], S.AddHours(4), ct);
             Assert.NotNull(states);
             var blockers = ForcePlanBotPolicy.Blockers(target, states[ForcePlanTargetKey.Of(target)], reason, enablementIsCollected: true);
@@ -407,6 +408,7 @@ public sealed class QueryStoreOldWindowReadersLiveTests
         }
 
         Assert.Equal(["already_forced"], await BlockersAsync("qsA"));
+        Assert.Empty(await BlockersAsync("qsA", query: 10));
         /* qsB has a capture without a forced plan and nothing else, so whether a force of this plan failed before is not known. */
         Assert.Equal(["state_unavailable"], await BlockersAsync("qsB"));
         await ExecAsync(rig, "ALTER TABLE collect.query_store_forced_plans RENAME COLUMN force_failure_count TO renamed", null, ct);

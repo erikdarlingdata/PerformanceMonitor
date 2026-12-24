@@ -195,11 +195,9 @@ LEFT JOIN enablement AS en
 ORDER BY t.database_name, t.query_id, t.plan_id";
 
     /// <summary>
-    /// $1 server_id, $2 lookback start, $3 and $4 the target queries (database names and query ids, pairwise), $5 the newest
-    /// <c>collection_time</c> to read (infinity for "now"). Per target database that has a capture: its newest marker row (<c>plan_id</c>
-    /// NULL) with the capture's time and its number of forced plans, then that capture's forced plans of the target queries.
-    /// <c>is_forced_since</c> is a plan's newest <c>query_store_stats</c> row after the capture, NULL when it has none. MATERIALIZED so the newest
-    /// marker is found once per database, not once per forced-plan row of the lookback.
+    /// Per target database: its newest capture's marker row (<c>plan_id</c> NULL), then that capture's forced plans of the target queries ($3, $4).
+    /// <c>is_forced_since</c> is a plan's newest <c>query_store_stats</c> row after the capture. MATERIALIZED so the newest marker is found once per
+    /// database, not once per forced-plan row of the lookback.
     /// </summary>
     public const string ForcedPlanCaptureSql = @"
 WITH target_queries AS (
@@ -502,10 +500,9 @@ OR    EXISTS (SELECT 1 FROM target_queries AS t WHERE t.database_name = r.databa
     }
 
     /// <summary>
-    /// The stats state with the newest forced-plan capture of the database over it (#13012). The newer observation decides for this plan and
-    /// for the query's other forced plan: a stats row counts only when it is newer than the capture. SQL Server keeps one forced plan per
-    /// query, so when both are forced at different times the later force replaced the earlier one. A plan that a cut capture does not list
-    /// keeps its stats answer.
+    /// The stats state with the newest forced-plan capture of the database over it (#13012): a stats row counts only when it is newer than the
+    /// capture. SQL Server keeps one forced plan per query, so of two forced at different times the later force replaced the earlier one. A plan
+    /// that a cut capture does not list keeps its stats answer.
     /// </summary>
     private static ForcePlanTargetState WithCapture(ForcePlanTargetKey key, ForcePlanTargetState stats, ForcedPlanCapture capture)
     {

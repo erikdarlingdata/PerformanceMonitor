@@ -278,7 +278,7 @@ public static class ForcePlanBotPolicy
                     ? $"the forcing and automatic-plan-correction state read returned no row for plan {target.PlanId} of query {target.QueryId} in {target.Database}; an unattended force cannot proceed on an unknown engine state"
                     : $"{stateUnavailableReason.Trim()}. An unattended force cannot proceed on an unknown engine state"));
         }
-        else if (state.IsEmpty || OnlyACaptureSaysUnforced(state))
+        else if (state.IsEmpty || state.OnlyACaptureSaysUnforced)
         {
             blockers.Add(new ForcePlanBlocker(
                 ReasonStateUnavailable,
@@ -306,11 +306,6 @@ public static class ForcePlanBotPolicy
 
         return blockers;
     }
-
-    /// <summary>#13012: a forced-plan capture shows neither this plan nor another one forced, and nothing else was observed. Whether a force of this
-    /// plan failed before is then as unknown as with an empty state.</summary>
-    private static bool OnlyACaptureSaysUnforced(ForcePlanTargetState state) =>
-        state is { ForcedPlansCapturedAtUtc: not null, PlanIsForced: false, ForceFailureCount: null, OtherForcedPlanObservedAtUtc: null, ApcObservedAtUtc: null, EnablementObservedAtUtc: null };
 
     /// <summary>The blocker names, in order, for <see cref="Evaluate"/>'s <c>policyBlockers</c> — and
     /// the journal's <c>reasons</c> column. The evidence travels separately (<see cref="Evidence"/>) so
