@@ -274,6 +274,16 @@ const dropOlderDetached = () => {
   }
 };
 
+/** Forgets the plan cells inside `box`, whose content is about to be replaced without a new build of their grid (#13126). */
+export function releasePlanCells(box) {
+  for (const [key, set] of views) {
+    for (const draw of [...set]) {
+      if (box.contains(draw.host)) set.delete(draw);
+    }
+    if (set.size === 0) views.delete(key);
+  }
+}
+
 /* What every plan read answers (the web route's wrapper around the DarlingMcpPlanTools reads): JSON { <the key it was
    read by>, plan_xml, truncated } for a stored plan (`truncated` is decided on the server), or a status envelope
    ("unavailable" / "not_collected") when there is no plan, which arrives as kind "empty". */
