@@ -396,8 +396,8 @@ public sealed class QueryStoreRegressionsToolTests : IClassFixture<SharedDuckDbF
         await SeedAsync(asOf.AddDays(-3), executions: 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 5, queryId: 97);
         await SeedAsync(asOf.AddMinutes(-30), executions: 100, avgDurationUs: 1000, avgCpuUs: 1000, intervalId: 4, queryId: 97);
 
-        await SeedRunAsync("SUCCESS", baseNow.AddMinutes(-2));
-        await SeedRunAsync("PERMISSIONS", baseNow.AddMinutes(-1));
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, ServerName, "query_store", 80);
+        await SeedRunAsync("PERMISSIONS", DateTime.UtcNow);
 
         var live = Root(await McpQueryTools.GetQueryStoreRegressions(service, _serverManager, ServerName, 24));
         Assert.Equal("empty", live.GetProperty("status").GetString());
