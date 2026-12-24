@@ -86,6 +86,19 @@ internal static class StaThreadProbe
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool ReadProcessMemory(IntPtr process, ulong address, IntPtr buffer, nuint size, out nuint read);
 
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateTimerQueueTimer(out IntPtr timer, IntPtr queue, IntPtr callback, IntPtr parameter, uint dueMs, uint periodMs, uint flags);
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeleteTimerQueueTimer(IntPtr queue, IntPtr timer, IntPtr completion);
+
+    /* The timer below calls kernel32's ResumeThread itself, with the thread's handle as its parameter, so no managed code runs on the timer's thread. */
+    private static readonly IntPtr s_resumeThread = NativeLibrary.GetExport(NativeLibrary.Load("kernel32.dll"), "ResumeThread");
+    private const uint ResumeAfterMs = 250;
+    private const uint ExecuteOnlyOnce = 0x8;
+
     [DllImport("ntdll.dll")]
     private static extern IntPtr RtlLookupFunctionEntry(ulong controlPc, out ulong imageBase, IntPtr historyTable);
 
@@ -273,7 +286,7 @@ internal static class StaThreadProbe
     /// the live stack of a thread that has moved on reads garbage where a frame was, and over one that has exited reads freed memory;
     /// either is an access violation, which no managed handler catches and which ends the test host.
     /// </summary>
-    private static List<ulong> CaptureFrames(uint threadId, out string failure)
+    internal static List<ulong> CaptureFrames(uint threadId, out string failure)
     {
         var frames = new List<ulong>(MaxFrames);
         failure = "";
@@ -329,9 +342,21 @@ internal static class StaThreadProbe
             }
 
             Marshal.WriteInt32(context, ContextFlagsOffset, ContextControlInteger);
+
+            /* The rules above keep this thread from polling for a collection, but the runtime can also stop it from outside, at any managed
+               instruction in the window. A collection that starts there waits for the suspended thread when that one runs managed code, and this
+               thread, stopped by the same collection, never resumes it: the process stands still for good (a CI leg lost 28 minutes to it).
+               So a native timer resumes the thread when this method has not done so in time. */
+            if (!CreateTimerQueueTimer(out var timer, IntPtr.Zero, s_resumeThread, thread, ResumeAfterMs, 0, ExecuteOnlyOnce))
+            {
+                failure = "the timer that resumes the thread could not be started";
+                return frames;
+            }
+
             var suspended = SuspendThread(thread) != uint.MaxValue;
             var gotContext = false;
             var gotStack = false;
+            var heldToTheEnd = false;
             ulong rsp = 0;
             try
             {
@@ -346,8 +371,20 @@ internal static class StaThreadProbe
             {
                 if (suspended)
                 {
-                    _ = ResumeThread(thread);
+                    /* The count before this call: 0 when the timer got there first, so the registers and the stack may not belong together. */
+                    heldToTheEnd = ResumeThread(thread) != 0;
                 }
+
+                /* Ended here and not after the walk: a timer that fires late could undo a suspension the runtime itself made. The two calls next to
+                   each other leave a few instructions for that, against a freeze that is certain without the timer. INVALID_HANDLE_VALUE waits for
+                   a callback that is running, so the handle it uses is still open. */
+                _ = DeleteTimerQueueTimer(IntPtr.Zero, timer, new IntPtr(-1));
+            }
+
+            if (suspended && !heldToTheEnd)
+            {
+                failure = "the thread ran again before the read ended: a garbage collection stopped the read, or it took over 250 ms";
+                return frames;
             }
 
             if (!gotContext)

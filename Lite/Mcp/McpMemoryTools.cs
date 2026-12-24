@@ -304,6 +304,13 @@ public sealed class McpMemoryTools
                 })
             }, McpHelpers.JsonOptions);
 
+            /* #13021: rows with no event at medium or worse read as "no pressure", so the reply says how much of the range was watched. Darling's twin does the same. */
+            if (page.MediumOrWorseEvents == 0)
+            {
+                reply = McpHelpers.WithWatchVerdict(
+                    reply, await dataService.JudgeWatchedRangeAsync(resolved.ServerId, "memory_pressure_events", requestedStart, windowEnd, overRows: true), windowEnd);
+            }
+
             /* #11243: the page above is capped by rows (limit), not by bytes, so the default 200 rows of a busy week still ran past the
                32,768-byte response budget with no word of it. The newest events that fit are kept, whole events only, still oldest first
                (the page is the newest limit rows, so it is the oldest that go). budget_truncated and budget_note say so beside the

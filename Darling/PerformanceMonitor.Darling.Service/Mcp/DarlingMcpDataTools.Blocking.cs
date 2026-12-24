@@ -251,23 +251,28 @@ public sealed partial class DarlingMcpDataTools
                 var nothingLooked = NothingLooked(blockingWatch) && NothingLooked(deadlockWatch);
                 var emptyHints = JsonSerializer.SerializeToNode(emptyNotice.AsHints(), McpHelpers.JsonOptions) as JsonObject ?? new JsonObject();
                 emptyHints["windows"] = JsonSerializer.SerializeToNode(BlockingStatsWindows(blockingWatch, deadlockWatch), McpHelpers.JsonOptions);
+                var span = $"recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}";
+                var emptyTail = nothingLooked
+                    ? " This is NOT a clean bill of health. Blocked-process reports need the XE session running, or the DMV blocking snapshot collector enabled; check those before concluding this server does not block."
+                    : emptyNotice.WindowTruncated && emptyLoss is not null ? " Also, " + RingBufferLossAnswer.LostEventsClaim + "." : "";
+                /* #13036: a half that was watched keeps its zero beside the half that was not. */
+                var oneHalf = McpHelpers.OneHalfWatched(
+                    $"No blocking{(databases.IsAll ? "" : DarlingMcpBlockingTools.ForChosenDatabases(databases))} {span}", blockingWatch, $"No deadlocks {span}", deadlockWatch);
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, end,
                     McpHelpers.Status(
                         nothingLooked ? "unavailable" : "empty",
-                        emptyNotice.QuietUnlessCut(
+                        oneHalf is not null ? oneHalf + emptyTail : emptyNotice.QuietUnlessCut(
                             /* #5244: with a database filter only the blocking half was limited to it (deadlocks are not
                                split by database here), so the sentence says exactly that instead of "no blocking". */
                             factual: databases.IsAll
-                                ? $"No blocking or deadlocks recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}"
+                                ? $"No blocking or deadlocks {span}"
                                 : $"No blocking{DarlingMcpBlockingTools.ForChosenDatabases(databases)} "
-                                  + $"(and no deadlocks, which are not limited by database) recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
+                                  + $"(and no deadlocks, which are not limited by database) {span}",
                             /* #8146: a lossy window keeps the runs but not the all-clear; the lost events were never read. */
                             coveredClaim: emptyLoss is null
                                 ? ". The blocking collectors have run successfully for this server, so there was no blocking or deadlock in this window."
                                 : ". The blocking collectors have run successfully for this server, but " + RingBufferLossAnswer.LostEventsClaim + ".",
-                            tail: nothingLooked
-                                ? " This is NOT a clean bill of health. Blocked-process reports need the XE session running, or the DMV blocking snapshot collector enabled; check those before concluding this server does not block."
-                                : emptyNotice.WindowTruncated && emptyLoss is not null ? " Also, " + RingBufferLossAnswer.LostEventsClaim + "." : ""),
+                            tail: emptyTail),
                         RingBufferLossAnswer.WithLoss(emptyHints, emptyLoss)), cancellationToken, start);
             }
 

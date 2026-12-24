@@ -50,6 +50,9 @@ internal readonly record struct McpWindowNotice(string? EffectiveStart, bool Win
     internal string QuietUnlessCut(string factual, string coveredClaim, string tail = "") =>
         McpHelpers.QuietUnlessCut(WindowTruncated, EffectiveStart, factual, coveredClaim, tail, WatchSentence);
 
+    /// <summary><see cref="McpHelpers.WithWatchSentence"/> over this notice.</summary>
+    internal string AfterText(string text) => McpHelpers.WithWatchSentence(text, WatchSentence, EffectiveStart);
+
     /// <summary>
     /// <see cref="QuietUnlessCut"/> over a finished text whose claim starts right after <paramref name="factualEnd"/> (#12948). A text
     /// without those words is returned as it is.
@@ -391,8 +394,8 @@ internal static class DarlingMcpWindowNotice
 
     /// <summary>
     /// #12948: an empty <paramref name="answer"/> with the sentence of a <paramref name="verdict"/> that is not an all-clear at the end of its
-    /// <c>message</c>, and that verdict's window keys in <c>hints</c>. An all-clear returns the answer as it was. Lite's twin is
-    /// <c>McpQueryTools.WithWatchSentence</c>.
+    /// <c>message</c>, and that verdict's window keys in <c>hints</c>. An all-clear returns the answer as it was. A range of which
+    /// nothing was watched or held gets the sentence alone (#13036). Lite's twin is <c>McpQueryTools.WithWatchSentence</c>.
     /// </summary>
     internal static string WithWatchSentence(string answer, WatchVerdict verdict, DateTime windowEnd)
     {
@@ -401,8 +404,9 @@ internal static class DarlingMcpWindowNotice
             return answer;
         }
 
-        node["message"] = $"{node["message"]?.GetValue<string>().TrimEnd()} {verdict.Sentence}".TrimStart();
-        node["hints"] = (JsonNode)AttachToHints(node["hints"] as JsonObject ?? new JsonObject(), default(McpWindowNotice).Judged(verdict, windowEnd));
+        var notice = default(McpWindowNotice).Judged(verdict, windowEnd);
+        node["message"] = string.IsNullOrEmpty(notice.EffectiveStart) ? verdict.Sentence : $"{node["message"]?.GetValue<string>().TrimEnd()} {verdict.Sentence}".TrimStart();
+        node["hints"] = (JsonNode)AttachToHints(node["hints"] as JsonObject ?? new JsonObject(), notice);
         return node.ToJsonString(McpHelpers.JsonOptions);
     }
 
@@ -456,23 +460,15 @@ internal static class DarlingMcpWindowNotice
     /// <summary>The keys a payload ends on when it has them.</summary>
     private static readonly string[] TrailingKeys = [BaselineDiscontinuities.PayloadKey, "collection_caveats"];
 
-    /// <summary>The reads the web does not list, and the collector table each one windows on (both on <c>collection_time</c>).</summary>
-    internal static readonly System.Collections.Generic.IReadOnlyDictionary<string, string> UnlistedTableByRead =
-        new System.Collections.Generic.Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["get_pg_cpu_utilization"] = "pg_cpu_utilization",
-        };
-
-    /// <summary>The table <paramref name="read"/> is named after in a notice: the web's table when it lists the read, else its own.</summary>
-    internal static string TableFor(string read) =>
-        WebDataStartNote.TableByRead.TryGetValue(read, out var table) ? table : UnlistedTableByRead[read];
+    /// <summary>The table <paramref name="read"/> is named after in a notice: the one the web lists for it.</summary>
+    internal static string TableFor(string read) => WebDataStartNote.TableByRead[read];
 
     /// <summary>
     /// The coverage probe source of <paramref name="read"/>: the one the WEB probes (<see cref="WebDataStartNote.TryGetReadSource"/>),
-    /// so a tool and its web page never name different starts (#4966), else the read's collector table.
+    /// so a tool and its web page never name different starts (#4966).
     /// </summary>
     internal static DataWindowFloor.Source SourceFor(string read) =>
-        WebDataStartNote.TryGetReadSource(read, out var source) ? source : DataWindowFloor.Source.ForCollectorTable(UnlistedTableByRead[read]);
+        WebDataStartNote.TryGetReadSource(read, out var source) ? source : DataWindowFloor.Source.ForCollectorTable(TableFor(read));
 
     /// <summary>
     /// <see cref="ReadAsync"/> for one tool over [<paramref name="requestedStart"/>, <paramref name="windowEnd"/>], on

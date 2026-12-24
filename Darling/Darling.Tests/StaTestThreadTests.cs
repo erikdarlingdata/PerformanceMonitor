@@ -409,6 +409,56 @@ public sealed class StaTestThreadTests
         }
     }
 
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    /// <summary>
+    /// The probe holds the thread it reads suspended for a moment. A garbage collection that starts in that moment waits for the thread when it is
+    /// running managed code, and the runtime stops the reading thread too, before it can let the other one go. The whole process then stood still
+    /// until its CI leg ran out of time. A failure here is a run that never ends.
+    /// </summary>
+    [Fact]
+    public void ReadingAThreadThatRunsManagedCode_WhileCollectionsRun_ComesBackEveryTime()
+    {
+        var stop = false;
+        var spinnerId = 0;
+        var spinner = new Thread(() =>
+        {
+            Volatile.Write(ref spinnerId, (int)GetCurrentThreadId());
+            while (!Volatile.Read(ref stop))
+            {
+                Thread.SpinWait(100);
+            }
+        }) { IsBackground = true };
+        var collector = new Thread(() =>
+        {
+            while (!Volatile.Read(ref stop))
+            {
+                GC.Collect(0);
+            }
+        }) { IsBackground = true };
+        spinner.Start();
+        collector.Start();
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref spinnerId) != 0, TimeSpan.FromSeconds(30)), "the spinning thread did not start");
+            var read = 0;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (watch.Elapsed < TimeSpan.FromSeconds(3) || (read == 0 && watch.Elapsed < TimeSpan.FromSeconds(60)))
+            {
+                read += StaThreadProbe.CaptureFrames((uint)Volatile.Read(ref spinnerId), out _).Count > 0 ? 1 : 0;
+            }
+
+            Assert.True(read > 0, "no read of the spinning thread's stack succeeded");
+        }
+        finally
+        {
+            Volatile.Write(ref stop, true);
+            spinner.Join(TimeSpan.FromSeconds(30));
+            collector.Join(TimeSpan.FromSeconds(30));
+        }
+    }
+
     [Fact]
     public void TheHangGuardsMessage_SaysABodyWhoseDispatcherNeverRunsOut_IsStillRunningWork()
     {
