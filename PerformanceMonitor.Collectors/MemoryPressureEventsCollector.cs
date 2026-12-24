@@ -158,7 +158,8 @@ SELECT /* PerformanceMonitorLite */
     /// </summary>
     internal const string MemoryStateKey = "memory_pressure_ring_position";
 
-    /// <summary>The instance start time at the last run whose read and write both succeeded. <see cref="MemoryStateKey"/> moves when a write fails.</summary>
+    /// <summary>The instance start time at the last run whose read and write both succeeded. <see cref="MemoryStateKey"/>
+    /// moves when a write fails.</summary>
     internal const string StartTimeStateKey = "memory_pressure_instance_start";
 
     /// <summary>1 when SQL Server restarted since the last successful run, so the ring buffer started empty (#13026).</summary>
