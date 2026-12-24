@@ -125,7 +125,7 @@ public static partial class PgTargetAdvice
                         : $"On this host it is {stated}" + (knob.Value <= PgTargetScorer.WorkMemBootValMb ? ", the shipped default." : ".")),
                 Remediation:
                     "Nothing to change on this value alone. If a spill finding appears, start from the statements it names " +
-                    "(the drill-down's pg_temp_spill_statements, or get_pg_top_queries) before the global knob.");
+                    "(the list of statements that wrote the most temp blocks, or get_pg_top_queries) before the global knob.");
         }
 
         return new AdviceBlock(
@@ -195,8 +195,8 @@ public static partial class PgTargetAdvice
 
         sb.Append(WorkMemStatement(knob, spill));
 
-        sb.Append(" The statements that wrote the most temp blocks in the window are in this finding's drill-down " +
-                  "(pg_temp_spill_statements, from pg_statement_stats.temp_blks_written); get_pg_top_queries lists them live.");
+        sb.Append(" The statements that wrote the most temp blocks in the window are listed with this finding " +
+                  "(from pg_statement_stats.temp_blks_written); get_pg_top_queries lists them live.");
 
         return sb;
     }

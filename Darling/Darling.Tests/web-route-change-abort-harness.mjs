@@ -90,7 +90,7 @@ const fetchLog = [];        // { at, url, signal, abortedAtStart, aborted }
 let slowReadMs = 140_000;
 const isSlow = (url) => url.includes("get_job_history") || url.includes("get_resource_use_by_tag") || (slowRegistry && url.includes("list_servers")) || (slowTrend && url.includes("get_server_trend")) || (slowFanout && url.includes("get_memory_grants")) || (slowDatabases && url.includes("/api/server-databases")) || (slowPanels && url.includes("/api/read/") && !url.includes("list_investigation_requests"));
 let slowPanels = false;     // a scenario sets this to leave every server panel read out
-let dailyEmpty = false;     // a scenario sets this: get_daily_summary_range answers "empty", and every second read (the calendar's month read) is held
+let dailyEmpty = false;     // a scenario sets this: get_daily_summary_range answers that no day was collected in the span, and every second read (the calendar's month read) is held
 let dailyReads = 0;
 let rangeBody = null;       // a scenario sets this: the body get_daily_summary_range answers with, whose last day is the read's to_date
 let slowTrend = false;      // a scenario sets this to leave the server page's trend reads out
@@ -104,7 +104,7 @@ const json = (body, status = 200) => ({ status, body });
 /* What a read answers once it is due. Anything a scenario does not name answers 500, as before. */
 const answerFor = (url) => {
   if (url.includes("/api/fleet")) return fleetBody ? json(fleetBody) : json({}, 500);
-  if (dailyEmpty && url.includes("get_daily_summary_range")) return json({ status: "empty", message: "No day collected in this span." });
+  if (dailyEmpty && url.includes("get_daily_summary_range")) return json({ status: "unavailable", message: "No day collected in this span.", hints: { collected_elsewhere: true } });
   if (rangeBody && url.includes("get_daily_summary_range")) return json(rangeBody);
   if (url.includes("get_resource_use_by_tag") && tagBody) return json(tagBody);
   if (url.includes("/api/read/list_servers")) return json({ servers: [{ server_name: "alpha", display_name: "alpha" }] });

@@ -731,6 +731,7 @@ FROM generate_series({FirstOwn}, {FirstOwn + count - 1}) AS q;", ct);
             if (!withBuiltDays)
                 await ExecAsync(connection, "DELETE FROM collect.query_store_top_daily; DELETE FROM collect.query_store_top_daily_built", ct);
 
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, "srv1", "query_store", End.AddHours(-72), End, ct);
             var module = await FilteredToolAnswerAsync(source, null, "dbo.nothing_matches_this", ct);
             var outcome = await FilteredToolAnswerAsync(source, "Exception", null, ct);
 

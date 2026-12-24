@@ -400,6 +400,17 @@
                                 <TextBlock Text="Manage Tags" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
+                        <Button x:Name="ManageQueryTagsSidebarButton" Click="ManageQueryTags_Click"
+                                Style="{StaticResource DarkButton}"
+                                Padding="8,5"
+                                Margin="0,8,0,0"
+                                ToolTip="Tag queries by hand or by rule">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE8EC;" FontFamily="Segoe MDL2 Assets" FontSize="12"
+                                           VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock Text="Manage Query Tags" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
                         <CheckBox x:Name="AdvancedWebAccessCheckBox" Click="AdvancedWebAccess_Click" Visibility="Collapsed"
                                   AutomationProperties.Name="Enable advanced web access"
                                   Style="{StaticResource DarkToggle}" Padding="8,5" Margin="0,8,0,0"
@@ -417,6 +428,15 @@
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="&#xE72E;" FontFamily="Segoe MDL2 Assets" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"/>
                                 <TextBlock Text="Web Access Groups" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="McpTokensSidebarButton" Click="McpTokens_Click"
+                                AutomationProperties.Name="List and revoke MCP tokens"
+                                Style="{StaticResource DarkButton}" Padding="8,5" Margin="0,8,0,0"
+                                ToolTip="Administrator: list and revoke personal MCP tokens">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE8D7;" FontFamily="Segoe MDL2 Assets" FontSize="12" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock Text="MCP Tokens" VerticalAlignment="Center"/>
                             </StackPanel>
                         </Button>
                         <Button AutomationProperties.AutomationId="OpenPlanViewerSidebarButton" AutomationProperties.Name="Open or paste an execution plan (independent of any server)" Click="OpenPlanViewerButton_Click"
@@ -490,7 +510,7 @@
 
                 <TextBlock x:Name="ServersHintText"
                            DockPanel.Dock="Bottom"
-                           Text="no servers registered: is the Darling service running?"
+                           Text="No servers yet. Is the Darling service running?"
                            Foreground="{DynamicResource ForegroundMutedBrush}"
                            TextWrapping="Wrap"
                            Margin="2,8,2,0"
@@ -767,6 +787,7 @@
                                             <MenuItem.Icon><TextBlock Text="&#x1F5D1;"/></MenuItem.Icon>
                                         </MenuItem>
                                         <Separator/>
+                                        <MenuItem Header="Manage _Query Tags..." Click="ManageQueryTags_Click"/>
                                         <MenuItem Header="_Manage Tags..." Click="ManageTags_Click">
                                             <MenuItem.Icon><TextBlock Text="&#x1F3F7;"/></MenuItem.Icon>
                                         </MenuItem>
@@ -860,7 +881,7 @@
                                      "Fleet Health" heading. A WrapPanel moves a control group to the next line instead of over its neighbour.
                                      Each group is one StackPanel so a label never wraps away from its box. -->
                                 <WrapPanel Margin="0,0,0,10">
-                                    <TextBlock Text="Fleet Health" FontSize="16" FontWeight="SemiBold"
+                                    <TextBlock Text="Fleet Overview" FontSize="16" FontWeight="SemiBold"
                                                Foreground="{DynamicResource ForegroundBrush}"
                                                VerticalAlignment="Center" Margin="0,0,12,0"/>
                                     <TextBlock Text="{Binding MonitoringText}" FontSize="11"
@@ -915,6 +936,7 @@
                                         <ComboBox x:Name="OverviewSortSelector" Width="120" VerticalAlignment="Center"
                                                   Style="{StaticResource DarkCombo}"
                                                   SelectionChanged="OverviewSortSelector_SelectionChanged">
+                                            <ComboBoxItem Content="Severity"/>
                                             <ComboBoxItem Content="CPU %"/>
                                             <ComboBoxItem Content="Name"/>
                                         </ComboBox>
@@ -929,7 +951,7 @@
                                         <StackPanel>
                                             <TextBlock Text="{Binding TotalServers}" Style="{StaticResource KpiValueText}"
                                                        Foreground="{DynamicResource ForegroundBrush}" HorizontalAlignment="Center"/>
-                                            <TextBlock Text="Enabled servers" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}"
+                                            <TextBlock Text="Servers" FontSize="10" Foreground="{DynamicResource ForegroundMutedBrush}"
                                                        HorizontalAlignment="Center"/>
                                         </StackPanel>
                                     </Border>
@@ -980,10 +1002,10 @@
                                                Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,0,10,0" VerticalAlignment="Center"/>
                                     <TextBlock FontSize="11" Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,16,0" VerticalAlignment="Center"
                                                Text="{Binding TotalBlockingText}"
-                                               ToolTip="{Binding TotalBlockingDetail}"/>
+                                               ToolTip="{Binding TotalBlockingTooltip}"/>
                                     <TextBlock FontSize="11" Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,16,0" VerticalAlignment="Center"
                                                Text="{Binding TotalDeadlocksText}"
-                                               ToolTip="{Binding DeadlockCoverageTooltip}"/>
+                                               ToolTip="{Binding TotalDeadlocksTooltip}"/>
                                     <!-- #3029: how much of the fleet the deadlock total beside it actually
                                          read. v_deadlocks is the SQL Server extended-event capture and
                                          nothing else, so on a PostgreSQL fleet that total is structurally
@@ -1015,7 +1037,7 @@
                                 <!-- (3) Worst-first "Needs Attention" ranking — problem servers only, opens
                                      the server's tab on click. Hidden and replaced by the all-clear line
                                      when the fleet is healthy (toggled in code-behind). -->
-                                <TextBlock Text="Needs Attention" FontSize="12" FontWeight="SemiBold"
+                                <TextBlock Text="Needs attention" FontSize="12" FontWeight="SemiBold"
                                            Foreground="{DynamicResource ForegroundBrush}" Margin="0,0,0,4"/>
                                 <!-- #6138: each row answers Invoke (an automation client opens the tab as a click does), takes
                                      the keyboard (Enter opens it) and is named for the server and why it needs attention. -->
@@ -1029,10 +1051,18 @@
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
                                             <Border Cursor="Hand" Padding="2,3" Margin="0,1"
-                                                    ToolTip="Open this server's tab"
                                                     Focusable="True"
                                                     MouseLeftButtonUp="FleetWorstServer_Click"
                                                     KeyDown="FleetWorstServer_KeyDown">
+                                                <!-- #12805: the row trims the reason, so the tooltip holds all of it. -->
+                                                <Border.ToolTip>
+                                                    <ToolTip MaxWidth="480">
+                                                        <StackPanel>
+                                                            <TextBlock Text="{Binding Reason}" TextWrapping="Wrap"/>
+                                                            <TextBlock Text="Open this server's tab" Margin="0,4,0,0"/>
+                                                        </StackPanel>
+                                                    </ToolTip>
+                                                </Border.ToolTip>
                                                 <Border.Style>
                                                     <Style TargetType="Border">
                                                         <Setter Property="Background" Value="Transparent"/>
@@ -1123,7 +1153,19 @@
                                             Margin="6"
                                             Width="300" MinHeight="210"
                                             Cursor="Hand"
-                                            MouseLeftButtonDown="OverviewCard_MouseLeftButtonDown">
+                                            MouseLeftButtonDown="OverviewCard_MouseLeftButtonDown"
+                                            ContextMenuOpening="OverviewCard_ContextMenuOpening">
+                                        <!-- #12805: the web card's Silence button, as the sidebar row's menu does it. -->
+                                        <Border.ContextMenu>
+                                            <ContextMenu>
+                                                <MenuItem Header="_Silence This Server" Tag="SilenceServer" Click="ServerContextMenu_Silence_Click">
+                                                    <MenuItem.Icon><TextBlock Text="&#x1F507;"/></MenuItem.Icon>
+                                                </MenuItem>
+                                                <MenuItem Header="_Unsilence" Tag="UnsilenceServer" Click="ServerContextMenu_Unsilence_Click">
+                                                    <MenuItem.Icon><TextBlock Text="&#x1F514;"/></MenuItem.Icon>
+                                                </MenuItem>
+                                            </ContextMenu>
+                                        </Border.ContextMenu>
                                         <Grid>
                                             <StackPanel Margin="16">
                                                 <!-- The dot is docked first so a long name cannot push it off the card; the name takes
@@ -1221,7 +1263,7 @@
 
                                                     <!-- CPU -->
                                                     <Ellipse Grid.Row="0" Grid.Column="0" Width="9" Height="9" Fill="{Binding CpuSeverityBrush}" VerticalAlignment="Center" Margin="0,2,6,2"/>
-                                                    <TextBlock Grid.Row="0" Grid.Column="1" Text="CPU:" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,2,8,2"/>
+                                                    <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding CpuLabel}" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,2,8,2"/>
                                                     <TextBlock Grid.Row="0" Grid.Column="2" Text="{Binding CpuDisplay}" FontSize="11" Foreground="{Binding CpuSeverityBrush}" FontWeight="SemiBold" Margin="0,2,8,2"/>
                                                     <TextBlock Grid.Row="0" Grid.Column="3" Text="{Binding CpuDetail}" ToolTip="{Binding CpuDetail}" Background="Transparent" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,2"/>
 
@@ -1293,9 +1335,9 @@
                                                     <!-- Database state (#7647): shown only when a database's state deviates from its expected state in both of the two newest
                                                          snapshots, the way the web fleet card's chip is. A Critical state (SUSPECT, RECOVERY_PENDING, EMERGENCY) also bands the card. -->
                                                     <Ellipse Grid.Row="9" Grid.Column="0" Width="9" Height="9" Fill="{Binding DatabaseStateBrush}" VerticalAlignment="Center" Margin="0,2,6,2"
-                                                             Visibility="{Binding HasDatabaseStateDeviations, Converter={StaticResource BoolToVisibility}}"/>
+                                                             Visibility="{Binding ShowsDatabaseState, Converter={StaticResource BoolToVisibility}}"/>
                                                     <DockPanel Grid.Row="9" Grid.Column="1" Grid.ColumnSpan="3" LastChildFill="True"
-                                                               Visibility="{Binding HasDatabaseStateDeviations, Converter={StaticResource BoolToVisibility}}">
+                                                               Visibility="{Binding ShowsDatabaseState, Converter={StaticResource BoolToVisibility}}">
                                                         <TextBlock DockPanel.Dock="Left" Text="Database state:" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" Margin="0,2,8,2"/>
                                                         <TextBlock DockPanel.Dock="Left" Text="{Binding DatabaseStateDisplay}" FontSize="11" Foreground="{Binding DatabaseStateBrush}" FontWeight="SemiBold" Margin="0,2,8,2"/>
                                                         <TextBlock Text="{Binding DatabaseStateDetail}" ToolTip="{Binding DatabaseStateDetail}" Background="Transparent" FontSize="11" Foreground="{DynamicResource ForegroundMutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,2"/>
@@ -1381,7 +1423,7 @@
 
                 <!-- PerfCast (#10529): one server's CPU headroom projection, the same read and engine as get_headroom_projection.
                      Self-loading with its own server picker, beside Identity Capacity. -->
-                <TabItem x:Name="PerfCastTabItem" Header="PerfCast (projection)">
+                <TabItem x:Name="PerfCastTabItem" Header="PerfCast Projection">
                     <local:PerfCastTab x:Name="PerfCastContent" Margin="0,8,0,0"/>
                 </TabItem>
 
@@ -1674,7 +1716,7 @@
                     <TextBlock Text="No Servers Registered"
                                FontSize="24" FontWeight="Light"
                                Foreground="{DynamicResource ForegroundMutedBrush}" HorizontalAlignment="Center"/>
-                    <TextBlock Text="Click Add Server to register the first server. Once the Darling service is running, double-click it to open its dashboard."
+                    <TextBlock Text="Add a server. With the Darling service running, double-click it to open it."
                                FontSize="14" Foreground="{DynamicResource ForegroundMutedBrush}"
                                Margin="0,8,0,0" HorizontalAlignment="Center"
                                TextAlignment="Center" MaxWidth="480" TextWrapping="Wrap"/>

@@ -8,12 +8,14 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using NpgsqlTypes;
+using PerformanceMonitor.Alerting;
 using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
@@ -127,14 +129,22 @@ WHERE status = 'in_progress'
 
     private readonly PerformanceMonitor.Common.McpDataDetail _dataDetail;
     private readonly Func<string>? _webBaseUrl;
+    private readonly NpgsqlDataSource? _customAlertStore;
+    private readonly PostgresConfig? _postgresConfig;
+    private readonly PersonalTokenCommands _personalTokens;
 
     /// <param name="dataDetail">#7109: the <c>mcp.dataDetail</c> level the proposal commands' statement text follows (full unless told).</param>
     /// <param name="webBaseUrl">#7109: the web dashboard's public base URL (empty for no links), read per proposal command.</param>
+    /// <param name="customAlertStore">#12805: the restricted login's pool that custom alert rules are read with. Null when this deployment has none.</param>
     public DarlingCommandExecutor(NpgsqlDataSource postgres, IDarlingCommandHost host, string serviceInstance, ILogger? logger = null,
-        PerformanceMonitor.Common.McpDataDetail dataDetail = PerformanceMonitor.Common.McpDataDetail.Full, Func<string>? webBaseUrl = null)
+        PerformanceMonitor.Common.McpDataDetail dataDetail = PerformanceMonitor.Common.McpDataDetail.Full, Func<string>? webBaseUrl = null,
+        NpgsqlDataSource? customAlertStore = null, PostgresConfig? postgresConfig = null, PersonalTokenCommands? personalTokens = null)
     {
+        _postgresConfig = postgresConfig;
+        _personalTokens = personalTokens ?? new PersonalTokenCommands(null, null, null);
         _dataDetail = dataDetail;
         _webBaseUrl = webBaseUrl;
+        _customAlertStore = customAlertStore;
         _postgres = postgres ?? throw new ArgumentNullException(nameof(postgres));
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _serviceInstance = serviceInstance ?? throw new ArgumentNullException(nameof(serviceInstance));
@@ -358,6 +368,36 @@ WHERE status = 'in_progress'
                     command.TargetServerId!.Value, batchRequest, cancellationToken);
             }
 
+            case CommandKind.FetchAlertReadHealth:
+                var reading = AlertReadFailureCounter.Shared.ReadFor(command.TargetServerId!.Value.ToString(CultureInfo.InvariantCulture));
+                return new CommandOutcome(true, "alert read health fetched",
+                    JsonSerializer.Serialize(Mcp.DarlingMcpDataTools.AlertReadHealthBlock(reading), McpHelpers.JsonOptions));
+
+            case CommandKind.TestCustomAlertRule:
+            {
+                /* The web route's tool method, so the viewer's answer cannot differ from the web's (#12805). A rule's metric is read only with
+                   the restricted login the evaluator uses, never with this executor's own pool. */
+                if (_customAlertStore is null)
+                {
+                    return new CommandOutcome(true, "no login for custom alerts", JsonSerializer.Serialize(
+                        new { status = "error", message = "This deployment has no web login to read custom alert rules with, so they are neither tested nor evaluated." },
+                        McpHelpers.JsonOptions));
+                }
+
+                TestCustomAlertRuleArgs.TryParse(command.ArgsJson, out var testRuleId, out var testDefinition);
+                var tested = await Mcp.DarlingMcpCustomAlertTools.TestCustomAlertRule(_customAlertStore, testRuleId, testDefinition);
+                return new CommandOutcome(true, "alert rule tested", tested);
+            }
+
+            case CommandKind.FetchStoreHost:
+                return new CommandOutcome(true, "store host fetched",
+                    await Mcp.DarlingMcpStoreHostTools.GetStoreHost(_postgres, _postgresConfig, StoreHostProfileCache.Shared,
+                        Mcp.StoreProcessOwnership.Shared, cancellationToken: cancellationToken));
+
+            case CommandKind.FetchDailyHealthReport:
+                return new CommandOutcome(true, "daily health report built",
+                    await Mcp.DarlingMcpDailyReportTools.GetDailyHealthReportWithin(_postgres, date: null, responseByteBudget: null, cancellationToken));
+
             case CommandKind.FetchActiveQueries:
                 /* Worker-delegated like fetch_plan (needs the target's LIVE connection to read the running-request
                    DMVs). Takes NO args — the target_server_id on the command row is the whole request; the host
@@ -430,6 +470,16 @@ WHERE status = 'in_progress'
                     result.Status, result.Code); /* the type matched the fixed list; no caller text is logged */
                 return new CommandOutcome(result.Succeeded, result.Code ?? result.Status, result.ToJson().ToJsonString());
             }
+
+            case CommandKind.ListPersonalTokens:
+                return PersonalTokenCommands.TryParseList(command.ArgsJson, out var listKey)
+                    ? await _personalTokens.ListAsync(listKey, cancellationToken)
+                    : new CommandOutcome(false, "invalid args_json", ErrorJson("invalid args_json"));
+
+            case CommandKind.RevokePersonalToken:
+                return PersonalTokenCommands.TryParseRevoke(command.ArgsJson, out var tokenId)
+                    ? await _personalTokens.RevokeAsync(tokenId, command.RequestedBy ?? string.Empty, _logger, cancellationToken)
+                    : new CommandOutcome(false, "invalid args_json", ErrorJson("invalid args_json"));
 
             default:
                 return new CommandOutcome(false, "unknown command_type", ErrorJson("unknown command_type"));
@@ -635,6 +685,36 @@ WHERE status = 'in_progress'
                 return command.TargetServerId is int
                     ? new CommandPlan(CommandKind.FetchActiveQueries, null, null, "active queries fetched", null)
                     : Fail("fetch_active_queries requires target_server_id");
+
+            case PersonalTokenCommands.ListType:
+                /* #12805: an administrator's token list. The arguments hold the key the answer is sealed with. */
+                return PersonalTokenCommands.TryParseList(command.ArgsJson, out _)
+                    ? new CommandPlan(CommandKind.ListPersonalTokens, null, null, "personal tokens listed", null)
+                    : Fail("list_personal_tokens needs args_json {key}");
+
+            case PersonalTokenCommands.RevokeType:
+                /* #12805: requested_by is the administrator who is recorded as the revoker. */
+                return PersonalTokenCommands.TryParseRevoke(command.ArgsJson, out _) && UndoPlanChangeArgs.LoginIsValid(command.RequestedBy)
+                    ? new CommandPlan(CommandKind.RevokePersonalToken, null, null, "personal token revoked", null)
+                    : Fail("revoke_personal_token needs args_json {token_id} and requested_by");
+
+            case "fetch_alert_read_health":
+                /* #12805: answered from this process's memory, so no connection to the monitored server. */
+                return command.TargetServerId is int
+                    ? new CommandPlan(CommandKind.FetchAlertReadHealth, null, null, "alert read health fetched", null)
+                    : Fail("fetch_alert_read_health requires target_server_id");
+
+            case "test_custom_alert_rule":
+                /* #12805: reads the store only; no target server. */
+                return TestCustomAlertRuleArgs.TryParse(command.ArgsJson, out _, out _)
+                    ? new CommandPlan(CommandKind.TestCustomAlertRule, null, null, "alert rule tested", null)
+                    : Fail("test_custom_alert_rule args_json was missing or malformed");
+
+            case "fetch_store_host":
+                return new CommandPlan(CommandKind.FetchStoreHost, null, null, "store host fetched", null);
+
+            case "fetch_daily_health_report":
+                return new CommandPlan(CommandKind.FetchDailyHealthReport, null, null, "daily health report built", null);
 
             default:
                 return Fail("unknown command_type");
@@ -1243,6 +1323,27 @@ public enum CommandKind
     /// the host, running the shared Active Queries collector's query) and return the rows in result_json. Read-only.</summary>
     FetchActiveQueries,
 
+    /// <summary><c>fetch_alert_read_health</c> (#12805): this service's alert read counts for one server, as
+    /// <c>get_collection_health</c> gives them, in result_json. Read-only.</summary>
+    FetchAlertReadHealth,
+
+    /// <summary><c>list_personal_tokens</c> (#12805): every personal MCP token, sealed to the requester.</summary>
+    ListPersonalTokens,
+
+    /// <summary><c>revoke_personal_token</c> (#12805): revokes one, and the MCP gate refuses it from then on.</summary>
+    RevokePersonalToken,
+
+    /// <summary><c>test_custom_alert_rule</c> (#12805): evaluate a saved or unsaved rule once, as the web's Test does, in result_json. Read-only.</summary>
+    TestCustomAlertRule,
+
+    /// <summary><c>fetch_store_host</c> (#12805): the monitoring store's host profile, as <c>get_store_host</c>
+    /// gives it, in result_json. Read-only; takes no server.</summary>
+    FetchStoreHost,
+
+    /// <summary><c>fetch_daily_health_report</c> (#12805): the Daily Health Report for the latest finished day, as
+    /// <c>get_daily_health_report</c> gives it, in result_json. Sends nothing.</summary>
+    FetchDailyHealthReport,
+
     /// <summary><c>test_hypothetical_index</c>: plan one stored statement twice on a PostgreSQL target — with and
     /// without a candidate index the planner can see but nothing builds — and report whether it would be used
     /// (#2612). Nothing is executed, nothing is written, and the experiment is undone before the call returns.</summary>
@@ -1253,6 +1354,36 @@ public enum CommandKind
 
     /// <summary>Bad arguments or an unknown command_type — report failed without touching the store.</summary>
     Fail,
+}
+
+/// <summary>The arguments of <c>test_custom_alert_rule</c> (#12805): the body <c>/api/alerts/test</c> takes, <c>{rule_id}</c> or <c>{definition}</c>.</summary>
+internal static class TestCustomAlertRuleArgs
+{
+    internal static bool TryParse(string? json, out long? ruleId, out string? definitionJson)
+    {
+        ruleId = null;
+        definitionJson = null;
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return false;
+        }
+
+        try
+        {
+            if (System.Text.Json.Nodes.JsonNode.Parse(json) is not System.Text.Json.Nodes.JsonObject obj)
+            {
+                return false;
+            }
+
+            ruleId = obj["rule_id"] is System.Text.Json.Nodes.JsonValue value && value.TryGetValue<long>(out var id) ? id : null;
+            definitionJson = obj["definition"]?.ToJsonString();
+            return ruleId is not null || definitionJson is not null;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
 }
 
 /// <summary>The arguments of <c>set_server_action</c> (#6269): <c>{action, enabled}</c>. Both are required and <c>enabled</c> must be a JSON boolean.

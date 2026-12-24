@@ -24,7 +24,7 @@ namespace PerformanceMonitorLite.Tests;
 /// #5558: the FinOps Recommendations sub-tab leaves the per-database findings of a database this node holds only as a
 /// secondary copy in an Availability Group to the primary. Idle databases are the rule the seeded store can drive end to
 /// end (the dev/test, TDE and compression rules read the monitored server live, so their filter is pinned on the helper
-/// they all call). The low IO latency rule keeps every database. A primary, stale snapshots and no snapshots skip nothing.
+/// they all call). The low I/O latency rule keeps every database. A primary, stale snapshots and no snapshots skip nothing.
 /// </summary>
 public sealed class FinOpsSecondaryReplicaTests : IClassFixture<SharedDuckDbFixture>
 {

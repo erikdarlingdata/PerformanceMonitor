@@ -174,8 +174,8 @@ public partial class FinOpsTab
         AddFinOpsLockingDetailRow(FinOpsLockingDetailCounters, "Lock Escalations", row.IndexLockPromotionCount.ToString("N0"));
         AddFinOpsLockingDetailRow(FinOpsLockingDetailCounters, "Page Latch Wait Count", row.PageLatchWaitCount.ToString("N0"));
         AddFinOpsLockingDetailRow(FinOpsLockingDetailCounters, "Page Latch Wait (ms)", row.PageLatchWaitInMs.ToString("N0"));
-        AddFinOpsLockingDetailRow(FinOpsLockingDetailCounters, "Page IO Latch Wait Count", row.PageIoLatchWaitCount.ToString("N0"));
-        AddFinOpsLockingDetailRow(FinOpsLockingDetailCounters, "Page IO Latch Wait (ms)", row.PageIoLatchWaitInMs.ToString("N0"));
+        AddFinOpsLockingDetailRow(FinOpsLockingDetailCounters, "Page I/O Latch Wait Count", row.PageIoLatchWaitCount.ToString("N0"));
+        AddFinOpsLockingDetailRow(FinOpsLockingDetailCounters, "Page I/O Latch Wait (ms)", row.PageIoLatchWaitInMs.ToString("N0"));
 
         ShowFinOpsLockingView(FinOpsLockingLevel.Detail);
     }

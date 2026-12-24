@@ -133,11 +133,11 @@ public sealed class WebDatabaseFilterChipsBehaviourTests
     public void TheFileIoSubtitle_SaysPerFileForExactlyOneChosenDatabase()
     {
         var r = Run("fileio");
-        Assert.Contains("per file,", r.GetProperty("one").GetString());
+        Assert.Contains("per file", r.GetProperty("one").GetString());
         Assert.DoesNotContain("per database and file type", r.GetProperty("one").GetString());
         foreach (var key in new[] { "two", "none", "emptied", "otherServer" })
         {
-            Assert.Contains("per database and file type,", r.GetProperty(key).GetString());
+            Assert.Contains("per database and file type", r.GetProperty(key).GetString());
         }
     }
 

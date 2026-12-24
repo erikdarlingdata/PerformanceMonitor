@@ -166,6 +166,7 @@ public sealed class QueryStoreAbortsLiveTests
         {
             await RegisterServerAsync(seed, ct);
             await InsertAsync(seed, Db, 3, 31, 1, Anchor.AddMinutes(1), Anchor, 500, 1_000_000, "Regular", ct);
+            await WindowFloorLiveHarness.SeedWatchedAsync(seed, ServerName, "query_store", End.AddHours(-24), End, ct);
         }
 
         using (var zero = await ReadAsync(postgres, ct))

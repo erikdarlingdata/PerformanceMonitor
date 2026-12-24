@@ -54,6 +54,12 @@ public partial class AddMultipleServersDialog : Window
     /// <summary>Number of rows that failed to build/add (per-row errors; the batch continues past them).</summary>
     public int FailedCount { get; private set; }
 
+    /// <summary>Number of lines the last Add could not read (#12969).</summary>
+    public int UnreadCount { get; private set; }
+
+    /// <summary>The profile an earlier Add of this window made, so the next Add with the same credentials uses it (#12969).</summary>
+    private (string Credentials, string ProfileId)? _madeProfile;
+
     public AddMultipleServersDialog(ServerManager serverManager, ProfileManager profileManager)
     {
         InitializeComponent();
@@ -362,7 +368,7 @@ public partial class AddMultipleServersDialog : Window
         // PlanAdditions then decides which built rows are added, skipped as duplicates, or collided.
         var built = new List<(BulkServerParseLine Line, ServerConnection Server)>();
         int failed = 0;
-        string? firstBuildError = null;
+        var notAdded = new Dictionary<int, string>();
 
         foreach (var line in result.Servers)
         {
@@ -370,8 +376,7 @@ public partial class AddMultipleServersDialog : Window
             if (server == null)
             {
                 failed++;
-                firstBuildError ??= buildError;
-                MarkRow(line.LineNumber, "Failed: " + buildError);
+                notAdded[line.LineNumber] = "Failed: " + buildError;
                 continue;
             }
             built.Add((line, server));
@@ -383,25 +388,16 @@ public partial class AddMultipleServersDialog : Window
         int collided = plan.Collisions.Count;
         foreach (var (line, holder) in plan.Collisions)
         {
-            MarkRow(line.LineNumber, CollisionRowStatus(holder));
+            notAdded[line.LineNumber] = CollisionRowStatus(holder);
         }
 
-        // (3) Zero survivors → no profile created (no orphan secret).
-        if (toAdd.Count == 0)
+        // (3) Create the ONE shared credential profile (SQL / SP only) when at least one new row survives, so no secret is orphaned.
+        var credentials = string.Join('\0', shared.AuthType, shared.Username, shared.Secret, shared.AzureClientId, shared.AzureTenantId, shared.NewProfileName);
+        if (shared.CreateProfile && toAdd.Count > 0 && _madeProfile is { } made && made.Credentials == credentials)
         {
-            AddedCount = 0;
-            SkippedCount = skipped;
-            CollidedCount = collided;
-            FailedCount = failed;
-            var collidedPart = collided > 0 ? $", {collided} collided" : string.Empty;
-            StatusText.Text = firstBuildError != null
-                ? $"No servers added: {firstBuildError}."
-                : $"No new servers to add ({CountText.Plural(skipped, "duplicate")} skipped{collidedPart}).";
-            return;
+            foreach (var (_, server) in toAdd) server.CredentialProfileId = made.ProfileId;
         }
-
-        // (4) Create the ONE shared credential profile (SQL / SP only), now that ≥1 new row survives.
-        if (shared.CreateProfile)
+        else if (shared.CreateProfile && toAdd.Count > 0)
         {
             try
             {
@@ -416,6 +412,7 @@ public partial class AddMultipleServersDialog : Window
                     AzureTenantId = shared.AuthType == AuthenticationTypes.ServicePrincipal ? shared.AzureTenantId : null,
                 };
                 _profileManager.AddProfile(profile, shared.Username, shared.Secret);
+                _madeProfile = (credentials, profile.Id);
                 foreach (var (_, server) in toAdd) server.CredentialProfileId = profile.Id;
             }
             catch (Exception ex)
@@ -425,36 +422,69 @@ public partial class AddMultipleServersDialog : Window
             }
         }
 
-        // (5) Add each survivor; a per-row failure marks the row and continues the batch.
-        int added = 0;
+        // (4) Add each survivor; a per-row failure marks the row and continues the batch.
         foreach (var (line, server) in toAdd)
         {
             try
             {
                 _serverManager.AddServer(server, null, null);
-                added++;
+                AddedCount++;
             }
             catch (Exception ex)
             {
                 failed++;
-                MarkRow(line.LineNumber, "Failed: " + ex.Message);
+                notAdded[line.LineNumber] = "Failed: " + ex.Message;
             }
         }
 
-        AddedCount = added;
-        SkippedCount = skipped;
+        // Added and skipped lines leave the box, so they sum over every Add. The rest is counted again by the next Add.
+        SkippedCount += skipped;
         CollidedCount = collided;
         FailedCount = failed;
+        UnreadCount = result.Errors.Count;
 
-        if (added > 0)
+        if (notAdded.Count + result.Errors.Count > 0)
         {
-            DialogResult = true;
+            KeepNotAdded(result, notAdded);
+        }
+        else if (AddedCount > 0)
+        {
             Close();
-            return;
+        }
+        else
+        {
+            StatusText.Text = $"No new servers to add ({CountText.Plural(skipped, "duplicate")} skipped).";
+        }
+    }
+
+    /// <summary>Leaves in the box only the lines that were not added (#12969), each marked with its reason. A line that could not be
+    /// read gets its reason from the preview.</summary>
+    private void KeepNotAdded(BulkServerParseResult result, Dictionary<int, string> notAdded)
+    {
+        var left = result.Servers.Where(s => notAdded.ContainsKey(s.LineNumber))
+            .Select(s => (s.LineNumber, s.RawText, Reason: notAdded[s.LineNumber]))
+            .Concat(result.Errors.Select(e => (e.LineNumber, e.RawText, Reason: "")))
+            .OrderBy(l => l.LineNumber)
+            .ToList();
+        PasteBox.Text = string.Join(Environment.NewLine, left.Select(l => l.RawText));
+        RefreshPreview();
+        for (var i = 0; i < left.Count; i++)
+        {
+            if (left[i].Reason.Length > 0) MarkRow(i + 1, left[i].Reason);
         }
 
-        var notAddedCollided = collided > 0 ? $", {collided} collided" : string.Empty;
-        StatusText.Text = $"No servers added ({CountText.Plural(skipped, "duplicate")}{notAddedCollided}, {failed} failed).";
+        StatusText.Text = CountsText() + ". The lines left in the box were not added.";
+    }
+
+    /// <summary>What this window has done, for its status line and the main window's.</summary>
+    internal string CountsText()
+    {
+        var text = AddedCount > 0 ? $"Added {CountText.Plural(AddedCount, "server")}" : "No servers added";
+        if (SkippedCount > 0) text += $", skipped {CountText.Plural(SkippedCount, "duplicate")}";
+        if (CollidedCount > 0) text += $", {CollidedCount} collided";
+        if (FailedCount > 0) text += $", {FailedCount} failed";
+        if (UnreadCount > 0) text += $", {CountText.Plural(UnreadCount, "line")} could not be read";
+        return text;
     }
 
     private void MarkRow(int lineNumber, string status)

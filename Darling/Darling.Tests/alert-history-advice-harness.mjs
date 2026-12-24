@@ -215,7 +215,7 @@ try {
       const heads = main.all("th").map((th) => th.textContent);
       const at = (label) => heads.indexOf(label);
       for (const tr of bodyRows(main)) {
-        out.cells[tr.children[at("Metric")].textContent] = [tr.children[at("Value")].textContent, tr.children[at("Threshold")].textContent];
+        out.cells[tr.children[at("Alert Type")].textContent] = [tr.children[at("Value")].textContent, tr.children[at("Threshold")].textContent];
       }
       /* #7646: the CSV export writes the same dash for a state-only zero, and the raw stored number on every other row. */
       main.all("button").find((b) => b.textContent === "Export CSV").fire("click");
@@ -225,7 +225,7 @@ try {
       out.csv = {};
       for (const line of lines.slice(1)) {
         const f = line.split(",");
-        out.csv[f[csvHeads.indexOf("Metric")]] = [f[csvHeads.indexOf("Value")], f[csvHeads.indexOf("Threshold")]];
+        out.csv[f[csvHeads.indexOf("Alert Type")]] = [f[csvHeads.indexOf("Value")], f[csvHeads.indexOf("Threshold")]];
       }
     },
     async failedFetch() {

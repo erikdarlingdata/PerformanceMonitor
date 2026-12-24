@@ -186,6 +186,13 @@ public sealed class PgSessionCommentTagsLiveTests
             using var refusedDry = JsonDocument.Parse(await DarlingMcpQueryTagRuleTools.TestCore(store, null, "comment", "route=/cart*", cart, 100, SqlServer, 168, TimeProvider.System, c.Ct));
             Assert.Equal("comment_postgres_only", refusedDry.RootElement.GetProperty("refusal").GetString());
 
+            /* A rule whose server was removed can still be paused (#12968). Moving it to a SQL Server server is refused. */
+            var orphan = await store.InsertRuleAsync(QueryTagRuleField.Comment, "route=/old*", 30, true, cart, 99, "test", c.Ct);
+            using var paused = JsonDocument.Parse(await DarlingMcpQueryTagRuleTools.UpdateCore(store, orphan.Id, """{"enabled":false}""", c.Ct));
+            Assert.Equal("updated", paused.RootElement.GetProperty("status").GetString());
+            using var moved = JsonDocument.Parse(await DarlingMcpQueryTagRuleTools.UpdateCore(store, orphan.Id, $"{{\"server_id\":{SqlServer}}}", c.Ct));
+            Assert.Equal("comment_postgres_only", moved.RootElement.GetProperty("refusal").GetString());
+
             /* The collector keeps no per-request trace key, so a rule naming one is refused on create and on a dry run, on a PostgreSQL server too. */
             using var traceCreate = JsonDocument.Parse(await DarlingMcpQueryTagRuleTools.CreateCore(store, "comment", "traceparent=00-*", cart, 10, true, PgServer, "test", c.Ct));
             Assert.Equal("invalid", traceCreate.RootElement.GetProperty("status").GetString());

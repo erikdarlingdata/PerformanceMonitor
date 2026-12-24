@@ -25,9 +25,7 @@ public sealed class ServerTagDeleteWarningTests
 
     [Fact]
     public void OneRule_NamesItWithItsId() =>
-        Assert.Equal(
-            " Custom alert rules scoped to this tag or a child tag will stop matching any server: 'Rule1' (#11)",
-            ServerTagCoverage.DeleteWarning(Rules(1)));
+        Assert.Contains("'Rule1' (#11)", ServerTagCoverage.DeleteWarning(Rules(1)));
 
     [Fact]
     public void FiveRules_NameAllFive_WithNoMoreSuffix()

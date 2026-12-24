@@ -32,6 +32,15 @@ namespace PerformanceMonitor.Ui
         /// <see cref="DailyHealthBandCalculator.AvailableDrills"/>).</summary>
         public DailyHealthSignals Signals { get; init; }
 
+        /// <summary>#12805: the day's data is past the retention horizon and gone.</summary>
+        public bool Purged { get; init; }
+
+        /// <summary>#12805: <see cref="DailySummaryRetention.Note"/> for the day, or null for a collected one.</summary>
+        public string? DataNote { get; init; }
+
+        /// <summary>#12805: the short line the day detail shows for <see cref="DataNote"/>, whose text is its tooltip.</summary>
+        public string? ShortDataNote { get; init; }
+
         /// <summary>The day's top wait type (for the panel's key-metrics line).</summary>
         public string TopWaitType { get; init; } = string.Empty;
 
@@ -46,6 +55,10 @@ namespace PerformanceMonitor.Ui
 
         /// <summary>The day's peak/max block wait in ms (0 when unknown), shown on the panel's blocking reason.</summary>
         public long PeakBlockMs { get; init; }
+
+        /// <summary>Which part of the day was watched (#13018, <see cref="DailySummaryWatch.Sentence"/>), shown under the panel's
+        /// reasons. Null for a day watched whole.</summary>
+        public string? WatchSentence { get; init; }
     }
 
     /// <summary>Event args carrying a day-detail drill request: the clicked day plus which grid to jump to.

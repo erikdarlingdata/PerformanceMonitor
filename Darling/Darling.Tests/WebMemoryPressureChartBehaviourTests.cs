@@ -122,6 +122,19 @@ public sealed class WebMemoryPressureChartBehaviourTests
             && e.GetString()!.Contains("before collection began", StringComparison.Ordinal));
     }
 
+    /// <summary>#13021: a chart with nothing to draw says what was not watched in place of its own claim.</summary>
+    [Theory]
+    [InlineData("quietpartly", "was watched", 1)]
+    [InlineData("unwatched", "did not run in this range", 2)]
+    public void ARangeNotWatchedToItsEnd_TakesTheChartsClaimAway(string scenario, string said, int panelsWithIt)
+    {
+        var r = Run(scenario);
+        Assert.Empty(r.GetProperty("charts").EnumerateArray());
+        var empties = r.GetProperty("empties").EnumerateArray().Select(e => e.GetString()!).ToArray();
+        Assert.Equal(panelsWithIt, empties.Count(e => e.Contains(said, StringComparison.Ordinal)));
+        Assert.DoesNotContain(empties, e => e.Contains("healthy state", StringComparison.Ordinal) || e.Contains("reached medium pressure", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void ADataAnswerThatCarriesAWindowNote_DrawsItOnTheGrid_AndNotOnTheChart()
     {
@@ -139,6 +152,15 @@ public sealed class WebMemoryPressureChartBehaviourTests
         Assert.Contains(r.GetProperty("empties").EnumerateArray(), e => e.GetString()!.Contains("healthy state", StringComparison.Ordinal)
             && e.GetString()!.Contains("before collection began", StringComparison.Ordinal));
         Assert.Single(r.GetProperty("fetches").EnumerateArray());
+    }
+
+    [Fact]
+    public void AnAnswerThatReadNothing_IsNotShownAsNoPressure_OnEitherPanel()
+    {
+        var empties = Run("unavailable").GetProperty("empties").EnumerateArray().Select(e => e.GetString()!).ToArray();
+
+        Assert.Equal(2, empties.Length);
+        Assert.All(empties, e => Assert.StartsWith("Nothing was collected in this window", e, StringComparison.Ordinal));
     }
 
     [Fact]
@@ -166,9 +188,9 @@ public sealed class WebMemoryPressureChartBehaviourTests
         foreach (var title in new[] { "Plan Cache", "Plan Cache by Type" })
         {
             // The tab also draws a Plan Cache size trend over the window, whose heading is rightly just the range: look at the snapshot panels only.
-            var head = Assert.Single(heads, h => h.StartsWith(title + " newest snapshot", StringComparison.Ordinal));
-            Assert.Contains("newest snapshot in last 24 hours", head, StringComparison.Ordinal);
-            Assert.Contains("a moment, not the window", head, StringComparison.Ordinal);
+            var head = Assert.Single(heads, h => h.StartsWith(title + " latest snapshot", StringComparison.Ordinal));
+            Assert.Contains("latest snapshot", head, StringComparison.Ordinal);
+            Assert.DoesNotContain("last 24 hours", head, StringComparison.Ordinal);
         }
     }
 

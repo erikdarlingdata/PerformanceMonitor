@@ -88,7 +88,7 @@ public sealed class LiteMcpAnswerCountTextTests : IClassFixture<SharedDuckDbFixt
         var json = await McpHealthTools.GetCollectionLog(new LocalDataService(_duckDb), _serverManager, ServerName, hoursBack, 200);
         var root = JsonDocument.Parse(json).RootElement;
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal("unavailable", root.GetProperty("status").GetString());
         var message = root.GetProperty("message").GetString()!;
         Assert.StartsWith($"No collector runs recorded for {ServerName} {expected}", message, StringComparison.Ordinal);
         Assert.DoesNotContain("(s)", message, StringComparison.Ordinal);

@@ -210,7 +210,7 @@ function watchPlotWidth(host, draw, key, drawnW) {
  * spec: { points, xKey, series:[{key,label,color}], formatValue?, clampMax?, unit?, mode?, thresholds? }
  *   points     — array of row objects; each row[xKey] is a naive-UTC ISO string, each row[series.key] a number.
  *   clampMax   — cap the y-axis top at this value (percentage charts pass 100 so the domain never exceeds 100).
- *   unit       — a short y-axis unit caption ("%", "ms", "ms/s", ...).
+ *   unit       — a short y-axis unit caption ("%", "ms", "ms/sec", ...).
  *   mode       — "line" (default; plain polylines), "area" (each series filled to the baseline), "stacked"
  *                (series stacked on one another — the "parts of a whole over time" view; the y-domain is the
  *                per-bucket stack SUM), or "stacked-bar" (the same stack, drawn as a vertical bar per bucket
@@ -325,6 +325,8 @@ export function renderLineChart(spec) {
       : xStartMs(windowStart, windowEnd, Math.min(chartDataStart(), dataTMin)))
     : dataTMin;
   const tMax = hasWindow ? windowEnd : dataTMax;
+  /* #13022: set when the axis starts after the picked start, so a caller can say the picture leaves the early part out. */
+  const trimmedWindow = hasWindow && tMin > windowStart ? { windowStart, windowEnd, firstPoint: dataTMin } : null;
   const spanMs = tMax - tMin;
   const rowTimes = rows.map((p) => p.t.getTime());
   const gapMs = gapThresholdMs(rowTimes, gapSeamMs, bucketMs);
@@ -487,18 +489,22 @@ export function renderLineChart(spec) {
       scaleY2 = (v) => M.t + (1 - (v - s2.min) / (s2.max - s2.min)) * PLOT_H;
       for (let ti = 0; ti < s2.ticks.length; ti++) {
         const y = scaleY2(s2.ticks[ti]);
-        const label = svg("text", { x: plotRight + 8, y: y + 4, "text-anchor": "start", fill: normalizeColor(series2.color) });
+        const label = svg("text", { x: plotRight + 8, y: y + 4, "text-anchor": "start", style: "fill:" + normalizeColor(series2.color) });
         label.textContent = yLabels2[ti];
         axis.appendChild(label);
       }
       if (series2.unit && series2.unit !== "%" && !ticksCarryUnit(yLabels2)) {
-        axis.appendChild(unitCaption(series2.unit, plotRight + 8, "start", W, { fill: normalizeColor(series2.color) }, MENU_BTN_CLEAR_PX));
+        axis.appendChild(unitCaption(series2.unit, plotRight + 8, "start", W, { style: "fill:" + normalizeColor(series2.color) }, MENU_BTN_CLEAR_PX));
       }
     }
 
     root.appendChild(axis);
 
-    const xs = rows.map((p) => scaleX(p.t.getTime()));
+    /* #13035: the newest row before the axis is a bucket that reaches into the window, so it is drawn at the axis start; its tooltip keeps its own
+       time. A zoomed chart (windowExact) leaves its neighbour point outside the plot. */
+    const firstInside = rowTimes.findIndex((t) => t >= tMin);
+    const reachesIn = spec.windowExact === true ? -1 : (firstInside < 0 ? rows.length : firstInside) - 1;
+    const xs = rowTimes.map((t) => scaleX(reachesIn >= 0 && t === rowTimes[reachesIn] ? tMin : t));
 
     if (stackedBar) {
       /* Time-series stacked BAR: one vertical bar per bucket, segmented bottom-up by series using the same cumulative
@@ -511,8 +517,9 @@ export function renderLineChart(spec) {
       let barW;
       if (hasWindow && xs.length > 1) {
         let minGap = Infinity;
-        for (let i = 1; i < xs.length; i++) {
-          const g = xs[i] - xs[i - 1];
+        /* From the rows' own times: the bucket drawn at the axis start is closer to its neighbour than one bucket (#13035). */
+        for (let i = 1; i < rowTimes.length; i++) {
+          const g = ((rowTimes[i] - rowTimes[i - 1]) / spanMs) * plotW;
           if (g > 0 && g < minGap) minGap = g;
         }
         barW = Math.max(1, (isFinite(minGap) ? minGap : plotW / rows.length) * 0.7);
@@ -531,15 +538,20 @@ export function renderLineChart(spec) {
         const bucketPx = typeof bucketMs === "number" && Number.isFinite(bucketMs) && bucketMs > 0 && spanMs > 0 ? (bucketMs / spanMs) * plotW : 0;
         barW = Math.min(STACKED_BAR_MAX_PX, Math.max(STACKED_BAR_MIN_PX, bucketPx));
       }
+      const barX = (i) => Math.max(M.l, Math.min(M.l + plotW - barW, xs[i] - barW / 2));
+      /* #13035: the bucket drawn at the axis start takes the room before the next bar, and at least half a bar of the next one's place, so
+         neither covers the other. */
+      const edgeW = reachesIn >= 0 && reachesIn + 1 < rows.length ? Math.min(barW, Math.max(xs[reachesIn + 1] - barW / 2 - M.l, barW / 2)) : barW;
       for (let i = 0; i < rows.length; i++) {
-        const bx = Math.max(M.l, Math.min(M.l + plotW - barW, xs[i] - barW / 2));
+        const bx = reachesIn >= 0 && i === reachesIn + 1 ? Math.max(barX(i), M.l + edgeW) : barX(i);
+        const width = i === reachesIn ? edgeW : barX(i) + barW - bx;
         for (let k = 0; k < series.length; k++) {
           const yTop = plotY(stackTops[i][k]);
           const yBot = plotY(k === 0 ? 0 : stackTops[i][k - 1]);
           const h = yBot - yTop;
           if (h < 0.5) continue;
           root.appendChild(
-            svg("rect", { class: "series-bar", x: bx, y: yTop, width: barW, height: h, fill: normalizeColor(series[k].color) })
+            svg("rect", { class: "series-bar", x: bx, y: yTop, width, height: h, fill: normalizeColor(series[k].color) })
           );
         }
       }
@@ -691,7 +703,7 @@ export function renderLineChart(spec) {
           const hit = svg("line", { class: "annotation-hit", x1: mx, y1: M.t, x2: mx, y2: M.t + PLOT_H });
           const title = svg("title");
           const lbl = ev.label == null || ev.label === "" ? "" : String(ev.label);
-          title.textContent = layer.displayName + (lbl ? " · " + lbl : "") + " · " + t.toLocaleString();
+          title.textContent = layer.displayName + (lbl ? ", " + lbl : "") + ", " + t.toLocaleString();
           hit.appendChild(title);
           g.appendChild(hit);
           drawn++;
@@ -837,6 +849,7 @@ export function renderLineChart(spec) {
   const seedW = seedPlotW(widthKey);
   const plotHost = el("div", { class: "chart-plot", style: `height:${H}px` }, [buildPlot(seedW)]);
   const chart = el("div", { class: "chart" }, [plotHost]);
+  chart.trimmedWindow = trimmedWindow;
   chart.appendChild(tooltip);
   chart.appendChild(buildLegend((series2Spec ? allSeries.concat([{ key: series2Spec.key, label: series2Spec.label, color: series2Spec.color }]) : allSeries).map((s) => (swatchDash(s.key) ? { ...s, dash: swatchDash(s.key) } : s)), onSelect, legendHidden, onLegend));
   if (annotationKey.length) chart.appendChild(buildAnnotationLegend(annotationKey));
@@ -941,7 +954,7 @@ export function renderBarChart(spec) {
       const track = svg("rect", { class: drillable ? "bar-track drillable" : "bar-track", x: barLeft, y, width: barW, height: rowH, rx: 3 });
       const bar = svg("rect", { class: drillable ? "bar drillable" : "bar", x: barLeft, y, width: w, height: rowH, rx: 3, fill: color });
       const title = svg("title");
-      title.textContent = (d.label == null || d.label === "" ? "—" : String(d.label)) + " · " + valueTexts[i] + (drillable ? " · click to filter" : "");
+      title.textContent = (d.label == null || d.label === "" ? "—" : String(d.label)) + ", " + valueTexts[i] + (drillable ? ", click to filter" : "");
       bar.appendChild(title);
       if (drillable) {
         const fire = () => onSelect(d.drill);
@@ -1023,7 +1036,7 @@ export function renderPieChart(spec) {
     const drillable = !!(onSelect && d.drill);
     const path = svg("path", { class: drillable ? "pie-slice drillable" : "pie-slice", d: donutArc(cx, cy, rOuter, rInner, angle, angle + sweep), fill: normalizeColor(d.color) });
     const title = svg("title");
-    title.textContent = `${d.label} · ${formatValue(d.value)} (${Math.round((d.value / total) * 100)}%)` + (drillable ? " · click to filter" : "");
+    title.textContent = `${d.label}, ${formatValue(d.value)} (${Math.round((d.value / total) * 100)}%)` + (drillable ? ", click to filter" : "");
     path.appendChild(title);
     if (drillable) path.addEventListener("click", () => onSelect(d.drill));
     root.appendChild(path);
@@ -1132,8 +1145,8 @@ export function renderScatterChart(spec) {
       const title = svg("title");
       title.textContent =
         (d.label == null || d.label === "" ? "—" : String(d.label)) +
-        " · " + formatX(Number(d.x)) + " · " + formatY(Number(d.y)) +
-        (drillable ? " · click to filter" : "");
+        ", " + formatX(Number(d.x)) + ", " + formatY(Number(d.y)) +
+        (drillable ? ", click to filter" : "");
       dot.appendChild(title);
       if (drillable) dot.addEventListener("click", () => onSelect(d.drill));
       root.appendChild(dot);
@@ -1949,7 +1962,10 @@ export function zoomableLineChart(spec, id, scope) {
           draw();
         })
       : null;
+    host.trimmedWindow = chart.trimmedWindow || null;
     mount(host, [chip, chart]);
+    /* #13022: a panel whose note depends on the axis sets this, so a zoom and a reset reach the note too. */
+    if (host.onRedraw) host.onRedraw();
   };
   draw();
   return host;

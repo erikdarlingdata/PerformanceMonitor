@@ -110,6 +110,23 @@ public sealed class VacuumAdviceWebHarnessTests
         Assert.DoesNotContain(yellow, n => n.Contains("statistics views only", StringComparison.Ordinal));
     }
 
+    /// <summary>#13021: no advice over a range nobody watched is not "no recommendations".</summary>
+    [Fact]
+    public void AnEmptySection_SaysTheRangeWasNotWatched_AndAWatchedOneKeepsItsText()
+    {
+        const string Own = "No vacuum recommendations for this window.";
+        const string Sentence = "The pg_autovacuum_stats collector did not run in this range, so nothing was watched.";
+        object Empty(string state, string? note) => Payload(new { items = Array.Empty<object>(), window = new { state, note } });
+
+        var watched = Run(Empty("all_clear", null)).GetProperty("subtitle").GetString()!;
+        Assert.Contains(Own, watched, StringComparison.Ordinal);
+
+        var unwatched = Run(Empty("not_watched", Sentence)).GetProperty("subtitle").GetString()!;
+        Assert.DoesNotContain(Own, unwatched, StringComparison.Ordinal);
+        /* The page writes the collector's name in plain words. */
+        Assert.Equal(2, unwatched.Split("did not run in this range, so nothing was watched.").Length);
+    }
+
     [Fact]
     public void AnUntruncatedSection_SaysNothingAboutMoreTables_AndAFailedOneSaysWhy()
     {

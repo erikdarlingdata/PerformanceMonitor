@@ -24,8 +24,8 @@ export const COLUMNS = [
   /* The two prose columns keep a readable width (rec-text, app.css): at phone width the grid scrolls sideways inside its own box instead of
      squeezing the Detail text into a one-word-wide column that made a row about 280 px tall. */
   { key: "finding", label: "Finding", wrap: true, cellClass: () => "rec-text" },
-  { key: "detail", label: "Detail", wrap: true, cellClass: () => "rec-text" },
-  { key: "est_savings_usd_month", label: "Est. Savings ($/mo)", format: "int", nullKey: "est_savings_note" },
+  { key: "detail", label: "Detail", wrap: true, cellClass: () => "rec-text rec-detail" },
+  { key: "est_savings_usd_month", label: "Est. Savings ($/mo)", format: "int", nullKey: "est_savings_note", wrapHead: true, cellClass: () => "rec-savings" },
 ];
 
 function noticeText(n) {
@@ -48,14 +48,13 @@ export function checkedTable(checks, rows) {
 }
 
 export function displayRow(r, checked) {
-  /* An empty estimate reads as a dash with the reason (the same words as the desktop viewer's tooltip). */
-  const note = checked ? "This check gives no estimate" : "No estimate: set this server's Monthly Cost ($) in Admin > Servers.";
-  return { ...r, severity_sev: SEV[r.severity] ?? null, est_savings_note: r.est_savings_usd_month == null ? note : null };
+  /* An AWS check's empty estimate says so in its cell. A SQL Server one reads as a dash: the line above the table names the setting. */
+  return { ...r, severity_sev: SEV[r.severity] ?? null, est_savings_note: checked && r.est_savings_usd_month == null ? "This check gives no estimate" : null };
 }
 
 export const tab = {
   id: "recommendations",
-  label: "Recommendations",
+  label: "Cost Savings",
   build(server, ctx) {
     const body = el("div", {}, [loadingStrip()]);
     (async () => {
@@ -69,17 +68,17 @@ export const tab = {
         const rows = (data.recommendations || []).map((r) => displayRow(r, !!checks));
         const skipped = data.skipped_checks || [];
         const parts = rows.length ? [captionStrip(noticeText(rows.length))] : [];
-        if (!checks && data.monthly_cost_usd == null) parts.push(noticeStrip("Monthly cost not set for this server, so savings estimates are blank."));
+        if (!checks && data.monthly_cost_usd == null) parts.push(noticeStrip("Monthly cost not set, so savings estimates are blank. Set it in Admin, Servers."));
         /* Databases this server holds only as an availability group secondary copy are left to the primary's findings (#5558). */
         if (data.secondary_replica_note) parts.push(noticeStrip(data.secondary_replica_note));
-        if (skipped.length) parts.push(noticeStrip("Some checks could not run, so their findings are missing (not clean): " + skipped.join(", ") + "."));
+        if (skipped.length) parts.push(noticeStrip("Some checks could not run, so their findings are missing: " + skipped.join(", ") + "."));
         if (checks) parts.push(...checkLines(checks), ...checkedTable(checks, rows));
-        else parts.push(VIZ.table({ rows }, { rowsKey: "rows", columns: COLUMNS, emptyText: "No recommendations: nothing needs attention, or not enough has been collected yet." }));
+        else parts.push(VIZ.table({ rows }, { rowsKey: "rows", columns: COLUMNS, emptyText: "No recommendations, or not enough data yet." }));
         mount(body, parts);
       } catch (e) {
         if (e?.name !== "AbortError") mount(body, errorStrip("Could not render this tab: " + (e && e.message ? e.message : String(e))));
       }
     })();
-    return body;
+    return el("div", {}, [el("h3", { text: "Cost-Saving Recommendations" }), body]);
   },
 };

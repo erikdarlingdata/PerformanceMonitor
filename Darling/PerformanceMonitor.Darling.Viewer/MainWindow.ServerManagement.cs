@@ -359,10 +359,11 @@ public partial class MainWindow
             return;
         }
 
+        var scope = serverId.HasValue ? "" : " (all servers)";
         var failing = health.Where(h => h.HealthStatus == "FAILING" && !h.EngineGated).ToList();
         if (failing.Count > 0)
         {
-            CollectorHealthText.Text = $"Collectors: {failing.Count} erroring";
+            CollectorHealthText.Text = $"Collectors: {failing.Count} erroring{scope}";
             // #4635: the fixed OrangeRed (#FF4500) was 3.44:1 on Light's status bar, under WCAG AA's 4.5:1 text floor.
             /* #4679: a live reference, not a copy - a copy kept the old theme's colour after a theme switch until the next tick. No fallback: all three themes declare the key. */
             CollectorHealthText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "CriticalTextBrush");
@@ -378,7 +379,7 @@ public partial class MainWindow
                 tally = tally.Add(h.CollectorName, h.HealthStatus, h.ServerAlwaysOnOff, h.EngineGated);
             }
 
-            CollectorHealthText.Text = CollectorCountText.StatusBar(tally);
+            CollectorHealthText.Text = CollectorCountText.StatusBar(tally) + scope;
             CollectorHealthText.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, "ForegroundMutedBrush");
             /* #10317: no tooltip of its own, so the status bar part's style shows the whole count while the bar trims it. */
             CollectorHealthText.ClearValue(FrameworkElement.ToolTipProperty);
@@ -435,8 +436,8 @@ public partial class MainWindow
 
     // ── Server-row context menu (Toggle Favorite / Edit / Remove — no Connect/Disconnect) ─────
 
-    /// <summary>The <see cref="DarlingServer"/> behind a server-row context-menu click (mirrors Lite's resolver).</summary>
-    private static DarlingServer? GetServerFromContextMenu(object sender)
+    /// <summary>The <see cref="DarlingServer"/> behind a server-row or Overview-card context-menu click (mirrors Lite's resolver).</summary>
+    private DarlingServer? GetServerFromContextMenu(object sender)
     {
         if (sender is not MenuItem menuItem)
         {
@@ -445,7 +446,22 @@ public partial class MainWindow
 
         var contextMenu = menuItem.Parent as ContextMenu;
         var target = contextMenu?.PlacementTarget as FrameworkElement;
-        return (target?.DataContext as FleetServerRow)?.Server;
+        return target?.DataContext switch
+        {
+            FleetServerRow row => row.Server,
+            /* #12805: the Overview card's menu runs the sidebar row's handlers. */
+            ServerSummaryItem card => _fleet.Find(card.ServerId),
+            _ => null,
+        };
+    }
+
+    /// <summary>#12805: the Overview card's Silence / Unsilence pair, gated as the sidebar row's is.</summary>
+    private void OverviewCard_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: ServerSummaryItem card, ContextMenu: { } menu })
+        {
+            ApplyServerRowWriteGate(menu, _fleet.Find(card.ServerId)?.IsSilenced == true, _dataService?.IsReadOnly == true);
+        }
     }
 
     private void ServerContextMenu_ToggleFavorite_Click(object sender, RoutedEventArgs e)
@@ -753,14 +769,11 @@ public partial class MainWindow
         }
 
         var dialog = new AddMultipleServersDialog(_dataService, _serverStore, ProfileStore) { Owner = this };
-        if (dialog.ShowDialog() == true && dialog.AddedCount > 0)
+        dialog.ShowDialog();
+        if (dialog.AddedCount > 0)
         {
             await LoadServersAsync(preserveSelection: true);
-            var msg = $"Added {CountText.Plural(dialog.AddedCount, "server")}";
-            if (dialog.SkippedCount > 0) msg += $", skipped {CountText.Plural(dialog.SkippedCount, "duplicate")}";
-            if (dialog.CollidedCount > 0) msg += $", {dialog.CollidedCount} collided (id matches another server)";
-            if (dialog.FailedCount > 0) msg += $", {dialog.FailedCount} failed";
-            StatusText.Text = msg + $". The Darling service will start collecting {(dialog.AddedCount == 1 ? "it" : "them")} on its next reload.";
+            StatusText.Text = dialog.CountsText() + $". The Darling service will start collecting {(dialog.AddedCount == 1 ? "it" : "them")} on its next reload.";
         }
     }
 
@@ -868,8 +881,8 @@ public partial class MainWindow
     }
 
     /// <summary>
-    /// Imports server definitions (and copies viewer settings and preferences when absent) from a previous viewer's per-user
-    /// config folder, the analog of Lite's Import Settings. The definitions are pushed into the store so the service picks them
+    /// Imports server definitions and credential profiles (and copies viewer settings and preferences when absent) from a previous viewer's
+    /// per-user config folder, the analog of Lite's Import Settings. The definitions are pushed into the store so the service picks them
     /// up. Secrets do not travel across machines, so SQL servers without a locally resolvable secret stay in the local registry
     /// until re-credentialed.
     /// </summary>
@@ -900,77 +913,91 @@ public partial class MainWindow
 
         try
         {
-            var (imported, skipped) = _serverStore.ImportServersFromFile(sourceServers);
+            var (imported, skipped, refused) = _serverStore.ImportServersFromFile(sourceServers);
+
+            /* Merged by Lite's rule, so imported profile-backed servers don't name a missing profile (secrets stay
+               per-user in Credential Manager and are re-entered). */
+            int profilesImported = 0, profilesSkipped = 0, profilesRefused = 0;
+            string? profilesProblem = null;
+            var sourceProfiles = Path.Combine(dialog.FolderName, "viewer-profiles.json");
+            if (File.Exists(sourceProfiles))
+            {
+                try
+                {
+                    (profilesImported, profilesSkipped, profilesRefused) = ProfileStore.ImportProfilesFromFile(sourceProfiles);
+                }
+                catch (Exception ex)
+                {
+                    ViewerLogger.Error("ImportSettings", "viewer-profiles.json could not be imported", ex);
+                    profilesProblem = ex.Message;
+                }
+            }
 
             var targetDir = Path.GetDirectoryName(ViewerServerStore.DefaultFilePath());
             var copied = 0;
+            var notCopied = new List<string>();
             if (!string.IsNullOrEmpty(targetDir))
             {
-                /* viewer-profiles.json rides along so imported profile-backed servers don't reference a
-                   missing profile (secrets stay per-user in Credential Manager and are re-entered). */
-                foreach (var fileName in new[] { "viewer-settings.json", "viewer-preferences.json", "viewer-profiles.json" })
+                foreach (var fileName in new[] { "viewer-settings.json", "viewer-preferences.json" })
                 {
                     var source = Path.Combine(dialog.FolderName, fileName);
                     var destination = Path.Combine(targetDir, fileName);
                     if (File.Exists(source) && !File.Exists(destination))
                     {
-                        Directory.CreateDirectory(targetDir);
-                        File.Copy(source, destination);
-                        copied++;
+                        try
+                        {
+                            Directory.CreateDirectory(targetDir);
+                            File.Copy(source, destination);
+                            copied++;
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            ViewerLogger.Error("ImportSettings", $"{fileName} could not be copied", ex);
+                            notCopied.Add(fileName);
+                        }
                     }
                 }
             }
 
             /* Push the migratable definitions into the store so the service collects them (integrated auth
                travels; a SQL server's secret does not cross machines, so it lands locally only). */
-            var pushedToStore = 0;
-            var collidedInStore = 0;
-            var refusedHostsInStore = 0;
+            var storeImport = new ViewerServerImportResult(0, 0);
+            string? storeProblem = null;
             if (_dataService is not null && !_dataService.IsReadOnly && OperatingSystem.IsWindows())
             {
-                var storeImport = await ViewerServerMigration.ImportFromStoreAsync(_serverStore, ProfileStore, _dataService);
-                (pushedToStore, collidedInStore) = storeImport;
-                refusedHostsInStore = storeImport.Refused;
+                try
+                {
+                    storeImport = await ViewerServerMigration.ImportFromStoreAsync(_serverStore, ProfileStore, _dataService);
+                }
+                catch (Exception ex)
+                {
+                    /* The servers and profiles above are saved, so the message still reports them. */
+                    ViewerLogger.Error("ImportSettings", "The servers could not all be added to the monitored store", ex);
+                    storeProblem = ex.Message;
+                }
             }
 
-            /* #2434: "Imported N" is a claim about a file, and the registry write behind it can refuse —
-               it does when viewer-servers.json could not be read AND could not be copied aside, which is
-               exactly when the operator most needs to be told rather than reassured. Only checked when
-               something was actually imported: with nothing to write, no write was attempted. */
-            var registrySaved = imported == 0 || _serverStore.LastSaveSucceeded;
+            var outcome = new ViewerSettingsImportOutcome
+            {
+                Imported = imported,
+                Skipped = skipped,
+                Refused = refused,
+                ProfilesImported = profilesImported,
+                ProfilesSkipped = profilesSkipped,
+                ProfilesRefused = profilesRefused,
+                ProfilesProblem = profilesProblem,
+                ServersMissingProfile = _serverStore.GetAllServers().Count(s =>
+                    !string.IsNullOrEmpty(s.CredentialProfileId) && ProfileStore.GetProfile(s.CredentialProfileId) is null),
+                Store = storeImport,
+                StoreProblem = storeProblem,
+                Copied = copied,
+                NotCopied = notCopied,
+            };
 
-            var message = registrySaved
-                ? $"Imported {CountText.Plural(imported, "server definition")}."
-                : $"Read {CountText.Plural(imported, "server definition")}, but {(imported == 1 ? "it" : "they")} could not be saved to "
-                  + $"{Path.GetFileName(ViewerServerStore.DefaultFilePath())}: see the viewer log. {(imported == 1 ? "It" : "They")} will "
-                  + "not be there on the next launch.";
-            if (skipped > 0)
-            {
-                message += $"\nSkipped {CountText.Plural(skipped, "already-configured server")}.";
-            }
-            if (pushedToStore > 0)
-            {
-                message += $"\nAdded {pushedToStore} to the monitored store (the service will collect them on its next reload).";
-            }
-            if (collidedInStore > 0)
-            {
-                message += $"\n{collidedInStore} not added to the monitored store: the id matches a different server already there (see the viewer log).";
-            }
-            if (refusedHostsInStore > 0)
-            {
-                message += $"\n{refusedHostsInStore} not added to the monitored store: the host is a named pipe, admin or path-style one, or a name, host, database or login holds a control character, which is not accepted (see the viewer log).";
-            }
-            if (copied > 0)
-            {
-                message += $"\nCopied {CountText.Plural(copied, "settings file")}. Restart the viewer to apply {(copied == 1 ? "it" : "them")}.";
-            }
-            message += "\n\nServer credentials are NOT importable (they live only in Windows Credential Manager, " +
-                       "per user). Re-enter any SQL/service-principal secret in Manage Servers.";
+            MessageBox.Show(outcome.ClosingMessage(), "Import Settings", MessageBoxButton.OK,
+                outcome.HasProblems ? MessageBoxImage.Warning : MessageBoxImage.Information);
 
-            MessageBox.Show(message, "Import Settings", MessageBoxButton.OK,
-                registrySaved ? MessageBoxImage.Information : MessageBoxImage.Warning);
-
-            if (imported > 0 || pushedToStore > 0)
+            if (imported > 0 || storeImport.Imported > 0 || storeProblem is not null)
             {
                 await LoadServersAsync(preserveSelection: true);
             }

@@ -120,6 +120,30 @@ public sealed partial class ViewerDataService
             timingSetting ?? timingObserved, bytesShown, points.Any(p => p.WriteCountersTracked));
     }
 
+    /// <summary>The server-wide wait load by class of the Timeline tab (#12805), the read behind <c>get_pg_wait_load_trend</c>.</summary>
+    public async Task<(DarlingPgTrendReader.PgWaitTrendArm Arm, List<DarlingPgTrendReader.PgWaitLoadBucket> Buckets)> GetPgTimelineWaitLoadAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        var arm = await DarlingPgTrendReader.GetWaitTrendArmAsync(_dataSource, serverId, cancellationToken);
+        return (arm, await DarlingPgTrendReader.GetWaitLoadBucketsAsync(
+            _dataSource, serverId, startUtc, endUtc, PgTrendBucketMinutes(startUtc, endUtc), arm, cancellationToken));
+    }
+
+    /// <summary>The read behind <c>get_pg_server_trend</c>.</summary>
+    public Task<List<DarlingPgTrendReader.PgServerTrendPoint>> GetPgTimelineServerTrendAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgTrendReader.GetServerTrendAsync(_dataSource, serverId, startUtc, endUtc, PgTrendBucketMinutes(startUtc, endUtc), cancellationToken);
+
+    /// <summary>The read behind <c>get_pg_checkpoint_trend</c>.</summary>
+    public Task<List<DarlingPgWriteStatsReader.PgCheckpointTrendPoint>> GetPgTimelineCheckpointTrendAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgWriteStatsReader.GetPgCheckpointTrendAsync(_dataSource, serverId, startUtc, endUtc, PgTrendBucketMinutes(startUtc, endUtc), cancellationToken);
+
+    /// <summary>The log events behind <c>get_pg_log_events</c>, filtered by family and severity.</summary>
+    public Task<DarlingPgLogEventReader.PgLogEventsPage> GetPgTimelineLogEventsAsync(
+        int serverId, DateTime startUtc, DateTime endUtc, string? family, int minSeverityRank, int limit, CancellationToken cancellationToken = default) =>
+        DarlingPgLogEventReader.GetEventsAsync(_dataSource, serverId, startUtc, endUtc, family, minSeverityRank, limit, cancellationToken);
+
     /// <summary>The database trend of the window's busiest database, bucketed as the web's chart is.</summary>
     public async Task<PgTrend<DarlingPgTrendReader.PgDatabaseTrendPoint>> GetPgDatabaseTrendAsync(
         int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)

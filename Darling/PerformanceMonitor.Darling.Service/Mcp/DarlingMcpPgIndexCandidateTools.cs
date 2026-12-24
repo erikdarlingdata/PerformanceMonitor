@@ -12,6 +12,7 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using ModelContextProtocol.Server;
@@ -57,8 +58,8 @@ public sealed class DarlingMcpPgIndexCandidateTools
     [McpServerTool(Name = "get_pg_index_candidates"), Description(
         "Ranked index suggestions for a PostgreSQL target from stored data: sampled pg_qualstats predicates and foreign keys with no index, each with the indexes it overlaps, the table's write rate and a CREATE INDEX line. <<GUIDE>> " +
         "Reads the store, never a monitored server, and runs nothing: create_statement is a suggestion and verification.status is always not_run (no candidate has been checked against the planner). " +
-        "sources[] lists each source with its state: used (supplied rows), empty (read clean, found none), not_collected (the engine has no such data), precondition (a setup step is missing, the reason says which), unavailable (no rows and no clean run, or the read failed). " +
-        "A source in any state but used or empty cannot rule anything out. Top status: ok (candidates listed), empty (every source that can run read clean and found none), not_collected, precondition, unavailable. " +
+        "sources[] lists each source with its state: used (supplied rows), empty (read clean, found none), not_collected (the engine has no such data), precondition (a setup step is missing, the reason says which), unavailable (no rows and no clean run, the rows of the window are purged, or the read failed). " +
+        "A source in any state but used or empty cannot rule anything out. Top status: ok (candidates listed), empty (every source that can run read clean and found none), not_collected, precondition, unavailable (with hints.window_state not_held the window's rows are purged). " +
         "qualstats gives single columns only (the extension stores no AND-groups), for = and range operators. queries_served counts SAMPLED executions of each queryid, not calls: pg_qualstats records a fraction (sample_rate), and the counts are not scaled up. filtered_pct is rows discarded over rows evaluated, null when none were evaluated. " +
         "overlap.kind compares the columns with the stored btree indexes of the table (valid, not partial, not an expression): same, covered_by (the candidate is a leading prefix of overlap.index), covers (overlap.index is a leading prefix of the candidate), none, or unknown (the table has no stored index row: the usage collector skips an index under 64 kB). A same or covered_by candidate ranks last. " +
         "write_cost is the table's inserts, updates and deletes a day over up to seven days of hourly counters, and hot_update_share the share of updates that were HOT (they touch no index), null when the counters are absent. A new index adds that write work. " +
@@ -90,27 +91,82 @@ public sealed class DarlingMcpPgIndexCandidateTools
         try
         {
             /* One composition for this tool and the Viewer's panel (#12277). Only the miss states are the service's own: its envelope helpers decide which of not_collected, precondition, empty and unavailable a source with no rows is. */
+            (string Finding, McpWindowNotice Notice)? notHeld = null;
+            var purged = new HashSet<string>(StringComparer.Ordinal);
+            WatchVerdict? unwatched = null;
+            var unwatchedSentences = new List<string>();
+            /* #13018: one clean run says nothing for the part of the range the collector did not run in. */
+            async Task<PgIndexCandidateComposition.SourceResult> WatchedAsync(
+                PgIndexCandidateComposition.SourceResult quiet, string collector, DateTime s, DateTime e, CancellationToken ct)
+            {
+                var verdict = await DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, s, e, null, ct, collector)();
+                if (verdict.IsAllClear)
+                {
+                    return quiet;
+                }
+
+                unwatched = unwatched is null ? verdict : WatchVerdict.Both(unwatched, verdict);
+                unwatchedSentences.Add($"{quiet.Name}: {verdict.Sentence}");
+                return quiet with
+                {
+                    State = verdict.Kind == WatchKind.PartlyWatched ? "empty" : "unavailable",
+                    Reason = $"{quiet.Reason} {verdict.Sentence}",
+                };
+            }
+
             var composed = await PgIndexCandidateComposition.ComposeAsync(
                 postgres, resolved.ServerId, start, windowEnd, database_name, maxPredicates,
-                (source, collector, s, e, ct) => MissAsync(postgres, resolved, source, collector, s, e, ct),
-                cancellationToken);
+                async (source, collector, s, e, ct) =>
+                {
+                    var miss = await MissAsync(postgres, resolved, source, collector, s, e, ct);
+                    /* #12963: a clean run whose rows were purged since proves nothing about the window. */
+                    if (miss.State != "empty")
+                    {
+                        return miss;
+                    }
+
+                    if (await DarlingMcpWindowNotice.NotHeldAsync(
+                        postgres, resolved.ServerId, collector, s, e,
+                        () => DarlingMcpWindowNotice.ReadForCollectorTableAsync(postgres, collector, resolved.ServerName, s, e, emptyAnswer: true, null, ct),
+                        collector, "this source rules nothing out", ct) is not { } found)
+                    {
+                        return await WatchedAsync(miss, collector, s, e, ct);
+                    }
+
+                    notHeld = found;
+                    purged.Add(source);
+                    return miss with { State = "unavailable", Reason = found.Finding };
+                },
+                cancellationToken, WatchedAsync);
             var sources = composed.Sources;
             var warnings = composed.Warnings;
             var predicatesTruncated = composed.PredicatesTruncated;
             var ranked = composed.Ranked;
             var listed = ranked.Take(limit).ToList();
-            var status = PgIndexCandidateComposition.TopStatus(sources, ranked.Count);
+            /* #12963: a purged source leaves the top status to the others, so a setup step or a failed read of theirs stays on top. */
+            var others = sources.Where(s => !purged.Contains(s.Name)).ToList();
+            var status = PgIndexCandidateComposition.TopStatus(others.Count == 0 ? sources : others, ranked.Count);
 
             var notice = await DarlingMcpWindowNotice.ReadAsync(
                 () => DarlingMcpWindowNotice.Probe(postgres, CollectorTable, resolved.ServerName, start, windowEnd, cancellationToken),
                 start, windowEnd, CollectorTable,
                 "Only the newest row of each predicate and the newest foreign key capture in the window are read, so a short history changes nothing but the age of what is shown.",
                 emptyAnswer: ranked.Count == 0, cancellationToken: cancellationToken);
+            var watchCut = ranked.Count == 0 && status is "empty" or "unavailable" ? unwatched : null;
+            if (watchCut is not null)
+            {
+                notice = notice.Judged(watchCut, windowEnd);
+            }
 
+            /* #12963: no candidate, and a source's rows of the window are gone: `unavailable` with the window keys under hints, as get_pg_blocking
+               answers. */
+            var message = PgIndexCandidateComposition.StatusMessage(status is "empty" && purged.Count > 0 ? "unavailable" : status, sources, hours_back, windowEnd,
+                watchCut is null ? null : string.Join(" ", unwatchedSentences));
+            var windowGone = ranked.Count == 0 && (others.Count == 0 || status is "empty" or "not_collected") ? notHeld : null;
             var json = JsonSerializer.Serialize(new
             {
-                status,
-                message = PgIndexCandidateComposition.StatusMessage(status, sources, hours_back, windowEnd),
+                status = windowGone is null ? status : "unavailable",
+                message = windowGone is { } gone ? message + " " + gone.Finding : message,
                 server = resolved.DisplayName,
                 as_of = Format(windowEnd),
                 hours_back,
@@ -163,7 +219,15 @@ public sealed class DarlingMcpPgIndexCandidateTools
                        "A candidate lists the columns of one index to build, not a promise that the planner would use it. Check the write cost before adding an index to a table that takes many writes.",
             }, McpHelpers.JsonOptions);
 
-            return DarlingMcpWindowNotice.Finish(json, notice);
+            json = DarlingMcpWindowNotice.Finish(json, notice);
+            if (windowGone is null && watchCut is null)
+            {
+                return json;
+            }
+
+            var node = JsonNode.Parse(json)!.AsObject();
+            node["hints"] = JsonSerializer.SerializeToNode((windowGone?.Notice ?? notice).AsHints(), McpHelpers.JsonOptions);
+            return node.ToJsonString(McpHelpers.JsonOptions);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

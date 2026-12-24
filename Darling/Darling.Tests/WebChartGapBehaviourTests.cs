@@ -336,6 +336,8 @@ public sealed class WebChartGapBehaviourTests
         Assert.Equal(1, N(r, "stripOne", "lineRuns"));
         Assert.Equal(0, N(r, "stripOne", "areaRuns"));
         Assert.Equal(1, N(r, "stripOne", "dots"));
+        /* #13035: a bucket that reaches into the strip's window from before it is a mark at the window's start. */
+        Assert.Equal(0.0, Assert.Single(r.GetProperty("stripReachesIn").EnumerateArray()).GetDouble());
         Assert.Equal(1, N(r, "stripNever", "lineRuns"));
         Assert.Equal(1, N(r, "stripSeam", "lineRuns"));
     }

@@ -75,7 +75,7 @@ CROSS JOIN LATERAL
 
     /* A server with no grant snapshot has no row here. The per-server read answers it with zeros (an aggregate over no rows), which the caller reproduces. */
     private const string FleetSummaryMemoryPressureSql = @"
-SELECT s.server_id, pressure.waiter_count, pressure.timeout_error_count, pressure.forced_grant_count, pressure.granted_memory_mb
+SELECT s.server_id, pressure.waiter_count, pressure.timeout_error_count, pressure.forced_grant_count, pressure.granted_memory_mb, pressure.read_at
 FROM unnest($1::int[]) AS s(server_id)
 CROSS JOIN LATERAL
 (
@@ -91,7 +91,8 @@ CROSS JOIN LATERAL
         CAST(COALESCE(SUM(m.waiter_count), 0) AS bigint) AS waiter_count,
         CAST(COALESCE(SUM(m.timeout_error_count_delta), 0) AS bigint) AS timeout_error_count,
         CAST(COALESCE(SUM(m.forced_grant_count_delta), 0) AS bigint) AS forced_grant_count,
-        CAST(COALESCE(SUM(m.granted_memory_mb), 0) AS double precision) AS granted_memory_mb
+        CAST(COALESCE(SUM(m.granted_memory_mb), 0) AS double precision) AS granted_memory_mb,
+        MAX(m.collection_time) AS read_at
     FROM v_memory_grant_stats AS m
     WHERE m.server_id = s.server_id
     AND   m.collection_time = latest.collection_time
@@ -188,7 +189,7 @@ CROSS JOIN LATERAL
 
     private sealed record MemoryRow(double? TotalMb, double? BufferPoolMb);
 
-    private sealed record PressureRow(long Waiters, long Timeouts, long Forced, double? GrantedMb);
+    private sealed record PressureRow(long Waiters, long Timeouts, long Forced, double? GrantedMb, DateTime? ReadAt);
 
     private sealed record ThreadsRow(int? Total, int? Current, int Runnable, long Queue);
 
@@ -276,7 +277,7 @@ CROSS JOIN LATERAL
         var pressureTask = ReadFleetRowsAsync(FleetSummaryMemoryPressureSql, ids, _ => { },
             r => new PressureRow(
                 r.IsDBNull(1) ? 0 : Convert.ToInt64(r.GetValue(1)), r.IsDBNull(2) ? 0 : Convert.ToInt64(r.GetValue(2)),
-                r.IsDBNull(3) ? 0 : Convert.ToInt64(r.GetValue(3)), Dbl(r, 4)), cancellationToken);
+                r.IsDBNull(3) ? 0 : Convert.ToInt64(r.GetValue(3)), Dbl(r, 4), r.IsDBNull(5) ? null : r.GetDateTime(5)), cancellationToken);
         var threadsTask = ReadFleetRowsAsync(FleetSummaryThreadsSql, ids, _ => { },
             r => new ThreadsRow(
                 r.IsDBNull(1) ? null : Convert.ToInt32(r.GetValue(1)), r.IsDBNull(2) ? null : Convert.ToInt32(r.GetValue(2)),
@@ -336,7 +337,7 @@ CROSS JOIN LATERAL
             pgCpu.TryGetValue(id, out var pg);
             memory.TryGetValue(id, out var m);
             /* No grant snapshot is a row of zeros, as the per-server aggregate returns it. */
-            var p = pressure.TryGetValue(id, out var pr) ? pr : new PressureRow(0, 0, 0, 0.0);
+            var p = pressure.TryGetValue(id, out var pr) ? pr : new PressureRow(0, 0, 0, 0.0, null);
             threads.TryGetValue(id, out var t);
             blocking.TryGetValue(id, out var b);
             deadlocks.TryGetValue(id, out var d);
@@ -380,8 +381,9 @@ CROSS JOIN LATERAL
                 HasCapacityHistory = pg?.HasCapacityHistory ?? false,
                 MemoryMb = m?.TotalMb,
                 BufferPoolMb = m?.BufferPoolMb,
-                GrantedMemoryMb = p.GrantedMb,
+                GrantedMemoryMb = p.ReadAt >= windowStart ? p.GrantedMb : null,
                 MemoryWaiterCount = p.Waiters,
+                MemoryPressureRead = p.ReadAt >= windowStart,
                 MemoryTimeoutCount = p.Timeouts,
                 MemoryForcedCount = p.Forced,
                 BlockingCount = blockingCount,

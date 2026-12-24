@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Linq;
 using PerformanceMonitor.Common;
 using Xunit;
 
@@ -55,7 +56,7 @@ public sealed class RingBufferLossNoteTests
     public void Describe_Unknown_CoversBothCounts()
     {
         var text = RingBufferLossNote.Describe("ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60");
-        Assert.Contains("restarted", text);
+        Assert.Contains("the session seems to have changed", text);
         Assert.Contains("cannot be counted", text);
     }
 
@@ -172,7 +173,7 @@ public sealed class RingBufferLossNoteTests
 
         Assert.Contains("12 events were evicted from the ring buffer before collection", note, StringComparison.Ordinal);
         Assert.Contains("4 events were dropped by the session before they reached its targets", note, StringComparison.Ordinal);
-        Assert.Contains("1 span after a session restart could not be counted", note, StringComparison.Ordinal);
+        Assert.Contains("1 span before a run that found what looks like a different capture session could not be counted", note, StringComparison.Ordinal);
         Assert.Contains("between 2026-11-07 10:00 and 2026-11-07 10:01 UTC", note, StringComparison.Ordinal);
         Assert.Contains(". Latest: ", note, StringComparison.Ordinal);
         Assert.Contains(RingBufferLossNote.SettingHint, note, StringComparison.Ordinal);
@@ -182,7 +183,7 @@ public sealed class RingBufferLossNoteTests
         Assert.Equal(t, DateTime.Parse((string)payload["first_loss_utc"]!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind));
     }
 
-    /* M5: a restart makes both counts unknowable, and an unknowable value is never written as 0 (REVIEW-TRAPS:20/36). */
+    /* M5: another capture session makes both counts unknowable, and an unknowable value is never written as 0 (REVIEW-TRAPS:20/36). */
     [Fact]
     public void ToPayload_RestartOnlyWindow_CountsAreNullNotZero()
     {
@@ -240,7 +241,57 @@ public sealed class RingBufferLossNoteTests
 
         var note = (string)window!.Value.ToPayload()["note"]!;
 
-        Assert.Contains("found by the runs between 2026-09-10 09:00 and 2026-09-10 11:00 UTC", note, StringComparison.Ordinal);
+        Assert.Contains("between 2026-09-10 09:00 and 2026-09-10 11:00 UTC", note);
+    }
+
+    /* #13034: only a counted eviction or drop is a loss. An uncounted run alone says which run met another session, and claims no restart. */
+    [Theory]
+    [InlineData(false, "ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60")]
+    [InlineData(false, "ring_buffer_loss_unknown=1")]
+    [InlineData(false, "ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60", "ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60")]
+    [InlineData(true, "ring_buffer_evicted=5 ring_buffer_loss_window_s=60")]
+    [InlineData(true, "xe_session_dropped=3 ring_buffer_loss_window_s=60")]
+    [InlineData(true, "ring_buffer_evicted=5 ring_buffer_loss_window_s=60", "xe_session_dropped=3 ring_buffer_loss_window_s=60")]
+    [InlineData(true, "ring_buffer_evicted=5 ring_buffer_loss_window_s=60", "ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60")]
+    public void Claim_SaysLostOnlyWhenALossWasCounted(bool lost, params string[] notes)
+    {
+        var t = new DateTime(2026, 9, 10, 9, 0, 0, DateTimeKind.Utc);
+        var window = RingBufferLossNote.LossWindow.FromRuns(notes.Select((note, i) => (t.AddHours(i), (string?)note)))!.Value;
+
+        var claim = RingBufferLossAnswer.Claim(window);
+
+        Assert.Equal(lost, claim.Contains("lost", StringComparison.Ordinal));
+        Assert.Equal(lost, claim.Contains("incomplete", StringComparison.Ordinal));
+        Assert.Equal(!lost, claim.Contains("different capture session", StringComparison.Ordinal));
+        Assert.Equal(!lost, claim.Contains("2026-09-10 09:00:00 UTC", StringComparison.Ordinal));
+        Assert.DoesNotContain("hints.", claim, StringComparison.Ordinal);
+    }
+
+    /* #13066: the desktop apps write the clause's times in their display zone, the MCP texts in UTC. */
+    [Theory]
+    [InlineData(false, "at 2026-09-10 09:00:00 UTC found")]
+    [InlineData(true, "at <09:00> found")]
+    public void Claim_WritesItsTimesWithTheCallersFormatter(bool formatted, string expected)
+    {
+        var t = new DateTime(2026, 9, 10, 9, 0, 0, DateTimeKind.Utc);
+        var loss = RingBufferLossNote.LossWindow.FromRuns(new (DateTime, string?)[] { (t, "ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60") })!.Value;
+        Func<DateTime, string>? format = formatted ? at => "<" + at.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture) + ">" : null;
+
+        Assert.Contains(expected, RingBufferLossAnswer.Claim(loss, format), StringComparison.Ordinal);
+        Assert.Equal("No deadlocks, but " + RingBufferLossAnswer.Claim(loss, format) + ".", RingBufferLossAnswer.EmptyText("No deadlocks.", loss, format));
+    }
+
+    /* #13034: the blocked process and deadlock collectors can meet the new session in the same second, which is one time and not a range. */
+    [Fact]
+    public void Claim_TwoRunsAtOneTime_GivesTheTimeOnce()
+    {
+        var t = new DateTime(2026, 9, 10, 9, 0, 0, DateTimeKind.Utc);
+        var one = RingBufferLossNote.LossWindow.FromRuns(new (DateTime, string?)[] { (t, "ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60") });
+
+        var claim = RingBufferLossAnswer.Claim(RingBufferLossAnswer.Combine(one, one)!.Value);
+
+        Assert.Equal(2, claim.Split("2026-09-10 09:00").Length);
+        Assert.Contains("2 collector runs", claim, StringComparison.Ordinal);
     }
 
     [Fact]

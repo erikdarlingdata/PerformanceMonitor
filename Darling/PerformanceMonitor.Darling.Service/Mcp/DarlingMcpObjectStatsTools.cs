@@ -401,7 +401,7 @@ public sealed class DarlingMcpObjectStatsTools
         }
 
         var message = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
-            postgres, serverId, serverName, "index_object_stats", what, cancellationToken);
+            postgres, serverId, serverName, "index_object_stats", what, cancellationToken: cancellationToken);
         return message is null ? null : McpHelpers.StatusForDatabase("empty", message, databaseName);
     }
 
@@ -556,7 +556,7 @@ public sealed class DarlingMcpObjectStatsTools
                 /* #6453: no snapshot stored, but the index_object_stats collector's newest run completed clean: it looked and
                    the server had nothing to report, which collection health calls HEALTHY. */
                 var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
-                    postgres, resolved.ServerId, resolved.DisplayName, "index_object_stats", "locking or contention rows", cancellationToken);
+                    postgres, resolved.ServerId, resolved.DisplayName, "index_object_stats", "locking or contention rows", cancellationToken: cancellationToken);
                 if (healthyEmpty != null)
                 {
                     return McpHelpers.Status("empty",

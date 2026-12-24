@@ -22,20 +22,41 @@ public partial class ViewerServerTab
     /// <summary>How many sections read at once.</summary>
     internal const int PgSectionWidth = 4;
 
-    internal sealed record PgSection(Func<Task> Load, Action<Exception> Failed);
+    /// <summary><paramref name="Reads"/> is how many store reads the section declares to have in flight at once.</summary>
+    internal sealed record PgSection(Func<Task> Load, Action<Exception> Failed, int Reads = 1);
 
-    /// <summary>Runs the sections, at most <see cref="PgSectionWidth"/> at a time. A cancelled load throws and reports no section.</summary>
+    /// <summary>Runs the sections in list order, at most <see cref="PgSectionWidth"/> at a time and with no more than
+    /// <see cref="ViewerReadFanOut.MaxConcurrentReads"/> declared reads between them, since a read past the pool's size waits for a connection (#12941).
+    /// A cancelled load throws and reports no section.</summary>
     internal static async Task RunPgSectionsAsync(IReadOnlyList<PgSection> sections)
     {
         var cancel = ViewerReadScope.Current;
         using var readFanOut = ViewerReadFanOut.Of(PgSectionWidth);
         using var gate = new SemaphoreSlim(PgSectionWidth);
+        var readLimit = ViewerReadFanOut.MaxConcurrentReads;
+        using var readSlots = new SemaphoreSlim(readLimit);
+        /* One section at a time collects its slots, so two cannot each hold half of what they need. */
+        using var turn = new SemaphoreSlim(1);
 
         async Task RunAsync(PgSection section)
         {
             await gate.WaitAsync(cancel);
+            var held = 0;
             try
             {
+                await turn.WaitAsync(cancel);
+                try
+                {
+                    for (var reads = Math.Min(section.Reads, readLimit); held < reads; held++)
+                    {
+                        await readSlots.WaitAsync(cancel);
+                    }
+                }
+                finally
+                {
+                    turn.Release();
+                }
+
                 cancel.ThrowIfCancellationRequested();
                 await section.Load();
             }
@@ -45,6 +66,11 @@ public partial class ViewerServerTab
             }
             finally
             {
+                if (held > 0)
+                {
+                    readSlots.Release(held);
+                }
+
                 gate.Release();
             }
         }
@@ -54,11 +80,31 @@ public partial class ViewerServerTab
     }
 
     private PgSection Section(string name, TextBlock note, Func<Task> load, params DataGrid[] grids) =>
-        new(load, failure =>
+        Section(name, note, 1, load, grids);
+
+    private PgSection Section(string name, TextBlock note, int reads, Func<Task> load, params DataGrid[] grids) =>
+        new(load, Reads: reads, Failed: failure =>
         {
             foreach (var grid in grids)
             {
                 grid.ItemsSource = null;
+            }
+
+            /* #12943: the failure is written on one note, so a load's other notes must not keep the earlier range's sentence. */
+            TextBlock[] others = note == PgSessionStatesNote
+                ? [PgXminNote, PgAutovacuumNote, PgWraparoundNote, PgWraparoundTablesNote, PgPlanCaptureNote]
+                : note == PgTableBloatNote ? [PgIndexUsageNote] : [];
+            foreach (var other in others)
+            {
+                ShowNote(other, new PanelNoteText(string.Empty, null));
+            }
+
+            TextBlock[] banners = note == PgSessionStatesNote
+                ? [PgSessionStatesDataStartBanner, PgXminDataStartBanner, PgAutovacuumDataStartBanner]
+                : note == PgTableBloatNote ? [PgTableBloatDataStartBanner, PgIndexUsageDataStartBanner] : [];
+            foreach (var banner in banners)
+            {
+                banner.Visibility = Visibility.Collapsed;
             }
 
             var text = ViewerRefreshFailure.Report($"{_server.DisplayName}: PostgreSQL {name}", null, 0, failure, hasRange: true);

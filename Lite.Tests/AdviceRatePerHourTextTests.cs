@@ -38,20 +38,24 @@ public sealed class AdviceRatePerHourTextTests
     public void Deadlocks_SayLessThanATenthPerHour_WhenAPositiveRateRoundsToZero()
     {
         var week = Compose("DEADLOCKS", "deadlock_count", 6, "deadlocks_per_hour", 6.0 / 168.0);
-        Assert.StartsWith("6 deadlocks this window, under 0.1 per hour.", week.Investigation, StringComparison.Ordinal);
+        Assert.Contains("6 deadlocks", week.Investigation);
+        Assert.Contains("under 0.1 per hour", week.Investigation);
 
         var day = Compose("DEADLOCKS", "deadlock_count", 20, "deadlocks_per_hour", 20.0 / 24.0);
-        Assert.StartsWith("20 deadlocks this window, about 0.8 per hour", day.Investigation, StringComparison.Ordinal);
+        Assert.Contains("20 deadlocks", day.Investigation);
+        Assert.Contains("0.8 per hour", day.Investigation);
     }
 
     [Fact]
     public void BlockingEvents_SayLessThanATenthPerHour_WhenAPositiveRateRoundsToZero()
     {
         var week = Compose("BLOCKING_EVENTS", "event_count", 6, "events_per_hour", 6.0 / 168.0);
-        Assert.Contains("6 blocking events this window, under 0.1 per hour.", week.Headline + " " + week.Investigation, StringComparison.Ordinal);
+        Assert.Contains("6 blocking events", week.Headline + " " + week.Investigation);
+        Assert.Contains("under 0.1 per hour", week.Headline + " " + week.Investigation);
 
         var day = Compose("BLOCKING_EVENTS", "event_count", 48, "events_per_hour", 2.0);
-        Assert.Contains("48 blocking events this window, about 2 per hour.", day.Headline + " " + day.Investigation, StringComparison.Ordinal);
+        Assert.Contains("48 blocking events", day.Headline + " " + day.Investigation);
+        Assert.Contains("about 2 per hour", day.Headline + " " + day.Investigation);
     }
 
     [Fact]

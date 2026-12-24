@@ -57,6 +57,25 @@ public sealed class MuteThisAlertScopeTests
     }
 
     [Fact]
+    public void TheDialog_KeepsABoxThatHoldsAStoredPatternOnScreen()
+    {
+        var shown = StaTestThread.Run(() => WithTheme(() =>
+        {
+            var dialog = new MuteRuleDialog(new MuteRule { MetricName = "High CPU", WaitTypePattern = "LCK" });
+            try
+            {
+                return (((TextBox)dialog.FindName("WaitTypePatternBox")).Visibility, ((TextBox)dialog.FindName("JobNamePatternBox")).Visibility);
+            }
+            finally
+            {
+                dialog.Close();
+            }
+        }));
+
+        Assert.Equal((System.Windows.Visibility.Visible, System.Windows.Visibility.Collapsed), shown);
+    }
+
+    [Fact]
     public void TheMetricList_NamesEveryAlertTypeTheEnginesCheckMuteRulesFor()
     {
         var listed = StaTestThread.Run(() => WithTheme(() =>

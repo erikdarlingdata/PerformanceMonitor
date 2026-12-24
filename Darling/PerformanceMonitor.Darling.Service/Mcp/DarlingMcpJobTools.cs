@@ -9,10 +9,12 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 using Npgsql;
 using PerformanceMonitor.Collectors;
@@ -128,8 +130,8 @@ public sealed class DarlingMcpJobTools
     private static readonly string[] HistoryStatuses = ["Failed", "Succeeded", "Retry", "Canceled"];
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_job_history"), Description("Gets retained SQL Agent job runs ending at as_of, newest first, for a server or fleet. Filters apply before limit. Times UTC. Empty: none matched; not_collected: this engine has no Agent. window_truncated: floor, not limit; effective_start: reach; truncated: limit cut. Agent: agent_running, agent_status_desc, next_run, captured_at (empty: hints); fleet: agents_total/_running (servers with a snapshot), agents_not_running (stopped or unknown).")]
-    public static async Task<string> GetJobHistory(
+    [McpServerTool(Name = "get_job_history"), Description("Gets retained SQL Agent job runs ending at as_of, newest first, for a server or fleet. Filters apply before limit. Times UTC. Empty: none matched; not_collected: this engine has no Agent. window_truncated: floor, not limit; effective_start: reach; truncated: more left. Agent: agent_running, agent_status_desc, next_run, captured_at (empty: hints); fleet: agents_total/_running (servers with a snapshot), agents_not_running (stopped or unknown).")]
+    public static Task<string> GetJobHistory(
         NpgsqlDataSource postgres,
         [Description("Server name or display name. Omit for every server.")] string? server_name = null,
         [Description("Hours of history to retrieve. Default 24.")] int hours_back = 24,
@@ -139,10 +141,23 @@ public sealed class DarlingMcpJobTools
         [Description("Maximum number of runs to return. Default 100.")] int limit = 100,
         [Description(McpHelpers.AsOfDescription)] string? as_of = null,
         [Description("Only runs of at least this many seconds. Omit for all runs.")] int? min_duration_seconds = null,
+        [Description("Rows to skip (a page start). Default 0; budget_note names it on a cut page.")] int offset = 0,
+        ILogger? logger = null,
         CancellationToken cancellationToken = default)
+        => GetJobHistoryPage(postgres, server_name, hours_back, job_name, status, category, limit, as_of, min_duration_seconds,
+            cancellationToken, offset, McpResponseBudget.DefaultBytes, logger);
+
+    /// <summary>#12927: the read behind the tool. The web page passes no budget and keeps every row.</summary>
+    #pragma warning disable CA1068 // the page arguments trail the token, as on the tool
+    internal static async Task<string> GetJobHistoryPage(
+        NpgsqlDataSource postgres, string? server_name, int hours_back, string? job_name, string? status, string? category, int limit,
+        string? as_of, int? min_duration_seconds = null, CancellationToken cancellationToken = default,
+        int offset = 0, int? responseByteBudget = null, ILogger? logger = null)
     {
+    #pragma warning restore CA1068
         var validation = DarlingReadWindow.Validate(hours_back, as_of, out var windowEnd)
             ?? McpHelpers.ValidateTop(limit)
+            ?? McpHelpers.ValidateOffset(offset, limit, "limit")
             ?? McpHelpers.ValidateChoice(status, HistoryStatuses, "status")
             ?? (min_duration_seconds < 0 ? McpHelpers.Refusal("min_duration_seconds", $"Invalid min_duration_seconds value '{min_duration_seconds}'. Must be zero or a positive number of seconds.") : null);
         if (validation != null) return validation;
@@ -172,15 +187,18 @@ public sealed class DarlingMcpJobTools
 
             var requestedStart = windowEnd.AddHours(-hours_back);
             var fetched = await DarlingJobHistoryReader.GetAsync(
-                postgres, requestedStart, scope?.ServerId, limit + 1, McpCommandDeadlines.ReadSeconds, filter, cancellationToken);
-            var truncated = fetched.Count > limit;
+                postgres, requestedStart, scope?.ServerId, offset + limit + 1, McpCommandDeadlines.ReadSeconds, filter, cancellationToken);
+            var fromOffset = fetched.Skip(offset).ToList();
+            var truncated = fromOffset.Count > limit;
+            if (offset > 0 && fetched.Count > 0 && fetched.Count <= offset)
+                return McpHelpers.Status("empty", $"No job runs past offset {offset}: the window holds {fetched.Count}.");
             /* The reader's SQL label is the Viewer's column: COALESCE(display_name, collected name) over every registered server, enabled
                or not. The answer must not take it. A row of an enabled server answers AnswerNameOf (the clash check is over the enabled
                registry). Every other row (a disabled server, a removed one, or one with no servers row) answers its connection key,
                servers.server_name when a servers row exists, else the collected name, and never a display name: a disabled server that
                still carries a display name an enabled server also carries would otherwise show two servers under one name. */
             var answerNames = servers.ToDictionary(x => x.ServerId, x => DarlingServerResolver.AnswerNameOf(servers, x));
-            var shown = fetched.Take(limit).ToList();
+            var shown = fromOffset.Take(limit).ToList();
             var otherIds = shown.Select(r => r.ServerId).Where(id => !answerNames.ContainsKey(id)).Distinct().ToArray();
             var keys = new Dictionary<int, string>();
             if (otherIds.Length > 0)
@@ -209,7 +227,9 @@ public sealed class DarlingMcpJobTools
             string[]? scopedNames = scope is { } one ? [servers.First(x => x.ServerId == one.ServerId).ServerName] : null;
             var notice = DarlingServerResolver.WebAllowedServerIds is not null ? McpWindowNotice.Unavailable : await DarlingMcpWindowNotice.ReadEventAsync(
                 () => DataWindowFloor.GetAsync(postgres, [source], scopedNames, requestedStart, windowEnd, McpCommandDeadlines.ReadSeconds, cancellationToken),
-                rows.Count > 0 ? rows[^1].RunDateTimeUtc : null, requestedStart, windowEnd, "job_history", emptyAnswer: rows.Count == 0, cancellationToken: cancellationToken);
+                rows.Count > 0 ? rows[^1].RunDateTimeUtc : null, requestedStart, windowEnd, "job_history", emptyAnswer: rows.Count == 0, cancellationToken: cancellationToken,
+                /* #12948: one named server is judged here, the fleet below (#13018). */
+                watched: scopedNames is [var scopedName] ? DarlingMcpWindowNotice.WatchedByTable(postgres, "job_history", scopedName, requestedStart, windowEnd, null, cancellationToken) : null);
 
             if (rows.Count == 0)
             {
@@ -228,15 +248,18 @@ public sealed class DarlingMcpJobTools
 
                 /* An empty answer is where "the Agent was stopped" matters most, so its hints carry the Agent state too. */
                 var emptyHints = new Dictionary<string, object?>();
-                if (!notice.IsUnavailable)
+                Dictionary<string, object?> fleetHints = [];
+                if (scope is null)
                 {
-                    emptyHints["effective_start"] = notice.EffectiveStart;
-                    emptyHints["window_truncated"] = notice.WindowTruncated;
-                    emptyHints["truncation_note"] = notice.TruncationNote;
+                    (notice, fleetHints) = await JudgeFleetAsync(postgres, notice, answerNames, requestedStart, windowEnd, logger, cancellationToken);
                 }
 
+                notice.AddTo(emptyHints);
+                /* #13018: tells the Job History page a range the row floor alone cut from one that was not watched. */
+                if (notice is { WindowState: "partly_watched", WatchSentence: null }) emptyHints["cut_by_retention"] = true;
+                foreach (var (key, value) in fleetHints) emptyHints[key] = value;
                 await AddAgentStateAsync(postgres, emptyHints, scope, answerNames, windowEnd, cancellationToken);
-                return McpHelpers.Status("empty", "No job runs matched in the requested time range.", emptyHints);
+                return McpHelpers.WatchedStatus(McpHelpers.Status("empty", notice.QuietUnlessCut(factual: "No job runs matched in the requested time range", coveredClaim: "."), emptyHints));
             }
 
             var runs = rows.Select(r => new
@@ -269,11 +292,133 @@ public sealed class DarlingMcpJobTools
             envelope["truncated"] = truncated;
             await AddAgentStateAsync(postgres, envelope, scope, answerNames, windowEnd, cancellationToken);
             envelope["runs"] = runs;
-            return JsonSerializer.Serialize(envelope, McpHelpers.JsonOptions);
+            var reply = JsonSerializer.Serialize(envelope, McpHelpers.JsonOptions);
+            /* #12927: the MCP page is held to the response budget, oldest runs left off. A run is stored after it ends, so a run from
+               before as_of can still arrive between two calls and move the pages. */
+            return responseByteBudget is int budget
+                ? McpResponseBudget.CapOffsetReply(reply, "runs", "newest first", "job runs", "limit", offset, McpResponseBudget.AsOfArgument(windowEnd),
+                    (payload, kept, inScope) =>
+                    {
+                        payload["shown"] = kept;
+                        payload["truncated"] = truncated || kept < inScope;
+                    }, budget, " A run stored between the calls moves the pages, so a run can come back twice.")
+                : reply;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return McpHelpers.FormatError("get_job_history", ex);
+        }
+    }
+
+    /// <summary>How many servers a fleet sentence names.</summary>
+    private const int MaxNamedNotWatched = 10;
+
+    /// <summary>How many servers one list under <c>hints</c> holds, so the reply of a large fleet stays under the response limit. A count stands beside it.</summary>
+    private const int MaxListedNotWatched = 100;
+
+    /// <summary>
+    /// #13018: an empty fleet answer judged for every server that can have an Agent, in one read. A server that was not watched for the whole
+    /// range and a server that could not be judged (its run history is gone or starts later, or the read failed) are counted and named apart. The state is
+    /// <c>partly_watched</c> while one server watched a part of the range. The hints hold the lists and their counts.
+    /// </summary>
+    private static async Task<(McpWindowNotice Notice, Dictionary<string, object?> Hints)> JudgeFleetAsync(
+        NpgsqlDataSource postgres, McpWindowNotice notice, IReadOnlyDictionary<int, string> answerNames, DateTime start, DateTime end,
+        ILogger? logger, CancellationToken cancellationToken)
+    {
+        var hints = new Dictionary<string, object?>();
+        var allowed = DarlingServerResolver.WebAllowedServerIds;
+        var servers = answerNames.Where(s => allowed is null || allowed.Contains(s.Key)).Select(s => (ServerId: s.Key, ServerName: s.Value)).ToList();
+        var noAgent = await DarlingEngineCapability.NotCollectedReasonsAsync(postgres, servers, "job_history", cancellationToken);
+        servers.RemoveAll(s => noAgent.ContainsKey(s.ServerId));
+        if (servers.Count == 0)
+        {
+            return (notice, hints);
+        }
+
+        /* The runs alone decide here, so no server costs a read of its own. Purged rows are the fleet's row floor's to say (below). */
+        var verdicts = await CardWatchReader.JudgePairsAsync(
+            postgres, servers.Select(s => (s.ServerId, "job_history")).ToList(), (_, _) => true, start, end,
+            McpCommandDeadlines.ReadSeconds,
+            onFailure: ex => logger?.LogWarning(ex, "The watched range of the fleet's job history could not be read"), cancellationToken: cancellationToken);
+        var missed = servers
+            .Select(s => (Name: s.ServerName, Verdict: verdicts.GetValueOrDefault((s.ServerId, "job_history"), WatchVerdict.Unknown)))
+            .Where(s => !s.Verdict.IsAllClear)
+            .OrderBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (missed.Count == 0)
+        {
+            return (notice.Judged(new WatchVerdict(WatchKind.AllClear, null), end), hints);
+        }
+
+        /* PartlyWatched is the group whose older part alone is unknown. */
+        var groups = missed.ToLookup(s => Unjudged(s.Verdict) ? s.Verdict.Kind : WatchKind.NotWatched);
+        var unwatched = groups[WatchKind.NotWatched].ToList();
+        var unjudged = missed.Where(s => Unjudged(s.Verdict)).ToList();
+        AddServers("servers_not_watched", unwatched);
+        AddServers("servers_not_judged", unjudged);
+
+        /* One reason holds for the whole fleet: its own sentence says it. A partly watched range has times of its own per server. */
+        if (unjudged.Count == servers.Count && groups.Count == 1 && !groups.Contains(WatchKind.PartlyWatched))
+        {
+            return (notice.Judged(unjudged[0].Verdict, end), hints);
+        }
+
+        var nothingWatched = missed.Count == servers.Count && missed.All(s => s.Verdict.Kind != WatchKind.PartlyWatched);
+        var of = $"of {CountText.Plural(servers.Count, "server")}";
+        var parts = new List<string>();
+        if (unwatched.Count > 0)
+        {
+            parts.Add(nothingWatched && unjudged.Count == 0
+                ? $"No server was watched in this range, so this is not an all-clear: {Named(unwatched)}."
+                : $"The job_history collector did not watch the whole range on {unwatched.Count} {of}, so a run there can be missing: {Named(unwatched)}.");
+        }
+
+        if (groups[WatchKind.PartlyWatched].ToList() is { Count: > 0 } older)
+        {
+            parts.Add($"The run history does not reach back to the start of this range on {older.Count} {of}, so it cannot show whether all of the part before "
+                + $"{older.Max(s => s.Verdict.FromUtc!.Value).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)} UTC was watched: {Named(older)}.");
+        }
+
+        if (groups[WatchKind.NotHeld].ToList() is { Count: > 0 } gone)
+        {
+            parts.Add($"The run history no longer covers this range on {gone.Count} {of}, so it cannot show whether they were watched: {Named(gone)}.");
+        }
+
+        if (groups[WatchKind.Unknown].ToList() is { Count: > 0 } unread)
+        {
+            parts.Add($"The run history of {unread.Count} {of} could not be read, so it is unknown whether they were watched: {Named(unread)}.");
+        }
+
+        var notHeld = DarlingMcpWindowNotice.HoldsNothing(notice);
+        if (!nothingWatched && notice.TruncationNote is { } floorNote)
+        {
+            parts.Add(floorNote);
+        }
+
+        var sentence = string.Join(" ", parts);
+        var states = missed.Select(s => s.Verdict.State).Distinct().ToList();
+        return (
+            new McpWindowNotice(nothingWatched || notHeld ? null : notice.EffectiveStart ?? McpHelpers.FormatEffectiveStart(start), true, sentence)
+            {
+                WindowState = nothingWatched
+                    ? states.Count == 1 ? states[0] : unjudged.Count > 0 ? "unknown" : "not_watched"
+                    : notHeld ? "not_held" : "partly_watched",
+                WatchSentence = sentence,
+            },
+            hints);
+
+        static bool Unjudged(WatchVerdict verdict) => verdict.Kind is WatchKind.NotHeld or WatchKind.Unknown || verdict.OnlyOlderPartUnknown;
+
+        static string Named(List<(string Name, WatchVerdict Verdict)> group) =>
+            string.Join(", ", group.Take(MaxNamedNotWatched).Select(s => s.Name))
+            + (group.Count > MaxNamedNotWatched ? $" and {group.Count - MaxNamedNotWatched} more" : "");
+
+        void AddServers(string key, List<(string Name, WatchVerdict Verdict)> group)
+        {
+            if (group.Count == 0) return;
+            hints[key + "_count"] = group.Count;
+            hints[key] = group.Take(MaxListedNotWatched)
+                .Select(s => new Dictionary<string, object?> { ["server"] = s.Name, ["window_state"] = s.Verdict.State }).ToList();
         }
     }
 

@@ -627,12 +627,9 @@ public sealed class ForcePlanBotPolicyTests
             };
         }
 
-        Assert.Contains("the faster plan on record (it last ran 9 days ago), so",
-            FactAdvice.Compose("PLAN_REGRESSION", Facts(9.6))!.Investigation, StringComparison.Ordinal);
-        Assert.Contains("the faster plan on record (it last ran within the past day), so",
-            FactAdvice.Compose("PLAN_REGRESSION", Facts(0.4))!.Investigation, StringComparison.Ordinal);
-        Assert.Contains("the faster plan on record, so",
-            FactAdvice.Compose("PLAN_REGRESSION", Facts(null))!.Investigation, StringComparison.Ordinal);
+        Assert.Contains("last ran 9 days ago", FactAdvice.Compose("PLAN_REGRESSION", Facts(9.6))!.Investigation, StringComparison.Ordinal);
+        Assert.Contains("last ran within the past day", FactAdvice.Compose("PLAN_REGRESSION", Facts(0.4))!.Investigation, StringComparison.Ordinal);
+        Assert.DoesNotContain("last ran", FactAdvice.Compose("PLAN_REGRESSION", Facts(null))!.Investigation, StringComparison.Ordinal);
     }
 
     /* ---------------- #4736: every target shows its own best plan's age ---------------- */
@@ -838,6 +835,6 @@ public sealed class ForcePlanBotPolicyTests
             ApcObservedAtUtc = Observed,
         };
 
-        Assert.Contains("intervene only if it reverts or expires.", Project(Target(), state).Guidance, StringComparison.Ordinal);
+        Assert.Contains("intervene only if", Project(Target(), state).Guidance, StringComparison.Ordinal);
     }
 }

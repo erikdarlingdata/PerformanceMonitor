@@ -190,16 +190,10 @@ public partial class MainWindow
         }
     }
 
-    private async void TagHeaderContextMenu_NewTag_Click(object sender, RoutedEventArgs e)
-    {
-        var name = PromptTagName("New Tag", "Tag name:");
-        if (name is not null)
-        {
-            await CreateTagAndReloadAsync(name, parentId: null);
-        }
-    }
+    private void TagHeaderContextMenu_NewTag_Click(object sender, RoutedEventArgs e) =>
+        PromptTagName("New Tag", "Tag name:", "", name => CreateTagAndReloadAsync(name, parentId: null));
 
-    private async void TagHeaderContextMenu_NewChildTag_Click(object sender, RoutedEventArgs e)
+    private void TagHeaderContextMenu_NewChildTag_Click(object sender, RoutedEventArgs e)
     {
         var header = GetHeaderFromContextMenu(sender);
         if (header?.Tag is null)
@@ -213,14 +207,11 @@ public partial class MainWindow
             return;
         }
 
-        var name = PromptTagName("New Child Tag", $"New tag under '{header.Tag.Name}':");
-        if (name is not null)
-        {
-            await CreateTagAndReloadAsync(name, header.Tag.Id);
-        }
+        var parentId = header.Tag.Id;
+        PromptTagName("New Child Tag", $"New tag under '{header.Tag.Name}':", "", name => CreateTagAndReloadAsync(name, parentId));
     }
 
-    private async void TagHeaderContextMenu_Rename_Click(object sender, RoutedEventArgs e)
+    private void TagHeaderContextMenu_Rename_Click(object sender, RoutedEventArgs e)
     {
         var header = GetHeaderFromContextMenu(sender);
         if (header?.Tag is null || _dataService is null)
@@ -228,19 +219,13 @@ public partial class MainWindow
             return;
         }
 
-        var name = PromptTagName("Rename Tag", "New name:", header.Tag.Name);
-        if (name is null || name == header.Tag.Name)
-        {
-            return;
-        }
-
         var tagId = header.Tag.Id;
-        await RunTagWriteAsync(
+        PromptTagName("Rename Tag", "New name:", header.Tag.Name, name => RunTagWriteAsync(
             doing: "renaming the tag",
             logAction: "Rename tag",
             couldNot: "Could not rename the tag",
             done: $"Renamed tag to '{name}'.",
-            write: () => Task.Run(() => _dataService.RenameServerTagAsync(tagId, name)));
+            write: () => Task.Run(() => _dataService.RenameServerTagAsync(tagId, name))));
     }
 
     private async void TagHeaderContextMenu_Delete_Click(object sender, RoutedEventArgs e)
@@ -271,14 +256,14 @@ public partial class MainWindow
             write: () => Task.Run(() => _dataService.DeleteServerTagAsync(tagId)));
     }
 
-    private async System.Threading.Tasks.Task CreateTagAndReloadAsync(string name, int? parentId)
+    private async System.Threading.Tasks.Task<string?> CreateTagAndReloadAsync(string name, int? parentId)
     {
         if (_dataService is null)
         {
-            return;
+            return null;
         }
 
-        await RunTagWriteAsync(
+        return await RunTagWriteAsync(
             doing: "creating the tag",
             logAction: "Create tag",
             couldNot: "Could not create the tag",
@@ -295,12 +280,13 @@ public partial class MainWindow
        nothing was changed, and writes one Warning line; any other failure keeps the old Error line and message. */
     private bool _tagWriteInFlight;
 
-    private async Task RunTagWriteAsync(string doing, string logAction, string couldNot, string? done, Func<Task> write)
+    /// <summary>Null when the write was saved, else the status line that says why not.</summary>
+    private async Task<string?> RunTagWriteAsync(string doing, string logAction, string couldNot, string? done, Func<Task> write)
     {
         if (_tagWriteInFlight)
         {
             StatusText.Text = "Another tag change is still being saved. Please wait for it to finish.";
-            return;
+            return StatusText.Text;
         }
 
         _tagWriteInFlight = true;
@@ -317,15 +303,19 @@ public partial class MainWindow
             {
                 StatusText.Text = string.Empty;
             }
+
+            return null;
         }
         catch (StoreLockTimeoutException ex)
         {
             StatusText.Text = StoreBusyReport.Report("Tags", logAction, ex, doing);
+            return StatusText.Text;
         }
         catch (Exception ex)
         {
             AppLogger.Error("Tags", $"{logAction} failed: {ex.Message}", ex);
             StatusText.Text = $"{couldNot}: {ex.Message}";
+            return StatusText.Text;
         }
         finally
         {
@@ -356,11 +346,9 @@ public partial class MainWindow
         return depth;
     }
 
-    private string? PromptTagName(string title, string prompt, string initial = "")
-    {
-        var dialog = new TagNameDialog(title, prompt, initial) { Owner = this };
-        return dialog.ShowDialog() == true ? dialog.TagName : null;
-    }
+    /* The prompt stays open until the write is saved, so a refused name can be corrected in place. */
+    private void PromptTagName(string title, string prompt, string initial, Func<string, Task<string?>> save) =>
+        new TagNameDialog(title, prompt, initial) { Owner = this, Save = save }.ShowDialog();
 
     // ── Server-row quick "Assign Tags" submenu ───────────────────────────────────────────────────────
 

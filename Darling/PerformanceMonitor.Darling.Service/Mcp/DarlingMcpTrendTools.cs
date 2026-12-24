@@ -118,8 +118,7 @@ public sealed class DarlingMcpTrendTools
                 var memoryAnswer = await DarlingTrendReader.HasAnyMemoryStatAsync(postgres, resolved.ServerId, cancellationToken)
                     ? McpHelpers.Status(
                         "empty",
-                        McpHelpers.QuietUnlessCut(
-                            emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                        emptyNotice.QuietUnlessCut(
                             factual: $"No memory samples recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                             coveredClaim: ". This server HAS collected memory stats before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent samples."),
                         emptyNotice.AsHints())
@@ -360,9 +359,11 @@ public sealed class DarlingMcpTrendTools
                 {
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.StatusForDatabase(
                         "empty",
-                        scope is not null
+                        /* #12948: a range that was not watched to its end says so here too. */
+                        (scope is not null
                             ? TrendPayloads.FileIoScopeEmptyMessage(resolved.DisplayName, scope, hours_back)
-                            : FileIoChosenDatabasesEmptyMessage(resolved.DisplayName, hours_back),
+                            : FileIoChosenDatabasesEmptyMessage(resolved.DisplayName, hours_back))
+                        + (emptyNotice.WatchSentence is { } scopedWatch ? " " + scopedWatch : string.Empty),
                         echo,
                         emptyNotice.AsHints()), cancellationToken, start);
                 }
@@ -371,8 +372,7 @@ public sealed class DarlingMcpTrendTools
                 var fileIoAnswer = everCollected
                     ? McpHelpers.StatusForDatabase(
                         "empty",
-                        McpHelpers.QuietUnlessCut(
-                            emptyNotice.WindowTruncated, emptyNotice.EffectiveStart,
+                        emptyNotice.QuietUnlessCut(
                             factual: $"No file I/O samples recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}",
                             coveredClaim: ". This server HAS collected file I/O stats before, so this window is genuinely quiet rather than broken: widen hours_back, or read it as no measurable read or write activity on any file in this window."),
                         echo, emptyNotice.AsHints())
@@ -518,7 +518,7 @@ public sealed class DarlingMcpTrendTools
                 return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.Status(
                         "empty",
                         $"No history found for query_hash '{query_hash}' in database '{database_name}' in the " +
-                        $"{history.Source} tier over the last {CountText.Plural(hours_back, "hour")}. This means nothing was recorded " +
+                        $"{history.Source} tier {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. This means nothing was recorded " +
                         "for that query_hash in that window in the tier searched: confirm the hash and database " +
                         "with get_top_queries_by_cpu before concluding the query did not run.",
                         emptyNotice.AsHints()), cancellationToken, now.AddHours(-hours_back));
@@ -900,7 +900,7 @@ public sealed class DarlingMcpTrendTools
     }
 
     [DarlingToolAccess(ToolAccess.Read)]
-    [McpServerTool(Name = "get_query_store_duration_trend"), Description("Gets a time-series of Query Store duration and executions per second, summed across every query, each interval counted once, at the hour it ran. not_collected: engine cannot run Query Store. unavailable: never sampled here. empty: quiet on Lite always; on Darling, empty can also be a rollup coverage gap (window predates the corrected rollup, run --backfill-rollups). Only a point that stored no interval end and has no earlier point to rate against has null rates, never 0 (unrated_points, unrated_note says why). window_truncated marks the retention floor, not a page cut. <<GUIDE>> Gets a time-series of Query Store duration per second and executions per second over time, summed across every query. hours_back reaches 2160 (90 days), served from the hourly rollup past the raw tier's four days. Where get_query_duration_trend reads the plan cache and loses everything an eviction or a restart takes with it, this reads Query Store, which persists per interval - so it is the series that survives a failover and the one to reach for when a regression is older than the cache. Each interval is counted once, at the hour the work ran. A rollup point (an hourly bucket the corrected rollup has materialized) is rated over its bucket width, so every rollup point is rated, the window's first bucket included; a raw point (a Query Store interval placed at its start, or a legacy row at its collection time) is rated over its own stored interval, its end minus its start. Each point carries interval_end, that end (the latest end when databases sharing the start have different interval lengths, null when it stored none; a rollup point leaves interval_end and peak_elapsed_ms_per_second out). A raw point with no stored end (a row collected before the end was recorded, and every legacy row) falls back to the gap since the PREVIOUS point, so only such a point, when it is first in the window and has no previous one to difference against, carries null rates: unknowable, never reported as 0 (unrated_points counts them, unrated_note says why). The newest raw point is usually the Query Store interval still OPEN: it is rated over the time it has covered so far (the newest snapshot that stored one of its rows, less the interval's start), not over its whole length, and it carries partial: true and covered_seconds; a closed interval carries neither. An open interval that had run under 60 seconds when last captured has null rates and counts in unrated_points. The reply is held to the 32,768-byte response budget: when the points do not fit, the NEWEST whole points are kept, oldest first, and budget_truncated is true with a budget_note saying how many of how many points fit and the time of the first point returned (set as_of to that time to read the points before it, or narrow hours_back); the bucket is never widened." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
+    [McpServerTool(Name = "get_query_store_duration_trend"), Description("Gets a time-series of Query Store duration and executions per second, summed across every query, each interval counted once, at the hour it ran. not_collected: engine cannot run Query Store. unavailable: never sampled here. empty: quiet on Lite always; on Darling, empty can also be a rollup coverage gap (window predates the corrected rollup, run --backfill-rollups). Only a point that stored no interval end and has no earlier point to rate against has null rates, never 0 (unrated_points, unrated_note says why). window_truncated marks the retention floor, not a page cut. <<GUIDE>> Gets a time-series of Query Store duration per second and executions per second over time, summed across every query. hours_back reaches 2160 (90 days), served from the hourly rollup past the raw tier's four days. Where get_query_duration_trend reads the plan cache and loses everything an eviction or a restart takes with it, this reads Query Store, which persists per interval - so it is the series that survives a failover and the one to reach for when a regression is older than the cache. Each interval is counted once, at the hour the work ran. An interval that overlaps the start of the window is returned whole, so the first point's time can be before the window and its execution_count includes work from before it. A rollup point (an hourly bucket the corrected rollup has materialized) is rated over its bucket width, so every rollup point is rated, the window's first bucket included; a raw point (a Query Store interval placed at its start, or a legacy row at its collection time) is rated over its own stored interval, its end minus its start. Each point carries interval_end, that end (the latest end when databases sharing the start have different interval lengths, null when it stored none; a rollup point leaves interval_end and peak_elapsed_ms_per_second out). A raw point with no stored end (a row collected before the end was recorded, and every legacy row) falls back to the gap since the PREVIOUS point, so only such a point, when it is first in the window and has no previous one to difference against, carries null rates: unknowable, never reported as 0 (unrated_points counts them, unrated_note says why). The newest raw point is usually the Query Store interval still OPEN: it is rated over the time it has covered so far (the newest snapshot that stored one of its rows, less the interval's start), not over its whole length, and it carries partial: true and covered_seconds; a closed interval carries neither. An open interval that had run under 60 seconds when last captured has null rates and counts in unrated_points. The reply is held to the 32,768-byte response budget: when the points do not fit, the NEWEST whole points are kept, oldest first, and budget_truncated is true with a budget_note saying how many of how many points fit and the time of the first point returned (set as_of to that time to read the points before it, or narrow hours_back); the bucket is never widened." + McpHelpers.UtcStampsDescription + McpHelpers.WindowTruncatedDescription + BaselineDiscontinuities.DescriptionSentence)]
     public static Task<string> GetQueryStoreDurationTrend(
         NpgsqlDataSource postgres,
         [Description("Server name or display name.")] string? server_name = null,
@@ -996,19 +996,22 @@ public sealed class DarlingMcpTrendTools
                     (that rank IS the #2736 timeout), or in history only a backfill can materialize. Saying
                     "widen hours_back" here would send the caller in the wrong direction.
                 */
-                if (route.UseRollup && route.RollupFloorUtc is DateTime floor && now < floor)
+                if (route.UseRollup && route.RollupFloorUtc is DateTime floor && now <= floor)
                 {
                     /* #10320: while the service refills the rollup from raw, the remedy is the refill's note, the same one the routing block carries. */
                     var remedy = rebuilding
                         ? TimescaleSupport.RebuiltRollupRefillNote(floor)
                         : "To fill it in, an operator runs " + OperatorVerbForm.CommandHere("--backfill-rollups") + ".";
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus(
-                        "empty",
-                        $"The requested window ends before {floor:o}, the oldest hour the corrected Query Store rollup has materialized. Query Store history older than that is not summarized yet, so this window is empty even though rows were collected. " + remedy,
+                        "unavailable",
+                        $"The requested window ends before {floor:o}, the oldest hour the corrected Query Store rollup has materialized, so the whole window is UNSERVED rather than quiet. " + remedy,
                         disclosure, databases), cancellationToken, startUtc);
                 }
 
-                var everSampled = await DarlingTrendReader.HasAnyQueryStoreStatAsync(postgres, resolved.ServerId, cancellationToken);
+                /* #13018: the hourly rollup outlives the raw rows, so a server found only there has history. The rollup route proves the view exists. */
+                var everSampled = await DarlingTrendReader.HasAnyQueryStoreHistoryAsync(postgres, resolved.ServerId, cancellationToken)
+                    || (route.UseRollup && await DarlingTrendReader.HasAnySampleAsync(
+                        postgres, $"SELECT 1 FROM {TimescaleSupport.QueryStoreStatsCorrectedHourlyView} WHERE server_id = $1 LIMIT 1", resolved.ServerId, cancellationToken));
                 if (!everSampled)
                 {
                     /* #6181: a server just added stores nothing until its first Query Store interval closes. When the
@@ -1023,11 +1026,12 @@ public sealed class DarlingMcpTrendTools
 
                     /* #10212: query_store can finish a run with nothing to store, so a newest run that succeeded and no sample ever stored is a true
                        negative: empty, as get_query_store_top answers it. Lite's twin. */
-                    var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
-                        postgres, resolved.ServerId, resolved.DisplayName, "query_store", "Query Store intervals", cancellationToken);
+                    var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyAsync(
+                        postgres, resolved.ServerId, resolved.DisplayName, "query_store", "Query Store intervals", (startUtc, now), cancellationToken);
                     if (healthyEmpty != null)
                     {
-                        return EmptyStatus("empty", healthyEmpty, disclosure, databases);
+                        return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now,
+                            EmptyStatus("empty", healthyEmpty.Message, disclosure, databases, healthyEmpty.WindowState), cancellationToken, startUtc);
                     }
 
                     return EmptyStatus(
@@ -1045,13 +1049,22 @@ public sealed class DarlingMcpTrendTools
                 */
                 if (route.UseRollup && route.RollupFloorUtc is DateTime head && head > startUtc)
                 {
+                    var servedWatch = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(postgres, resolved.ServerId, head, now, heldElsewhere: true, cancellationToken);
                     return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus(
                         "empty",
-                        $"No Query Store samples were recorded for {ScopedServer(resolved.DisplayName, databases)} between {head:o} (the oldest hour the corrected rollup has materialized), and the end of the window. This server HAS been sampled before, so that stretch is genuinely quiet; the part of the window before {head:o} is unserved rather than quiet (the rollup has not materialized it and this read no longer ranks the raw slab for it): run --backfill-rollups to materialize it. Widening hours_back finds newer samples only; it cannot reach the unserved head.",
-                        disclosure, databases), cancellationToken, startUtc);
+                        $"No Query Store samples were recorded for {ScopedServer(resolved.DisplayName, databases)} between {head:o} (the oldest hour the corrected rollup has materialized), and the end of the window. {QuietStretch(servedWatch)}; the part of the window before {head:o} is unserved rather than quiet (the rollup has not materialized it and this read no longer ranks the raw slab for it): run --backfill-rollups to materialize it. Widening hours_back finds newer samples only; it cannot reach the unserved head.",
+                        WithWatch(disclosure, servedWatch), databases, WatchedState(servedWatch)), cancellationToken, startUtc);
                 }
 
-                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus("empty", QuietWindowMessage(ScopedServer(resolved.DisplayName, databases), hours_back, "Query Store"), disclosure, databases), cancellationToken, startUtc);
+                var watch = await DarlingMcpWindowNotice.JudgeQueryStoreAsync(postgres, resolved.ServerId, startUtc, now, heldElsewhere: route is { UseRollup: true, RollupFloorUtc: not null }, cancellationToken);
+                /* #13018: a range nobody watched, or whose rows are gone, says where this server's history is. The rollup's floor is the store's, not this server's.
+                   The history is asked of the whole server, so the sentence names no database. */
+                var quiet = watch.Kind is WatchKind.NotWatched or WatchKind.NotHeld or WatchKind.EveryRunFailed
+                    && await RetentionCause.OutsideHistoryAsync(
+                        postgres, resolved.ServerId, resolved.DisplayName, startUtc, now, tierFloor: null, fromRaw: !route.UseRollup, watch, cancellationToken) is { } outside
+                        ? outside
+                        : QuietWindowMessage(ScopedServer(resolved.DisplayName, databases), hours_back, "Query Store", watch);
+                return await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, EmptyStatus("empty", quiet, WithWatch(disclosure, watch), databases, WatchedState(watch)), cancellationToken, startUtc);
             }
 
             var trendReply = SerializeTrend(resolved.DisplayName, hours_back, points, disclosure,
@@ -1128,7 +1141,8 @@ public sealed class DarlingMcpTrendTools
         CancellationToken cancellationToken) =>
         DarlingMcpWindowNotice.ReadAsync(
             () => DarlingMcpWindowNotice.Probe(postgres, table, serverName, startUtc, windowEndUtc, cancellationToken),
-            startUtc, windowEndUtc, table, emptyAnswer: emptyAnswer, cancellationToken: cancellationToken);
+            startUtc, windowEndUtc, table, emptyAnswer: emptyAnswer, cancellationToken: cancellationToken,
+            watched: DarlingMcpWindowNotice.WatchedByTable(postgres, table, serverName, startUtc, windowEndUtc, null, cancellationToken));
 
     /// <summary>
     /// <paramref name="disclosure"/> of an EMPTY answer, made to agree with the shared window-floor probe (#7010): when the store does not
@@ -1374,7 +1388,7 @@ public sealed class DarlingMcpTrendTools
     /// says which tier it read and how far it reached, because "nothing here" means different things from a four-day raw tier and a
     /// ninety-day rollup.
     /// </summary>
-    private static string EmptyStatus(string status, string message, TrendDisclosure disclosure, DatabaseFilter databases)
+    private static string EmptyStatus(string status, string message, TrendDisclosure disclosure, DatabaseFilter databases, string? windowState = null)
     {
         var envelope = new Dictionary<string, object?>
         {
@@ -1385,6 +1399,11 @@ public sealed class DarlingMcpTrendTools
             ["database_name"] = databases.Describe(),
         };
         disclosure.WriteTo(envelope);
+        if (windowState is not null)
+        {
+            envelope["window_state"] = windowState;
+        }
+
         return JsonSerializer.Serialize(envelope, McpHelpers.JsonOptions);
     }
 
@@ -1450,8 +1469,34 @@ public sealed class DarlingMcpTrendTools
         serverName + DarlingMcpBlockingTools.ForChosenDatabases(databases);
 
     /// <summary>The two-state sentence pair the trio shares with Lite's twins, word for word (#2484, #2485).</summary>
-    private static string QuietWindowMessage(string serverName, int hours_back, string what) =>
-        $"No {what} samples were recorded for {serverName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. This server HAS been sampled before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent samples.";
+    private static string QuietWindowMessage(string serverName, int hours_back, string what, WatchVerdict watch) =>
+        $"No {what} samples were recorded for {serverName} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}. "
+        + (watch.IsAllClear
+            ? "This server HAS been sampled before, so this window is genuinely quiet rather than broken: widen hours_back to find the most recent samples."
+            : watch.Sentence);
+
+    /// <summary>What an empty stretch of a window says of itself (#12948): quiet only when this server's collector watched it to its end.</summary>
+    private static string QuietStretch(WatchVerdict watch) =>
+        watch.IsAllClear ? "This server HAS been sampled before, so that stretch is genuinely quiet" : watch.Sentence!.TrimEnd('.');
+
+    private static Task<WatchVerdict> JudgeAsync(
+        NpgsqlDataSource postgres, string serverName, string collectorName, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken) =>
+        CollectorWatchReader.JudgeAsync(postgres, null, serverName, collectorName, startUtc, endUtc, cancellationToken: cancellationToken);
+
+    /// <summary>The <c>window_state</c> of an empty answer, null for an all-clear. <see cref="McpHelpers.WatchedStatus"/> reads it to change the status word (#12948).</summary>
+    private static string? WatchedState(WatchVerdict watch) => watch.IsAllClear ? null : watch.State;
+
+    /// <summary>The disclosure of an empty answer, made to agree with the watched-range sentence beside it (#12948).</summary>
+    private static TrendDisclosure WithWatch(TrendDisclosure disclosure, WatchVerdict watch)
+    {
+        if (watch.IsAllClear)
+        {
+            return disclosure;
+        }
+
+        var from = watch.FromUtc ?? disclosure.WindowEndUtc;
+        return disclosure with { Truncated = true, EffectiveStartUtc = from > disclosure.EffectiveStartUtc ? from : disclosure.EffectiveStartUtc };
+    }
 
     private static string NeverSampledMessage(string serverName, string what, string checkThis) =>
         $"No {what} samples have EVER been recorded for {serverName}. This is not an empty window: nothing at all has been stored for this server, so it is NOT a quiet server. {checkThis}";
@@ -1490,11 +1535,11 @@ public sealed class DarlingMcpTrendTools
         {
             /* #6453: no row EVER stored is a true negative, not "unavailable", when the collector's newest run completed
                clean: it looked and the server had nothing to report, which collection health calls HEALTHY. */
-            var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyMessageAsync(
-                postgres, serverId, serverName, collectorName, $"{what} samples", cancellationToken);
+            var healthyEmpty = await DarlingRuntimePrecondition.HealthyEmptyAsync(
+                postgres, serverId, serverName, collectorName, $"{what} samples", (startUtc, windowEndUtc), cancellationToken);
             if (healthyEmpty != null)
             {
-                return EmptyStatus("empty", healthyEmpty, disclosure, databases);
+                return EmptyStatus("empty", healthyEmpty.Message, disclosure, databases, healthyEmpty.WindowState);
             }
 
             return EmptyStatus("unavailable", NeverSampledMessage(serverName, what, checkThis), disclosure, databases);
@@ -1502,17 +1547,35 @@ public sealed class DarlingMcpTrendTools
 
         if (route.Tier == RetentionTier.Hourly)
         {
+            /* The floor is the rollup's oldest hour for ANY server, so it says what the store can serve and not what this server had. The
+               collector's runs answer for this server (#13018), and they alone: the raw rows of such a range are past retention. */
             var floor = route.Coverage.HourlyFloorUtc;
-            var reach = floor is DateTime f
-                ? (f <= startUtc
-                    ? $"The rollup has materialized history from {f:o}, which covers the whole window, so nothing was recorded for {(databases.IsAll ? "this server" : scoped)} in it in the tier searched: a quiet stretch, or a refresh gap inside the rollup (check get_collection_health)."
-                    : $"The rollup has materialized history only from {f:o}; the part of the window before that is UNSERVED rather than quiet, and the raw rows for it were dropped by retention. Run --backfill-rollups to materialize deeper history.")
-                : "The rollup has materialized NOTHING yet, so this is a coverage gap rather than a quiet server: the raw rows for this span were dropped by retention and only --backfill-rollups can materialize them.";
+            WatchVerdict? servedWatch = null;
+            string reach;
+            if (floor is not DateTime f)
+            {
+                reach = "The rollup has materialized NOTHING yet, so this is a coverage gap rather than a quiet server: the raw tier no longer serves this span and only --backfill-rollups can materialize it.";
+            }
+            else if (f >= windowEndUtc)
+            {
+                reach = $"The rollup has materialized history only from {f:o}, so the whole window is UNSERVED rather than quiet, and the raw tier no longer serves it. Run --backfill-rollups to materialize deeper history, where the store ever held any.";
+            }
+            else
+            {
+                servedWatch = await DarlingMcpWindowNotice.JudgeHeldAsync(
+                    postgres, serverId, collectorName, f > startUtc ? f : startUtc, windowEndUtc, heldElsewhere: true, cancellationToken);
+                reach = f > startUtc
+                    ? $"The rollup has materialized history only from {f:o}; the part of the window before that is UNSERVED rather than quiet, and the raw tier no longer serves it. Run --backfill-rollups to materialize deeper history, where the store ever held any."
+                        + (servedWatch.IsAllClear ? "" : $" For the part from {f:o}: {servedWatch.Sentence}")
+                    : servedWatch.IsAllClear
+                        ? $"The rollup has materialized history from {f:o}, which covers the whole window, so nothing was recorded for {(databases.IsAll ? "this server" : scoped)} in it in the tier searched: a quiet stretch, or a refresh gap inside the rollup (check get_collection_health)."
+                        : $"The rollup has materialized history from {f:o}, which covers the whole window. {servedWatch.Sentence}";
+            }
 
             return EmptyStatus(
-                "empty",
-                $"No {what} samples in the hourly rollup ({route.HourlyView}) for {scoped} over the last {CountText.Plural(hours_back, "hour")}, from {startUtc:o}. The window reaches past the raw tier's {TimescaleSupport.RawRetentionSpan.TotalDays:0}-day retention, so this read served the rollup, not raw. {reach} Widening hours_back cannot help here.",
-                disclosure, databases);
+                servedWatch is null ? "unavailable" : "empty",
+                $"No {what} samples in the hourly rollup ({route.HourlyView}) for {scoped} {McpHelpers.InTheLast(CountText.Plural(hours_back, "hour"))}, from {startUtc:o}. The window reaches past the raw tier's {TimescaleSupport.RawRetentionSpan.TotalDays:0}-day retention, so this read served the rollup, not raw. {reach} Widening hours_back cannot help here.",
+                servedWatch is null ? disclosure : WithWatch(disclosure, servedWatch), databases, servedWatch is null ? null : WatchedState(servedWatch));
         }
 
         /*
@@ -1529,17 +1592,21 @@ public sealed class DarlingMcpTrendTools
         */
         var pastRawHorizon = route.RawRetentionApplies && startUtc < route.ResolvedAtUtc - TimescaleSupport.RawRetentionSpan;
         var rawReaches = route.RawReaches(startUtc) ?? !pastRawHorizon;
-        if (rawReaches)
+        /* A window that ends before the store's oldest row has no served stretch to name, so its logged runs answer for all of it (#12948). */
+        var endsBeforeHistory = !pastRawHorizon && route.Coverage.RawOldestUtc >= windowEndUtc;
+        if (rawReaches || endsBeforeHistory)
         {
-            return EmptyStatus("empty", QuietWindowMessage(scoped, hours_back, what), disclosure, databases);
+            var watch = await JudgeAsync(postgres, probeServerName, collectorName, startUtc, windowEndUtc, cancellationToken);
+            return EmptyStatus("empty", QuietWindowMessage(scoped, hours_back, what, watch), WithWatch(disclosure, watch), databases, WatchedState(watch));
         }
 
         if (!pastRawHorizon && route.Coverage.RawOldestUtc is DateTime storeOldest)
         {
+            var heldWatch = await JudgeAsync(postgres, probeServerName, collectorName, storeOldest, windowEndUtc, cancellationToken);
             return EmptyStatus(
                 "empty",
-                $"No {what} samples were recorded for {scoped} between {storeOldest:o}: the oldest {route.RawTable} row this store holds for any server, and the end of the window. This server HAS been sampled before, so that stretch is genuinely quiet; the part of the window before {storeOldest:o} predates the store's history rather than being quiet, and widening hours_back cannot reach it.",
-                disclosure, databases);
+                $"No {what} samples were recorded for {scoped} between {storeOldest:o}: the oldest {route.RawTable} row this store holds for any server, and the end of the window. {QuietStretch(heldWatch)}; the part of the window before {storeOldest:o} predates the store's history rather than being quiet, and widening hours_back cannot reach it.",
+                WithWatch(disclosure, heldWatch), databases, WatchedState(heldWatch));
         }
 
         /* Past the horizon on the raw route with the rollup present: coverage put the read here because the
@@ -1549,10 +1616,20 @@ public sealed class DarlingMcpTrendTools
             ? $"The raw tier's oldest row for any server is {o:o}"
             : $"The raw tier keeps about {TimescaleSupport.RawRetentionSpan.TotalDays:0} days";
 
+        /* #13018: raw holds nothing of a range that ends before its oldest row, so there is no served part to call quiet. */
+        if (route.Coverage.RawOldestUtc is not DateTime servedFrom || servedFrom >= windowEndUtc)
+        {
+            return EmptyStatus(
+                "unavailable",
+                $"No {what} samples are held for {scoped} in this window, which starts at {startUtc:o}. {oldest}: the whole window is UNSERVED rather than quiet, because the hourly rollup ({route.HourlyView}) that would serve deeper history has materialized less than raw holds. Widening hours_back reaches further into what raw no longer holds and cannot help; run --backfill-rollups to materialize the rollup, which is what serves deeper history.",
+                disclosure, databases);
+        }
+
+        var rawWatch = await JudgeAsync(postgres, probeServerName, collectorName, servedFrom, windowEndUtc, cancellationToken);
         return EmptyStatus(
             "empty",
-            $"No {what} samples were recorded for {scoped} in the part of the last {CountText.Plural(hours_back, "hour")} that the raw tier still holds. {oldest}, and the window as requested starts at {startUtc:o}: the part before raw's reach is UNSERVED rather than quiet, because the hourly rollup ({route.HourlyView}) that would serve deeper history has materialized less than raw holds. This server HAS been sampled before. Widening hours_back reaches further into what raw no longer holds and cannot help; run --backfill-rollups to materialize the rollup, which is what serves deeper history.",
-            disclosure, databases);
+            $"No {what} samples were recorded for {scoped} in the part of the last {CountText.Plural(hours_back, "hour")} that the raw tier still holds. {oldest}, and the window as requested starts at {startUtc:o}: the part before raw's reach is UNSERVED rather than quiet, because the hourly rollup ({route.HourlyView}) that would serve deeper history has materialized less than raw holds. {(rawWatch.IsAllClear ? "This server HAS been sampled before." : rawWatch.Sentence)} Widening hours_back reaches further into what raw no longer holds and cannot help; run --backfill-rollups to materialize the rollup, which is what serves deeper history.",
+            WithWatch(disclosure, rawWatch), databases, WatchedState(rawWatch));
     }
 
     /// <summary>

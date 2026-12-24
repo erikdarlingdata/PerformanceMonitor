@@ -295,17 +295,23 @@ internal static class TrendPayloads
     /// <c>get_wait_trend</c>'s answer when the asked wait type has no rows in the window (#6446). A type on
     /// <paramref name="ignoredWaitTypes"/> (matched as the collector matches: trailing space trimmed, case ignored) is
     /// <c>not_collected</c>, permanently (#7880). Any other type is <c>empty</c>, and a misspelling reads the same, which
-    /// the <c>collected_wait_types</c> hint covers. Nothing collected at all is <c>unavailable</c>.
+    /// the <c>collected_wait_types</c> hint covers. Nothing stored in the window is <c>unavailable</c>.
+    /// <paramref name="unwatched"/> is the sentence for a range nobody watched to its end, or whose rows are gone
+    /// (<paramref name="rowsGone"/>), and takes the place of the claim that nothing waited (#12948).
     /// </summary>
     public static string WaitTrendMiss(
-        string waitType, int hoursBack, IReadOnlySet<string> ignoredWaitTypes, IReadOnlyList<string> collectedWaitTypes)
+        string waitType, int hoursBack, IReadOnlySet<string> ignoredWaitTypes, IReadOnlyList<string> collectedWaitTypes,
+        string? unwatched = null, bool rowsGone = false)
     {
         if (collectedWaitTypes.Count == 0)
         {
             return McpHelpers.Status(
                 "unavailable",
-                $"No trend data for wait type '{waitType}'. No wait stats have been collected for this server in the last {hoursBack}h yet " +
-                "(the collector may not have run, or delta wait stats need a second collection cycle).");
+                unwatched is null
+                    ? $"No trend data for wait type '{waitType}'. No wait stats have been collected for this server in the last {hoursBack}h yet " +
+                      "(the collector may not have run, or delta wait stats need a second collection cycle)."
+                    : $"No trend data for wait type '{waitType}'. No wait stats are stored for this server in the last {hoursBack}h. {unwatched}" +
+                      (rowsGone ? "" : " Delta wait stats need a second collection cycle."));
         }
 
         if (ignoredWaitTypes.Contains(waitType.Trim()))
@@ -320,8 +326,11 @@ internal static class TrendPayloads
 
         return McpHelpers.Status(
             "empty",
-            $"No trend data for wait type '{waitType}' in the last {hoursBack}h. The collector stores this wait type, so there was no waiting on it in this window " +
-            $"(or the name is misspelled: hints.collected_wait_types lists the {collectedWaitTypes.Count} that do have data).",
+            unwatched is null
+                ? $"No trend data for wait type '{waitType}' in the last {hoursBack}h. The collector stores this wait type, so there was no waiting on it in this window " +
+                  $"(or the name is misspelled: hints.collected_wait_types lists the {collectedWaitTypes.Count} that do have data)."
+                : $"No trend data for wait type '{waitType}' in the last {hoursBack}h. {unwatched} " +
+                  $"The name can also be misspelled: hints.collected_wait_types lists the {collectedWaitTypes.Count} that do have data.",
             new { collected_wait_types = collectedWaitTypes });
     }
 
@@ -809,7 +818,8 @@ internal static class TrendPayloads
     {
         head["bucket"] = TrendBuckets.Word(bucketMinutes);
         head["bucket_minutes"] = bucketMinutes;
-        head["aggregate_note"] = TrendBuckets.Sizing(requested, autoBudget, pointsOverTarget);
+        /* #12988: pointsOverTarget is a bound from the window's length; the note names the points this reply holds. */
+        head["aggregate_note"] = TrendBuckets.Sizing(requested, autoBudget, pointsOverTarget is null ? null : waits.Count + blocked.Count);
         head["note"] = $"Each point is one {TrendBuckets.Adjective(bucketMinutes)} bucket stamped at the bucket's start (a point in the window's first bucket at the window's start). {CurrentWaitsFiguresNote}";
         /* Two series in one payload because they are read together: a wait-type spike with no blocked sessions is a resource wait,
            and the same spike WITH them is contention. */

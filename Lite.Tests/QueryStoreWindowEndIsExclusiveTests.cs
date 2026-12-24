@@ -73,6 +73,21 @@ public sealed class QueryStoreWindowEndIsExclusiveTests : IClassFixture<SharedDu
         Assert.Equal(WindowStart, point.CollectionTime);
     }
 
+    /// <summary>#13035: an interval that overlaps the start is returned, one that ends at it is not.</summary>
+    [Fact]
+    public async Task TheDurationTrend_KeepsTheIntervalThatBeganBeforeTheRange()
+    {
+        await SeedAsync((1L, AsOf.AddHours(-2)), (2L, WindowStart), (3L, AsOf));
+        var service = new LocalDataService(_duckDb);
+
+        async Task<DateTime[]> Read(DateTime from, DateTime to) =>
+            (await service.GetQueryStoreDurationTrendAsync(ServerId, 1, fromDate: from, toDate: to)).Select(p => p.CollectionTime).ToArray();
+
+        Assert.Equal(new[] { WindowStart }, await Read(WindowStart.AddMinutes(5), WindowStart.AddMinutes(29)));
+        Assert.Equal(new[] { WindowStart, AsOf }, await Read(AsOf.AddMinutes(-10), AsOf.AddMinutes(20)));
+        Assert.Equal(new[] { WindowStart }, await Read(WindowStart, AsOf));
+    }
+
     [Fact]
     public async Task TheItemTimeline_PlotsOnlyTheIntervalStartedBeforeTheEnd()
     {

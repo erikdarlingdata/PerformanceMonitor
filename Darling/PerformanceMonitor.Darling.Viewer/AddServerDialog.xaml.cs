@@ -533,7 +533,7 @@ public partial class AddServerDialog : Window
             username = AzureClientIdBox.Text.Trim();
             if (string.IsNullOrEmpty(username))
             {
-                error = "The Application (client) ID is required for service-principal authentication.";
+                error = "Client (Application) ID is required for service principal authentication.";
                 return false;
             }
 
@@ -563,7 +563,7 @@ public partial class AddServerDialog : Window
                 return true;
             }
 
-            error = "The client secret is required for service-principal authentication.";
+            error = "Client secret is required for service principal authentication.";
             return false;
         }
 
@@ -655,7 +655,7 @@ public partial class AddServerDialog : Window
     }
 
     /// <summary>Reads the form into a fresh store row (server_id derived from identity), or a user-facing error.</summary>
-    private MonitoredServerRow? BuildRowFromForm(out string? error, out string? secret)
+    internal MonitoredServerRow? BuildRowFromForm(out string? error, out string? secret)
     {
         error = null;
         secret = null;
@@ -808,6 +808,7 @@ public partial class AddServerDialog : Window
                PostgreSQL target derive the SAME id add_servers would; both are inert on the SQL Server arm,
                so every SQL Server Add derives the byte-identical id it always did. */
             ServerId = _originalServerId ?? ViewerDataService.ComputeServerId(host, database, readOnlyIntent, engine, port),
+            ModifiedAt = _existing?.ModifiedAt,
             Name = displayName,
             Host = host,
             Database = database,
@@ -1003,6 +1004,12 @@ public partial class AddServerDialog : Window
         }
         catch (ViewerSchemaSkewException ex)
         {
+            StatusText.Text = ex.Message;
+            SaveButton.IsEnabled = true;
+        }
+        catch (MonitoredServerChangedException ex)
+        {
+            /* #12951: the row moved under this window; the typed values stay on screen. */
             StatusText.Text = ex.Message;
             SaveButton.IsEnabled = true;
         }

@@ -73,7 +73,7 @@ public class XeSessionEnsureException : Exception
     public bool RepeatsAtDebug { get; internal set; }
 
     public XeSessionEnsureException(string sessionKind, SqlException inner)
-        : this(sessionKind, inner, $"Failed to ensure {sessionKind} XE session: {PerformanceMonitor.Collectors.AlwaysOnXeSessions.DescribeFailure(inner)}")
+        : this(sessionKind, inner, $"{CollectorWatchRules.SessionEnsureFailed}{sessionKind}{CollectorWatchRules.SessionFailedSubject}{AlwaysOnXeSessions.DescribeFailure(inner)}")
     {
     }
 
@@ -88,7 +88,7 @@ public class XeSessionEnsureException : Exception
     /// with a message that says the read failed.
     /// </summary>
     public static XeSessionEnsureException ForFailedRead(string sessionKind, SqlException inner)
-        => new(sessionKind, inner, $"Failed to read {sessionKind} XE session: {inner.Message}");
+        => new(sessionKind, inner, $"{CollectorWatchRules.SessionReadFailed}{sessionKind}{CollectorWatchRules.SessionFailedSubject}{inner.Message}");
 
     public new SqlException InnerException => (SqlException)base.InnerException!;
 }

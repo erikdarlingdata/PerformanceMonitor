@@ -26,7 +26,7 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class SqlServerPortIgnoredTests
 {
-    private const string DeadStore = "Host=127.0.0.1;Port=1;Username=none;Password=none;Database=none;Timeout=1";
+    private static readonly string DeadStore = FastFailingStore.Endpoint + ";Username=none;Password=none;Database=none;Timeout=1";
 
     private static readonly DarlingMcpServerAdminTools.ServerProbe ThrowingProbe =
         (_, _) => throw new InvalidOperationException("the probe must not run for a refused entry");
@@ -105,9 +105,9 @@ public sealed class SqlServerPortIgnoredTests
         {
             /* The host names port 1, which refuses at once; the entry's own port is the one that would be a different target. */
             var configPath = Path.Combine(root.FullName, "darling.json");
-            await File.WriteAllTextAsync(configPath, """
+            await File.WriteAllTextAsync(configPath, $$"""
                 {
-                  "postgres": { "connectionString": "Host=127.0.0.1;Port=1;Username=none;Password=none;Database=none;Timeout=1" },
+                  "postgres": { "connectionString": "{{FastFailingStore.Endpoint}};Username=none;Password=none;Database=none;Timeout=1" },
                   "servers": [ { "name": "demo", "host": "127.0.0.1,1", "port": 14340, "auth": "integrated" } ]
                 }
                 """, ct);

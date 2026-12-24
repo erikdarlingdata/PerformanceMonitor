@@ -145,12 +145,12 @@ public sealed class PgWaitLoadTrendLiveTests
     }
 
     [Fact]
-    public async Task OnAuroraWithNoRowsInTheWindow_TheAnswerIsEmpty()
+    public async Task OnAuroraWithNoRowsAndNoRunInTheWindow_TheAnswerIsUnavailable()
     {
         await RunAsync(MonitoredEngineKind.AuroraPostgres, async (connection, postgres, ct) =>
         {
             var root = Root(await DarlingMcpPgTrendTools.GetPgWaitLoadTrend(postgres, ServerName, Hours, AsOfText, BucketMinutes, cancellationToken: ct));
-            Assert.Equal("empty", root.GetProperty("status").GetString());
+            Assert.Equal("unavailable", root.GetProperty("status").GetString());
             await Task.CompletedTask;
         });
     }

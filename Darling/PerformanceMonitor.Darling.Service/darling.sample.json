@@ -7,7 +7,8 @@
   // capturePlans, mcp) and thereafter reads its LIVE operational config from the store. Edits the
   // Viewer makes to the store win over this file across restarts; this file is only re-consulted
   // for a config section that is still empty in the store (and always for the postgres bootstrap +
-  // the SQL-auth secrets, which are never written to the store). If the store is unreachable the
+  // the SQL-auth secrets, which are never written to the store). "servers" is the exception: it is
+  // seeded once and not read again, even when the store has no servers. If the store is unreachable the
   // service falls back to this file — never worse than a file-only config.
   //
   // The Postgres store has TWO modes:

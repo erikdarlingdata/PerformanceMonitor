@@ -403,6 +403,7 @@ SELECT
             if (executionCount is not null || sessionCreated is not null)
             {
                 XeShredGate.StageCount(context, textMissing ? null : executionCount, createdStored: true);
+                XeShredGate.StageRestart(context, sessionCreated);
                 XeShredGate.StageOwnCreated(context, sessionCreated);
             }
 

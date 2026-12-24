@@ -79,12 +79,12 @@ public sealed class FinOpsAwsCostScreenTests
         var found = Run("recommendations", Answer(Row, """{"check":"readers","status":"finding","message":null}"""));
         Assert.Contains("A finding row", found);
         Assert.Contains(NoEstimate, found);
-        Assert.DoesNotContain("set this server's Monthly Cost", found);
+        Assert.DoesNotContain(NoCost, found);
         Assert.DoesNotContain("Idle readers", found);
 
         var sqlServer = Run("recommendations", $$"""{"recommendations":[{{Row}}],"monthly_cost_usd":null}""");
         Assert.Contains(NoCost, sqlServer);
-        Assert.Contains("set this server's Monthly Cost", sqlServer);
+        Assert.DoesNotContain(NoEstimate, sqlServer);
     }
 
     [Fact]

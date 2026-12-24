@@ -85,23 +85,23 @@ public partial class ServerTab : UserControl
 
             // GetBlockingPairRowsAsync uses OpenConnectionAsync, which already takes the DuckDB read lock —
             // running it inside Task.Run keeps the lock acquire/release on a background thread (never the UI).
-            var model = await Task.Run(async () =>
+            var (model, pairRows) = await Task.Run(async () =>
             {
                 var rows = await _dataService.GetBlockingPairRowsAsync(_serverId, start, end);
                 var reconstruction = BlockingChainReconstructor.Reconstruct(
                     rows, maxDepth: 50, maxPairs: 5000, stepBudget: 100_000, scopeByMonitorLoop: true);
-                return BlockingChainViewerProjection.BuildModelForSession(
+                return (BlockingChainViewerProjection.BuildModelForSession(
                     reconstruction, monitorLoop, spid, ecid,
-                    t => ServerTimeHelper.ConvertForDisplay(t, ServerTimeHelper.CurrentDisplayMode));
+                    t => ServerTimeHelper.ConvertForDisplay(t, ServerTimeHelper.CurrentDisplayMode)), rows.Count);
             });
 
             if (model == null)
             {
+                var zone = GetPickerZone();
+                var text = await Task.Run(() => _dataService.NoBlockChainTextAsync(_serverId, spid, pairRows, start, end, zone));
                 MessageBox.Show(
                     Window.GetWindow(this)!,
-                    $"No reconstructable blocking chain for SPID {spid} in the selected range.\n\n" +
-                    "The session may not have been blocked (or blocking) in any captured blocked-process " +
-                    "report or DMV blocking snapshot in this window.",
+                    text,
                     "No Block Chain",
                     MessageBoxButton.OK,
                     MessageBoxImage.Information);

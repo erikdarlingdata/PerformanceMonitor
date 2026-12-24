@@ -102,4 +102,25 @@ internal sealed class FinOpsLoadSequence
 
     /// <summary>True while no load newer than <paramref name="token"/> has begun.</summary>
     internal bool IsCurrent(int token) => System.Threading.Volatile.Read(ref _latest) == token;
+
+    /// <summary>Reads, then applies the answer only while no later load has begun (#13050). A read that fails after a later load began is
+    /// dropped too: the later load reports its own result.</summary>
+    internal async System.Threading.Tasks.Task RunAsync<T>(Func<System.Threading.Tasks.Task<T>> read, Action<T> apply)
+    {
+        var token = Begin();
+        T answer;
+        try
+        {
+            answer = await read();
+        }
+        catch (Exception) when (!IsCurrent(token))
+        {
+            return;
+        }
+
+        if (IsCurrent(token))
+        {
+            apply(answer);
+        }
+    }
 }

@@ -71,6 +71,13 @@ const scenarios = {
     out.elements = apps.all((n) => n.tag === "img").length;
     out.users = !!card(page, "users");
   },
+  unwatched() {
+    const filtered = { ...route, user: "app" };
+    const answer = (hints) => ({ kind: "empty", status: "empty", message: "No log event was stored.", hints });
+    const say = (hints) => parts.buildEvents(answer(hints), filtered).textContent;
+    out.held = say({ window_truncated: false });
+    out.cut = say({ window_truncated: true, truncation_note: "Nothing watched 01:00 to 02:00." });
+  },
   async stale() {
     const summaryHost = new FakeNode("div");
     const eventsHost = new FakeNode("div");

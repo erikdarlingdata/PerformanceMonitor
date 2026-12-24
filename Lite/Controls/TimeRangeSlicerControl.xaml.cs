@@ -103,7 +103,7 @@ public partial class TimeRangeSlicerControl : UserControl
     {
         // A narrowed selection is kept across a reload (auto-refresh) as its two instants, re-placed on the new span below.
         DateTime? prevStart = null, prevEnd = null;
-        if (_data.Count > 0 && (_rangeStart > 0 || _rangeEnd < 1.0))
+        if (IsNarrowed)
         {
             prevStart = UtcAtNorm(_rangeStart);
             prevEnd = UtcAtNorm(_rangeEnd);
@@ -143,7 +143,7 @@ public partial class TimeRangeSlicerControl : UserControl
     /// The window came back empty (Lite click-through F15): drops the previous bars and selection and says so over the chart area
     /// only. The text is drawn on the canvas, so it hides with the canvas when the user collapses the slicer.
     /// </summary>
-    public void ShowEmpty(string text)
+    public void ShowEmpty(string text, string? detail = null)
     {
         _data = new List<TimeSliceBucket>();
         _runs = new List<(int Start, int Count)>();
@@ -156,7 +156,7 @@ public partial class TimeRangeSlicerControl : UserControl
         /* #8197: with a message host the sentence shows once in the grid area and the slicer band goes; without one the slicer still draws it itself. */
         if (EmptyMessage is { } host)
         {
-            host.Text = text;
+            PerformanceMonitor.Ui.EmptyState.SetShortened(host, text, detail);
             host.Visibility = Visibility.Visible;
             Visibility = Visibility.Collapsed;
         }
@@ -202,7 +202,7 @@ public partial class TimeRangeSlicerControl : UserControl
 
         var tb = new TextBlock
         {
-            Text = _emptyText,
+            Text = CollectorWords.InWords(_emptyText),
             FontSize = 12,
             TextAlignment = TextAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
@@ -242,6 +242,12 @@ public partial class TimeRangeSlicerControl : UserControl
         _metricLabel = metricLabel;
         Redraw();
     }
+
+    /// <summary>True while the selection is less than the whole strip.</summary>
+    internal bool IsNarrowed => _data.Count > 0 && (_rangeStart > 0 || _rangeEnd < 1.0);
+
+    /// <summary>#13019: raises the selection again, for a grid that a failed load left on another range.</summary>
+    internal void RaiseSelection() => FireRangeChanged(carried: true);
 
     public DateTime? SelectionStartUtc => _data.Count > 0 ? UtcAtNorm(_rangeStart) : null;
     public DateTime? SelectionEndUtc => _data.Count > 0 ? UtcAtNorm(_rangeEnd) : null;
@@ -509,7 +515,8 @@ public partial class TimeRangeSlicerControl : UserControl
         var endDisplay = UiDisplayZone.Format(UtcAtNorm(_rangeEnd), zone, "yyyy-MM-dd HH:mm");
         var spanHours = (UtcAtNorm(_rangeEnd) - UtcAtNorm(_rangeStart)).TotalHours;
         var spanLabel = spanHours >= 1 ? $"{spanHours:F0}h" : $"{spanHours * 60:F0}m";
-        RangeLabel.Text = $"{startDisplay} \u2192 {endDisplay}  ({spanLabel})";
+        /* #12805: a selection that covers the whole loaded window is the page's own range, which the page already states. */
+        RangeLabel.Text = _rangeStart <= 0 && _rangeEnd >= 1.0 ? "" : $"{startDisplay} \u2192 {endDisplay}  ({spanLabel})";
     }
 
     // ── Mouse interaction ──

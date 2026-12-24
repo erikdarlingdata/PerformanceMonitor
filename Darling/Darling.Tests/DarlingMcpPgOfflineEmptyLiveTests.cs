@@ -105,6 +105,8 @@ public sealed class DarlingMcpPgOfflineEmptyLiveTests
             await WindowFloorLiveHarness.SeedServerAsync(
                 c, Name, now.AddDays(-40), "pg_blocking", DateTime.UtcNow.AddMinutes(-10), 1, DateTime.UtcNow.AddMinutes(-1), Tables, TestContext.Current.CancellationToken);
 
+            await WindowFloorLiveHarness.SeedWatchedAsync(
+                c, Name, read == "get_pg_autovacuum_health" ? "pg_autovacuum_stats" : "pg_replication_slots", DateTime.UtcNow.AddHours(-2), DateTime.UtcNow.AddMinutes(-1), TestContext.Current.CancellationToken);
             var root = WindowFloorLiveHarness.Parse(await ReadAsync(ds, read, Name));
 
             Assert.Equal("empty", root.GetProperty("status").GetString());
@@ -122,6 +124,7 @@ public sealed class DarlingMcpPgOfflineEmptyLiveTests
             await WindowFloorLiveHarness.SeedServerAsync(
                 c, Name, now.AddDays(-40), "pg_blocking", lastCollection.AddHours(-3), 30, lastCollection, Tables, TestContext.Current.CancellationToken);
 
+            await WindowFloorLiveHarness.SeedWatchedAsync(c, Name, "pg_autovacuum_stats", lastCollection.AddHours(-3), lastCollection, TestContext.Current.CancellationToken);
             var inHistory = WebDataStartNote.FormatWindowEnd(lastCollection.AddHours(-1));
             var root = WindowFloorLiveHarness.Parse(await ReadAsync(ds, "get_pg_autovacuum_health", Name, inHistory));
 

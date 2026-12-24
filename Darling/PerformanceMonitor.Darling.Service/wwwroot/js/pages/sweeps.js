@@ -24,7 +24,7 @@
  */
 
 import { countWord } from "../plain-text.js";
-import { el, mount, apiGet, readTool, loadingStrip, errorStrip, emptyStrip, localTime, relTime, parseUtc, rollupTextId,
+import { el, mount, apiGet, readTool, loadingStrip, errorStrip, emptyStrip, replyStrip, localTime, relTime, parseUtc, rollupTextId,
          fmtInt, fmtMb, fmtMs, fmtPct, fmtBool, fmtText, bandClass, disclosure, localizeIsoText } from "../util.js";
 import { gridTable } from "../panels.js";
 import { pageRangePicker, windowOfSpec } from "../page-range.js";
@@ -105,7 +105,7 @@ async function renderCadence(meta) {
   if (!fs) return;
   meta.textContent = fs.enabled
     ? "sweeps every " + fmtInt(fs.interval_minutes) + " min"
-    : "sweeps disabled (fleet_sweep.enabled: false)";
+    : "sweeps off, fleet_sweep.enabled is false";
 }
 
 function spanControl() {
@@ -150,7 +150,7 @@ async function renderDetail(box) {
     if (res.status === 404) {
       /* Absence is not a fault: no sweep yet (fresh install / engine off), or a selected sweep that
          retention has pruned. The API's own sentence says which. */
-      mount(box, emptyStrip(res.message + " Sweeps appear here once fleet_sweep.enabled is on and the cadence elapses."));
+      mount(box, emptyStrip(res.message + " Sweeps appear once fleet_sweep.enabled is on and the next one runs."));
       return;
     }
     mount(box, errorStrip(res.message));
@@ -183,7 +183,7 @@ function sweepDocument(d) {
   if (!d.alerts_enabled) {
     nodes.push(el("div", { class: "sweep-banner muted-sweep", role: "status" }, [
       el("span", { class: "glyph", text: "⊘" }),
-      el("span", { text: "Alert delivery was OFF for this sweep (master switch). The would-have-paged ledger below records what would have reached the channel." }),
+      el("span", { text: "Alert delivery was off for this sweep. Would have paged, below, lists what would have been sent." }),
     ]));
   }
 
@@ -192,13 +192,13 @@ function sweepDocument(d) {
   if (!d.instruments_alive) {
     nodes.push(el("div", { class: "sweep-banner instruments-dead", role: "alert" }, [
       el("span", { class: "glyph", text: "✕" }),
-      el("span", { text: "Instruments dead: this sweep could not prove its data sources were alive, so its quiet is unproven — not clean. The liveness block below names the dead instrument." }),
+      el("span", { text: "This sweep could not confirm its data sources were working, so a quiet result proves nothing. See the details below." }),
     ]));
   }
 
   if (report.post_restart_window) {
     nodes.push(el("div", { class: "strip notice", role: "status" },
-      ["This sweep ran inside the post-restart settle window. Fleet staleness here is classified startup-transient, not an outage, except for a server that was already offline before the restart, which stays offline."]));
+      ["This sweep ran just after a service restart. Stale servers are not counted as outages unless they were already offline before it."]));
   }
 
   /* The header tiles: counts the document already carries. Built through ONE closure with the number
@@ -232,7 +232,7 @@ function sweepDocument(d) {
   const transitions = asArray(changes.band_transitions);
   nodes.push(el("h4", { class: "sweep-section", text: "Changes since previous sweep" }));
   if (report.no_previous_sweep) {
-    nodes.push(emptyStrip("First sweep — there is no previous sweep to diff against, so this document states absolutes."));
+    nodes.push(emptyStrip("First sweep, so there is nothing to compare."));
   } else if (!transitions.length && !count(changes.new_servers) && !count(changes.departed_servers)) {
     nodes.push(emptyStrip("No band changes, arrivals or departures since the previous sweep."));
   } else {
@@ -255,14 +255,14 @@ function sweepDocument(d) {
   /* The would-have-paged ledger — rendered whenever the document carries one (every master-off sweep),
      empty included: the operator sees what silence cost, or that it cost nothing. */
   if (whp) {
-    nodes.push(el("h4", { class: "sweep-section", text: "Would have paged (master switch off)" }));
+    nodes.push(el("h4", { class: "sweep-section", text: "Would have paged" }));
     nodes.push(whp.length
       ? sweepGrid("would-have-paged", [
           { key: "server", label: "Server", display: serverText, sortValue: serverText, copyValue: serverText },
           { key: "family", label: "Family" },
           evidenceColumn(),
         ], whp)
-      : emptyStrip("Muted, and nothing crossed a critical trigger in this span — the mute cost nothing this sweep."));
+      : emptyStrip("Nothing would have paged."));
   }
 
   /* Per-server verdicts: previous band beside band, reason for every non-Healthy card. */
@@ -335,7 +335,7 @@ async function renderTimeline(box, detailBox) {
 
   const sweeps = timelineSweeps((res.data && res.data.sweeps) || [], w);
   if (!sweeps.length) {
-    mount(box, emptyStrip("No sweeps in this span. Widen the span, or check that fleet_sweep.enabled is on — a gap in this timeline is a missed sweep, with its cause on the service log."));
+    mount(box, emptyStrip("No sweeps in this span. Widen it, or check that fleet_sweep.enabled is on. A gap here is a missed sweep, see the service log."));
     return;
   }
 
@@ -388,7 +388,7 @@ async function renderWatchItems(box) {
 
   const d = res.data || {};
   const items = d.items || [];
-  const toggle = el("label", { class: "attention-control", title: "Show closed watch items (the episode history) instead of the open + carried worklist." }, [
+  const toggle = el("label", { class: "attention-control", title: "Show closed watch items instead of open and carried ones." }, [
     (() => {
       const cb = el("input", { type: "checkbox", "aria-label": "Show closed watch items" });
       cb.checked = watchStateShown === "closed";
@@ -403,7 +403,7 @@ async function renderWatchItems(box) {
 
   const label = watchStateShown
     ? (SWEEP_WATCH_STATE_LABELS[watchStateShown] || watchStateShown) + " watch items"
-    : "Open right now (open + carried)";
+    : "Open and carried";
 
   const body = items.length
     ? sweepGrid("watch-items|" + (watchStateShown || "open"), [
@@ -494,7 +494,7 @@ async function renderStoreHost(box, opts) {
   mount(box, loadingStrip("Loading store host…"));
   const res = await readTool("get_store_host", {});
   if (res.kind === "error") return mount(box, errorStrip(res.message));
-  if (res.kind !== "data") return mount(box, emptyStrip(res.message || "Store host profile not available."));
+  if (res.kind !== "data") return mount(box, replyStrip(res, "Store host profile not available."));
 
   lastStoreHostPayload = res.data || {};
   renderStoreHostPayload(box, lastStoreHostPayload);

@@ -22,6 +22,24 @@ namespace Darling.Tests;
 /// </summary>
 public sealed class EmptyGridNoteLayoutTests
 {
+    /// <summary>#12805: a server the collector has not run on yet gets one sentence with the collector's name in words, and the whole
+    /// sentence in the tooltip.</summary>
+    [Fact]
+    public void TheLineAboveTheGrid_IsOneSentenceInWords_WhenTheCollectorHasNotRunYet()
+    {
+        const string full = "The database_protection collector has not run against ui-sql yet. The server started collecting at "
+            + "2026-12-24 04:36:00Z, and by default this collector runs every hour.";
+        StaTestThread.Run(() =>
+        {
+            var tab = new DatabaseProtectionTab();
+            tab.Show(new ViewerDatabaseProtectionRead(ViewerDatabaseProtectionRead.Precondition, full, null, [], null));
+
+            var line = (TextBlock)tab.FindName("StatusLine");
+            Assert.Equal("The Database Protection collector has not run against ui-sql yet.", line.Text);
+            Assert.Equal(full, System.Windows.Automation.AutomationProperties.GetHelpText(line));
+        });
+    }
+
     [Theory]
     [InlineData(typeof(AgentAlertsTab), "GapsDataGrid", "GapsEmptyMessage")]
     [InlineData(typeof(AgentAlertsTab), "AlertsDataGrid", "AlertsEmptyMessage")]
