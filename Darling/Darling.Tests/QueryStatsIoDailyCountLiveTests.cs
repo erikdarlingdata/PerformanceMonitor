@@ -377,7 +377,11 @@ CROSS JOIN generate_series(1, 3000) AS n;
 {TimescaleSupport.EnableAggregateCompressionSql(IoDaily)};
 SELECT compress_chunk(c) FROM show_chunks('{materialization}'::regclass) AS c;
 ANALYZE {materialization};
-ANALYZE collect.{QueryStatsIoDailyCount.Table};", connection))
+ANALYZE collect.{QueryStatsIoDailyCount.Table};", connection)
+            {
+                /* Fills and compresses 180,000 rows, which takes over the default 30 seconds on a busy machine. The read under test keeps the default. */
+                CommandTimeout = 180,
+            })
             {
                 await fill.ExecuteNonQueryAsync(ct);
             }
