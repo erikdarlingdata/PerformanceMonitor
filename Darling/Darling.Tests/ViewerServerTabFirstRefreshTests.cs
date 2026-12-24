@@ -234,7 +234,10 @@ public sealed class ViewerServerTabFirstRefreshTests
             }
         });
 
-        Assert.Equal("escaping-alias did not load. The Viewer log has the cause.", status);
+        Assert.Contains("escaping-alias", status);
+        Assert.Contains("did not load", status);
+        Assert.DoesNotContain("Exception", status);
+        Assert.DoesNotContain("client fault", status);
     }
 
     /// <summary>The name a failed tab load is reported under: a server tab's display name, any other tab's header text, "tab" for a header with no text.</summary>
@@ -294,9 +297,11 @@ public sealed class ViewerServerTabFirstRefreshTests
     [Fact]
     public void ALogLine_OfAnExceptionNeverThrown_HasNoMethod()
     {
-        Assert.Equal(
-            "[alias] refresh failed: grid read ran 5 ms. InvalidOperationException: never thrown",
-            ViewerRefreshFailure.LogLine("alias", "grid read", 5, new InvalidOperationException("never thrown")));
+        var line = ViewerRefreshFailure.LogLine("alias", "grid read", 5, new InvalidOperationException("never thrown"));
+        Assert.Contains("[alias]", line);
+        Assert.Contains("grid read", line);
+        Assert.Contains("5 ms", line);
+        Assert.EndsWith("InvalidOperationException: never thrown", line);
     }
 
     /// <summary>

@@ -500,6 +500,8 @@ The run time depends on your diff. The build runs first. The Guard tests run nex
 
 ## Testing Guidelines
 
+A test checks the fact in a message (a name, number, command or state), not its words. Compare the whole text only when a program parses it (#13085).
+
 ### Testing T-SQL Collectors
 
 Run collectors with debug output:
@@ -548,6 +550,13 @@ cover it, and which one goes red tells you where to look:
   applies the ladder and reads the probe back. A migration mistake surfaces here.
 - **build** (Windows) — runs `Lite.Tests` and `Darling.Tests` without a live store. This is where a
   two-store parity gap surfaces.
+
+A repeat CI run of a pull request leaves out the test classes that an earlier run of it already passed, unless the newer changes can reach
+them, and the CI plan job's summary says which run it relies on. To run every class the pull request selects, add the `full-ci` label: it
+takes effect with the next push, because adding a label does not start a run.
+
+A product `.cs`, `.json` or `.xaml` file whose comments alone changed runs the build, the guard classes and the classes that name the file.
+The hourly full run on `dev` runs the rest.
 
 ### Writing a Test That Reads the Other SKU's Source
 

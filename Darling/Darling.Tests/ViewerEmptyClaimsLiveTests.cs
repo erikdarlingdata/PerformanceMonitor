@@ -309,9 +309,9 @@ public sealed class ViewerEmptyClaimsLiveTests
     [Fact]
     public void Recommendations_AreAllClear_OnlyAfterAnAnalysisPass()
     {
-        Assert.Equal("All clear. No current recommendations.", RecommendationsViewModel.FromFindings([], "s").EmptyMessage);
-        Assert.Equal("No analysis has finished yet.", RecommendationsViewModel.FromFindings([], "s", noPassYet: true).EmptyMessage);
-        Assert.Equal("The analysis state could not be read.", RecommendationsViewModel.FromFindings([], "s", stateReadFailed: true).EmptyMessage);
+        Assert.Contains("All clear", RecommendationsViewModel.FromFindings([], "s").EmptyMessage);
+        Assert.Contains("No analysis", RecommendationsViewModel.FromFindings([], "s", noPassYet: true).EmptyMessage);
+        Assert.Contains("could not be read", RecommendationsViewModel.FromFindings([], "s", stateReadFailed: true).EmptyMessage);
         Assert.Equal("Only a part was watched.", RecommendationsViewModel.FromFindings([], "s", unwatchedNote: "Only a part was watched.").EmptyMessage);
     }
 

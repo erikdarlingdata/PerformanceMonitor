@@ -243,25 +243,30 @@ public sealed class StoreMetricsSummaryBudgetCutTests
     [Fact]
     public void TheNote_NamesTheBudgetApplied_AndTheSeriesDaysReadAndKept()
     {
-        Assert.Equal(
-            "TRUNCATED: the answer is over the 1,000-byte response budget, so whole rows were left off the end of the section. a.",
-            DarlingMcpStoreMetricsTools.BudgetNote(new[] { "a." }, wholeSummary: false, budgetBytes: 1000));
-        Assert.Equal(
-            "TRUNCATED: the answer is over the 5,000-byte response budget, so whole rows were left off the end of the summary's section order ("
-            + string.Join(", ", DarlingMcpStoreMetricsTools.SummarySections.Select(s => s.Name)) + "). a.",
-            DarlingMcpStoreMetricsTools.BudgetNote(new[] { "a." }, wholeSummary: true, budgetBytes: 5000));
-        Assert.Equal(
-            "TRUNCATED: the answer is over the 2,048-byte response budget, so whole rows were left off the end of the answer's section order ("
-            + string.Join(", ", DarlingMcpStoreMetricsTools.ObjectAnswerSections.Select(s => s.Name)) + "). a.",
-            DarlingMcpStoreMetricsTools.BudgetNote(new[] { "a." }, wholeSummary: false, budgetBytes: 2048, order: DarlingMcpStoreMetricsTools.ObjectAnswerSections));
+        var section = DarlingMcpStoreMetricsTools.BudgetNote(new[] { "a." }, wholeSummary: false, budgetBytes: 1000);
+        Assert.Contains("TRUNCATED", section);
+        Assert.Contains("1,000-byte", section);
+        Assert.Contains("a.", section);
+        var summary = DarlingMcpStoreMetricsTools.BudgetNote(new[] { "a." }, wholeSummary: true, budgetBytes: 5000);
+        Assert.Contains("TRUNCATED", summary);
+        Assert.Contains("5,000-byte", summary);
+        Assert.Contains(string.Join(", ", DarlingMcpStoreMetricsTools.SummarySections.Select(s => s.Name)), summary);
+        var objectAnswer = DarlingMcpStoreMetricsTools.BudgetNote(new[] { "a." }, wholeSummary: false, budgetBytes: 2048, order: DarlingMcpStoreMetricsTools.ObjectAnswerSections);
+        Assert.Contains("TRUNCATED", objectAnswer);
+        Assert.Contains("2,048-byte", objectAnswer);
+        Assert.Contains(string.Join(", ", DarlingMcpStoreMetricsTools.ObjectAnswerSections.Select(s => s.Name)), objectAnswer);
 
         var oldestKept = JsonNode.Parse("{\"day\":\"2026-03-04\"}");
-        Assert.Equal(
-            "series: 400 daily points were read and 112 fit, the oldest day kept is 2026-03-04 (a smaller days_back returns a shorter series whole).",
-            DarlingMcpStoreMetricsTools.ObjectSeriesCutSentence(400, 112, oldestKept));
-        Assert.Equal(
-            "series: 400 daily points were read and 0 fit (a smaller days_back returns a shorter series whole).",
-            DarlingMcpStoreMetricsTools.ObjectSeriesCutSentence(400, 0, null));
+        var cut = DarlingMcpStoreMetricsTools.ObjectSeriesCutSentence(400, 112, oldestKept);
+        Assert.Contains("400 daily points", cut);
+        Assert.Contains("112 fit", cut);
+        Assert.Contains("2026-03-04", cut);
+        Assert.Contains("days_back", cut);
+        var noneFit = DarlingMcpStoreMetricsTools.ObjectSeriesCutSentence(400, 0, null);
+        Assert.Contains("400 daily points", noneFit);
+        Assert.Contains("0 fit", noneFit);
+        Assert.Contains("days_back", noneFit);
+        Assert.DoesNotContain("oldest day", noneFit);
     }
 
     /// <summary>

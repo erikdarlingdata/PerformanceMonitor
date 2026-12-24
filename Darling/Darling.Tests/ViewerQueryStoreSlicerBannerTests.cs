@@ -61,15 +61,21 @@ public sealed class ViewerQueryStoreSlicerBannerTests
             var banner = new TextBlock();
 
             ViewerServerTab.UpdateTruncationBanner(banner, rawFloor, RangeStart, widePlan: TablePlan(TableStart), slicerPlan: TablePlan(TableStart));
-            Assert.Equal("Showing since 2026-11-02 21:00:00 (interval table keeps 10 days)", banner.Text);
+            Assert.Contains("since 2026-11-02 21:00:00", banner.Text);
+            Assert.Contains("10 days", banner.Text);
+            Assert.DoesNotContain("slicer", banner.Text);
 
             /* A slicer plan that starts later than the grid's is named, at its own start. */
             ViewerServerTab.UpdateTruncationBanner(banner, rawFloor, RangeStart, widePlan: TablePlan(TableStart), slicerPlan: TablePlan(TableStart.AddDays(1)));
-            Assert.Equal("Showing since 2026-11-02 21:00:00 (interval table keeps 10 days) · slicer since 2026-11-03 21:00:00", banner.Text);
+            Assert.Contains("since 2026-11-02 21:00:00", banner.Text);
+            Assert.Contains("10 days", banner.Text);
+            Assert.Contains("slicer since 2026-11-03 21:00:00", banner.Text);
 
             /* Raw served the slicer (no slicer plan): its cut floor is the slicer's start, as before. */
             ViewerServerTab.UpdateTruncationBanner(banner, rawFloor, RangeStart, widePlan: TablePlan(TableStart));
-            Assert.Equal("Showing since 2026-11-02 21:00:00 (interval table keeps 10 days) · slicer since 2026-11-08 01:00:00", banner.Text);
+            Assert.Contains("since 2026-11-02 21:00:00", banner.Text);
+            Assert.Contains("10 days", banner.Text);
+            Assert.Contains("slicer since 2026-11-08 01:00:00", banner.Text);
         });
     }
 

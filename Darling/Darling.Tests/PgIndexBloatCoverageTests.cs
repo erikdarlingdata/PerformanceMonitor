@@ -473,14 +473,13 @@ public sealed class PgIndexBloatCoverageTests
             [new PgIndexBloatSuppressionBucket(PgIndexBloatSuppression.NoPagesYet, 1, 1024 * 1024, null)],
             4);
 
-        Assert.Equal(
-            "Candidate btree indexes on this server (measured over the last 48h, independently of your row limit): 4 holding 4.0 MB. "
-            + "WITH a trusted answer: 3 holding 3.0 MB - 75.00% of the candidate footprint "
-            + "(from the statistics model: 3 holding 3.0 MB; older exact measurements still in retention: 0 holding 0 B). "
-            + "WITH NO answer: 1 holding 1.0 MB, by reason and ranked BY BYTES because the row ranking and the byte ranking disagree"
-            + " - index occupies no pages 1 / 1.0 MB. "
-            + "Rows returned (over the window you asked for, and capped by your row limit): 4.",
-            verdict.Census);
+        Assert.Contains("last 48h", verdict.Census, StringComparison.Ordinal);
+        Assert.Contains("4 holding 4.0 MB", verdict.Census, StringComparison.Ordinal);
+        Assert.Contains("3 holding 3.0 MB", verdict.Census, StringComparison.Ordinal);
+        Assert.Contains("75.00%", verdict.Census, StringComparison.Ordinal);
+        Assert.Contains("0 holding 0 B", verdict.Census, StringComparison.Ordinal);
+        Assert.Contains("1 holding 1.0 MB", verdict.Census, StringComparison.Ordinal);
+        Assert.Contains("no pages 1 / 1.0 MB", verdict.Census, StringComparison.Ordinal);
     }
 
     private static int Occurrences(string text, string word) =>

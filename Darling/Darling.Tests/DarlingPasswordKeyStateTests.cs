@@ -276,14 +276,11 @@ public sealed class DarlingPasswordKeyStateTests
     [Fact]
     public void FromSetting_TheSweepSentences_NamePasswordKey_AndTheKeysWorkedOutFromTheirBytes()
     {
-        Assert.Equal(
-            "The password key was reset. Put a new key in the passwordKey source (make one with --new-password-key), "
-            + "then restart the service. Saved passwords must be entered again.",
-            DarlingPasswordKeyState.SettingSweepResetReason);
-        Assert.Equal(
-            $"The store now publishes the password key {Display(SpkiB)}, not the key this service holds from passwordKey ({Display(SpkiA)}). "
-            + "Put the published key back in the passwordKey source and restart the service.",
-            DarlingPasswordKeyState.SettingSweepMismatchReason(PasswordSeal.KeyIdFor(SpkiB), PasswordSeal.KeyIdFor(SpkiA)));
+        Assert.Contains("passwordKey", DarlingPasswordKeyState.SettingSweepResetReason, StringComparison.Ordinal);
+        Assert.Contains("--new-password-key", DarlingPasswordKeyState.SettingSweepResetReason, StringComparison.Ordinal);
+        var mismatch = DarlingPasswordKeyState.SettingSweepMismatchReason(PasswordSeal.KeyIdFor(SpkiB), PasswordSeal.KeyIdFor(SpkiA));
+        Assert.Contains($"publishes the password key {Display(SpkiB)}", mismatch, StringComparison.Ordinal);
+        Assert.Contains($"passwordKey ({Display(SpkiA)})", mismatch, StringComparison.Ordinal);
     }
 
     /// <summary>Every combination of an unusable key, the key held (none, A, B), the key published (none, A, B, or one

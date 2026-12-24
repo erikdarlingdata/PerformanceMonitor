@@ -99,7 +99,10 @@ public sealed class PgQueryNamesPageBehaviourTests
     [Fact]
     public void AnIoTrendWhereOnlyHalfThePairWasChosen_SaysPartly()
     {
-        Assert.Contains("client backend in the normal context (partly chosen automatically)", Subtitle(Run("partialIo"), "io", "I/O Trend"));
+        var subtitle = Subtitle(Run("partialIo"), "io", "I/O Trend");
+        Assert.Contains("client backend", subtitle);
+        Assert.Contains("normal", subtitle);
+        Assert.Contains("partly", subtitle);
     }
 
     [Fact]
@@ -107,10 +110,10 @@ public sealed class PgQueryNamesPageBehaviourTests
     {
         var run = Run("noSubject");
 
-        Assert.Contains("the event that dominates this window", Subtitle(run, "waits", "Wait Trend"));
-        Assert.Contains("the busiest backend and context in this window", Subtitle(run, "io", "I/O Trend"));
-        Assert.Contains("the statement with the most execution time in this window", Subtitle(run, "activity", "Query Duration Trend"));
-        Assert.Contains("the biggest temp-file spiller in this window", Subtitle(run, "activity", "Database Trend"));
+        Assert.Contains("dominates", Subtitle(run, "waits", "Wait Trend"));
+        Assert.Contains("busiest backend", Subtitle(run, "io", "I/O Trend"));
+        Assert.Contains("most execution time", Subtitle(run, "activity", "Query Duration Trend"));
+        Assert.Contains("biggest temp-file", Subtitle(run, "activity", "Database Trend"));
     }
 
     [Fact]
@@ -118,8 +121,10 @@ public sealed class PgQueryNamesPageBehaviourTests
     {
         var text = Panel(Run("default"), "io", "Checkpoints and WAL").GetProperty("text").GetString()!;
 
-        Assert.Contains("PostgreSQL restarted in this window, so Requested, % Requested, Checkpoint write and Buffers (checkpoint) are blank", text);
-        Assert.Contains("Buffers (backend) is blank for a different reason: PostgreSQL 17 removed that counter", text);
+        Assert.Contains("PostgreSQL restarted", text);
+        Assert.Contains("Buffers (checkpoint) are blank", text);
+        Assert.Contains("Buffers (backend) is blank", text);
+        Assert.Contains("PostgreSQL 17", text);
     }
 
     [Fact]

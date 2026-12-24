@@ -27,7 +27,6 @@
     "Darling.Tests.ActiveQuerySnapshotsSpillLiveTests": 1.48,
     "Darling.Tests.ActivityDrivenPlanFetchStoreTests": 0.01,
     "Darling.Tests.ActualPlanCaptureLoopTests": 0,
-    "Darling.Tests.ActualPlanConsentNoticeTests": 0,
     "Darling.Tests.ActualPlanDispatchTests": 0.01,
     "Darling.Tests.ActualPlanGatingTests": 0,
     "Darling.Tests.ActualPlanModificationCheckGuardTests": 2.73,

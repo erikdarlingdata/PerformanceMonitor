@@ -47,6 +47,10 @@ public class CollectorDurationDetailTextTests
 
     /* The words follow the current culture, as they always did here. */
     [Fact]
-    public void TheDetail_FollowsTheCurrentCulture() =>
-        Assert.Equal("Slowest of 1.234 runs; average 910,8 ms", Detail(1234, 910.8, "de-DE"));
+    public void TheDetail_FollowsTheCurrentCulture()
+    {
+        var text = Detail(1234, 910.8, "de-DE");
+        Assert.Contains("1.234 runs", text);
+        Assert.Contains("910,8 ms", text);
+    }
 }

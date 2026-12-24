@@ -73,8 +73,9 @@ public sealed class WebPlainEmptyMessageBehaviourTests
     public void AnExtensionThatNeedsAPreload_SaysSo()
     {
         var shown = Run().GetProperty("extensionRestart").GetProperty("text").GetString()!;
-        Assert.Contains("pg_qualstats is not installed on this server", shown, StringComparison.Ordinal);
-        Assert.Contains("(it needs shared_preload_libraries and a restart)", shown, StringComparison.Ordinal);
+        Assert.Contains("pg_qualstats", shown);
+        Assert.Contains("shared_preload_libraries", shown);
+        Assert.Contains("restart", shown);
     }
 
     [Fact]
