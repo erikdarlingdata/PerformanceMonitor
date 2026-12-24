@@ -511,8 +511,8 @@ LIMIT 1";
         DarlingPgSchemaChangesReader.GetChangesAsync(_dataSource, serverId, startUtc, endUtc, null, null, null, limit, 0, cancellationToken);
 
     /// <summary>Whether a schema pass has read this server, and since when (#12809).</summary>
-    public Task<(bool Captured, DateTime? SinceUtc)> GetPgSchemaChangesCoverageAsync(int serverId, CancellationToken cancellationToken = default) =>
-        DarlingPgSchemaChangesReader.GetCoverageAsync(_dataSource, serverId, null, cancellationToken);
+    public Task<DarlingPgSchemaChangesReader.PgSchemaCoverage> GetPgSchemaChangesCoverageAsync(int serverId, DateTime startUtc, CancellationToken cancellationToken = default) =>
+        DarlingPgSchemaChangesReader.GetCoverageAsync(_dataSource, serverId, startUtc, null, cancellationToken);
 
     /// <summary>Overview tab: the logging-settings audit (#6387), the newest <c>pg_server_config</c> snapshot judged through the SAME read and judgment
     /// <c>get_pg_logging_audit</c> uses (<see cref="DarlingPgLoggingAuditReader.GetNewestSnapshotAsync"/>, <see cref="DarlingPgLoggingAudit.Audit"/>).
