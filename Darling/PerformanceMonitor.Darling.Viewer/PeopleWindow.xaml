@@ -28,7 +28,7 @@
 
         <TextBlock Grid.Row="0" Text="People" FontSize="18" FontWeight="Bold" HorizontalAlignment="Left" Margin="0,0,0,4"/>
         <TextBlock Grid.Row="1" TextWrapping="Wrap" HorizontalAlignment="Left" Margin="0,0,0,12" Foreground="{DynamicResource ForegroundMutedBrush}"
-                   Text="Name each person who works with the agents, map the identities they sign in with (a web sign-in key, a Slack account), and give them grants. An approve grant lets that person approve the actions an agent proposes, only for the kinds and the scope it names. The other grants are not read yet. Only the store owner writes these lists: each change goes through the service and is journaled."/>
+                   Text="People who work with agents, their sign-ins and grants. Only approve grants take effect today." ToolTip="A sign-in is a web sign-in key or a Slack account. An approve grant lets that person approve the actions an agent proposes, only for the kinds and the scope it names. The other grants are not used yet. Only the store owner writes these lists. Each change goes through the service and is recorded in the journal."/>
 
         <Grid Grid.Row="2">
             <Grid.ColumnDefinitions>
@@ -48,8 +48,9 @@
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Name" Binding="{Binding DisplayName}" Width="*"/>
                             <DataGridTextColumn Header="State" Binding="{Binding StateDisplay}" Width="70"/>
-                            <DataGridTextColumn Header="Identities" Binding="{Binding IdentitiesDisplay}" Width="70" SortMemberPath="IdentityCount"/>
+                            <DataGridTextColumn Header="Sign-ins" Binding="{Binding IdentitiesDisplay}" Width="70" SortMemberPath="IdentityCount"/>
                             <DataGridTextColumn Header="Grants" Binding="{Binding GrantsDisplay}" Width="60" SortMemberPath="GrantCount"/>
+                            <DataGridTextColumn Header="Changed by" Binding="{Binding UpdatedBy}" Width="90"/>
                             <DataGridTextColumn Header="Changed" Binding="{Binding UpdatedDisplay}" Width="190" SortMemberPath="UpdatedAtUtc"/>
                         </DataGrid.Columns>
                     </DataGrid>
@@ -73,7 +74,7 @@
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
-                <TextBlock Grid.Row="0" x:Name="IdentitiesHeader" Text="Identities" FontWeight="Bold" Margin="0,0,0,4"/>
+                <TextBlock Grid.Row="0" x:Name="IdentitiesHeader" Text="Sign-ins" FontWeight="Bold" Margin="0,0,0,4"/>
                 <DataGrid Grid.Row="1" x:Name="IdentitiesGrid" Style="{StaticResource DarkGrid}" CanUserDeleteRows="False" SelectionMode="Single"
                           AutoGenerateColumns="False" IsReadOnly="True">
                     <DataGrid.Columns>
@@ -83,8 +84,8 @@
                     </DataGrid.Columns>
                 </DataGrid>
                 <StackPanel x:Name="IdentityButtons" Grid.Row="2" Orientation="Horizontal" Margin="0,8,0,12">
-                    <Button Content="Map an _identity..." Width="140" Height="28" Margin="0,0,8,0" Click="AddIdentity_Click"/>
-                    <Button Content="Remove i_dentity" Width="120" Height="28" Click="RemoveIdentity_Click"/>
+                    <Button Content="Add sign-_in..." Width="140" Height="28" Margin="0,0,8,0" Click="AddIdentity_Click"/>
+                    <Button Content="Remove sig_n-in" Width="120" Height="28" Click="RemoveIdentity_Click"/>
                 </StackPanel>
                 <TextBlock Grid.Row="3" x:Name="GrantsHeader" Text="Grants" FontWeight="Bold" Margin="0,0,0,4"/>
                 <DataGrid Grid.Row="4" x:Name="GrantsGrid" Style="{StaticResource DarkGrid}" CanUserDeleteRows="False" SelectionMode="Single"

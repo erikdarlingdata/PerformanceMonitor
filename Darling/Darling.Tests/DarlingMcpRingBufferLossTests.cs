@@ -208,6 +208,25 @@ VALUES ($1,$2,$3,$4,$2,'rpc_completed','testdb',5000000,'EXEC p')",
             Assert.Contains("lost", message, StringComparison.Ordinal);
         });
 
+    /* #13065: a cut window keeps the sentence for where it starts, and the loss follows it. */
+    [Fact]
+    public async Task GetDeadlockTrend_EmptyCutWindowWithLoss_SaysTheCutAndThenTheLoss_AgainstDevPostgres() =>
+        await RunAsync("trend-empty-cut", async (c, ds, name, end) =>
+        {
+            for (var minutes = 2; minutes <= 180; minutes += 5)
+            {
+                await SeedRunAsync(DeadlocksCollector.Instance.Name, end.AddMinutes(-minutes), minutes == 62 ? LossNote : null, c, name);
+            }
+
+            var root = Parse(await DarlingMcpBlockingTools.GetDeadlockTrend(ds, name, 24, AsOf(end)));
+            var message = root.GetProperty("message").GetString()!;
+            var also = message.IndexOf(" Also, the ring buffer lost events", StringComparison.Ordinal);
+
+            Assert.True(root.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
+            Assert.True(also > 0, message);
+            Assert.Contains("Only ", message[..also], StringComparison.Ordinal);
+        });
+
     [Fact]
     public async Task GetDeadlockTrend_EmptyCleanWindow_KeepsTheAllClear_AgainstDevPostgres() =>
         await RunAsync("trend-empty-clean", async (c, ds, name, end) =>

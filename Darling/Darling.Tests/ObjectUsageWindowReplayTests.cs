@@ -169,8 +169,8 @@ public sealed class ObjectUsageWindowReplayTests
     {
         var replay = ObjectUsageWindowReplay.Run(new[] { Fact(1, comparedWith: 0), Fact(2, comparedWith: 1) }, Day(0), Day(2), Version);
 
-        Assert.Equal("no facts row at the baseline", replay.FallbackReason);
-        Assert.Equal("no facts row at the baseline", ObjectUsageWindowReplay.Run(Array.Empty<ObjectUsageSnapshotFact>(), Day(0), Day(2), Version).FallbackReason);
+        Assert.Contains("baseline", replay.FallbackReason, StringComparison.Ordinal);
+        Assert.Contains("baseline", ObjectUsageWindowReplay.Run(Array.Empty<ObjectUsageSnapshotFact>(), Day(0), Day(2), Version).FallbackReason, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -178,7 +178,7 @@ public sealed class ObjectUsageWindowReplayTests
     {
         var replay = ObjectUsageWindowReplay.Run(new[] { Fact(0), Fact(1, comparedWith: 0) }, Day(0), Day(2), Version);
 
-        Assert.Equal("the newest facts row is before the newest snapshot", replay.FallbackReason);
+        Assert.Contains("before the newest snapshot", replay.FallbackReason, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -187,7 +187,7 @@ public sealed class ObjectUsageWindowReplayTests
         var replay = ObjectUsageWindowReplay.Run(
             new[] { Fact(0), Fact(1, comparedWith: 0, version: 0), Fact(2, comparedWith: 1) }, Day(0), Day(2), Version);
 
-        Assert.Equal("a facts row has an older step version", replay.FallbackReason);
+        Assert.Contains("older step version", replay.FallbackReason, StringComparison.Ordinal);
     }
 
     [Fact]

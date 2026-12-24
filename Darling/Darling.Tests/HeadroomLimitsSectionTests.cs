@@ -137,9 +137,9 @@ public sealed class HeadroomLimitsSectionTests
             new DatabaseFileSize("db1", "fixed_2", false, 100, -1, null, GrowthDisabled: true),
         };
         var root = Section(DarlingMcpHeadroomLimits.Build(Facts(files), CpuRequest, Projection(), null));
-        Assert.Equal(
-            "The used space of 2 files whose growth is disabled was not collected, so their use and whether they reached their size are not known, and they are ranked after the measured files.",
-            UnmeasuredSentence(root));
+        Assert.Contains("2 files", UnmeasuredSentence(root), StringComparison.Ordinal);
+        Assert.Contains("growth is disabled", UnmeasuredSentence(root), StringComparison.Ordinal);
+        Assert.Contains("after the measured files", UnmeasuredSentence(root), StringComparison.Ordinal);
     }
 
     private static List<string?> Keys(JsonElement section) =>

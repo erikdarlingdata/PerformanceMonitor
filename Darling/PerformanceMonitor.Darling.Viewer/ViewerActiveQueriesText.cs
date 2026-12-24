@@ -9,7 +9,7 @@ namespace PerformanceMonitor.Darling.Viewer;
 public static class ViewerActiveQueriesText
 {
     /// <summary>The header over the Active Queries grid: what the grid shows, the captures stored for the range, not what runs now.</summary>
-    public const string SectionHeader = "Captured queries";
+    public const string SectionHeader = "Captured Queries";
 
     /// <summary>
     /// The Plan Viewer tab title (and its tooltip) for a plan opened from an Active Queries row: "Estimated Plan - Session 126", or

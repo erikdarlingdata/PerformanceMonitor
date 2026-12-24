@@ -25,9 +25,11 @@ using System.Windows.Threading;
 using Microsoft.Data.SqlClient;
 using Microsoft.Win32;
 using PerformanceMonitor.Analysis.Baselines;
+using PerformanceMonitorLite.Analysis;
 using PerformanceMonitorLite.Database;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Helpers;
+using PerformanceMonitorLite.Mcp;
 using PerformanceMonitorLite.Services;
 using ScottPlot;
 using PerformanceMonitor.Ui;
@@ -131,7 +133,10 @@ public partial class ServerTab : UserControl
     private DataGridFilterManager<QueryStoreHealthRow>? _queryStoreHealthFilterMgr;
     private DataGridFilterManager<AutomaticTuningRow>? _automaticTuningFilterMgr;
     private DataGridFilterManager<TraceFlagRow>? _traceFlagsFilterMgr;
+    private DataGridFilterManager<ConfigAuditGridRow>? _configAuditFilterMgr;
+    private readonly AnalysisService _configAuditAnalysis;
     private DataGridFilterManager<CollectorHealthRow>? _collectionHealthFilterMgr;
+    private readonly PerformanceMonitorLite.Mcp.McpCollectorRunTimes? _collectorRunTimes;
     private DataGridFilterManager<CollectionLogRow>? _collectionLogFilterMgr;
     private DataGridFilterManager<LatchStatsSnapshotRow>? _latchStatsFilterMgr;
     private DataGridFilterManager<SpinlockStatsSnapshotRow>? _spinlockStatsFilterMgr;
@@ -143,6 +148,7 @@ public partial class ServerTab : UserControl
     private DataGridFilterManager<MemoryNodeOomRow>? _seMemoryNodeOomFilterMgr;
     private DataGridFilterManager<SignificantWaitRow>? _seSignificantWaitsFilterMgr;
     private DataGridFilterManager<CpuTasksRow>? _seCpuTasksFilterMgr;
+    private DataGridFilterManager<SystemHealthEntryRow>? _seEntriesFilterMgr;
     private DataGridFilterManager<IoIssuesRow>? _seIoIssuesFilterMgr;
     private DataGridFilterManager<DefaultTraceEventRow>? _seDefaultTraceFilterMgr;
     /* Configuration Changes tab: one filter manager per sub-tab grid. */
@@ -214,7 +220,7 @@ public partial class ServerTab : UserControl
     public event Func<Task>? ManualRefreshRequested;
     public event Action<ServerConnection>? PersistServerRequested; /* #1319: persist ViewFilterDatabases via ServerManager */
 
-    public ServerTab(ServerConnection server, DuckDbInitializer duckDb, CredentialResolver credentialResolver, int utcOffsetMinutes = 0, bool hasMsdbAccess = true, int sqlEngineEdition = 0, Func<bool>? isLongQueryTraceEnabled = null, AwsRdsKind awsRdsKind = AwsRdsKind.None, Func<CollectorSchedule?>? queryStoreHealthSchedule = null, int sqlMajorVersion = 0)
+    public ServerTab(ServerConnection server, DuckDbInitializer duckDb, CredentialResolver credentialResolver, int utcOffsetMinutes = 0, bool hasMsdbAccess = true, int sqlEngineEdition = 0, Func<bool>? isLongQueryTraceEnabled = null, AwsRdsKind awsRdsKind = AwsRdsKind.None, Func<CollectorSchedule?>? queryStoreHealthSchedule = null, int sqlMajorVersion = 0, McpCollectorRunTimes? collectorRunTimes = null)
     {
         InitializeComponent();
         PerformanceMonitor.Ui.ChartPairLayout.Attach(CurrentWaitsScroll, CurrentWaitsGrid, CurrentWaitsFirstCard, CurrentWaitsSecondCard, CurrentWaitsGrid.RowDefinitions[2]); // #8219: side by side when the tab is too short for both stacked
@@ -243,6 +249,7 @@ public partial class ServerTab : UserControl
         /* No schedule when no probe is supplied, which the panel reads as the shipped one (enabled, hourly); MainWindow wires
            the live schedule probe. */
         _queryStoreHealthSchedule = queryStoreHealthSchedule ?? (() => null);
+        _collectorRunTimes = collectorRunTimes;
         foreach (var db in _server.ViewFilterDatabases)
             _selectedDatabases.Add(db);
         _dataService = new LocalDataService(duckDb)
@@ -251,6 +258,7 @@ public partial class ServerTab : UserControl
             EngineGatedLookup = (id, collector) =>
                 id == _serverId && Mcp.McpEngineCapability.IsEngineGated(_engineEdition, _awsRdsKind, _sqlMajorVersion, collector),
         };
+        _configAuditAnalysis = new AnalysisService(duckDb);
         _serverId = RemoteCollectorService.GetDeterministicHashCode(RemoteCollectorService.GetServerNameForStorage(server));
         _credentialResolver = credentialResolver;
         _serverClock = ServerClock.FixedOffset(utcOffsetMinutes);
@@ -336,11 +344,12 @@ public partial class ServerTab : UserControl
 
         /* Fix DataGrid copy — StackPanel headers copy as type name without this */
         foreach (var grid in new DataGrid[] { QuerySnapshotsGrid, QueryStatsGrid, ProcedureStatsGrid,
-            QueryStoreGrid, PlanCorrectionGrid, BlockedProcessReportGrid, DeadlockGrid, RunningJobsGrid,
-            ServerConfigGrid, DatabaseConfigGrid, DatabaseScopedConfigGrid, AutomaticTuningGrid, TraceFlagsGrid,
-            CollectionHealthGrid, CollectionLogGrid, LatchStatsGrid, SpinlockStatsGrid,
+            QueryStoreGrid, QueryStoreRegressionsGrid, ResourceSemaphorePressureGrid, ResourceSemaphoreGrid,
+            PlanCorrectionGrid, BlockedProcessReportGrid, DeadlockGrid, RunningJobsGrid,
+            ServerConfigGrid, DatabaseConfigGrid, DatabaseScopedConfigGrid, AutomaticTuningGrid, TraceFlagsGrid, ConfigAuditGrid,
+            CollectionHealthGrid, CollectionLogGrid, SweepPressureStatsGrid, HeaviestCollectorsGrid, AlertingReadsGrid, LatchStatsGrid, SpinlockStatsGrid,
             SchedulerIssuesGrid, SevereErrorsGrid, MemoryConditionsGrid,
-            MemoryBrokerGrid, MemoryNodeOomGrid, SignificantWaitsGrid, CpuTasksGrid, IoIssuesGrid,
+            MemoryBrokerGrid, MemoryNodeOomGrid, SignificantWaitsGrid, CpuTasksGrid, IoIssuesGrid, SystemHealthEntriesGrid,
             DefaultTraceGrid, ServerConfigChangesGrid, DatabaseConfigChangesGrid, TraceFlagChangesGrid })
         {
             grid.CopyingRowClipboardContent += DataGridClipboardBehavior.FixHeaderCopy;
@@ -648,6 +657,8 @@ public partial class ServerTab : UserControl
 
             /* #13019: the live rows own the grid, so an older read that ends later draws nothing over them. */
             _activeQueriesReads.DrawWithoutStrip();
+            /* Live rows come from the server itself, so a collector note from the last range read does not apply. */
+            PerformanceMonitor.Ui.EmptyState.SetText(QuerySnapshotsGrid, "No active queries in this window.");
             _querySnapshotsFilterMgr!.UpdateData(results);
             /* #4953: the grid now holds the live rows, not the range the "Showing since" banner described, so the banner
                comes down (collapsed, text cleared) through the same step that hides it for a window nothing cuts short.

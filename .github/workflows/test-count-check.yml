@@ -8,9 +8,11 @@ on:
   pull_request:
     # `edited` is load-bearing: the reason lives in the body, so adding it must re-run the check.
     types: [opened, synchronize, reopened, edited]
-    # Only PRs into dev. A release PR from dev to main carries every test the release added,
-    # each already counted on its own PR, so counting them again would fail every release.
-    branches: [dev]
+    # Only PRs into dev, and into a release branch (a fix found during the release gates). The
+    # release PR into main carries every test the release added, and the merge-back PR from a
+    # release branch into dev carries every fix the release took. Each was counted on its own PR,
+    # so counting them again would fail every release.
+    branches: [dev, 'release/**']
 
 concurrency:
   group: test-count-check-${{ github.event.pull_request.number || github.run_id }}
@@ -23,18 +25,19 @@ permissions:
 
 jobs:
   test-count:
+    # The merge-back PR (head `release/*`, base dev) gets no count, see `branches:` above.
+    if: ${{ !(github.base_ref == 'dev' && startsWith(github.head_ref, 'release/')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # Full history: the diff needs the merge base of the PR head and its base.
+      # The merge commit and its two parents. Its first parent is the base branch, so the diff between them is the PR's own
+      # and needs no older history, whose fetch took minutes.
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: 2
 
       - name: Count test methods added
         env:
           # The body is read through the environment only, never inside the script text.
           PR_BODY: ${{ github.event.pull_request.body }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 .github/scripts/test-count-check.py "$BASE_SHA" "$HEAD_SHA"
+        run: python3 .github/scripts/test-count-check.py HEAD^1 HEAD

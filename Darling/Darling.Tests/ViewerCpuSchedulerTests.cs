@@ -119,7 +119,7 @@ public sealed class ViewerCpuSchedulerSqlTests
 /// Pins the CPU Scheduler latest-snapshot metric-grid projection (<see
 /// cref="CpuSchedulerMetrics.BuildMetrics"/>): the collector's pressure flags land on the right
 /// labelled rows (driving the grid highlight), worker-utilization is current/max*100, nullable request
-/// columns degrade to "N/A", and a null snapshot yields an empty grid.
+/// columns degrade to "--", and a null snapshot yields an empty grid.
 /// </summary>
 public sealed class ViewerCpuSchedulerProjectionTests
 {
@@ -229,8 +229,8 @@ public sealed class ViewerCpuSchedulerProjectionTests
     {
         var rows = CpuSchedulerMetrics.BuildMetrics(Snapshot(runnableRequests: null, runnablePercent: null));
 
-        Assert.Equal("N/A", rows.Single(r => r.Metric == "Runnable Requests").Value);
-        Assert.Equal("N/A", rows.Single(r => r.Metric == "Total Requests").Value);
+        Assert.Equal("--", rows.Single(r => r.Metric == "Runnable Requests").Value);
+        Assert.Equal("--", rows.Single(r => r.Metric == "Total Requests").Value);
         /* #7578: no other request running is a 0 share, as the web tile says, with the same words in the tooltip. */
         Assert.Equal("0.00", rows.Single(r => r.Metric == "Runnable %").Value);
         Assert.Equal(CpuSchedulerMetrics.RunnablePercentHint, rows.Single(r => r.Metric == "Runnable %").Hint);

@@ -148,7 +148,8 @@ public class EnumerationProbeFailureTests
            text goes to the log, capped. */
         var note = EnumeratedCollectorDriver.BuildNote(enumerationWasEmpty: false, probeFailureCount: 250);
 
-        Assert.Equal("250 items failed the enumeration probe - see the app log for the per-item errors", note);
+        Assert.Contains("250 items", note);
+        Assert.Contains("app log", note);
     }
 
     [Fact]

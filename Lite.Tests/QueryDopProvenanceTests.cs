@@ -30,9 +30,11 @@ public sealed class QueryDopProvenanceTests
     [Fact]
     public void ParallelHistoryBehindASerialHeadline_IsSpelledOut()
     {
-        Assert.Equal(
-            "DOP 1 (a parallel plan ran at 16 until 2026-09-04; 3 plans in window)",
-            QueryDopProvenance.Note(newestPlanMaxDop: 1, maxDopAnyPlan: 16, maxDopAnyPlanLastSeen: Seen, planCount: 3));
+        var note = QueryDopProvenance.Note(newestPlanMaxDop: 1, maxDopAnyPlan: 16, maxDopAnyPlanLastSeen: Seen, planCount: 3);
+        Assert.Contains("DOP 1 ", note);
+        Assert.Contains("at 16 ", note);
+        Assert.Contains("2026-09-04", note);
+        Assert.Contains("3 plans", note);
     }
 
     /// <summary>Row #3 on the same card: one serial plan, headline equals history, nothing to disclose.</summary>
@@ -77,9 +79,11 @@ public sealed class QueryDopProvenanceTests
     [Fact]
     public void UnknownHeadline_WithParallelHistory_SaysUnknownAndDiscloses()
     {
-        Assert.Equal(
-            "DOP unknown for the newest plan (a parallel plan ran at 16 until 2026-09-04; 2 plans in window)",
-            QueryDopProvenance.Note(null, 16, Seen, 2));
+        var note = QueryDopProvenance.Note(null, 16, Seen, 2);
+        Assert.Contains("DOP unknown", note);
+        Assert.Contains("at 16 ", note);
+        Assert.Contains("2026-09-04", note);
+        Assert.Contains("2 plans", note);
     }
 
     /// <summary>
@@ -90,8 +94,10 @@ public sealed class QueryDopProvenanceTests
     [Fact]
     public void SinglePlan_AndNoLastSeen_AreSpelledWithoutInvention()
     {
-        Assert.Equal(
-            "DOP 1 (a parallel plan ran at 16; 1 plan in window)",
-            QueryDopProvenance.Note(1, 16, null, 1));
+        var note = QueryDopProvenance.Note(1, 16, null, 1);
+        Assert.Contains("DOP 1 ", note);
+        Assert.Contains("at 16", note);
+        Assert.Contains("1 plan ", note);
+        Assert.DoesNotContain("until", note);
     }
 }

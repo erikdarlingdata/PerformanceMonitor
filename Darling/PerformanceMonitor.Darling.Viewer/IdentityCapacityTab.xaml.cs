@@ -105,7 +105,7 @@ public partial class IdentityCapacityTab : UserControl
         }
     }
 
-    private void Show(ViewerIdentityCapacityRead? read)
+    internal void Show(ViewerIdentityCapacityRead? read)
     {
         if (read is null)
         {
@@ -116,13 +116,18 @@ public partial class IdentityCapacityTab : UserControl
             return;
         }
 
+        PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, "", null); // takes the last read's tooltip off
         StatusLine.Text = ViewerIdentityCapacityText.StatusLine(read);
+        if ((read.ShortMessage ?? read.Message) is { } brief)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetShortened(StatusLine, brief, read.ShortMessage is null ? null : read.Message);
+        }
         var columns = ViewerIdentityCapacityText.ColumnRows(read);
         var scans = ViewerIdentityCapacityText.ScanRows(read);
         ColumnsDataGrid.ItemsSource = columns;
         ScanDataGrid.ItemsSource = scans;
-        ColumnsEmptyMessage.Text = ViewerIdentityCapacityText.ColumnsEmptyText(read);
-        ScanEmptyMessage.Text = ViewerIdentityCapacityText.ScanEmptyText(read);
+        PerformanceMonitor.Ui.EmptyState.SetMessage(ColumnsEmptyMessage, ViewerIdentityCapacityText.ColumnsEmptyText(read));
+        PerformanceMonitor.Ui.EmptyState.SetMessage(ScanEmptyMessage, ViewerIdentityCapacityText.ScanEmptyText(read));
         ColumnsEmptyMessage.Visibility = columns.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         ScanEmptyMessage.Visibility = scans.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }

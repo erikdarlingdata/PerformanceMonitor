@@ -184,8 +184,8 @@ public sealed class ViewerUnwatchedChartsLiveTests
         var end = DateTime.UtcNow;
         foreach (var (index, load, name, own) in new[]
         {
-            (3, "LoadTopQueriesAsync", "QueryStats", "No query statistics in the selected time window."),
-            (4, "LoadTopProceduresAsync", "ProcStats", "No procedure statistics in the selected time window."),
+            (3, "LoadTopQueriesAsync", "QueryStats", "No query statistics in this window."),
+            (4, "LoadTopProceduresAsync", "ProcStats", "No procedure statistics in this window."),
             (5, "LoadQueryStoreAsync", "QueryStore", ViewerServerTab.QueryStoreEmptyWindowText),
         })
         {
@@ -193,7 +193,14 @@ public sealed class ViewerUnwatchedChartsLiveTests
             foreach (var compare in new[] { 0, 1, 0 })
             {
                 tab.SetCompareSelectionWithoutReload(compare);
-                await (Task)Call(tab, load, end.AddHours(-24), end, null)!;
+                var timer = new ViewerLoadTimer();
+                await (Task)Call(tab, load, end.AddHours(-24), end, timer)!;
+                /* #13050: the procedures strip takes the answer its empty grid already read. */
+                if (name != "QueryStore" && timer.TrackedNames.Contains("watched range read") != (name == "QueryStats"))
+                {
+                    problems.Add($"{id} {name}, compare {compare}, read: {string.Join(", ", timer.TrackedNames)}");
+                }
+
                 var strip = ((TimeRangeSlicerControl)tab.FindName(name + "Slicer")).EmptyText;
                 var drawn = new[] { name + "EmptyMessage", name + "ComparisonEmptyText" }.Select(n => (System.Windows.Controls.TextBlock)tab.FindName(n))
                     .Where(t => t.Visibility == Visibility.Visible && t.Opacity > 0).Select(t => t.Text).ToList();

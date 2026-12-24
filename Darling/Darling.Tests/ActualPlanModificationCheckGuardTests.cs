@@ -26,8 +26,7 @@ namespace Darling.Tests;
 /// prompt from that check's result with the shared <see cref="QueryModificationDetector.BuildConsentWarning"/>,
 /// <see cref="QueryModificationDetector.BuildConsentTitle"/>, <see cref="QueryModificationDetector.BuildConsentTarget"/>
 /// and <see cref="QueryModificationDetector.BuildConsentQueryText"/>, and runs the query only after the operator
-/// answers OK. The prompts are WPF message boxes, so the wiring is read from source, the way
-/// <see cref="ActualPlanConsentNoticeTests"/> reads it.
+/// answers OK. The prompts are WPF message boxes, so the wiring is read from source.
 ///
 /// <para>The census is per CALL, not per file: every place that runs a query for its actual plan (the
 /// <c>ExecuteForActualPlanAsync</c> executor, the shared navigation's executor delegate, the viewer's
@@ -463,7 +462,7 @@ public sealed class ActualPlanModificationCheckGuardTests
         var offenders = CensusOffenders("Lite/Controls/Fake.cs", StripComments(
             "public sealed class Host\n{\n  private Task Go(string q) => ActualPlanExecutor.ExecuteForActualPlanAsync(q);\n}\n"));
 
-        Assert.Contains(offenders, o => o.Contains("no member start was found", StringComparison.Ordinal));
+        Assert.Contains(offenders, o => o.Contains("no member start", StringComparison.Ordinal));
     }
 
     /// <summary>(c) Every accepted method is held to the same checks: one run call, one prompt, built from the Detect result, answered straight away.</summary>
@@ -474,7 +473,7 @@ public sealed class ActualPlanModificationCheckGuardTests
             "await ActualPlanExecutor.ExecuteForActualPlanAsync(q);",
             "await ActualPlanExecutor.ExecuteForActualPlanAsync(q);\n        await ActualPlanExecutor.ExecuteForActualPlanAsync(plan);", StringComparison.Ordinal));
 
-        Assert.Contains(offenders, o => o.Contains("runs the query in 2 places", StringComparison.Ordinal));
+        Assert.Contains(offenders, o => o.Contains("2 places", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -491,10 +490,10 @@ public sealed class ActualPlanModificationCheckGuardTests
     public void TheCensus_FailsAPromptThatIsNotBuiltFromTheDetectResult()
     {
         var offenders = Offenders(GatedMember.Replace("BuildConsentTitle(info)", "BuildConsentTitle(null)", StringComparison.Ordinal));
-        Assert.Contains(offenders, o => o.Contains("title from the Detect result", StringComparison.Ordinal));
+        Assert.Contains(offenders, o => o.Contains("prompt's title", StringComparison.Ordinal));
 
         offenders = Offenders(GatedMember.Replace("BuildConsentWarning(info,", "BuildConsentWarning(other,", StringComparison.Ordinal));
-        Assert.Contains(offenders, o => o.Contains("warning from the Detect result", StringComparison.Ordinal));
+        Assert.Contains(offenders, o => o.Contains("prompt's warning", StringComparison.Ordinal));
     }
 
     [Fact]

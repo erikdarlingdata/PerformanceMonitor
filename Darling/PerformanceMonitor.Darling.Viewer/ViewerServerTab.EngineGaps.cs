@@ -263,6 +263,34 @@ public partial class ViewerServerTab
             () => _dataService.GetServiceStartedAsync(), _server.SqlMajorVersion ?? 0);
 
     /// <summary>
+    /// For a grid whose only message is its empty text (#12805): with no rows it says the gap note in place of
+    /// <paramref name="ownText"/>. A grid with rows reads nothing.
+    /// </summary>
+    private Task ShowGridNoteAsync(DataGrid grid, string collectorName, int rowCount, string ownText) =>
+        ShowGridNoteAsync(grid, rowCount, ownText, () => EngineGapStateAsync(collectorName, 0));
+
+    internal static async Task ShowGridNoteAsync(
+        DataGrid grid, int rowCount, string ownText, Func<Task<(string Text, Visibility Visibility)>> readGap)
+    {
+        if (rowCount > 0)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetText(grid, ownText);
+            return;
+        }
+
+        var (text, visibility) = await readGap();
+
+        /* A newer read may have filled the grid meanwhile. */
+        if (grid.Items.Count > 0)
+        {
+            return;
+        }
+
+        PerformanceMonitor.Ui.EmptyState.SetText(grid, visibility == Visibility.Visible ? text : ownText);
+        PerformanceMonitor.Ui.EmptyState.Show(grid, true);
+    }
+
+    /// <summary>
     /// Why an empty surface over a range is not an all-clear (#12948), or null when it is one: the engine gap or named skip first,
     /// then the judge's sentence. <paramref name="orCollectorName"/> is a second collector whose rows the surface also shows.
     /// </summary>
@@ -271,6 +299,25 @@ public partial class ViewerServerTab
         var (text, visibility) = await EngineGapStateAsync(collectorName, 0);
         return visibility == Visibility.Visible ? text : await UnwatchedSentenceAsync(collectorName, startUtc, endUtc, orCollectorName);
     }
+
+    /// <summary><see cref="EmptyRangeNoteAsync"/> for a grid that may have read a rollup, see <see cref="ViewerDataService.EmptyRangeClaimAsync"/>.</summary>
+    private async Task<string?> EmptyRoutedRangeNoteAsync(string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw)
+    {
+        var (text, visibility) = await EngineGapStateAsync(collectorName, 0);
+        return visibility == Visibility.Visible ? text
+            : await _dataService.EmptyRangeClaimAsync(_server.ServerId, collectorName, startUtc, endUtc, readRaw);
+    }
+
+    /// <summary><see cref="EmptyRangeNoteAsync"/> for a surface of a capture-session collector, which can also have lost events (#13066).</summary>
+    private async Task<string?> EmptyCaptureNoteAsync(string collectorName, string ownText, DateTime startUtc, DateTime endUtc, string? orCollectorName = null)
+    {
+        var (text, visibility) = await EngineGapStateAsync(collectorName, 0);
+        return visibility == Visibility.Visible ? text : await UnwatchedOrLossAsync(collectorName, ownText, startUtc, endUtc, orCollectorName);
+    }
+
+    /// <summary><see cref="UnwatchedSentenceAsync"/>, then the collector's lost events (#13066).</summary>
+    private Task<string?> UnwatchedOrLossAsync(string collectorName, string ownText, DateTime startUtc, DateTime endUtc, string? orCollectorName = null) =>
+        _dataService.UnwatchedOrLossAsync(_server.ServerId, collectorName, orCollectorName, ownText, startUtc, endUtc, BannerTime);
 
     /// <summary>The judge's sentence for an empty range that was not watched to its end, in the tab's display zone, or null (#12948).</summary>
     private async Task<string?> UnwatchedSentenceAsync(string collectorName, DateTime startUtc, DateTime endUtc, string? orCollectorName = null) =>
@@ -286,7 +333,7 @@ public partial class ViewerServerTab
         if (!keepsOwnEmptyText)
         {
             var (text, visibility) = await EngineGapStateAsync(collectorName, rowCount);
-            message.Text = text;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(message, text);
             message.Visibility = visibility;
             return;
         }
@@ -322,11 +369,11 @@ public partial class ViewerServerTab
 
         if (range is { } asked && rowCount == 0)
         {
-            message.Text = await EmptyRangeNoteAsync(collectorName, asked.StartUtc, asked.EndUtc) ?? ownText;
+            PerformanceMonitor.Ui.EmptyState.SetMessage(message, await EmptyRangeNoteAsync(collectorName, asked.StartUtc, asked.EndUtc) ?? ownText);
             return;
         }
 
         var (text, visibility) = await EngineGapStateAsync(collectorName, rowCount);
-        message.Text = visibility == Visibility.Visible ? text : ownText;
+        PerformanceMonitor.Ui.EmptyState.SetMessage(message, visibility == Visibility.Visible ? text : ownText);
     }
 }

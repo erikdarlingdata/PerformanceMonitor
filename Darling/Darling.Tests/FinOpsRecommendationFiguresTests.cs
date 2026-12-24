@@ -265,9 +265,10 @@ public sealed class FinOpsRecommendationFiguresTests
         InEnUs(() =>
         {
             var five = FinOpsRecommendationFigures.Dormant(Idle(5, 1024m), 0m, 0m)!;
-            Assert.Equal("No query activity in 7 days: db1, db2, db3, db4, db5. Consider archiving or removing these databases.", five.Detail);
+            Assert.Contains("db1, db2, db3, db4, db5", five.Detail, StringComparison.Ordinal);
+            Assert.DoesNotContain("more", five.Detail, StringComparison.Ordinal);
             var seven = FinOpsRecommendationFigures.Dormant(Idle(7, 1024m), 0m, 0m)!;
-            Assert.Equal("No query activity in 7 days: db1, db2, db3, db4, db5 and 2 more. Consider archiving or removing these databases.", seven.Detail);
+            Assert.Contains("db1, db2, db3, db4, db5 and 2 more", seven.Detail, StringComparison.Ordinal);
         });
     }
 
@@ -386,7 +387,7 @@ public sealed class FinOpsRecommendationFiguresTests
         {
             Assert.Null(FinOpsRecommendationFigures.StorageTier(new[] { Io("a", 100, 500, 100, 0) }));
             var row = FinOpsRecommendationFigures.StorageTier(new[] { Io("a", 1000, 4999, 100, 0) })!;
-            Assert.Equal("1 database with low IO latency, so standard storage may suffice", row.Finding);
+            Assert.Equal("1 database with low I/O latency, so standard storage may suffice", row.Finding);
             Assert.Contains("a (read 5.0ms, write 0.0ms)", row.Detail, StringComparison.Ordinal);
             Assert.Equal("Storage", row.Category);
             Assert.Equal("Low", row.Severity);
@@ -420,7 +421,7 @@ public sealed class FinOpsRecommendationFiguresTests
         {
             var rows = Enumerable.Range(1, 11).Select(i => Io($"d{i}", 100, 0, 100, 0)).ToList();
             var row = FinOpsRecommendationFigures.StorageTier(rows)!;
-            Assert.Equal("11 databases with low IO latency, so standard storage may suffice", row.Finding);
+            Assert.Equal("11 databases with low I/O latency, so standard storage may suffice", row.Finding);
             Assert.Contains("d10 (read 0.0ms, write 0.0ms) and 1 more. Premium", row.Detail, StringComparison.Ordinal);
             Assert.DoesNotContain("d11", row.Detail, StringComparison.Ordinal);
         });

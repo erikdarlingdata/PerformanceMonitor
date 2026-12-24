@@ -27,6 +27,8 @@ public partial class MuteRuleDialog : Window
 
     private readonly DialogSave _saver;
 
+    private readonly CustomTimeEntry _customExpiry;
+
     /// <summary>The rule being edited, as stored: a pattern it already holds stays savable (#12952).</summary>
     private readonly MuteRule? _stored;
 
@@ -34,6 +36,8 @@ public partial class MuteRuleDialog : Window
     {
         InitializeComponent();
         _saver = new DialogSave(this, SaveButton, StatusText);
+        _customExpiry = new CustomTimeEntry(ExpirationCombo, ExpirationCustom, ExpirationCustomPanel, ExpirationCustomHint, ExpirationCustomBox,
+            index => ExpiryFromSelection(index, _keptExpiry, DateTime.UtcNow) ?? _keptExpiry);
         AppendCensusMetrics();
 
         if (existingRule != null)
@@ -179,7 +183,8 @@ public partial class MuteRuleDialog : Window
             0 => nowUtc.AddHours(1),
             1 => nowUtc.AddHours(24),
             2 => nowUtc.AddDays(7),
-            _ => null
+            3 => null,
+            _ => throw new ArgumentOutOfRangeException(nameof(selectedIndex), "Only a preset has a fixed expiry.") /* "Custom" is not "Never" (#12805) */
         };
     }
 
@@ -204,6 +209,7 @@ public partial class MuteRuleDialog : Window
 
     private void Save_Click(object sender, RoutedEventArgs e)
     {
+        _saver.ClearRefusal();
         Rule.Reason = string.IsNullOrWhiteSpace(ReasonBox.Text) ? null : ReasonBox.Text.Trim();
         Rule.ServerName = string.IsNullOrWhiteSpace(ServerNameBox.Text) ? null : ServerNameBox.Text.Trim();
 
@@ -229,7 +235,23 @@ public partial class MuteRuleDialog : Window
             return;
         }
 
-        Rule.ExpiresAtUtc = ExpiryFromSelection(ExpirationCombo.SelectedIndex, _keptExpiry, DateTime.UtcNow);
+        var nowUtc = DateTime.UtcNow;
+        if (_customExpiry.IsChosen)
+        {
+            var (expiry, problem) = _customExpiry.Resolve("Expires After");
+            problem ??= CustomTimeEntry.PastRefusal(expiry, "Expires After", nowUtc);
+            if (problem is not null)
+            {
+                _saver.Refuse(problem);
+                return;
+            }
+
+            Rule.ExpiresAtUtc = expiry;
+        }
+        else
+        {
+            Rule.ExpiresAtUtc = ExpiryFromSelection(ExpirationCombo.SelectedIndex, _keptExpiry, nowUtc);
+        }
 
         if (Rule.ServerName == null && Rule.MetricName == null && Rule.DatabasePattern == null
             && Rule.QueryTextPattern == null && Rule.WaitTypePattern == null && Rule.JobNamePattern == null

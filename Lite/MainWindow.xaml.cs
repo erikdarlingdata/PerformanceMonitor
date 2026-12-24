@@ -54,8 +54,8 @@ public partial class MainWindow : Window
        Switching to a server's tab words the status bar from this, so "Data loaded" is not lost on the way back (F19). */
     private readonly Dictionary<string, string> _serverStatusSuffix = new();
 
-    private const string ReadyCollectionActive = "Ready - Collection active";
-    private const string ReadyCollectionStarting = "Ready - Collection starting";
+    private const string ReadyCollectionActive = "Collection active";
+    private const string ReadyCollectionStarting = "Collection starting";
 
     /// <summary>
     /// The status bar's text once the window is up: "Collection active" when a collection cycle has run or is running, else
@@ -1287,14 +1287,14 @@ public partial class MainWindow : Window
             selectedServerId = serverTab.ServerId;
         }
 
-        PaintCollectorHealth(CollectorHealthText, _collectorService.GetHealthSummary(selectedServerId));
+        PaintCollectorHealth(CollectorHealthText, _collectorService.GetHealthSummary(selectedServerId), allServers: selectedServerId is null);
     }
 
     /// <summary>
     /// Paints the status bar's collector-health text (#4679). Use <c>SetResourceReference</c>: a copied brush keeps the
     /// old theme's colour after a theme switch. Every Lite and Viewer theme declares <c>CriticalTextBrush</c>.
     /// </summary>
-    internal static void PaintCollectorHealth(TextBlock text, CollectorHealthSummary health)
+    internal static void PaintCollectorHealth(TextBlock text, CollectorHealthSummary health, bool allServers = false)
     {
         if (health.TotalCollectors == 0)
         {
@@ -1303,16 +1303,18 @@ public partial class MainWindow : Window
             return;
         }
 
+        var scope = allServers ? " (all servers)" : "";
+
         if (health.LoggingFailures > 0)
         {
-            text.Text = $"Logging: BROKEN ({health.LoggingFailures} failures)";
+            text.Text = $"Logging: failing ({health.LoggingFailures})";
             text.SetResourceReference(TextBlock.ForegroundProperty, "CriticalTextBrush");
-            text.ToolTip = $"collection_log INSERT is failing.\nThis means collector errors are invisible.\nCheck the log file for details.";
+            text.ToolTip = "Collector errors cannot be saved, so they do not show. Check the log file.";
         }
         else if (health.ErroringCollectors > 0)
         {
             var names = string.Join(", ", health.Errors.Select(e => e.CollectorName));
-            text.Text = $"Collectors: {health.ErroringCollectors} erroring";
+            text.Text = $"Collectors: {health.ErroringCollectors} erroring{scope}";
             text.SetResourceReference(TextBlock.ForegroundProperty, "CriticalTextBrush");
             text.ToolTip = $"Failing: {names}\n\n" +
                 string.Join("\n", health.Errors.Select(e =>
@@ -1324,14 +1326,14 @@ public partial class MainWindow : Window
                increment ConsecutiveErrors, so without this branch the status bar
                would show OK while a blocking, deadlock or long-query capture is dead. */
             var names = string.Join(", ", health.XeSessionFailures.Select(e => e.CollectorName));
-            text.Text = $"Capture down: {names}";
+            text.Text = $"Sessions down: {names}";
             text.SetResourceReference(TextBlock.ForegroundProperty, "CriticalTextBrush");
             text.ToolTip = string.Join("\n", health.XeSessionFailures.Select(e =>
                 $"{e.CollectorName}: {e.XeSessionMessage}"));
         }
         else
         {
-            text.Text = $"Collectors: {health.TotalCollectors} OK";
+            text.Text = $"Collectors: {health.TotalCollectors} OK{scope}";
             text.SetResourceReference(TextBlock.ForegroundProperty, "ForegroundBrush");
             /* No tooltip of its own: the status bar part's style shows the whole text while the part is trimmed. */
             text.ClearValue(FrameworkElement.ToolTipProperty);
@@ -1575,7 +1577,7 @@ public partial class MainWindow : Window
 
         OverviewItemsControl.ItemsSource = ServerOverviewSort.Order(
             filtered, App.OverviewSortMode,
-            s => s.ShownCpuPercentForAlert, s => s.DisplayName, s => s.ServerId);
+            s => s.ShownCpuPercentForAlert, s => s.DisplayName, s => s.ServerId, s => s.SeverityRank);
 
         /* #5352: a search that matched nothing says so (same sentence as the viewer) rather than leaving a blank grid. */
         var noMatch = _overviewSummaries.Count > 0 && filtered.Count == 0;
@@ -1758,7 +1760,8 @@ public partial class MainWindow : Window
         var serverTab = new ServerTab(server, _databaseInitializer, _serverManager.CredentialResolver, utcOffset, status.HasMsdbAccess, status.SqlEngineEdition, awsRdsKind: CollectorEngineCapability.AwsRdsKindOf(status.IsAwsRds, status.IsAwsRdsWebOrExpress),
             isLongQueryTraceEnabled: () => _scheduleManager.GetScheduleForServer(server.Id, "long_query_completions")?.Enabled ?? false,
             queryStoreHealthSchedule: () => _scheduleManager.GetScheduleForServer(server.Id, "query_store_health"),
-            sqlMajorVersion: status.SqlMajorVersion);
+            sqlMajorVersion: status.SqlMajorVersion,
+            collectorRunTimes: new Mcp.McpCollectorRunTimes(_scheduleManager, _serverManager));
         var tabHeader = CreateTabHeader(server);
         var tabItem = new TabItem
         {
@@ -2068,7 +2071,7 @@ public partial class MainWindow : Window
                         if (hasLowDisk) extras.Add("low disk");
                         if (hasFailedJob) extras.Add("failed job");
                         var extraLine = extras.Count > 0 ? $"\n{string.Join(", ", extras)}" : "";
-                        text.ToolTip = $"Blocking: {blockingCount}, Deadlocks: {deadlockCount}{extraLine}\nClick to dismiss · Right-click for options";
+                        text.ToolTip = $"Blocking: {blockingCount}, Deadlocks: {deadlockCount}{extraLine}\nClick to dismiss. Right-click for options.";
                     }
                 }
                 else
@@ -2182,6 +2185,22 @@ public partial class MainWindow : Window
                 AcknowledgeServerBadge(kvp.Key);
             }
         }
+    }
+
+    /// <summary>#12805: points the Overview card's Silence / Unsilence pair at the card's server, so both run the badge menu's handlers.</summary>
+    private void OverviewCard_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: Services.ServerSummaryItem card, ContextMenu: { } menu })
+        {
+            return;
+        }
+
+        var server = card.FindServer(_serverManager.GetAllServers());
+        var silenced = server != null && _alertStateService.IsServerSilenced(server.Id);
+        var items = menu.Items.OfType<MenuItem>().ToList();
+        items[0].Tag = items[1].Tag = server?.Id;
+        items[0].IsEnabled = server != null && !silenced;
+        items[1].IsEnabled = silenced;
     }
 
     private void SilenceServer_Click(object sender, RoutedEventArgs e)

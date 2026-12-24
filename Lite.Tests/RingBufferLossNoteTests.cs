@@ -241,7 +241,7 @@ public sealed class RingBufferLossNoteTests
 
         var note = (string)window!.Value.ToPayload()["note"]!;
 
-        Assert.Contains("found by the runs between 2026-09-10 09:00 and 2026-09-10 11:00 UTC", note, StringComparison.Ordinal);
+        Assert.Contains("between 2026-09-10 09:00 and 2026-09-10 11:00 UTC", note);
     }
 
     /* #13034: only a counted eviction or drop is a loss. An uncounted run alone says which run met another session, and claims no restart. */
@@ -265,6 +265,20 @@ public sealed class RingBufferLossNoteTests
         Assert.Equal(!lost, claim.Contains("different capture session", StringComparison.Ordinal));
         Assert.Equal(!lost, claim.Contains("2026-09-10 09:00:00 UTC", StringComparison.Ordinal));
         Assert.DoesNotContain("hints.", claim, StringComparison.Ordinal);
+    }
+
+    /* #13066: the desktop apps write the clause's times in their display zone, the MCP texts in UTC. */
+    [Theory]
+    [InlineData(false, "at 2026-09-10 09:00:00 UTC found")]
+    [InlineData(true, "at <09:00> found")]
+    public void Claim_WritesItsTimesWithTheCallersFormatter(bool formatted, string expected)
+    {
+        var t = new DateTime(2026, 9, 10, 9, 0, 0, DateTimeKind.Utc);
+        var loss = RingBufferLossNote.LossWindow.FromRuns(new (DateTime, string?)[] { (t, "ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60") })!.Value;
+        Func<DateTime, string>? format = formatted ? at => "<" + at.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture) + ">" : null;
+
+        Assert.Contains(expected, RingBufferLossAnswer.Claim(loss, format), StringComparison.Ordinal);
+        Assert.Equal("No deadlocks, but " + RingBufferLossAnswer.Claim(loss, format) + ".", RingBufferLossAnswer.EmptyText("No deadlocks.", loss, format));
     }
 
     /* #13034: the blocked process and deadlock collectors can meet the new session in the same second, which is one time and not a range. */

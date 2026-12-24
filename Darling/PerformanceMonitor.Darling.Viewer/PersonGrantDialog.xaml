@@ -19,7 +19,7 @@
     </Window.Resources>
     <StackPanel Margin="20">
         <TextBlock x:Name="HeaderText" Text="Add a grant" FontSize="18" FontWeight="Bold" Margin="0,0,0,6"/>
-        <TextBlock Text="A grant gives one person one capability on the whole fleet, on every server with a tag, or on one server. It only narrows what the route already allows."
+        <TextBlock Text="A grant only narrows what the route already allows."
                    Foreground="{DynamicResource ForegroundMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,12"/>
         <TextBlock Text="Capability" FontWeight="Bold" Margin="0,0,0,4"/>
         <ComboBox x:Name="CapabilityCombo" DisplayMemberPath="Label" Margin="0,0,0,10" SelectionChanged="Capability_Changed"/>

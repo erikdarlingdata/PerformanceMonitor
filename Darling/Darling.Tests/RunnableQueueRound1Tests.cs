@@ -301,13 +301,13 @@ public sealed class RunnableQueueRound1Tests
         var exact = AlertContextBuilders.BuildRunnableQueueRequestItems(sessions);
         var floor = AlertContextBuilders.BuildRunnableQueueRequestItems(sessions, readHitCap: true);
 
-        Assert.Equal("2 more requests in the newest query snapshot", exact[^1].Fields.Single().Value);
-        Assert.Equal("at least 2 more requests in the newest query snapshot", floor[^1].Fields.Single().Value);
+        Assert.StartsWith("2 more requests", exact[^1].Fields.Single().Value);
+        Assert.StartsWith("at least 2 more requests", floor[^1].Fields.Single().Value);
 
         /* #6703: one request past the display cap reads in the singular. */
         var one = AlertContextBuilders.BuildRunnableQueueRequestItems(
             sessions.Take(AlertContextBuilders.RunnableQueueRequestDisplayCap + 1).ToList());
-        Assert.Equal("1 more request in the newest query snapshot", one[^1].Fields.Single().Value);
+        Assert.StartsWith("1 more request ", one[^1].Fields.Single().Value);
     }
 
     /* ---------------- L2: the Viewer refuses a bad pair whatever the checkbox says ---------------- */

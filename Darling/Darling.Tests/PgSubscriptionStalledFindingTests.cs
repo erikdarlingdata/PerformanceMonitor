@@ -135,7 +135,7 @@ public sealed class PgSubscriptionStalledFindingTests
         Assert.Equal(["z_stuck", "a_old", "b_ok"], rows.ConvertAll(r => r.SubscriptionName!));
         Assert.True(rows[0].IsStalled);
         Assert.False(rows[1].IsStalled);
-        Assert.Equal(DarlingPgSubscriptionReader.StateNoWorker, rows[0].State);
+        Assert.Equal("no worker", rows[0].State);
         Assert.Equal("", rows[1].ApplyErrors);
         Assert.Equal("", rows[1].SyncErrors);
         Assert.NotEqual("", rows[2].ApplyErrors);
