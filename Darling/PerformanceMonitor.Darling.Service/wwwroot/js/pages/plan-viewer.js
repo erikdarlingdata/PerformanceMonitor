@@ -41,11 +41,15 @@ const xmlViews = new Set();
 const pickedStatements = new Map();
 /* key -> Set of redraw functions, one per cell currently showing the key. */
 const views = new Map();
-/* The grid build a cell belongs to. Each plan column factory below runs once per grid build, so each call starts a new
-   generation, and a cell stamps its draw with the generation it registers under. `sweptGeneration` is the last one swept
-   (see dropOlderDetached). */
-let generation = 0;
-let sweptGeneration = 0;
+/* source kind -> how many grid builds it has had. Each plan column factory below starts one, and a cell stamps its draw with
+   its own kind's count, so a build of one grid never makes the waiting cells of another look old (#13120). */
+const builds = new Map();
+let sweepDue = false;
+function startBuild(kind) {
+  builds.set(kind, buildOf(kind) + 1);
+  sweepDue = true;
+}
+const buildOf = (kind) => builds.get(kind) || 0;
 
 /* The plan sources. `read` is the tool; `params(source)` is its query (empty values are dropped by the read call);
    `stem(source)` names a download. `query_hash` keeps its original panel key (server|database|hash) so a panel open
@@ -239,25 +243,32 @@ export function downloadPlan(queryHash, xml) {
   setTimeout(() => URL.revokeObjectURL(url), REVOKE_AFTER_MS);
 }
 
+/* True for a cell off the page that is not coming back: it has been seen on the page, or a newer build of its grid replaces it.
+   A cell of the newest build waits off the page until its grid is swapped in, so it keeps its draw (#13120). */
+function thrownAway(draw) {
+  if (draw.host.isConnected !== false) {
+    draw.shown = true;
+    return false;
+  }
+  return draw.shown === true || draw.build < buildOf(draw.kind);
+}
+
 function redraw(key) {
   const set = views.get(key);
   if (!set) return;
   for (const draw of [...set]) {
-    if (draw.host && draw.host.isConnected === false) set.delete(draw);
+    if (thrownAway(draw)) set.delete(draw);
     else draw();
   }
   if (set.size === 0) views.delete(key);
 }
 
-/* Runs when the first cell of a generation registers: every draw of an OLDER generation whose cell has left the page goes,
-   under whatever key. redraw() prunes only the key it is called for, and a row nobody clicks (or one that has left the grid)
-   never reaches it, so without this each rebuild would leave a cell per row in the set for the life of the page (#5234).
-   The generation is what makes this safe: the cells of the build in progress are not on the page yet (the grid is attached
-   after its rows are drawn) and are never dropped here, and a cell of an older build that is still on the page stays too. */
+/* Runs when the first cell after a new build registers, over every key: redraw() prunes only the key it is called for, and a
+   row nobody clicks never reaches it, so each rebuild would leave a cell per row in the set (#5234). */
 const dropOlderDetached = () => {
   for (const [key, set] of views) {
     for (const draw of [...set]) {
-      if (draw.generation < generation && draw.host && draw.host.isConnected === false) set.delete(draw);
+      if (thrownAway(draw)) set.delete(draw);
     }
     if (set.size === 0) views.delete(key);
   }
@@ -495,9 +506,10 @@ export function planSourceCell(server, source, label, title) {
     else undockPanel(host);
   };
   draw.host = host;
-  draw.generation = generation;
-  if (sweptGeneration !== generation) {
-    sweptGeneration = generation;
+  draw.kind = source.kind;
+  draw.build = buildOf(source.kind);
+  if (sweepDue) {
+    sweepDue = false;
     dropOlderDetached();
   }
   if (!views.has(key)) views.set(key, new Set());
@@ -524,7 +536,7 @@ export function storedPlanCell(server, row) {
 /** Active Queries: an "Estimated plan" and a "Live plan" column, each gated on the row's own presence flag (the flags
  *  arrive only when true, so a row without one gets a dash). */
 export function activePlanColumns(server) {
-  generation += 1;
+  startBuild("active_snapshot");
   const source = (row, live) => ({
     kind: "active_snapshot",
     collection_time: row.collection_time,
@@ -561,7 +573,7 @@ export function activePlanColumns(server) {
 /** Query Store: a plan button keyed by database, query and plan. Keyed on query_id, which every row has, so the
  *  column always shows; a query with no stored plan answers "No stored plan" in the panel. */
 export function queryStorePlanColumn(server) {
-  generation += 1;
+  startBuild("query_store");
   return {
     key: "query_id",
     label: "Plan",
@@ -583,7 +595,7 @@ export function queryStorePlanColumn(server) {
 
 /** Top Procedures: a plan button keyed by sql_handle. Hidden when no row has one (the hourly tier carries none). */
 export function procedurePlanColumn(server) {
-  generation += 1;
+  startBuild("procedure");
   return {
     key: "sql_handle",
     label: "Plan",
@@ -603,6 +615,7 @@ export function procedurePlanColumn(server) {
  *  session ids the read keys on; without them there is nothing to read by, so it is a dash too. The row's database_name
  *  goes along when it has one, so a server that collects several databases reads each row's own. */
 export function blockingPlanColumns(server) {
+  startBuild("blocking");
   const source = (row, side) => ({
     kind: "blocking",
     event_time: row.event_time,
@@ -644,6 +657,7 @@ export function blockingPlanColumns(server) {
  *  flags). The read keys on the row's collection and deadlock times, with the victim's process id and the database_name
  *  when the row has them; a row missing either time is a dash. */
 export function deadlockPlanColumn(server) {
+  startBuild("deadlock_victim");
   return {
     key: "has_victim_plan",
     label: "Victim plan",
@@ -672,7 +686,7 @@ export function deadlockPlanColumn(server) {
 
 /** The grid column every plan-capable grid adds: hidden when no row carries a query_hash. */
 export function planColumn(server) {
-  generation += 1;
+  startBuild("query_hash");
   return {
     key: "query_hash",
     label: "Plan",

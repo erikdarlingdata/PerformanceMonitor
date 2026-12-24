@@ -123,7 +123,7 @@ hits (check_name, severity, item, sort_key) AS (
         AND   a.backend_type = 'client backend'
         AND   a.client_addr IS NOT NULL
         AND   NOT (a.client_addr <<= '127.0.0.0/8'::inet OR a.client_addr = '::1'::inet)
-        /* The monitor's own sessions: the user, application and address of this backend. */
+        /* The monitor's own sessions: same user, application and address. */
         AND   NOT EXISTS (SELECT 1 FROM {sessionsSource} AS me
                           WHERE me.pid = pg_catalog.pg_backend_pid() AND me.usename = a.usename
                           AND   me.application_name = a.application_name AND me.client_addr = a.client_addr)
@@ -168,7 +168,7 @@ checks AS (
                         ELSE 'Grant EXECUTE ON FUNCTION pg_catalog.pg_hba_file_rules() to the monitoring login in any monitored database.' END
                WHEN c.check_name = 'unencrypted_sessions' AND NOT pg_catalog.pg_has_role(current_user, 'pg_read_all_stats', 'USAGE') THEN
                    'Grant pg_read_all_stats to the monitoring login.'
-               /* A reload rejects a file with an error and keeps the old rules, so a clean file proves nothing about them. */
+               /* One bad line makes a reload keep the old rules. */
                WHEN c.check_name IN ('hba_no_password', 'hba_clear_password', 'hba_md5')
                     AND EXISTS (SELECT 1 FROM rules WHERE has_error)
                     AND NOT EXISTS (SELECT 1 FROM hits AS h WHERE h.check_name = c.check_name) THEN

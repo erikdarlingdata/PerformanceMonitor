@@ -16,8 +16,9 @@
  * Every label is drawn as text (el's text path). The picker is a native select, so it is as usable at 375 px as the other pickers.
  */
 
-import { el, mount, readToolWithinKeptHistory, loadingStrip, localTime, parseUtc } from "../util.js";
+import { el, readToolWithinKeptHistory, loadingStrip, localTime, parseUtc } from "../util.js";
 import { getPanelSignal, setPanelSignal, drawController } from "../panels.js";
+import { panelSlot } from "../refresh-in-place.js";
 import { SNAPSHOT_LATEST, SNAPSHOT_ALL, snapshotPick, setSnapshotPick, hasSnapshotPick } from "../snapshot-pick.js";
 import { windowParams } from "../time-slicer.js";
 
@@ -99,8 +100,7 @@ function snapshotPicker(options, selected, truncatedNote, onPick) {
  * says its own empty or error state. `placeholder` (optional) builds the node shown while the list is read, in place of a loading strip.
  */
 export function activeQueriesSnapshotSlot(server, ctx, wait, extraParams, drawTable, placeholder = null) {
-  const slot = el("div", {}, []);
-  slot.style.display = "contents";
+  const slot = panelSlot();
   let drawing = null;
   let list = null;
 
@@ -136,7 +136,7 @@ export function activeQueriesSnapshotSlot(server, ctx, wait, extraParams, drawTa
     drawing = mine;
     if (list === null) {
       /* #11930: while the snapshot list is read the slot holds a panel of the grid's reserved size (`placeholder`, from the caller), not a one-line strip, so the grid that replaces it does not push the page down. */
-      mount(slot, [placeholder ? placeholder() : loadingStrip("Loading active-query snapshots…")]);
+      slot.show([placeholder ? placeholder() : loadingStrip("Loading active-query snapshots…")]);
       let res;
       try {
         /* #6301: a narrowed window (ctx.narrowed) is read with its own end (as_of) as well as its hours. */
@@ -153,13 +153,13 @@ export function activeQueriesSnapshotSlot(server, ctx, wait, extraParams, drawTa
       list = data ? { snapshots: data.snapshots, truncated: data.truncated === true, total: data.total_snapshot_times } : { snapshots: [] };
     }
     if (list.snapshots.length === 0) {
-      mount(slot, [drawWith(mine.signal, null, null)]);
+      slot.show([drawWith(mine.signal, null, null)]);
       return;
     }
     const note = snapshotTruncatedNote(list.truncated, list.snapshots.length, list.total);
-    mount(slot, [build(list.snapshots, note, mine.signal)]);
+    slot.show([build(list.snapshots, note, mine.signal)]);
   };
 
   draw();
-  return slot;
+  return slot.outer;
 }
