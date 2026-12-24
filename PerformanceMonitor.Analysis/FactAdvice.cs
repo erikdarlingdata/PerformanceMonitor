@@ -2897,8 +2897,8 @@ public static class FactAdvice
         return fallback with
         {
             Headline = frequent
-                ? "One frequently-run query dominated the server's work this window"
-                : "One expensive query dominated the server's work this window",
+                ? "A frequently-run query took a large share of the server's work this window"
+                : "An expensive query took a large share of the server's work this window",
             Investigation = inv.ToString(),
             Remediation = rem
         };
@@ -3642,7 +3642,7 @@ public static class FactAdvice
 
         t["BAD_ACTOR"] = new AdviceBlock(
             Headline:
-                "One query is dominating workload cost: its frequency × per-execution impact rank it as the top offender",
+                "A query is costly for this workload: its frequency × per-execution impact rank it among the top offenders",
             Investigation:
                 "The offending query is attached with its database, text, execution count, and per-execution CPU, elapsed, reads, spills, and DOP, plus a live plan analysis carrying the warnings and missing-index suggestions the optimizer generated. Shape matters: a query running 100,000 times at 5 ms is a parameterisation or caching opportunity; one running once at 30 seconds is a single-query tuning project. Open Queries → Top Queries by Duration in-app and search for the query for its full plan history.",
             Remediation:

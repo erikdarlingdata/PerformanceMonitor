@@ -216,8 +216,8 @@ public sealed class AnalyzeServerFindingsPackingTests
     [Fact]
     public void TwoLeftOutFindingsWithTheSameHeadline_AreToldApartByTheirStoryPath_TheKeyTheReturnedFindingsCarry()
     {
-        /* #8628: two expensive queries read the same ("One expensive query dominated the server's work this
-           window"). Left out by category and headline alone they were two identical lines. The labels come from the
+        /* #8628: two expensive queries read the same ("An expensive query took a large share of the server's work
+           this window"). Left out by category and headline alone they were two identical lines. The labels come from the
            same helper both analyze_server tools use, built from the findings themselves. */
         AnalysisFinding BadActor(string hash) => new()
         {

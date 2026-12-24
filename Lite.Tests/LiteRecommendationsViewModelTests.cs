@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PerformanceMonitor.Analysis;
 using PerformanceMonitor.Analysis.Baselines;
 using PerformanceMonitorLite.Analysis.Recommendations;
 using Xunit;
@@ -156,6 +157,35 @@ public class LiteRecommendationsViewModelTests
         });
 
         Assert.Equal("SQL CPU pegged · 2 findings · CRITICAL", vm.Sections.Single().Header);
+    }
+
+    /// <summary>#13056: findings about different queries share an advice headline, so the section header names the query.</summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(5000)]
+    public void TwoPerQueryFindings_GiveTwoSectionHeaders_EachNamingItsQueryAndDatabase(double executions)
+    {
+        LiteRecommendationItem BadActor(string hash, string database)
+        {
+            var key = "BAD_ACTOR_" + hash;
+            var fact = new Fact
+            {
+                Source = "bad_actor", Key = key, DatabaseName = database,
+                Metadata = new() { ["execution_count"] = executions, ["avg_cpu_ms"] = 900, ["avg_reads"] = 20_000 },
+            };
+            return LiteRecommendationsReader.MapFinding(new AnalysisFinding
+            {
+                RootFactKey = key, StoryPath = key, StoryPathHash = "hash-" + hash, Category = "bad_actor", Severity = 0.5, DatabaseName = database,
+                StoryText = FactAdvice.SerializeForStoryText(FactAdvice.Compose(key, new Dictionary<string, Fact> { [key] = fact })),
+            }, "SQL2022");
+        }
+
+        var vm = LiteRecommendationsViewModel.FromItems(new[] { BadActor("0xAAAA", "Sales"), BadActor("0xBBBB", "Stock") });
+        var headers = vm.Sections.Select(s => s.Header).ToList();
+
+        Assert.Equal(2, headers.Distinct().Count());
+        Assert.Contains("0xAAAA in Sales", headers[0], StringComparison.Ordinal);
+        Assert.Contains("0xBBBB in Stock", headers[1], StringComparison.Ordinal);
     }
 
     // ── card affordances (advise-only) ──────────────────────────────────────────

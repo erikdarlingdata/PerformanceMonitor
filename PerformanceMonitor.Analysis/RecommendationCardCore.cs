@@ -200,13 +200,22 @@ public sealed class RecommendationCardCore
     }
 
     /// <summary>
-    /// The card heading for a finding before it is put in words: the advice headline, else the root fact key.
+    /// The card heading for a finding: the advice headline, else the root fact key. A per-query finding adds its query hash and
+    /// database (#13056), because several of them share one headline. The headline itself stays without them: notifications print it.
     /// </summary>
     public static string TitleFor(AnalysisFinding finding)
     {
         ArgumentNullException.ThrowIfNull(finding);
         var advice = FactAdvice.GetComposedForFinding(finding);
-        return !string.IsNullOrEmpty(advice?.Headline) ? advice!.Headline : finding.RootFactKey;
+        if (string.IsNullOrEmpty(advice?.Headline))
+            return finding.RootFactKey;
+
+        var key = finding.RootFactKey ?? string.Empty;
+        if (!key.StartsWith(FactIdentity.SqlServerBadActorPrefix, StringComparison.Ordinal) || key.Length == FactIdentity.SqlServerBadActorPrefix.Length)
+            return advice.Headline;
+
+        var query = $"{advice.Headline}: query {key[FactIdentity.SqlServerBadActorPrefix.Length..]}";
+        return string.IsNullOrEmpty(finding.DatabaseName) ? query : $"{query} in {finding.DatabaseName}";
     }
 
     /// <summary>
