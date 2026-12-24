@@ -189,6 +189,8 @@ public sealed class ViewerQueryStoreEmptyReasonLiveTests
         const string name = "viewer-qs-quiet";
         var shown = await ShownAsync(854_183, name, (connection, ct) => CaptureAsync(connection, 854_183, name, TimeSpan.FromMinutes(10), ct));
 
-        Assert.Equal(ViewerServerTab.QueryStoreEmptyWindowText, shown);
+        Assert.NotNull(shown);
+        Assert.Equal(ViewerServerTab.QueryStoreEmptyWindowText, shown.Split('\n')[0]);
+        Assert.Contains("began earlier", shown, StringComparison.Ordinal); // the tooltip says why an overlapping interval is not listed
     }
 }

@@ -198,6 +198,9 @@ public sealed class QueryStoreEmptyReasonAndStaleNoteTests : IClassFixture<Share
     {
         await SeedCaptureAsync("READ_WRITE", 0, DateTime.UtcNow.AddMinutes(-10));
 
-        Assert.Equal(ServerTab.QueryStoreEmptyWindowText, Shown(healthCollectorEnabled: true));
+        var shown = Shown(healthCollectorEnabled: true);
+        Assert.NotNull(shown);
+        Assert.Equal(ServerTab.QueryStoreEmptyWindowText, shown.Split('\n')[0]);
+        Assert.Contains("began earlier", shown, StringComparison.Ordinal); // the tooltip says why an overlapping interval is not listed
     }
 }

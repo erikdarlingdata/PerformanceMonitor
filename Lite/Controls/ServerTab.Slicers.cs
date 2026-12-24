@@ -371,7 +371,7 @@ public partial class ServerTab : UserControl
     }
 
     /// <summary>What the Query Store panel says over a window that holds no rows.</summary>
-    internal const string QueryStoreEmptyWindowText = "No Query Store data in this window.";
+    internal const string QueryStoreEmptyWindowText = PerformanceMonitor.Common.McpHelpers.QueryStoreNoIntervalInPanelWindowShort;
 
     /// <summary>Asks the store why the Query Store panel's window is empty and shows it on the slicer (#8541). A readable
     /// secondary Lite does not collect from gets the <c>get_query_store_top</c> sentence. Otherwise a
@@ -417,11 +417,21 @@ public partial class ServerTab : UserControl
             }
         });
         /* #12805: the panel keeps the capture's age in view. The collector's schedule goes to the tooltip. */
-        var text = readableSecondary
-            ?? (staleCapture is null ? null : shown + " " + PerformanceMonitor.Common.ShortText.FirstSentence(staleCapture, max: 0));
-        if (text is not null && ReferenceEquals(slicer.EmptyText, shown))
+        var text = readableSecondary ?? shown;
+        string? detail = null;
+        if (readableSecondary is null)
         {
-            slicer.ShowEmpty(text, readableSecondary is null ? shown + " " + staleCapture : null);
+            detail = shown == QueryStoreEmptyWindowText ? PerformanceMonitor.Common.McpHelpers.QueryStoreNoIntervalInPanelWindow : null;
+            if (staleCapture is not null)
+            {
+                detail = (detail ?? shown) + " " + staleCapture;
+                text += " " + PerformanceMonitor.Common.ShortText.FirstSentence(staleCapture, max: 0);
+            }
+        }
+
+        if ((readableSecondary ?? detail) is not null && ReferenceEquals(slicer.EmptyText, shown))
+        {
+            slicer.ShowEmpty(text, detail);
         }
     }
 

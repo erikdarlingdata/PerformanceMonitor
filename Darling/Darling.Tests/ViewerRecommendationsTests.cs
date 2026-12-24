@@ -82,6 +82,48 @@ public sealed class ViewerRecommendationCardTests
         Assert.Equal(expected, RecommendationsViewModel.ToSeverity(severity));
     }
 
+    /// <summary>#13056: findings about different queries share an advice headline, so the section header names the query.</summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(5000)]
+    public void TwoPerQueryFindings_GiveTwoSectionHeaders_EachNamingItsQueryAndDatabase(double executions)
+    {
+        AnalysisFinding BadActor(string hash, string database)
+        {
+            var key = "BAD_ACTOR_" + hash;
+            var fact = new Fact
+            {
+                Source = "bad_actor", Key = key, DatabaseName = database,
+                Metadata = new() { ["execution_count"] = executions, ["avg_cpu_ms"] = 900, ["avg_reads"] = 20_000 },
+            };
+            return Finding(0.5, key, FactAdvice.SerializeForStoryText(FactAdvice.Compose(key, new Dictionary<string, Fact> { [key] = fact })), database);
+        }
+
+        var rows = new[] { Row(BadActor("0xAAAA", "Sales")), Row(BadActor("0xBBBB", "Stock")) };
+        var headers = RecommendationsViewModel.FromFindings(rows, "SQL2022").Sections.Select(s => s.Header).ToList();
+
+        Assert.Equal(2, headers.Distinct().Count());
+        Assert.Contains("0xAAAA in Sales", headers[0], StringComparison.Ordinal);
+        Assert.Contains("0xBBBB in Stock", headers[1], StringComparison.Ordinal);
+    }
+
+    /// <summary>#13056: findings about several queries count once in the co-fired line, so they do not push the other finding out of it.</summary>
+    [Fact]
+    public void FourQueryFindings_StillNameTheOtherFindingOnEachQueryCard()
+    {
+        var rows = new[]
+        {
+            Row(Finding(0.9, "BAD_ACTOR_0xAAAA")), Row(Finding(0.8, "BAD_ACTOR_0xBBBB")), Row(Finding(0.7, "BAD_ACTOR_0xCCCC")),
+            Row(Finding(0.6, "BAD_ACTOR_0xDDDD")), Row(Finding(0.3, "CONFIG_IFI_DISABLED")),
+        };
+
+        var cards = RecommendationsViewModel.FromFindings(rows, "SQL2022").Sections.SelectMany(s => s.Cards).ToList();
+
+        var other = cards.Single(c => c.Title == rows[4].Title);
+        Assert.Equal(5, cards.Count);
+        Assert.All(cards.Where(c => c != other), c => Assert.Contains(other.Title, c.AdviceText!, StringComparison.Ordinal));
+    }
+
     [Fact]
     public void ComposeAdvice_JoinsRemediationThenInvestigation_NullWhenNeither()
     {

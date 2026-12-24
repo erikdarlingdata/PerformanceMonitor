@@ -1326,7 +1326,7 @@ public partial class ViewerServerTab
     }
 
     /// <summary>What the Query Store panel says over a window that holds no rows.</summary>
-    internal const string QueryStoreEmptyWindowText = "No Query Store data in this window.";
+    internal const string QueryStoreEmptyWindowText = PerformanceMonitor.Common.McpHelpers.QueryStoreNoIntervalInPanelWindowShort;
 
     /// <summary>
     /// #8541: follows the Query Store panel saying its window is empty. It asks the store why
@@ -1355,9 +1355,10 @@ public partial class ViewerServerTab
         {
             /* #12805: the panel keeps the capture's age in view. The collector's schedule goes to the tooltip. */
             text = windowText is null ? shown : await windowText();
+            detail = text == QueryStoreEmptyWindowText ? PerformanceMonitor.Common.McpHelpers.QueryStoreNoIntervalInPanelWindow : null;
             if (staleCapture is not null)
             {
-                detail = text + " " + staleCapture;
+                detail = (detail ?? text) + " " + staleCapture;
                 text += " " + PerformanceMonitor.Common.ShortText.FirstSentence(staleCapture, max: 0);
             }
         }

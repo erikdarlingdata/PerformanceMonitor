@@ -45,6 +45,9 @@ public sealed class LiteRecommendationItem
     /// <summary>The one-line title shown as the card heading.</summary>
     public string Title { get; set; } = string.Empty;
 
+    /// <summary>The name other cards give this finding (<see cref="PerformanceMonitor.Analysis.RecommendationCardCore.CoFiredTitleFor"/>).</summary>
+    public string CoFiredTitle { get; set; } = string.Empty;
+
     /// <summary>
     /// Operator-facing advice prose, composed from <see cref="PerformanceMonitor.Analysis.FactAdvice"/> for the finding's root
     /// fact key. Falls back to the finding's story text. Null only when neither is available.
