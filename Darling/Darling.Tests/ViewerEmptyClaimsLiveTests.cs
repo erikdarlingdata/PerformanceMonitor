@@ -238,6 +238,48 @@ public sealed class ViewerEmptyClaimsLiveTests
         }
     }
 
+    /// <summary>#13066: an empty capture-session surface says a watched range lost events, and an unwatched range gives only its own sentence.</summary>
+    [Theory]
+    [InlineData("blocked_process_report")]
+    [InlineData("deadlocks")]
+    public async Task AnEmptyCaptureSurface_SaysTheLoss_OnlyOverAWatchedRange(string collector)
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to run the live Viewer lost-events cases.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        var now = DateTime.UtcNow;
+        var end = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, DateTimeKind.Utc);
+        await SeedAsync(connection, end, ct);
+        await using var viewer = new ViewerDataService(scratch.ConnectionString);
+
+        Task<string?> SaidAsync(int id) => viewer.UnwatchedOrLossAsync(id, collector, null, "Nothing here.", end.AddHours(-1), end, at => $"<{at:HH:mm}>");
+        async Task PlantAsync(string note)
+        {
+            await using var set = new NpgsqlCommand(
+                "UPDATE collect.collection_log SET error_message = $1 WHERE collector_name = $2 AND status = 'SUCCESS' AND collection_time = $3", connection);
+            set.Parameters.AddWithValue(note);
+            set.Parameters.AddWithValue(collector);
+            set.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(end.AddMinutes(-40), DateTimeKind.Unspecified) });
+            Assert.Equal(2, await set.ExecuteNonQueryAsync(ct));
+        }
+
+        Assert.Null(await SaidAsync(Watched));
+        var unwatched = await SaidAsync(Stopped);
+        Assert.StartsWith("Only ", unwatched, StringComparison.Ordinal);
+
+        await PlantAsync("ring_buffer_evicted=12 ring_buffer_loss_window_s=60 ring_buffer_events_limit=1000");
+        Assert.StartsWith("Nothing here, but the ring buffer lost events", await SaidAsync(Watched), StringComparison.Ordinal);
+        Assert.Equal(unwatched, await SaidAsync(Stopped));
+
+        await PlantAsync("ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60 ring_buffer_events_limit=1000");
+        Assert.StartsWith($"Nothing here, but the collector run at <{end.AddMinutes(-40):HH:mm}> found", await SaidAsync(Watched), StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// #13018: the memory dot is a reading only when a grant snapshot was taken in the card's window. The service card, the Viewer's fleet card
     /// and its one-server card agree, and a server with another calm reading keeps its Healthy band without it.

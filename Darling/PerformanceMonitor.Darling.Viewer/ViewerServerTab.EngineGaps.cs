@@ -272,6 +272,17 @@ public partial class ViewerServerTab
         return visibility == Visibility.Visible ? text : await UnwatchedSentenceAsync(collectorName, startUtc, endUtc, orCollectorName);
     }
 
+    /// <summary><see cref="EmptyRangeNoteAsync"/> for a surface of a capture-session collector, which can also have lost events (#13066).</summary>
+    private async Task<string?> EmptyCaptureNoteAsync(string collectorName, string ownText, DateTime startUtc, DateTime endUtc, string? orCollectorName = null)
+    {
+        var (text, visibility) = await EngineGapStateAsync(collectorName, 0);
+        return visibility == Visibility.Visible ? text : await UnwatchedOrLossAsync(collectorName, ownText, startUtc, endUtc, orCollectorName);
+    }
+
+    /// <summary><see cref="UnwatchedSentenceAsync"/>, then the collector's lost events (#13066).</summary>
+    private Task<string?> UnwatchedOrLossAsync(string collectorName, string ownText, DateTime startUtc, DateTime endUtc, string? orCollectorName = null) =>
+        _dataService.UnwatchedOrLossAsync(_server.ServerId, collectorName, orCollectorName, ownText, startUtc, endUtc, BannerTime);
+
     /// <summary>The judge's sentence for an empty range that was not watched to its end, in the tab's display zone, or null (#12948).</summary>
     private async Task<string?> UnwatchedSentenceAsync(string collectorName, DateTime startUtc, DateTime endUtc, string? orCollectorName = null) =>
         (await _dataService.JudgeWatchedRangeAsync(_server.ServerId, collectorName, orCollectorName, startUtc, endUtc, BannerTime)).Sentence;

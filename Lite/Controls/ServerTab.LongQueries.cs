@@ -95,7 +95,9 @@ public partial class ServerTab
             SetDefaultSortIfNone(LongQueryCompletionsGrid, "DurationMicroseconds", ListSortDirection.Descending);
             var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
             await ShowEmptyGridWatchedAsync(LongQueryCompletionsGrid, LongQueriesWindowTruncatedBanner, task.Result.Count, LongQueriesEmptyText.Text(traceEnabled: true),
-                () => RefreshCappedGridBannerAsync(QueryWindowRelation.LongQueryCompletions, LongQueriesWindowTruncatedBanner, windowStart, windowEnd, task.Result, LocalDataService.LongQueryGridCap, LongQueryRowTimeUtc));
+                () => RefreshCappedGridBannerAsync(QueryWindowRelation.LongQueryCompletions, LongQueriesWindowTruncatedBanner, windowStart, windowEnd, task.Result, LocalDataService.LongQueryGridCap, LongQueryRowTimeUtc),
+                /* #13066: with the trace off its own banner is the reason the grid is empty. */
+                traceEnabled ? () => LossSentenceAsync("long_query_completions", LongQueriesEmptyText.Text(traceEnabled: true), windowStart, windowEnd) : null);
         }
         catch (Exception ex) when (!ReadScope.IsCancelled)
         {

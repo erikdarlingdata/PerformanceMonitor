@@ -44,9 +44,10 @@ public partial class ServerTab : UserControl
     /// <summary>
     /// Runs <paramref name="judge"/> (the banner step). An empty surface stays blank until the verdict is there, then
     /// <paramref name="say"/> gets its sentence, or null for the surface's own text. A judge that throws leaves the unknown sentence.
+    /// <paramref name="loss"/> (<see cref="LossSentenceAsync"/>) is asked only when the verdict has no sentence.
     /// </summary>
     private static async Task WordWhenJudgedAsync(
-        DependencyObject surface, TextBlock banner, bool empty, Func<Task<WatchVerdict?>> judge, Action<string?> say)
+        DependencyObject surface, TextBlock banner, bool empty, Func<Task<WatchVerdict?>> judge, Action<string?> say, Func<Task<string?>>? loss = null)
     {
         var load = BeginEmptyLoad(surface);
         if (!empty)
@@ -66,22 +67,55 @@ public partial class ServerTab : UserControl
             /* A cancelled pass is replayed, and the replay words the surface. */
             if (!ReadScope.IsCancelled && IsNewestLoad(surface, load))
             {
-                say(watched?.Sentence);
-                if (watched?.Sentence is not null)
+                if (watched?.Sentence is { } sentence)
                 {
+                    say(sentence);
                     banner.Visibility = Visibility.Collapsed;
+                }
+                else
+                {
+                    /* #13066: the banner stays over a loss sentence, which does not say where the data starts. */
+                    var lost = loss is null ? null : await loss();
+                    if (!ReadScope.IsCancelled && IsNewestLoad(surface, load))
+                    {
+                        say(lost);
+                    }
                 }
             }
         }
     }
 
     /// <summary>Words a grid that shows its text through <see cref="EmptyState"/>. Call it right after the rows are bound.</summary>
-    internal static Task ShowEmptyGridWatchedAsync(DataGrid grid, TextBlock banner, int rows, string ownText, Func<Task<WatchVerdict?>> judge) =>
+    internal static Task ShowEmptyGridWatchedAsync(DataGrid grid, TextBlock banner, int rows, string ownText, Func<Task<WatchVerdict?>> judge, Func<Task<string?>>? loss = null) =>
         WordWhenJudgedAsync(grid, banner, rows == 0, judge, sentence =>
         {
             EmptyState.SetText(grid, sentence ?? ownText);
             EmptyState.Show(grid, isEmpty: true);
-        });
+        }, loss);
+
+    /// <summary>
+    /// <paramref name="ownText"/> with the loss clause when the collector's runs over the range logged lost events, else null (#13066).
+    /// A failed read is logged and gives null.
+    /// </summary>
+    internal static async Task<string?> LossSentenceAsync(
+        LocalDataService dataService, int serverId, string collectorName, string ownText, DateTime startUtc, DateTime endUtc, TimeZoneInfo zone)
+    {
+        try
+        {
+            var loss = await Task.Run(() => dataService.GetLossRunsInWindowAsync(serverId, collectorName, startUtc, endUtc));
+            return loss is { } window && !ReadScope.IsCancelled
+                ? RingBufferLossAnswer.EmptyText(ownText, window, t => DisplayZone.Format(t, zone, "yyyy-MM-dd HH:mm:ss"))
+                : null;
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            AppLogger.Warn("ServerTab", $"The {collectorName} lost-events read failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    private Task<string?> LossSentenceAsync(string collectorName, string ownText, DateTime startUtc, DateTime endUtc) =>
+        LossSentenceAsync(_dataService, _serverId, collectorName, ownText, startUtc, endUtc, GetPickerZone());
 
     /// <summary>
     /// Words a panel's <c>NoDataMessage</c>. Any other text already in it (an engine gap, a skipped run, a collector that never ran,
@@ -103,9 +137,11 @@ public partial class ServerTab : UserControl
     /// <paramref name="load"/> is the strip's <see cref="BeginStripLoad"/>.
     /// </summary>
     private async Task ShowEmptyStripWatchedAsync(
-        TimeRangeSlicerControl strip, object load, TextBlock banner, string ownText, string? outranks, Func<Task<WatchVerdict?>> judge)
+        TimeRangeSlicerControl strip, object load, TextBlock banner, string ownText, string? outranks, Func<Task<WatchVerdict?>> judge,
+        Func<Task<string?>>? loss = null)
     {
         WatchVerdict? watched = null;
+        string? lost = null;
         if (outranks is null)
         {
             try
@@ -117,6 +153,11 @@ public partial class ServerTab : UserControl
                 AppLogger.Info("ServerTab", $"[{_server.DisplayName}] the watched range read failed: {ex.Message}");
                 watched = WatchVerdict.Unknown;
             }
+
+            if (watched?.Sentence is null && loss is not null && !ReadScope.IsCancelled && IsNewestLoad(strip, load))
+            {
+                lost = await loss();
+            }
         }
 
         if (ReadScope.IsCancelled || !IsNewestLoad(strip, load))
@@ -124,7 +165,7 @@ public partial class ServerTab : UserControl
             return;
         }
 
-        strip.ShowEmpty(outranks ?? watched?.Sentence ?? ownText);
+        strip.ShowEmpty(outranks ?? watched?.Sentence ?? lost ?? ownText);
         if (watched?.Sentence is not null || NothingNote is not null)
         {
             _unwatchedStrips.Add(strip);

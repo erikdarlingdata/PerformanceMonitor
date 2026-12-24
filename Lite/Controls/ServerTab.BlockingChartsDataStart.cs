@@ -27,6 +27,9 @@ namespace PerformanceMonitorLite.Controls;
 /// </summary>
 public partial class ServerTab
 {
+    private const string NoBlockedProcessReportsText = "No blocked process reports in the selected time window.";
+    private const string NoDeadlocksText = "No deadlocks in the selected time window.";
+
     /// <summary>The time of the earliest bucket a count chart draws as an event: only buckets with a non-zero count (a zero bucket is the chart's baseline). Null when it draws none.</summary>
     internal static DateTime? EarliestBlockingTrendPointDrawn(IEnumerable<TrendPoint> data) =>
         data.Where(p => p.Count > 0).Select(p => (DateTime?)p.Time).Min();
@@ -85,17 +88,23 @@ public partial class ServerTab
 
     /// <summary>
     /// An empty chart's flat zero line and its text say that the range was watched (#12948). When it was not, the sentence takes the plot's
-    /// place, as in the Viewer, and <paramref name="banner"/> does not repeat it.
+    /// place, as in the Viewer, and <paramref name="banner"/> does not repeat it. <paramref name="lost"/>, the loss sentence of a watched
+    /// range, takes the plot's place too and leaves the banner, because it does not say where the data starts (#13066).
     /// </summary>
-    internal static void ShowEmptyChartWatched(ScottPlot.WPF.WpfPlot chart, TextBlock banner, bool empty, WatchVerdict? watched)
+    internal static void ShowEmptyChartWatched(ScottPlot.WPF.WpfPlot chart, TextBlock banner, bool empty, WatchVerdict? watched, string? lost = null)
     {
         var unwatched = empty ? watched?.Sentence : null;
-        PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(chart, unwatched);
+        PerformanceMonitor.Ui.ChartPanel.ShowUnwatched(chart, unwatched ?? (empty ? lost : null));
         if (unwatched is not null)
         {
             banner.Visibility = System.Windows.Visibility.Collapsed;
         }
     }
+
+    /// <summary>The loss sentence of an empty chart whose verdict has none, else null (#13066).</summary>
+    private async System.Threading.Tasks.Task<string?> ChartLossAsync(
+        bool empty, WatchVerdict? watched, string collectorName, string ownText, DateTime start, DateTime end) =>
+        empty && watched?.Sentence is null && !ReadScope.IsCancelled ? await LossSentenceAsync(collectorName, ownText, start, end) : null;
 
     /// <summary>The Trends sub-tab's three notes, over the SAME UTC window the three reads took.</summary>
     private async System.Threading.Tasks.Task RefreshBlockingTrendsBannersAsync(
@@ -107,9 +116,11 @@ public partial class ServerTab
         var lockWaitWatched = await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.WaitStats, LockWaitTrendTruncationBanner, start, end, overRows: lockWait.Count > 0);
         ShowEmptyChartWatched(LockWaitTrendChart, LockWaitTrendTruncationBanner, lockWait.Count == 0, lockWaitWatched);
         var blockingWatched = await RefreshBlockingBannerAsync(blockingFromXe, BlockingTrendTruncationBanner, start, end, EarliestBlockingTrendPointDrawn(blocking), databaseNames, overRows: blocking.Count > 0);
-        ShowEmptyChartWatched(BlockingTrendChart, BlockingTrendTruncationBanner, blocking.Count == 0, blockingWatched);
+        ShowEmptyChartWatched(BlockingTrendChart, BlockingTrendTruncationBanner, blocking.Count == 0, blockingWatched,
+            await ChartLossAsync(blocking.Count == 0, blockingWatched, "blocked_process_report", NoBlockedProcessReportsText, start, end));
         var deadlocksWatched = await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.Deadlocks, DeadlockTrendTruncationBanner, start, end, EarliestBlockingTrendPointDrawn(deadlocks), overRows: deadlocks.Count > 0);
-        ShowEmptyChartWatched(DeadlockTrendChart, DeadlockTrendTruncationBanner, deadlocks.Count == 0, deadlocksWatched);
+        ShowEmptyChartWatched(DeadlockTrendChart, DeadlockTrendTruncationBanner, deadlocks.Count == 0, deadlocksWatched,
+            await ChartLossAsync(deadlocks.Count == 0, deadlocksWatched, "deadlocks", NoDeadlocksText, start, end));
     }
 
     /// <summary>A chart that draws rows takes its plot back at once, not after the reads behind its note (#12948).</summary>
@@ -146,12 +157,14 @@ public partial class ServerTab
         var (start, end) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
         var blockingFromXe = await BlockingReadTookXeAsync(start, end, databaseNames);
         var blockingWatched = await RefreshBlockingBannerAsync(blockingFromXe, BlockingStatsBlockingTruncationBanner, start, end, EarliestBlockingStatsPointDrawn(durationStats), databaseNames, overRows: durationStats.Count > 0);
-        ShowEmptyChartWatched(BlockingDurationChart, BlockingStatsBlockingTruncationBanner, durationStats.Count == 0, blockingWatched);
-        ShowEmptyChartWatched(BlockingTotalDurationChart, BlockingStatsBlockingTruncationBanner, durationStats.Count == 0, blockingWatched);
+        var blockingLost = await ChartLossAsync(durationStats.Count == 0, blockingWatched, "blocked_process_report", NoBlockedProcessReportsText, start, end);
+        ShowEmptyChartWatched(BlockingDurationChart, BlockingStatsBlockingTruncationBanner, durationStats.Count == 0, blockingWatched, blockingLost);
+        ShowEmptyChartWatched(BlockingTotalDurationChart, BlockingStatsBlockingTruncationBanner, durationStats.Count == 0, blockingWatched, blockingLost);
         BlockingStatsEventCountText.Text = WatchedCountText(durationStats.Sum(s => (long)s.EventCount), blockingWatched);
         var deadlocksWatched = await RefreshWindowTruncatedBannerAsync(QueryWindowRelation.Deadlocks, BlockingStatsDeadlockTruncationBanner, start, end, EarliestDeadlockStatsPointDrawn(deadlockSeverity), overRows: deadlockSeverity.Count > 0);
-        ShowEmptyChartWatched(DeadlockWaitChart, BlockingStatsDeadlockTruncationBanner, deadlockSeverity.Count == 0, deadlocksWatched);
-        ShowEmptyChartWatched(DeadlockTotalWaitChart, BlockingStatsDeadlockTruncationBanner, deadlockSeverity.Count == 0, deadlocksWatched);
+        var deadlocksLost = await ChartLossAsync(deadlockSeverity.Count == 0 && deadlockCount == 0, deadlocksWatched, "deadlocks", NoDeadlocksText, start, end);
+        ShowEmptyChartWatched(DeadlockWaitChart, BlockingStatsDeadlockTruncationBanner, deadlockSeverity.Count == 0, deadlocksWatched, deadlocksLost);
+        ShowEmptyChartWatched(DeadlockTotalWaitChart, BlockingStatsDeadlockTruncationBanner, deadlockSeverity.Count == 0, deadlocksWatched, deadlocksLost);
         BlockingStatsDeadlockCountText.Text = WatchedCountText(deadlockCount, deadlocksWatched);
         BlockingStatsDeadlockVictimsText.Text = WatchedCountText(deadlockSeverity.Sum(d => (long)d.VictimCount), deadlocksWatched);
     }
