@@ -34,7 +34,7 @@ public sealed class AzureSiblingChartCaptionTests
     {
         var caption = AzureSiblingDatabaseSize.ChartCaption(["sales", "reports"], ["hyper"]);
 
-        var hyperscale = caption.IndexOf("hyper.", StringComparison.Ordinal);
+        var hyperscale = caption!.IndexOf("hyper.", StringComparison.Ordinal);
         var siblings = caption.IndexOf("sales, reports", StringComparison.Ordinal);
         Assert.True(hyperscale >= 0 && siblings > hyperscale, caption);
     }
