@@ -7,7 +7,9 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 
 namespace PerformanceMonitor.Common;
 
@@ -64,6 +66,31 @@ public sealed record WatchVerdict(WatchKind Kind, string? Sentence, DateTime? Fr
         ArgumentNullException.ThrowIfNull(a);
         ArgumentNullException.ThrowIfNull(b);
         return a.Kind != b.Kind ? (a.Kind > b.Kind ? a : b) : Watched(b) < Watched(a) ? b : a;
+    }
+
+    /// <summary>
+    /// The notice over an answer that covers these servers (#13018), or null when each of them was watched for the whole range. A server whose
+    /// run history cannot tell is never counted as not watched. Several servers give a count and one server's own sentence.
+    /// </summary>
+    public static string? NoticeFor(IReadOnlyCollection<(string Server, WatchVerdict Verdict)> judged)
+    {
+        var missed = judged.Where(j => !j.Verdict.IsAllClear && j.Verdict.Kind != WatchKind.Unknown)
+            .OrderBy(j => j.Server, StringComparer.OrdinalIgnoreCase).ToList();
+        if (missed.Count == 0)
+        {
+            return null;
+        }
+
+        if (judged.Count == 1)
+        {
+            return missed[0].Verdict.Sentence;
+        }
+
+        var unwatched = missed.Where(j => j.Verdict.Kind != WatchKind.NotHeld && !j.Verdict.OnlyOlderPartUnknown).ToList();
+        var (named, claim) = unwatched.Count > 0
+            ? (unwatched, unwatched.Count == 1 ? "was not watched over the whole range" : "were not watched over the whole range")
+            : (missed, "cannot be judged over the whole range");
+        return $"{named.Count} of {judged.Count} servers {claim}. {named[0].Server}: {named[0].Verdict.Sentence}";
     }
 
     private static TimeSpan Watched(WatchVerdict v) => v is { FromUtc: { } from, ToUtc: { } to } ? to - from : TimeSpan.Zero;

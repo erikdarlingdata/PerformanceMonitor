@@ -155,14 +155,16 @@ internal static class ComposePanelRunner
         if (lookupFailed) return null;
         if (scope is null || scope.Count == 0 || unregistered is null) return null;
         if (!scope.All(name => unregistered.Contains(name, StringComparer.Ordinal))) return null;
-        var hasValue = rows is JsonArray array
-            && array.Any(row => row is JsonObject o && o.Any(property => property.Value is not null));
-        if (hasValue) return null;
+        if (!HoldsNothing(rows)) return null;
         var names = string.Join(", ", scope.Select(n => "'" + LogTextSanitizer.Sanitize(n, 128) + "'"));
         return scope.Count == 1
             ? $"No server named {names} is registered, and nothing is stored under that name in this time range."
             : $"No server named {names} is registered, and nothing is stored under those names in this time range.";
     }
+
+    /// <summary>No row, or only null values: what an aggregate over nothing returns.</summary>
+    private static bool HoldsNothing(JsonNode? rows) =>
+        rows is not JsonArray array || !array.Any(row => row is JsonObject o && o.Any(property => property.Value is not null));
 
     /// <summary>The client <c>CommandTimeout</c> for a composed query whose server-side statement_timeout is
     /// <paramref name="serverSeconds"/>, with <paramref name="headroomSeconds"/> of headroom.</summary>
@@ -649,6 +651,11 @@ internal static class ComposePanelRunner
                     postgres, plan.Measure.SourceTable, compiled.Route, serverScope, start, end, composedQuerySeconds, cancellationToken, logger);
                 retentionNotice = dataStartNotice?.Text;
             }
+
+            /* #13018: 0 or no row over a range nobody watched is not an all-clear. */
+            retentionNotice ??= await ComposeStoreAvailability.FindUnwatchedNoticeAsync(
+                postgres, plan!.Measure.SourceTable, HoldsNothing(rows), queryStoreWideEligible || compiled.Route.IsCagg, serverScope, authorizedServerIds,
+                start, end, composedQuerySeconds, cancellationToken, logger);
 
             /* #9883: a fleet time series whose Auto bucket resolved to hour says so, and how to get minute detail. It rides the same
                notice the page, the Viewer and the MCP tool already show, after any partial-window sentence. */
