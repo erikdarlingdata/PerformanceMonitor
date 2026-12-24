@@ -1418,12 +1418,13 @@ public partial class ViewerServerTab
         var sessionsStart = await DataStartAnswerAsync(sessionsStartTask, "PostgreSQL Session States");
         var xminStart = await DataStartAnswerAsync(xminStartTask, "PostgreSQL Xmin Horizon");
         var autovacuumStart = await DataStartAnswerAsync(autovacuumStartTask, "PostgreSQL Autovacuum");
-        /* #12948: up to three asks, priced together. */
-        using var askFanOut = ViewerReadFanOut.Of(3);
+        /* #12948: up to four asks, priced together. */
+        using var askFanOut = ViewerReadFanOut.Of(4);
         var sessionsAsk = PgWatchedAsync("pg_session_states", sessionsTask.Result.Count, startUtc, endUtc, timer);
         var xminAsk = PgWatchedAsync("pg_xmin_horizon", xminTask.Result.Rows.Count, startUtc, endUtc, timer);
         var autovacuumAsk = PgWatchedAsync("pg_autovacuum_stats", autovacuumTask.Result.Count, startUtc, endUtc, timer);
-        await Task.WhenAll(sessionsAsk, xminAsk, autovacuumAsk);
+        var wraparoundAsk = PgWatchedAsync("pg_wraparound_stats", wraparoundTask.Result.Count, startUtc, endUtc, timer);
+        await Task.WhenAll(sessionsAsk, xminAsk, autovacuumAsk, wraparoundAsk);
         _pgAutovacuumWatched = (startUtc, endUtc, await autovacuumAsk);
         askFanOut.Release();
         UpdateTruncationBanner(PgSessionStatesDataStartBanner, sessionsStart.Start, startUtc);
@@ -1480,8 +1481,8 @@ public partial class ViewerServerTab
 
         var wraparoundCurrent = wraparoundTask.Result.Where(r => r.IsCurrent).ToList();
         ClientStep(timer, "PostgreSQL wraparound grid build", () => PgWraparoundGrid.ItemsSource = wraparoundCurrent.Select(PgDisplay.Wraparound).ToList());
-        ShowNote(PgWraparoundNote, PanelNoteParts("pg_wraparound_stats", wraparoundCurrent.Count,
-            "No per-database freeze headroom has been collected in this window.", string.Empty,
+        var (wraparoundShort, wraparoundFull) = PgRangeNote(await wraparoundAsk, "No per-database freeze headroom has been collected in this window.", string.Empty);
+        ShowNote(PgWraparoundNote, PanelNoteParts("pg_wraparound_stats", wraparoundCurrent.Count, wraparoundShort, wraparoundFull,
             ClearedRows.Wraparound(wraparoundTask.Result.Count - wraparoundCurrent.Count)));
 
         /* #12133: the 20 oldest relations across all databases, beside the per-database headroom it explains. The collector is hourly, so a window shorter than that can hold no capture. */

@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -37,10 +38,16 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
         "pg_server_config", "pg_log_events", "pg_deadlocks", "pg_session_states", "pg_xmin_horizon", "pg_autovacuum_stats", "pg_replication_slots",
         "pg_subscription_stats", "pg_table_bloat_stats", "pg_index_usage_stats", "pg_instance_events", "pg_wait_sampling", "pg_progress", "pg_index_gaps",
         "pg_connection_stats", "pg_lock_stats", "pg_kernel_stats", "pg_predicate_stats", "pg_plan_capture", "pg_wraparound_tables", "pg_sequence_capacity",
-        "pg_disk_usage", "pg_cron_job_runs"];
+        "pg_disk_usage", "pg_cron_job_runs", "pg_wraparound_stats"];
 
-    /// <summary>#13055: the panels whose own text names the extension or the grant that is missing.</summary>
-    private static readonly string[] SetupNotes = ["PgKernelStatsNote", "PgPredicateStatsNote", "PgCapturedPlansNote", "PgCronJobsNote"];
+    /// <summary>#13055: the panels whose own text names the extension or the grant that is missing, and the name it gives.</summary>
+    private static readonly Dictionary<string, string> SetupNotes = new()
+    {
+        ["PgKernelStatsNote"] = "pg_stat_kcache",
+        ["PgPredicateStatsNote"] = "pg_qualstats",
+        ["PgCapturedPlansNote"] = "auto_explain",
+        ["PgCronJobsNote"] = "cron.job_run_details",
+    };
 
     /// <summary>Each load, its note, the start of the sentence it keeps for a watched range, and whether only Aurora has it.</summary>
     private static readonly (string Load, string Note, string Healthy, bool Aurora)[] Panels =
@@ -55,6 +62,7 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
         ("LoadPgVacuumMainAsync", "PgSessionStatesNote", "No session held a transaction open", false),
         ("LoadPgVacuumMainAsync", "PgXminNote", "Nothing held the xmin horizon back in this window.", false),
         ("LoadPgVacuumMainAsync", "PgAutovacuumNote", "No table reported an autovacuum backlog in this window.", false),
+        ("LoadPgVacuumMainAsync", "PgWraparoundNote", "No per-database freeze headroom has been collected in this window.", false),
         ("LoadPgSlotsAsync", "PgReplicationNote", "This server has no replication slots.", false),
         ("LoadPgSubscriptionsAsync", "PgSubscriptionsNote", "This server has no logical replication subscription in this window.", false),
         ("LoadPgConfigChangesAsync", "PgConfigChangesNote", "No setting changed value in this window.", false),
@@ -83,6 +91,7 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
     ];
 
     /// <summary>Runs from the range's start to <paramref name="runsForPercent"/> of it. A null sentence keeps the healthy one.
+    /// A negative percent is one run before the range and none in it.
     /// The purged case ended before every retention: its runs stored rows and none is left. The half-watched week leaves a gap longer than any schedule here allows.</summary>
     [Theory]
     [InlineData(24, 100, "SUCCESS", 0, 0, null)]
@@ -92,6 +101,8 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
     [InlineData(1, 100, "ERROR", 0, 0, "no run succeeded")]
     [InlineData(24, 100, "EXTENSION_MISSING", 0, 0, "no run succeeded")]
     [InlineData(24, 100, "PERMISSIONS", 0, 0, "no run succeeded")]
+    [InlineData(1, -50, "EXTENSION_MISSING", 0, 0, "did not run in this range")]
+    [InlineData(1, -50, "PERMISSIONS", 0, 0, "did not run in this range")]
     [InlineData(24, 100, "SUCCESS", 5, 500, "its rows are no longer stored.")]
     public async Task AnEmptyPanel_SaysWhatItsCollectorWatched(int hours, int runsForPercent, string status, int rowsCollected, int endedDaysAgo, string? sentence)
     {
@@ -113,13 +124,13 @@ public sealed class ViewerPostgresWatchedRangeLiveTests
                         @"INSERT INTO collect.collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
 SELECT row_number() OVER (), $1, $2, c, t, 12, $6, $7
 FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, interval '5 minutes') AS t",
-                        ServerId, ServerName, Collectors, DarlingMcpTestData.Naive(start), DarlingMcpTestData.Naive(lastRun), status, rowsCollected);
+                        ServerId, ServerName, Collectors, DarlingMcpTestData.Naive(lastRun < start ? lastRun : start), DarlingMcpTestData.Naive(lastRun), status, rowsCollected);
                 },
                 note => Assert.All(panels, panel =>
                 {
-                    var text = note(panel.Note);
+                    var (text, hover) = note(panel.Note);
                     /* An Aurora server never lists a standby, watched or not. A missing extension or grant is in the panel's own text (#13055). */
-                    if (sentence is null || (status is "EXTENSION_MISSING" or "PERMISSIONS" && SetupNotes.Contains(panel.Note)) || (aurora && panel.Note == "PgReplicationStatsNote"))
+                    if (sentence is null || (runsForPercent > 0 && status is ("EXTENSION_MISSING" or "PERMISSIONS") && SetupNotes.ContainsKey(panel.Note)) || (aurora && panel.Note == "PgReplicationStatsNote"))
                     {
                         /* The advice note opens with what the advice is built from. */
                         Assert.StartsWith(panel.Healthy, panel.Note == "PgVacuumAdviceNote" ? text[Math.Max(0, text.Length - panel.Healthy.Length)..] : text, StringComparison.Ordinal);
@@ -128,13 +139,17 @@ FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, inte
                     {
                         Assert.Contains(sentence, text, StringComparison.Ordinal);
                         Assert.DoesNotContain(panel.Healthy, text, StringComparison.Ordinal);
+                        if (runsForPercent < 0 && SetupNotes.TryGetValue(panel.Note, out var setup))
+                        {
+                            Assert.Contains(setup, hover, StringComparison.Ordinal);
+                        }
                     }
                 }));
         }
     }
 
     private static async Task LoadAsync(
-        string engineKind, string[] loads, DateTime start, DateTime end, Func<NpgsqlConnection, CancellationToken, Task> seed, Action<Func<string, string>> check)
+        string engineKind, string[] loads, DateTime start, DateTime end, Func<NpgsqlConnection, CancellationToken, Task> seed, Action<Func<string, (string Text, string? Hover)>> check)
     {
         var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
         Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live viewer watched range test.");
@@ -181,7 +196,7 @@ FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, inte
                             await (Task)method.Invoke(tab, arguments)!;
                         }
 
-                        check(name => ((TextBlock)tab.FindName(name)).Text);
+                        check(name => tab.FindName(name) is TextBlock block ? (block.Text, (block.ToolTip as TextBlock)?.Text) : throw new InvalidOperationException(name));
                     }
                     finally
                     {
