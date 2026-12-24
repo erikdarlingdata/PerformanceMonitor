@@ -3460,13 +3460,22 @@ internal static class PgDisplay
             lines.Add($"Last read {SnapshotTime(snapshot.CollectionTimeUtc)}, more than 5 minutes ago.");
         }
 
-        if (run is { } r && r.Status != "SUCCESS" && !string.IsNullOrEmpty(r.Error))
+        if (run?.Failure is { } failure)
         {
-            lines.Add(r.Error);
+            lines.Add(failure);
+        }
+
+        if (snapshot is null && lines.Count == 0)
+        {
+            lines.Add("No Patroni snapshot is stored yet.");
         }
 
         return string.Join(" ", lines);
     }
+
+    /// <summary>The line above the promotions grid, empty unless the newest history run failed. Its error is the tooltip.</summary>
+    internal static ViewerServerTab.PanelNoteText PatroniHistoryNote(DarlingPgPatroniReader.PgPatroniRun? run) =>
+        run?.Failure is { } failure ? new("The newest read of the promotion history failed.", failure) : new("", null);
 
     /// <summary>One running autovacuum worker of the newest sample (#12132). A run is one pid in one transaction, so <see cref="Running"/> counts from the worker's own transaction start.</summary>
     internal sealed class AutovacuumWorkerRow

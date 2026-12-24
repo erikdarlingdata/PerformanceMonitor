@@ -57,8 +57,12 @@ export const PG_PATRONI_PANELS = [
     viz: "table",
     rowsKey: "promotions",
     columns: PG_PATRONI_PROMOTION_COLUMNS,
+    noteFrom: (data) => (data && data.history_error) || null,
+    noteShort: "The newest read of the promotion history failed.",
+    noteQuiet: true,
     hideWhenNotCollected: true,
     emptyText: "No promotion is stored.",
+    noRowsFrom: (data) => (data && data.history_error ? "The promotion history is unknown." : null),
     span: 2,
   },
 ];

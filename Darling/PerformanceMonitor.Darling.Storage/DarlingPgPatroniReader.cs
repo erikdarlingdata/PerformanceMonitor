@@ -20,8 +20,16 @@ public static class DarlingPgPatroniReader
     /// <summary>A snapshot older than this is stale. The cluster is read every minute.</summary>
     public static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(5);
 
-    /// <summary>The status and error text of the cluster collector's newest run.</summary>
-    public readonly record struct PgPatroniRun(string Status, string? Error);
+    /// <summary>The status and error text of a Patroni collector's newest run.</summary>
+    public readonly record struct PgPatroniRun(string Status, string? Error)
+    {
+        /// <summary>The error text when the run did not succeed, or null.</summary>
+        public string? Failure => Status == "SUCCESS" || string.IsNullOrEmpty(Error) ? null : Error;
+    }
+
+    public const string ClusterCollector = "pg_patroni_cluster";
+
+    public const string HistoryCollector = "pg_patroni_history";
 
     public readonly record struct PgPatroniMemberRow(
         string? Name, string? Role, string? State, long? Timeline, long? LagBytes, long? ReceiveLagBytes, long? ReplayLagBytes);
@@ -57,7 +65,7 @@ public static class DarlingPgPatroniReader
         LIMIT 500
         """;
 
-    /// <summary>Highest timeline first, of the system identifier the newest stored row names. <c>$2</c> is the row limit.</summary>
+    /// <summary>Highest timeline first, of the system identifier the newest cluster snapshot that has one names. <c>$2</c> is the row limit.</summary>
     public const string HistorySql = """
         SELECT
             h.timeline,
@@ -69,9 +77,10 @@ public static class DarlingPgPatroniReader
         WHERE h.server_id = $1
         AND   h.system_identifier = (
                   SELECT n.system_identifier
-                  FROM pg_patroni_history AS n
+                  FROM pg_patroni_cluster AS n
                   WHERE n.server_id = $1
-                  ORDER BY n.collection_time DESC, n.timeline DESC
+                  AND   n.system_identifier IS NOT NULL
+                  ORDER BY n.collection_time DESC
                   LIMIT 1)
         ORDER BY h.timeline DESC, h.lsn DESC
         LIMIT $2
@@ -135,19 +144,30 @@ public static class DarlingPgPatroniReader
         return rows;
     }
 
-    /// <summary>The newest run of the cluster collector, or null when it never ran.</summary>
-    public static async Task<PgPatroniRun?> GetNewestRunAsync(
+    /// <summary>Whether the server has a Patroni address. Snapshots outlive a removed address, so every reader asks this first.</summary>
+    public static async Task<bool> HasAddressAsync(
         NpgsqlDataSource dataSource, int serverId, CancellationToken cancellationToken = default)
+    {
+        await using var command = dataSource.CreateCommand("SELECT patroni_urls FROM config_monitored_servers WHERE server_id = $1");
+        command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        return await command.ExecuteScalarAsync(cancellationToken) is string urls && !string.IsNullOrWhiteSpace(urls);
+    }
+
+    /// <summary>The newest run of <paramref name="collector"/>, or null when it never ran.</summary>
+    public static async Task<PgPatroniRun?> GetNewestRunAsync(
+        NpgsqlDataSource dataSource, int serverId, string collector, CancellationToken cancellationToken = default)
     {
         await using var command = dataSource.CreateCommand("""
             SELECT status, error_message
             FROM collection_log
-            WHERE server_id = $1 AND collector_name = 'pg_patroni_cluster'
+            WHERE server_id = $1 AND collector_name = $2
             ORDER BY collection_time DESC, log_id DESC
             LIMIT 1
             """);
         command.CommandTimeout = StorageCommandDeadlines.McpReadSeconds;
         command.Parameters.AddWithValue(serverId);
+        command.Parameters.AddWithValue(collector);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
 
         return await reader.ReadAsync(cancellationToken)

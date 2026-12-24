@@ -1072,6 +1072,14 @@ public partial class ViewerServerTab
             return;
         }
 
+        var lastRead = page.Rows.Count == 0
+            ? null
+            : PgLogSummaryRows.LastReadNote(await _dataService.JudgePgWatchedAsync("pg_log_events", _server.ServerId, startUtc, endUtc, BannerTime), BannerTime);
+        if (!_pgLogEventReads.IsLatest(ticket))
+        {
+            return;
+        }
+
         var (logShort, logFull) = PgRangeNote(watched,
             filter is null ? "No log event was stored in this window." : "No log event matches the filter.",
             "No classified log event was stored in this window. That is the healthy answer for the error "
@@ -1085,7 +1093,8 @@ public partial class ViewerServerTab
             page.Rows.Count == 0
                 ? string.Empty
                 : $"  Showing {page.Rows.Count} of {page.WindowTotal} distinct entries in the window, newest "
-                  + "first. Sightings counts repeat reads of the same line.");
+                  + "first. Sightings counts repeat reads of the same line."
+                  + (lastRead is null ? string.Empty : " " + lastRead));
     }
 
     /// <summary>The Log Summary grid (#12817). With nothing logged it is collapsed, and the Log Events note says why.</summary>
@@ -2070,8 +2079,7 @@ public partial class ViewerServerTab
         {
             var read = await Timed(timer, "PostgreSQL Patroni read", _dataService.GetPgPatroniAsync(_server.ServerId));
 
-            /* The collector runs only for a server with an address, so no run and no snapshot means none is set. */
-            if (read.Snapshot is null && read.Run is null)
+            if (read is null)
             {
                 PgPatroniPanel.Visibility = Visibility.Collapsed;
                 return;
@@ -2082,9 +2090,12 @@ public partial class ViewerServerTab
             var note = PgDisplay.PatroniNote(read.Snapshot, read.Run, DateTime.UtcNow);
             ShowNote(PgPatroniNote, new PanelNoteText(note, null));
             PgPatroniNote.Visibility = note.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            var historyNote = PgDisplay.PatroniHistoryNote(read.HistoryRun);
+            ShowNote(PgPatroniPromotionsNote, historyNote);
+            PgPatroniPromotionsNote.Visibility = historyNote.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             PgPatroniPanel.Visibility = Visibility.Visible;
         }
-        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UndefinedTable)
+        catch (PostgresException ex) when (ex.SqlState is PostgresErrorCodes.UndefinedTable or PostgresErrorCodes.UndefinedColumn)
         {
             PgPatroniPanel.Visibility = Visibility.Collapsed;
         }

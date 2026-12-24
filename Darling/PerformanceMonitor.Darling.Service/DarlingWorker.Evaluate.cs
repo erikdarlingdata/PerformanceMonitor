@@ -2739,7 +2739,11 @@ public sealed partial class DarlingWorker
     }
 
     /// <summary>#12274: what one standing-alert family's read came back with: whether it answered, the capture time it was judged on, and the findings it produced.</summary>
-    internal sealed record PgStandingRead(PostgresReadStatus Status, DateTime? NewestSampleUtc, IReadOnlyList<PostgresAlertEvaluator.Finding> Findings);
+    internal sealed record PgStandingRead(PostgresReadStatus Status, DateTime? NewestSampleUtc, IReadOnlyList<PostgresAlertEvaluator.Finding> Findings)
+    {
+        /// <summary>#12875: why this server no longer raises the family's alerts. Set, it closes every standing subject and resets the gate.</summary>
+        public string? ReleasedBecause { get; init; }
+    }
 
     /// <summary>
     /// #12274: the subjects whose standing alert a read clears. Only an answered read clears: a read with no sample (the collector stored nothing inside the freshness window)
@@ -2884,9 +2888,11 @@ public sealed partial class DarlingWorker
             Task<PostgresPatroniRead>? patroni = null;
             Task<PostgresPatroniRead> ReadPatroniAsync() => patroni ??= adapter.GetPatroniAsync(
                 runtime.ServerId,
-                CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
-                    StoreConfigProvider.ResolveSchedule("pg_patroni_cluster", runtime.ServerId, _scheduleOverrides).FrequencyMinutes),
+                id => CollectorScheduleDefaults.EffectiveRecurringIntervalMinutes(
+                    StoreConfigProvider.ResolveSchedule("pg_patroni_cluster", id, _scheduleOverrides).FrequencyMinutes),
                 cancellationToken);
+            static string? Released(PostgresPatroniRead read) =>
+                read.RaisedElsewhere ? "another registered server raises this cluster's alerts now" : null;
 
             await EvaluatePgStandingFamilyAsync(
                 runtime, snapshot, PostgresAlertEvaluator.PatroniNoLeaderMetric, PostgresAlertEvaluator.PatroniNoLeaderClearedTitle,
@@ -2895,7 +2901,7 @@ public sealed partial class DarlingWorker
                 async () =>
                 {
                     var read = await ReadPatroniAsync();
-                    return new PgStandingRead(read.Status, read.NewestSampleUtc, PostgresAlertEvaluator.EvaluatePatroniNoLeader(read));
+                    return new PgStandingRead(read.Status, read.NewestSampleUtc, PostgresAlertEvaluator.EvaluatePatroniNoLeader(read)) { ReleasedBecause = Released(read) };
                 },
                 cancellationToken,
                 (PostgresAlertEvaluator.PatroniNoLeaderBreachSamples, PostgresAlertEvaluator.PatroniClearSamples));
@@ -2907,10 +2913,16 @@ public sealed partial class DarlingWorker
                 async () =>
                 {
                     var read = await ReadPatroniAsync();
-                    return new PgStandingRead(read.Status, read.NewestSampleUtc, PostgresAlertEvaluator.EvaluatePatroniMemberDown(read));
+                    return new PgStandingRead(read.Status, read.NewestSampleUtc, PostgresAlertEvaluator.EvaluatePatroniMemberDown(read)) { ReleasedBecause = Released(read) };
                 },
                 cancellationToken,
                 (PostgresAlertEvaluator.PatroniMemberDownBreachSamples, PostgresAlertEvaluator.PatroniClearSamples));
+        }
+        else
+        {
+            const string removed = "this server has no Patroni address now";
+            await ReleasePgStandingFamilyAsync(snapshot, PostgresAlertEvaluator.PatroniNoLeaderMetric, PostgresAlertEvaluator.PatroniNoLeaderClearedTitle, removed);
+            await ReleasePgStandingFamilyAsync(snapshot, PostgresAlertEvaluator.PatroniMemberDownMetric, PostgresAlertEvaluator.PatroniMemberDownClearedTitle, removed);
         }
 
         /* #12844: only a server with PgBouncer addresses is read. */
@@ -2962,6 +2974,23 @@ public sealed partial class DarlingWorker
         }
     }
 
+    /// <summary>#12875: closes a family this server no longer raises: its gate is reset and each standing subject gets its cleared notice.</summary>
+    private async Task ReleasePgStandingFamilyAsync(AlertServerSnapshot snapshot, string metricName, string clearedTitle, string because)
+    {
+        var prefix = string.Create(CultureInfo.InvariantCulture, $"{snapshot.ServerKey}|{metricName}|");
+        foreach (var key in _pgStandingGate.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)))
+        {
+            _pgStandingGate.TryRemove(key, out _);
+        }
+
+        foreach (var key in _pgStandingSubjects.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)))
+        {
+            _pgStandingSubjects.TryRemove(key, out _);
+            await NotifyPgResolutionAsync(
+                snapshot.ServerKey, snapshot.ServerName, metricName, clearedTitle, $"{snapshot.ServerName}: {key[prefix.Length..]} is closed here, {because}");
+        }
+    }
+
     /// <summary>
     /// #12274: one standing-alert family. An answered read fires each finding (a cooldown per subject and severity) and
     /// sends a cleared notice for each standing subject the read omits. A read with no sample does neither
@@ -2978,6 +3007,13 @@ public sealed partial class DarlingWorker
         {
             var result = await read();
             readClock.Restart();
+            if (result.ReleasedBecause is { } because)
+            {
+                await ReleasePgStandingFamilyAsync(snapshot, metricName, clearedTitle, because);
+                readClock.Restart();
+                return;
+            }
+
             if (result.Status != PostgresReadStatus.Ok)
             {
                 return;

@@ -19,6 +19,9 @@ namespace PerformanceMonitor.Darling.Storage;
 /// <summary>The exact-match filters the log events and their summary share (#12817). A null member does not filter.</summary>
 public readonly record struct PgLogFilters(string? Database = null, string? User = null, string? Application = null, string? SqlState = null, string? Client = null)
 {
+    /// <summary>The <see cref="Client"/> value that keeps only events with no client address stored.</summary>
+    public const string NoClient = "[none]";
+
     public bool Any => Database is not null || User is not null || Application is not null || SqlState is not null || Client is not null;
 
     /// <summary>Blank text is no filter. SQLSTATE codes are stored upper case.</summary>
@@ -61,7 +64,19 @@ public static class DarlingPgLogSummaryReader
         TopList<LockWait> LockWaits,
         TopList<TempFile> TempFiles,
         long Checkpoints,
-        Autovacuum AutovacuumRuns);
+        Autovacuum AutovacuumRuns)
+    {
+        /// <summary>No stored line of the window carries an error code and the server does not log in English, so an empty
+        /// <see cref="FailedSignIns"/> says nothing.</summary>
+        public bool SignInsNotCountable { get; init; }
+    }
+
+    /// <summary>What every surface says when <see cref="Summary.SignInsNotCountable"/> is set.</summary>
+    public const string SignInsNotCountableNote = "The log lines carry no error code, so failed sign-ins cannot be counted.";
+
+    /* What PostgreSQL's authentication code writes with SQLSTATE 28P01 and 28000, for a line without a code. */
+    private const string SignInMessagePattern =
+        """^((("trust"|password|GSSAPI|SSPI|Ident|Peer|PAM|BSD|LDAP|certificate|RADIUS|OAuth bearer) )?authentication failed for user "|no pg_hba\.conf entry for |pg_hba\.conf rejects |role ".*" (does not exist|is not permitted to log in)|role with OID [0-9]+ does not exist|connection requires a valid client certificate|empty password returned by client|no PostgreSQL user name specified in startup packet)""";
 
     private static readonly int[] s_stepSeconds =
         { 1, 2, 3, 4, 5, 8, 10, 15, 20, 30, 40, 60, 90, 120, 180, 240, 300, 420, 600, 900, 1200, 1800, 2400, 3600, 5400, 7200, 10800 };
@@ -81,14 +96,15 @@ public static class DarlingPgLogSummaryReader
        groups alone, by the key of one event each. The sort and group keys compare as COLLATE "C", which is much faster on a
        store with a language locale; the top lists still order ties by the store's own collation. */
     public static readonly string SummarySql = $$"""
-        WITH ev AS MATERIALIZED (
+        WITH distinct_events AS (
             SELECT DISTINCT ON (e.raw_line_hash COLLATE "C")
                 e.raw_line_hash, e.collection_time, e.occurred_at, e.family COLLATE "C" AS family, e.sqlstate COLLATE "C" AS sqlstate, e.database_name COLLATE "C" AS database_name, e.user_name COLLATE "C" AS user_name, e.application_name COLLATE "C" AS application_name,
                 e.relation_name COLLATE "C" AS relation_name, e.statement_fingerprint COLLATE "C" AS statement_fingerprint, e.bytes, e.duration_ms, e.pages_removed,
                 ({{DarlingPgLogEventReader.SeverityRankSql}}) >= 4 AS is_error,
+                (COALESCE(e.sqlstate IN ('28P01', '28000'), false)
+                 OR (e.sqlstate IS NULL AND e.severity = 'FATAL' AND e.message ~ '{{SignInMessagePattern}}')) AS is_signin,
                 (e.family = 'checkpoint' AND e.message LIKE '%point complete%') AS checkpoint_done,
-                /* #12817: held for failed sign-ins only, so the other groups do not split by address. */
-                CASE WHEN e.sqlstate IN ('28P01', '28000') THEN e.client_address END COLLATE "C" AS signin_client
+                e.client_address COLLATE "C" AS client_address
             FROM pg_log_events AS e
             WHERE e.server_id = $1
             AND   e.occurred_at > $2
@@ -100,15 +116,23 @@ public static class DarlingPgLogSummaryReader
             AND   ($6::text IS NULL OR e.user_name = $6)
             AND   ($7::text IS NULL OR e.application_name = $7)
             AND   ($8::text IS NULL OR e.sqlstate = $8)
-            AND   ($11::text IS NULL OR e.client_address = $11)
+            AND   ($11::text IS NULL OR $11 = '{{PgLogFilters.NoClient}}' OR e.client_address = $11)
             ORDER BY e.raw_line_hash COLLATE "C", (e.client_address IS NULL), e.collection_time
+        ),
+        /* "No address" is decided after the dedupe: an event with one copy that has an address has one. */
+        ev AS MATERIALIZED (
+            SELECT d.*
+            FROM distinct_events AS d
+            WHERE $11 IS DISTINCT FROM '{{PgLogFilters.NoClient}}' OR d.client_address IS NULL
         ),
         cube AS MATERIALIZED (
             SELECT GREATEST(CEIL(EXTRACT(EPOCH FROM (occurred_at - $2::timestamp)) / $9)::int - 1, 0) AS bucket,
-                   family, is_error, sqlstate, database_name, user_name, application_name, signin_client,
+                   family, is_error, is_signin, sqlstate, database_name, user_name, application_name,
+                   /* #12817: held for failed sign-ins only, so the other groups do not split by address. */
+                   CASE WHEN is_signin THEN client_address END AS signin_client,
                    COUNT(*) AS n, MIN(occurred_at) AS first_at, MAX(occurred_at) AS last_at
             FROM ev
-            GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
+            GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9
         ),
         errors AS (
             SELECT sqlstate, SUM(n)::bigint AS n, MIN(first_at) AS first_at, MAX(last_at) AS last_at,
@@ -154,7 +178,7 @@ public static class DarlingPgLogSummaryReader
          FROM cube GROUP BY database_name ORDER BY SUM(n) DESC, database_name COLLATE "default" LIMIT $10)
         UNION ALL
         (SELECT 'signin', user_name, database_name, 0, SUM(n)::bigint, 0, MIN(first_at), MAX(last_at), 0, 0, 0, 0, (COUNT(*) OVER ())::int, signin_client
-         FROM cube WHERE sqlstate IN ('28P01', '28000') GROUP BY user_name, database_name, signin_client
+         FROM cube WHERE is_signin GROUP BY user_name, database_name, signin_client
          ORDER BY SUM(n) DESC, user_name COLLATE "default", database_name COLLATE "default", signin_client LIMIT $10)
         UNION ALL
         (SELECT 'lock', relation_name, NULL, 0, COUNT(*), 0, NULL, NULL, 0, 0, 0, 0, (COUNT(*) OVER ())::int, NULL
@@ -170,6 +194,17 @@ public static class DarlingPgLogSummaryReader
         SELECT 'autovacuum', NULL, NULL, 0, COUNT(*), 0, NULL, NULL, 0, 0,
                COALESCE(SUM(duration_ms), 0)::bigint, COALESCE(SUM(pages_removed), 0)::bigint, 0, NULL
         FROM ev WHERE family = 'autovacuum' AND relation_name IS NOT NULL
+        UNION ALL
+        /* One row when no line has a code and the server logs in another language than English. */
+        SELECT 'uncoded', NULL, NULL, 0, 0, 0, NULL, NULL, 0, 0, 0, 0, 0, NULL
+        WHERE EXISTS (SELECT 1 FROM ev)
+        AND   NOT EXISTS (SELECT 1 FROM ev WHERE sqlstate IS NOT NULL)
+        AND   (SELECT c.setting
+               FROM pg_server_config AS c
+               WHERE c.server_id = $1
+               AND   c.collection_time = (SELECT max(x.collection_time) FROM pg_server_config AS x WHERE x.server_id = $1 AND x.collection_time <= $3)
+               AND   c.name = 'lc_messages' AND c.database_name IS NULL AND c.role_name IS NULL
+               LIMIT 1) !~* '^(en|c$|c\.|posix|$)'
         """;
 
     public static async Task<Summary> GetSummaryAsync(
@@ -213,6 +248,7 @@ public static class DarlingPgLogSummaryReader
         var locks = new List<LockWait>();
         var temps = new List<TempFile>();
         var totals = new Dictionary<string, int>(StringComparer.Ordinal);
+        var uncoded = false;
         long checkpoints = 0;
         var autovacuum = new Autovacuum(0, 0, 0);
 
@@ -243,6 +279,7 @@ public static class DarlingPgLogSummaryReader
                 case "lock": locks.Add(new LockWait(k1, n)); break;
                 case "temp": temps.Add(new TempFile(k1, n, reader.GetInt64(9), last)); break;
                 case "checkpoint": checkpoints = n; break;
+                case "uncoded": uncoded = true; break;
                 default: autovacuum = new Autovacuum(n, reader.GetInt64(10), reader.GetInt64(11)); break;
             }
         }
@@ -266,6 +303,9 @@ public static class DarlingPgLogSummaryReader
             Cut("lock", locks.OrderByDescending(x => x.Count).ThenBy(x => x.Relation, StringComparer.Ordinal)),
             Cut("temp", temps.OrderByDescending(x => x.Bytes).ThenByDescending(x => x.Count)),
             checkpoints,
-            autovacuum);
+            autovacuum)
+        {
+            SignInsNotCountable = uncoded && signIns.Count == 0,
+        };
     }
 }
