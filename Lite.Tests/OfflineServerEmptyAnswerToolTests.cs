@@ -389,6 +389,42 @@ public sealed class OfflineServerEmptyAnswerToolTests : IClassFixture<SharedDuck
         Assert.Null(service.ServerDisplayNameLookup(-1));
     }
 
+    /// <summary>#13036: a past range whose rows are purged opens with that fact, on a server whose plan corrections hold a row of today.</summary>
+    [Theory]
+    [InlineData("waiting_tasks", "waiting_tasks")]
+    [InlineData("plan_corrections", "plan_correction")]
+    public async Task APurgedRange_OpensWithTheCollector(string family, string collector)
+    {
+        var asOf = DateTime.UtcNow.AddHours(-24);
+        for (var minutes = 330; minutes >= 0; minutes -= 10)
+        {
+            await SeedCollectionLogAsync(collector, asOf.AddMinutes(-minutes), "SUCCESS", rows: 5);
+        }
+
+        if (family == "plan_corrections")
+        {
+            using var readLock = _duckDb.AcquireReadLock();
+            using var cmd = (await SeedConnectionAsync()).CreateCommand();
+            cmd.CommandText = "INSERT INTO plan_correction (collection_id, collection_time, server_id, server_name, database_name) VALUES ($1, $2, $3, $4, 'AppDb')";
+            cmd.Parameters.Add(new DuckDBParameter { Value = _nextId++ });
+            cmd.Parameters.Add(new DuckDBParameter { Value = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified) });
+            cmd.Parameters.Add(new DuckDBParameter { Value = _serverId });
+            cmd.Parameters.Add(new DuckDBParameter { Value = ServerName });
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        var service = new LocalDataService(_duckDb);
+        ServerResolver.WireOfflineLookups(service, _serverManager);
+        var past = asOf.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+        var answer = family == "waiting_tasks"
+            ? await McpWaitTools.GetWaitingTasks(service, _serverManager, ServerName, 4, as_of: past)
+            : await McpPlanCorrectionTools.GetPlanCorrections(service, _serverManager, ServerName, 4, as_of: past);
+
+        var message = JsonDocument.Parse(answer).RootElement.GetProperty("message").GetString()!;
+        Assert.Contains("no longer stored", message, StringComparison.Ordinal);
+        Assert.StartsWith("The ", message, StringComparison.Ordinal);
+    }
+
     private async Task<string> ReadAsync(string family)
     {
         var service = new LocalDataService(_duckDb);

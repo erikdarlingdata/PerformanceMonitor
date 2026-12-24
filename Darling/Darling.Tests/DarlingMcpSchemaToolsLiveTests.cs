@@ -563,7 +563,7 @@ public sealed class DarlingMcpSchemaToolsLiveTests
 
             using var none = JsonDocument.Parse(await Changes(s, ct));
             Assert.Equal("unavailable", none.RootElement.GetProperty("status").GetString());
-            Assert.Contains("include_baseline", none.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Contains("nothing was watched", none.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
 
             var withBaseline = await Parse(Changes(s, ct, baseline: true));
             Assert.Equal(new[] { "baseline" }, Names(withBaseline.GetProperty("changes"), "change_kind"));

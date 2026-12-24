@@ -88,7 +88,7 @@ public sealed class DarlingBlockingStatsReadTests
             /* #4966: the store's only run is 20 minutes old, so a 24-hour window is CUT, and a cut window may not say clear. */
             Assert.True(healthyDoc.RootElement.GetProperty("hints").GetProperty("window_truncated").GetBoolean());
             /* #12948: the deadlock collector never ran, so the answer names it rather than counting its zero. */
-            Assert.StartsWith($"No blocking or deadlocks recorded for {ServerName} in the last 24 hours. The deadlocks collector did not run in this range", healthyText, StringComparison.Ordinal);
+            Assert.StartsWith("The deadlocks collector did not run in this range", healthyText, StringComparison.Ordinal);
             Assert.Equal("not_watched", healthyDoc.RootElement.GetProperty("hints").GetProperty("windows").GetProperty("deadlocks").GetProperty("state").GetString());
             Assert.DoesNotContain("NEVER", healthyText, StringComparison.Ordinal);
 
