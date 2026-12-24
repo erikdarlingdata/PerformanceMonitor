@@ -13,6 +13,7 @@ using System.Data.Common;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
+using PerformanceMonitor.Common;
 
 namespace PerformanceMonitor.Collectors;
 
@@ -97,7 +98,11 @@ FROM
     WHERE dorb.ring_buffer_type = N'RING_BUFFER_RESOURCE_MONITOR'
 ) AS t
 ORDER BY t.timestamp
-OPTION(RECOMPILE);";
+OPTION(RECOMPILE);
+
+/* The instance start time on its own: the ring buffer can be empty just after a restart (#13026). */
+SELECT /* PerformanceMonitorLite */
+    start_time = @start_time;";
 
     public override string Name => "memory_pressure_events";
 
@@ -153,7 +158,31 @@ OPTION(RECOMPILE);";
     /// </summary>
     internal const string MemoryStateKey = "memory_pressure_ring_position";
 
-    public override IReadOnlyList<string> StateKeys { get; } = new[] { MemoryStateKey };
+    /// <summary>The instance start time at the last run whose read and write both succeeded. <see cref="MemoryStateKey"/> moves when a write fails.</summary>
+    internal const string StartTimeStateKey = "memory_pressure_instance_start";
+
+    /// <summary>1 when SQL Server restarted since the last successful run, so the ring buffer started empty (#13026).</summary>
+    public const string ServerRestartedMeasurement = "sql_server_restarted";
+
+    public override IReadOnlyList<string> StateKeys { get; } = new[] { MemoryStateKey, StartTimeStateKey };
+
+    /// <summary>Stages the start time, and <see cref="ServerRestartedMeasurement"/> when the stored one is known and differs.</summary>
+    private static void StageInstanceStart(CollectorContext context, DateTime startTime)
+    {
+        var text = startTime.ToString("o", CultureInfo.InvariantCulture);
+        context.State.TryGetValue(StartTimeStateKey, out var saved);
+        if (string.Equals(saved, text, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        context.StagedItemState[StartTimeStateKey] = text;
+        if (DateTime.TryParseExact(saved, "o", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var prior)
+            && (startTime - prior).Duration() > RingBufferLoss.RestartTolerance)
+        {
+            context.StagedItemMeasurements.Measure(ServerRestartedMeasurement, 1);
+        }
+    }
 
     private static string SerializeMemory(ReadMemory memory) => string.Join(
         "|",
@@ -217,6 +246,13 @@ OPTION(RECOMPILE);";
             {
                 readStart = reader.GetDateTime(5);
             }
+        }
+
+        if (await reader.NextResultAsync(cancellationToken)
+            && await reader.ReadAsync(cancellationToken)
+            && !reader.IsDBNull(0))
+        {
+            StageInstanceStart(context, reader.GetDateTime(0));
         }
 
         var watermark = context.Watermark;
