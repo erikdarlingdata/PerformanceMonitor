@@ -161,6 +161,13 @@ async function page(tc) {
     sel.fire("change");
     await flush();
   };
+  const dragSlicer = async () => {
+    const track = all(live).find((n) => n.className === "slicer-track");
+    for (const [type, clientX] of [["pointerdown", 500], ["pointermove", 750], ["pointerup", 750]]) {
+      for (const fn of track.listeners[type]) fn({ target: track, button: 0, clientX });
+    }
+    await flush();
+  };
   const inMemory = async () => {
     /* An async collection runs with no script on the stack, which would keep what its frames point at. */
     for (let i = 0; i < 3; i++) { await flush(); await gc({ type: "major", execution: "async" }); }
@@ -184,12 +191,7 @@ async function page(tc) {
   r.keptAfterPicks = await inMemory();
 
   const beforeDrag = made.length;
-  const track = all(live).find((n) => n.className === "slicer-track");
-  const drag = (type, clientX) => track.listeners[type].forEach((fn) => fn({ target: track, button: 0, clientX }));
-  drag("pointerdown", 500);
-  drag("pointermove", 750);
-  drag("pointerup", 750);
-  await flush();
+  await dragSlicer();
   r.shownAfterDrag = shown();
   r.drawnByDrag = made.slice(beforeDrag).map((m) => m.name).sort();
 

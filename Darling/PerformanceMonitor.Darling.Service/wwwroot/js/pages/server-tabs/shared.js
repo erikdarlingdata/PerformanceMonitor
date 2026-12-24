@@ -502,13 +502,13 @@ function mountSliced(slot, gridSlot, slicer, cmp, draw, follow = false) {
   /* `follow`: a grid with no strip of its own (a slicer for another grid narrows it too) still draws again when the page narrows. */
   if ((slicer && slicer.node) || (follow && cmp)) {
     const off = onSliceChange((server) => {
-      if (slot.isConnected === false) return off();
+      if (gridSlot.isConnected === false) return off(); /* A refresh moves gridSlot to the page and leaves slot behind (swapUnit). */
       if (server !== cmp.server) return;
       if (slicer) slicer.follow();
       draw();
     });
-    /* The page redraws (the 60 s poll, a range or tab change) abort this signal, and a card that dies with it must not stay subscribed: a rebuilt
-       grid used to add its listener every time and keep the dead card tree alive until some later slice found it detached (#6301 review). */
+    /* A page redraw (the 60 s poll, a range or tab change) aborts this signal. The listener goes with it, because a listener left behind keeps
+       its whole card in memory (#6301 review). */
     const outer = getPanelSignal();
     if (outer) {
       if (outer.aborted) off();

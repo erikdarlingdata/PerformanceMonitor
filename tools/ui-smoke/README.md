@@ -87,8 +87,9 @@ forces a garbage collection and asks the browser how many page elements and even
 `memory ui-sql-queries          elements 9399, 9399, 9399  listeners 1378, 1378, 1378`
 
 A page fails when one of its counts rises between every two points by more than 40 elements or 8 listeners for each refresh. A step that
-happens once passes. The window is 6000 px tall, because a refresh redraws only the panels near the window. A failure usually means a module-level list, or a listener on something that outlives the page, still points at a grid
-that the page has dropped. To find which, take a heap snapshot in the browser's developer tools and look at what retains a detached element.
+happens once passes. The window is 6000 px tall, because a refresh redraws only the panels near the window. A failure usually means a
+module-level list, or a listener on something that outlives the page, still points at a grid that the page has dropped. To find which, take a
+heap snapshot in the browser's developer tools and look at what retains a detached element.
 
 The pass leaves out the pages that Refresh does not redraw (`triage`, `query-tag-usage`, `store-health`) and names them in its last line.
 It does not cover growth from visiting a page again and again. Three pages are measured at a time. The counts are also in
