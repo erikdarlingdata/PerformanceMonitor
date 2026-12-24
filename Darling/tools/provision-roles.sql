@@ -897,15 +897,15 @@ $v390a$;
    END IF;
 END $$;
 
--- V406 (#12844): the PgBouncer addresses, login name and encrypt mode. The password column is deliberately NOT granted.
+-- V407 (#12844): the PgBouncer addresses, login name and encrypt mode. The password column is deliberately NOT granted.
 DO $$
 BEGIN
    IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
               WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
                 AND attname = 'pgbouncer_addresses' AND NOT attisdropped) THEN
-      EXECUTE $v406$
+      EXECUTE $v407$
 GRANT SELECT (pgbouncer_addresses, pgbouncer_username, pgbouncer_encrypt_mode) ON config.config_monitored_servers TO viewer;
-$v406$;
+$v407$;
    END IF;
 END $$;
 
@@ -1096,15 +1096,15 @@ $v390a$;
    END IF;
 END $$;
 
--- V406 (#12844): the PgBouncer addresses, login name and encrypt mode. The password column is deliberately NOT granted.
+-- V407 (#12844): the PgBouncer addresses, login name and encrypt mode. The password column is deliberately NOT granted.
 DO $$
 BEGIN
    IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
               WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
                 AND attname = 'pgbouncer_addresses' AND NOT attisdropped) THEN
-      EXECUTE $v406$
+      EXECUTE $v407$
 GRANT SELECT (pgbouncer_addresses, pgbouncer_username, pgbouncer_encrypt_mode) ON config.config_monitored_servers TO web;
-$v406$;
+$v407$;
    END IF;
 END $$;
 
@@ -1283,15 +1283,15 @@ $v390a$;
    END IF;
 END $$;
 
--- V406 (#12844): the PgBouncer addresses, login name and encrypt mode. The password column is deliberately NOT granted.
+-- V407 (#12844): the PgBouncer addresses, login name and encrypt mode. The password column is deliberately NOT granted.
 DO $$
 BEGIN
    IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
               WHERE attrelid = pg_catalog.to_regclass('config.config_monitored_servers')
                 AND attname = 'pgbouncer_addresses' AND NOT attisdropped) THEN
-      EXECUTE $v406$
+      EXECUTE $v407$
 GRANT SELECT (pgbouncer_addresses, pgbouncer_username, pgbouncer_encrypt_mode) ON config.config_monitored_servers TO mcp;
-$v406$;
+$v407$;
    END IF;
 END $$;
 -- The collector run times (V160, #4938): get_collection_health reads them as mcp. The blanket config SELECT above

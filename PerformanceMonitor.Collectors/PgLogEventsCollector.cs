@@ -260,7 +260,7 @@ WHERE " + PgServerLogTail.NoStderrLogFileMarkerSql;
         new CollectorColumn("wal_bytes", CollectorColumnType.BigInt),
         /* false = automatic vacuum (incl. aggressive / wraparound), true = automatic analyze, null = not this family. */
         new CollectorColumn("is_analyze", CollectorColumnType.Boolean),
-        /* #12817 (V405): null where the log line does not carry it. */
+        /* #12817 (V406): null where the log line does not carry it. */
         new CollectorColumn("client_address", CollectorColumnType.Varchar),
     };
 

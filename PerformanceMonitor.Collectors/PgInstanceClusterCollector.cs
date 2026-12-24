@@ -96,7 +96,7 @@ public sealed class PgInstanceClusterCollector : PostgresCollectorDefinitionBase
         new CollectorColumn("current_apply_date", CollectorColumnType.Timestamp),
         new CollectorColumn("auto_applied_after_date", CollectorColumnType.Timestamp),
         new CollectorColumn("opt_in_status", CollectorColumnType.Varchar),
-        /* V404. NULL in any of these means unknown, never "standard". */
+        /* V405. NULL in any of these means unknown, never "standard". */
         new CollectorColumn("instance_class", CollectorColumnType.Varchar),
         new CollectorColumn("storage_type", CollectorColumnType.Varchar),
         new CollectorColumn("min_acu", CollectorColumnType.Double),

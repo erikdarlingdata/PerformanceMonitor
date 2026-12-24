@@ -71,8 +71,8 @@ FROM config_monitored_servers
 WHERE query_store_replica IS NOT NULL";
 
     /// <summary>
-    /// The registry's PgBouncer addresses and login (#12844, store version 406), for the name set: the store keeps them after
-    /// darling.json drops them. A store older than 406 adds nothing instead of refusing the bundle.
+    /// The registry's PgBouncer addresses and login (#12844, store version 407), for the name set: the store keeps them after
+    /// darling.json drops them. A store older than 407 adds nothing instead of refusing the bundle.
     /// </summary>
     internal const string RegistryPgBouncerSql = @"
 SELECT pgbouncer_addresses, pgbouncer_username

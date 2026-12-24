@@ -2083,7 +2083,7 @@ ON CONFLICT (server_id) DO NOTHING", connection, transaction) { CommandTimeout =
             AddTextArray(command, server.XeSessionDatabases);
             /* V390 (#12299): the Azure resource id, trimmed with blank as NULL. Seeded for a NEW row only. NULL is every server nobody set one on. */
             AddNullableText(command, AzureResourceSettings.Normalize(server.AzureResourceId));
-            /* V406 (#12844): the PgBouncer settings. An entry the rules refuse seeds none of them. */
+            /* V407 (#12844): the PgBouncer settings. An entry the rules refuse seeds none of them. */
             var pgBouncer = Targets.PgBouncerSettings.Validate(server, config.Servers.TakeWhile(s => !ReferenceEquals(s, server))) is null
                 ? server
                 : null;
@@ -2927,7 +2927,7 @@ ORDER BY name", connection) { CommandTimeout = ServiceCommandDeadlines.SerialLoo
             XeSessionDatabases = ReadTextArray(reader, 25),
             /* V390 (#12299): the Azure resource id. Nullable with no default: NULL is every server nobody set one on, and no Azure Monitor read runs. */
             AzureResourceId = reader.IsDBNull(27) ? null : reader.GetString(27),
-            /* V406 (#12844): the PgBouncer settings. NULL is every server nobody set one up on. */
+            /* V407 (#12844): the PgBouncer settings. NULL is every server nobody set one up on. */
             PgBouncer = reader.IsDBNull(28) ? null : reader.GetString(28),
             PgBouncerUsername = reader.IsDBNull(29) ? null : reader.GetString(29),
             PgBouncerEncryptedPassword = reader.IsDBNull(30) ? null : reader.GetString(30),

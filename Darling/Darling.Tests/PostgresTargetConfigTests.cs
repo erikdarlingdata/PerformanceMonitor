@@ -370,7 +370,7 @@ public class PostgresTargetConfigTests
                by the registry read, like the remediation credential above. */
             ("HypotheticalIndexUsername", "hypothetical_index_username"),
             ("HypotheticalIndexEncryptedPassword", "hypothetical_index_encrypted_password"),
-            /* V406 (#12844): the PgBouncer settings, seeded, synced on every start and read back by the registry read. */
+            /* V407 (#12844): the PgBouncer settings, seeded, synced on every start and read back by the registry read. */
             ("PgBouncer", "pgbouncer_addresses"),
             ("PgBouncerUsername", "pgbouncer_username"),
             ("PgBouncerEncryptedPassword", "pgbouncer_encrypted_password"),
