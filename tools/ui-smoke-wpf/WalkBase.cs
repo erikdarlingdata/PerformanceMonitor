@@ -311,12 +311,110 @@ public abstract class WalkBase : IAsyncLifetime
     }
 
     /// <summary>Closes a window the walk opened and waits until its marker control is gone from the desktop.</summary>
-    protected void CloseWindow(string step, Window w, string markerId) => Step(step, () =>
+    protected void CloseWindow(string step, Window w, string markerId) => CloseBy(step, () => w.Close(), markerId);
+
+    /// <summary>Runs <paramref name="close"/> and waits until the window's marker control is gone from the desktop.</summary>
+    private void CloseBy(string step, Action close, string markerId) => Step(step, () =>
     {
-        w.Close();
+        close();
         var gone = Retry.WhileFalse(() => Automation.GetDesktop().FindFirstDescendant(cf => cf.ByAutomationId(markerId)) is null,
             TimeSpan.FromSeconds(15), TimeSpan.FromMilliseconds(500), ignoreException: true);
         Assert.True(gone.Result, markerId + " still on the desktop after closing " + step);
         return true;
     });
+
+    /// <summary>Drives the mute rule dialog (#13098): Cancel stores nothing, a bad expiry is refused with the dialog still open, and
+    /// a saved rule is in the list now and after the window opens again. The steps are in
+    /// <c>.claude/skills/desktop-dialogs/mute-rules.md</c>.</summary>
+    protected void DriveMuteRules(string shotPrefix, Action openRules)
+    {
+        const string marker = "ExpirationCombo";
+        var id = Guid.NewGuid().ToString("N")[..8];
+        var cancelled = "ui-smoke-cancelled-" + id;
+        var saved = "ui-smoke-saved-" + id;
+
+        var rules = OpenWindow("Mute Rules window", openRules, "RulesGrid");
+
+        var dialog = OpenMuteDialog(rules, "mute dialog");
+        FillMuteDialog(dialog, cancelled);
+        ShotDialog(shotPrefix + "-mute-dialog", dialog);
+        CloseBy("mute rule: cancel closes the dialog", () => Find(dialog, "CancelButton").AsButton().Invoke(), marker);
+        Step("mute rule: the cancelled rule is not in the list", () => AssertNoMuteRow(rules, cancelled));
+
+        dialog = OpenMuteDialog(rules, "mute dialog again");
+        FillMuteDialog(dialog, saved);
+        Step("mute rule: a bad expiry is refused and the dialog stays open", () =>
+        {
+            SelectExpiration(dialog, "Custom");
+            Find(dialog, "ExpirationCustomBox").AsTextBox().Text = "not a time";
+            Find(dialog, "SaveButton").AsButton().Invoke();
+            var refusal = WaitFor(() => dialog.FindFirstDescendant(cf => cf.ByAutomationId("StatusText")) is { } status
+                && status.Name.StartsWith("Expires After needs a local date and time", StringComparison.Ordinal) ? status : null,
+                "StatusText refusing the expiry");
+            Console.WriteLine("refusal shown: " + refusal.Name);
+            Assert.Equal(saved, Find(dialog, "ReasonBox").AsTextBox().Text);
+            return AssertNoMuteRow(rules, saved);
+        });
+        ShotDialog(shotPrefix + "-mute-refused", dialog);
+
+        Step("mute rule: pick an expiry that is allowed", () => SelectExpiration(dialog, "Never (permanent)"));
+        CloseBy("mute rule: save closes the dialog", () => Find(dialog, "SaveButton").AsButton().Invoke(), marker);
+        Step("mute rule: the saved rule is in the list", () => WaitForMuteRow(rules, saved));
+        ShotDialog(shotPrefix + "-mute-saved", rules);
+        CloseWindow("close Mute Rules window", rules, "RulesGrid");
+
+        rules = OpenWindow("Mute Rules window, second open", openRules, "RulesGrid");
+        Step("mute rule: the saved rule is still there after a second open", () => WaitForMuteRow(rules, saved));
+        Step("mute rule: the cancelled rule is still absent after a second open", () => AssertNoMuteRow(rules, cancelled));
+        ShotDialog(shotPrefix + "-mute-reopened", rules);
+        CloseWindow("close Mute Rules window again", rules, "RulesGrid");
+    }
+
+    private Window OpenMuteDialog(Window rules, string step) =>
+        OpenWindow(step, () => Find(rules, "AddRuleButton").AsButton().Invoke(), "ExpirationCombo");
+
+    private void FillMuteDialog(Window dialog, string text) => Step("mute rule: fill " + text, () =>
+    {
+        foreach (var box in new[] { "ReasonBox", "DatabasePatternBox" })
+        {
+            Find(dialog, box).AsTextBox().Text = text;
+            Assert.Equal(text, Find(dialog, box).AsTextBox().Text);
+        }
+        return true;
+    });
+
+    private static bool SelectExpiration(Window dialog, string choice)
+    {
+        var combo = Find(dialog, "ExpirationCombo").AsComboBox();
+        combo.Select(choice);
+        combo.Collapse();
+        Assert.Equal(choice, combo.SelectedItem?.Text);
+        return true;
+    }
+
+    /// <summary>The text of each row in the Mute Rules list: a cell's text is its Value pattern, or its Name without one.</summary>
+    private static List<string> MuteRows(Window rules) =>
+        Find(rules, "RulesGrid").FindAllDescendants(cf => cf.ByControlType(ControlType.DataItem))
+            .Select(row => string.Join(" | ", row.FindAllDescendants()
+                .Select(c => c.Patterns.Value.PatternOrDefault?.Value.ValueOrDefault is { Length: > 0 } value ? value : c.Name)))
+            .ToList();
+
+    /// <summary>Waits for a row that shows <paramref name="text"/> in both its Matches and its Reason column.</summary>
+    private static string WaitForMuteRow(Window rules, string text)
+    {
+        var row = WaitFor(() => MuteRows(rules).FirstOrDefault(r => r.Split(" | ").Count(cell => cell.Contains(text, StringComparison.Ordinal)) >= 2),
+            "a Mute Rules row holding " + text);
+        Console.WriteLine("row: " + row);
+        return row;
+    }
+
+    private static bool AssertNoMuteRow(Window rules, string text)
+    {
+        // A list reload after a save finishes in the background, so a wrong row gets time to show.
+        System.Threading.Thread.Sleep(2000);
+        var rows = MuteRows(rules);
+        Console.WriteLine($"{rows.Count} rows in the Mute Rules list, looking for no {text}");
+        Assert.DoesNotContain(rows, r => r.Contains(text, StringComparison.Ordinal));
+        return true;
+    }
 }
