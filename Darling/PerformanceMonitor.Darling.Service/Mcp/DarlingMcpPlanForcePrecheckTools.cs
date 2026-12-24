@@ -329,6 +329,7 @@ public sealed class DarlingMcpPlanForcePrecheckTools
                read (the raw floor describes a tier that did not answer), else the raw tier's floor. An unmet engine answer below stays bare, so a
                collector that never ran here is not read as a window past the data. A failed probe costs the notice, never the answer. */
             McpWindowNotice notice;
+            string? forcedAfterEndNote = null;
             if (table is { } tableServed)
             {
                 var tableTruncated = RawWindowFloor.IsTruncated(effectiveStart, start);
@@ -339,8 +340,8 @@ public sealed class DarlingMcpPlanForcePrecheckTools
                 if (afterEnd > 0)
                 {
                     /* Fold takes a plan's forced state from its newest row, which is the later snapshot here. */
-                    var afterEndNote = DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(afterEnd)
-                        + " Whether a plan in " + (afterEnd == 1 ? "that interval" : "those intervals") + " is forced is also as of the later snapshot.";
+                    forcedAfterEndNote = " Whether a plan in " + (afterEnd == 1 ? "that interval" : "those intervals") + " is forced is also as of the later snapshot.";
+                    var afterEndNote = DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(afterEnd) + forcedAfterEndNote;
                     notice = notice with { TruncationNote = notice.TruncationNote is null ? afterEndNote : notice.TruncationNote + " " + afterEndNote };
                 }
             }
@@ -387,6 +388,8 @@ public sealed class DarlingMcpPlanForcePrecheckTools
             var selfForcedByGate = gateState?.PlanIsForced;
             /* #13012: the capture lists every forced plan, run or not, so the plan's own rows do not overrule it. */
             var fromCapture = gateState?.ForcedPlansCapturedAtUtc is not null && selfForcedByGate is not null;
+            if (fromCapture && forcedAfterEndNote is not null)
+                notice = notice with { TruncationNote = notice.TruncationNote!.Replace(forcedAfterEndNote, "", StringComparison.Ordinal) };
             if (selfForcedByGate == true || (!fromCapture && candidate.AsOfEnd?.IsForced == true && !laterRowDiffers))
                 blockers.Add(new Finding(BlockerPlanAlreadyForced,
                     $"Plan {plan_id} is already the forced plan of query {query_id}, so a force would change nothing.",

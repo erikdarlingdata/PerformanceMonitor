@@ -112,6 +112,13 @@ public sealed class QueryStoreOldWindowReadersLiveTests
         var note = after.GetProperty("truncation_note").GetString()!;
         Assert.StartsWith(DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(1), note, StringComparison.Ordinal);
         Assert.NotEqual(DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(1), note);
+
+        /* #13012: a capture before as_of gives the forced state as of then, so only the figures are later. */
+        await AddCaptureAsync(rig, asOf.AddMinutes(-5), ct);
+        var captured = await PrecheckAsync(rig, 4, 6, asOf, ct);
+        Assert.False(Forced(captured));
+        Assert.DoesNotContain("plan_already_forced", Unknown(captured));
+        Assert.Equal(DarlingMcpQueryStoreRegressionTools.AsOfAfterEndNote(1), captured.GetProperty("truncation_note").GetString());
     }
 
     [Fact]
