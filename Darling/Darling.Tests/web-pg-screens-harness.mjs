@@ -55,11 +55,21 @@ const note = { window_truncated: true, data_start_utc: T(0), truncation_note: "P
 const longest = pgConnectionColumns("user").find((c) => c.key === "max_state_seconds");
 
 /* #12844: the PgBouncer panels. Only fetch is a stand-in for the not-collected reply. */
-const { pgBouncerSpecs } = await load("pages", "server-tabs", "pg-bouncer.js");
+const { pgBouncerSpecs, pgBouncerIntro } = await load("pages", "server-tabs", "pg-bouncer.js");
 const { fanout } = await load("pages", "server-tabs", "shared.js");
 globalThis.fetch = async () => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify({ status: "not_collected", message: "No PgBouncer address is set.", hints: null }) });
 const specs = pgBouncerSpecs({ label: "last 24 hours", hours: 24 });
 const hiddenPanels = fanout("get_pg_bouncer", { server: "a", hours: 24 }, specs);
+await new Promise((resolve) => setTimeout(resolve, 50));
+/* The same panels over an answer whose newest run failed, with cut lists, a shared port and no client. */
+globalThis.fetch = async () => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify({
+  server: "a", hours_back: 24, collected_at: T(0), stale: false, waiting: [],
+  newest_failure: { status: "precondition", note: "failure line", message: "failure detail", failed_at: T(5) },
+  consoles: [{ address: "x:6432", status: "ok" }], pools_total: 40, pools: [{ address: "x:6432", database: "one" }],
+  traffic_total: 30, traffic_omitted: { addresses: ["y:6432"], note: "shared port", message: "shared detail" }, traffic: [{ address: "x:6432", database: "one" }],
+  clients_collected_at: T(0), clients_truncated: true, groups_total: 0, clients: [],
+}) });
+const failedPanels = fanout("get_pg_bouncer", { server: "a", hours: 24 }, specs, pgBouncerIntro);
 await new Promise((resolve) => setTimeout(resolve, 50));
 const [, , pools, traffic, clients] = specs;
 const col = (spec, key) => spec.columns.find((c) => c.key === key);
@@ -68,6 +78,7 @@ const headings = (spec, addresses) => (spec.columnsFrom({ consoles: addresses.ma
 
 console.log(JSON.stringify({
   bouncerShown: hiddenPanels.map((p) => p.style.display),
+  bouncerFailed: failedPanels.map((p) => p.textContent),
   bouncerModes: [col(pools, "pool_mode").display({ pool_mode: "session", paused: true }), col(pools, "pool_mode").display({ pool_mode: "transaction", paused: false })],
   bouncerWaits: [waitClass(1, 10000), waitClass(1, 9999), waitClass(0, 20000)],
   bouncerStates: [col(clients, "state").display({ is_other: true, state: null }), col(clients, "state").display({ is_other: false, state: "active" })],

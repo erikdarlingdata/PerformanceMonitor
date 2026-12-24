@@ -61,7 +61,8 @@ internal sealed class PgBouncerIngestor
                 DefaultPoolSize: Number(Setting("default_pool_size")),
                 MaxClientConn: Number(Setting("max_client_conn")),
                 QueryWaitTimeoutSeconds: double.TryParse(
-                    Setting("query_wait_timeout"), NumberStyles.Float, CultureInfo.InvariantCulture, out var timeout) ? timeout : null));
+                    Setting("query_wait_timeout"), NumberStyles.Float, CultureInfo.InvariantCulture, out var timeout) ? timeout : null,
+                SoReuseport: Number(Setting("so_reuseport")) is { } shared ? shared != 0 : null));
 
             if (answer.Failure is not null)
             {
@@ -154,7 +155,8 @@ internal sealed class PgBouncerIngestor
         var rows = new List<PgBouncerClientsCollector.Row>();
         foreach (var answer in answers.Where(a => a.Failure is null))
         {
-            var groups = answer.Reading.Results[PgBouncerCommand.Clients].Rows
+            var result = answer.Reading.Results[PgBouncerCommand.Clients];
+            var groups = result.Rows
                 .Where(r => r.GetText("database") != ConsoleDatabase)
                 .GroupBy(r => (
                     State: Clean(r.GetText("state")),
@@ -171,16 +173,23 @@ internal sealed class PgBouncerIngestor
                 .ThenBy(g => g.Key.Address, StringComparer.Ordinal)
                 .ToList();
 
+            if (groups.Count == 0)
+            {
+                /* Without this row a reader could not tell "no clients" from "not read". */
+                rows.Add(new PgBouncerClientsCollector.Row(answer.Address, false, null, null, null, null, null, 0, null, 0, result.Truncated));
+                continue;
+            }
+
             rows.AddRange(groups.Take(PgConnectionStatsCollector.MaxGroups).Select(g => new PgBouncerClientsCollector.Row(
                 answer.Address, false, g.Key.State, g.Key.Database, g.Key.User, g.Key.Application, g.Key.Address,
-                g.Clients, g.MaxWaitUs, groups.Count)));
+                g.Clients, g.MaxWaitUs, groups.Count, result.Truncated)));
 
             var rest = groups.Skip(PgConnectionStatsCollector.MaxGroups).ToList();
             if (rest.Count > 0)
             {
                 rows.Add(new PgBouncerClientsCollector.Row(
                     answer.Address, true, null, null, null, null, null,
-                    rest.Sum(g => g.Clients), rest.Max(g => g.MaxWaitUs), groups.Count));
+                    rest.Sum(g => g.Clients), rest.Max(g => g.MaxWaitUs), groups.Count, result.Truncated));
             }
         }
 

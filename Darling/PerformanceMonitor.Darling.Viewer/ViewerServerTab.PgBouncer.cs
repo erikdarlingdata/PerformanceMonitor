@@ -10,6 +10,7 @@ using System;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
 using Npgsql;
 using PerformanceMonitor.Darling.Storage;
 
@@ -40,10 +41,10 @@ public partial class ViewerServerTab
         PgBouncerTab.Visibility = Visibility.Collapsed;
     }
 
-    private void ShowPgBouncerNote(string text)
+    private static void ShowPgBouncerNote(TextBlock block, string text, string? detail = null)
     {
-        ShowNote(PgBouncerNote, new PanelNoteText(text, null));
-        PgBouncerNote.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        ShowNote(block, new PanelNoteText(text, detail));
+        block.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private async Task LoadPgBouncerAsync(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer)
@@ -57,9 +58,11 @@ public partial class ViewerServerTab
         try
         {
             /* One cheap check first: most servers have no PgBouncer. */
-            var (hasAddress, newest) = await Timed(timer, "PostgreSQL PgBouncer check",
-                _dataService.GetPgBouncerPresenceAsync(_server.ServerId, startUtc, endUtc));
-            if (!PgDisplay.BouncerShows(hasAddress, newest.Count))
+            var (hasAddress, view) = await Timed(timer, "PostgreSQL PgBouncer check",
+                _dataService.GetPgBouncerPresenceAsync(_server.ServerId, _server.DisplayName, startUtc, endUtc));
+            var newest = view.Rows;
+            var failure = view.Failure;
+            if (!PgDisplay.BouncerShows(hasAddress || failure is not null, newest.Count))
             {
                 HidePgBouncerTab();
                 return;
@@ -70,20 +73,21 @@ public partial class ViewerServerTab
                 _dataService.GetPgBouncerAsync(_server.ServerId, startUtc, endUtc, PgBouncerRowLimit));
             var lastError = read.Run is { } run && run.Status != "SUCCESS" ? run.Error : null;
             var status = newest.Count == 0
-                ? lastError ?? DarlingPgBouncerReader.NoSample(_server.DisplayName)
-                : DarlingPgBouncerReader.NoConsoleAnswered(_server.DisplayName, newest)?.Message;
+                ? failure?.Message ?? lastError ?? DarlingPgBouncerReader.NoSample(_server.DisplayName)
+                : null;
 
             PgBouncerTab.Visibility = Visibility.Visible;
             UpdateTruncationBanner(PgBouncerDataStartBanner, await DataStartOrNullAsync(dataStartTask, "PostgreSQL PgBouncer"), startUtc);
             if (status is not null)
             {
                 PgBouncerContent.Visibility = Visibility.Collapsed;
-                ShowPgBouncerNote(status);
+                ShowPgBouncerNote(PgBouncerNote, status);
                 return;
             }
 
             PgBouncerContent.Visibility = Visibility.Visible;
-            ShowPgBouncerNote(PgDisplay.BouncerStaleNote(newest[0].CollectionTimeUtc, endUtc, DateTime.UtcNow));
+            var stale = PgDisplay.BouncerStaleNote(newest[0].CollectionTimeUtc, endUtc, DateTime.UtcNow);
+            ShowPgBouncerNote(PgBouncerNote, failure?.Line ?? stale, failure?.Message);
 
             var times = Times(read.Waiting, w => w.TimeUtc);
             RenderPgTrendPanels(PgBouncerChartHost, new[]
@@ -96,11 +100,17 @@ public partial class ViewerServerTab
                     : [new PgTrendLine("Longest wait", times, Values(read.Waiting, w => w.MaxWaitUs / 1000.0))]),
             }, startUtc, endUtc);
 
-            var pools = DarlingPgBouncerReader.OrderPools(newest).Take(PgBouncerRowLimit).ToList();
+            var allPools = DarlingPgBouncerReader.OrderPools(newest);
+            var pools = allPools.Take(PgBouncerRowLimit).ToList();
+            ShowPgBouncerNote(PgBouncerPoolsNote, PgDisplay.BouncerPoolsNote(
+                pools.Count, allPools.Count, failure is null ? null : newest[0].CollectionTimeUtc));
+            var shared = DarlingPgBouncerReader.SharedPorts(read.Consoles);
+            ShowPgBouncerNote(PgBouncerTrafficNote, PgDisplay.BouncerTrafficNote(read.Traffic, shared), shared?.Message);
+            ShowPgBouncerNote(PgBouncerClientsNote, PgDisplay.BouncerClientsNote(read.Clients));
             var addressShown = PgDisplay.BouncerAddressColumnShown(
                 read.Consoles.Select(c => c.Address)
                     .Concat(pools.Select(p => p.Address))
-                    .Concat(read.Traffic.Select(t => t.Address))
+                    .Concat(read.Traffic.Rows.Select(t => t.Address))
                     .Concat(read.Clients.Rows.Select(c => c.Address)))
                 ? Visibility.Visible
                 : Visibility.Collapsed;
@@ -111,7 +121,7 @@ public partial class ViewerServerTab
             ClientStep(timer, "PostgreSQL PgBouncer grid build", () =>
             {
                 PgBouncerPoolsGrid.ItemsSource = PgDisplay.BouncerPools(pools);
-                PgBouncerTrafficGrid.ItemsSource = PgDisplay.BouncerTraffic(read.Traffic);
+                PgBouncerTrafficGrid.ItemsSource = PgDisplay.BouncerTraffic(read.Traffic.Rows);
                 PgBouncerClientsGrid.ItemsSource = PgDisplay.BouncerClients(read.Clients.Rows);
                 PgBouncerConsoleGrid.ItemsSource = PgDisplay.BouncerConsoles(read.Consoles);
             });

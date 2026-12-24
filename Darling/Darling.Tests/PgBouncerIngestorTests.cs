@@ -144,4 +144,46 @@ public sealed class PgBouncerIngestorTests
         Assert.Equal(60, await CountAsync(postgres, "SELECT SUM(clients) FROM collect.pg_pgbouncer_clients"));
         Assert.Equal(1, await CountAsync(postgres, "SELECT COUNT(*) FROM collect.pg_pgbouncer_clients WHERE is_other AND clients = 10 AND groups_total = 60 AND max_wait_us = 5"));
     }
+
+    [Fact]
+    public async Task AnAddressWithNoClientStoresThatItWasRead()
+    {
+        var (scratch, postgres) = await StoreAsync();
+        await using var _ = scratch;
+        await using var __ = postgres;
+        using var server = Console(["C", "stats", "pgbouncer", "active", "10.0.0.9", "psql", "0", "0"]);
+
+        await new PgBouncerIngestor(postgres).IngestClientsAsync(ServerId, Name, [PgBouncerConsoleTests.Options(server)], Ct);
+
+        Assert.Equal(1, await CountAsync(postgres, "SELECT COUNT(*) FROM collect.pg_pgbouncer_clients WHERE clients = 0 AND groups_total = 0 AND NOT rows_cut"));
+    }
+
+    [Fact]
+    public async Task AClientListOverTheRowCapIsStoredAsCut()
+    {
+        var (scratch, postgres) = await StoreAsync();
+        await using var _ = scratch;
+        await using var __ = postgres;
+        using var server = Console(Enumerable.Repeat(new string?[] { "C", "web", "app", "active", "10.0.0.1", "app", "0", "5" }, 50_001).ToArray());
+
+        await new PgBouncerIngestor(postgres).IngestClientsAsync(ServerId, Name, [PgBouncerConsoleTests.Options(server)], Ct);
+
+        Assert.Equal(1, await CountAsync(postgres, "SELECT COUNT(*) FROM collect.pg_pgbouncer_clients WHERE clients = 50000 AND rows_cut"));
+    }
+
+    [Theory]
+    [InlineData("1", 1)]
+    [InlineData("0", 0)]
+    public async Task ThePortSharingSettingIsStored(string value, long shared)
+    {
+        var (scratch, postgres) = await StoreAsync();
+        await using var _ = scratch;
+        await using var __ = postgres;
+        using var server = Console();
+        server.Replies["SHOW CONFIG"] = FakePgBouncer.Table(["key", "value"], ["default_pool_size", "20"], ["so_reuseport", value]);
+
+        await new PgBouncerIngestor(postgres).IngestPoolsAsync(ServerId, Name, [PgBouncerConsoleTests.Options(server)], Ct);
+
+        Assert.Equal(shared, await CountAsync(postgres, "SELECT so_reuseport::int FROM collect.pg_pgbouncer_pools WHERE is_total"));
+    }
 }

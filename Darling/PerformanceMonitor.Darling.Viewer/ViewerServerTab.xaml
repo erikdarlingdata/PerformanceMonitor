@@ -5798,6 +5798,8 @@
                                 <TextBlock Text="PgBouncer Pools" FontWeight="SemiBold" Margin="0,12,0,2"/>
                                 <TextBlock Text="Waiting clients have sent a query and have no server connection yet." FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
+                                <TextBlock x:Name="PgBouncerPoolsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap" Visibility="Collapsed"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 <DataGrid x:Name="PgBouncerPoolsGrid" Style="{StaticResource DarkGrid}" MinHeight="100" MaxHeight="300"
                                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                                     <DataGrid.RowStyle>
@@ -5824,6 +5826,8 @@
                                     </DataGrid.Columns>
                                 </DataGrid>
                                 <TextBlock Text="PgBouncer Traffic" FontWeight="SemiBold" Margin="0,12,0,2"/>
+                                <TextBlock x:Name="PgBouncerTrafficNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap" Visibility="Collapsed"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 <DataGrid x:Name="PgBouncerTrafficGrid" Style="{StaticResource DarkGrid}" MinHeight="100" MaxHeight="300"
                                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                                     <DataGrid.Columns>
@@ -5838,6 +5842,8 @@
                                     </DataGrid.Columns>
                                 </DataGrid>
                                 <TextBlock Text="PgBouncer Clients" FontWeight="SemiBold" Margin="0,12,0,2"/>
+                                <TextBlock x:Name="PgBouncerClientsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap" Visibility="Collapsed"
+                                           Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 <DataGrid x:Name="PgBouncerClientsGrid" Style="{StaticResource DarkGrid}" MinHeight="100" MaxHeight="300"
                                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanUserSortColumns="True">
                                     <DataGrid.Columns>

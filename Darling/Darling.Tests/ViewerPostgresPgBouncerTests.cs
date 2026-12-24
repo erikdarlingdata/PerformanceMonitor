@@ -70,4 +70,21 @@ public sealed class ViewerPostgresPgBouncerTests
         Assert.False(PgDisplay.BouncerAddressColumnShown(["a:6432", "a:6432"]));
         Assert.True(PgDisplay.BouncerAddressColumnShown(["a:6432", "b:6432"]));
     }
+
+    [Fact]
+    public void TheNotesSayWhatWasCutWhatIsMissingAndWhenTheClientsWereRead()
+    {
+        var at = new DateTime(2026, 12, 1, 10, 5, 0, DateTimeKind.Utc);
+        var row = new DarlingPgBouncerReader.ClientRow("a:6432", "active", "d", "u", null, null, 3, null, false);
+        var shared = DarlingPgBouncerReader.SharedPorts([new("a:6432", "ok", null, null, 1, 1, 1, at, SharesPort: true)]);
+
+        Assert.Equal("", PgDisplay.BouncerPoolsNote(5, 5, null));
+        Assert.Contains("200 of 340", PgDisplay.BouncerPoolsNote(200, 340, null), StringComparison.Ordinal);
+        Assert.Contains("0 of 7", PgDisplay.BouncerTrafficNote(new([], 7), null), StringComparison.Ordinal);
+        Assert.Contains("so_reuseport", PgDisplay.BouncerTrafficNote(new([], 0), shared), StringComparison.Ordinal);
+        Assert.Contains("1 of 9", PgDisplay.BouncerClientsNote(new([row], 9, 9, at)), StringComparison.Ordinal);
+        Assert.NotEqual(PgDisplay.BouncerClientsNote(new([row], 1, 1, at)), PgDisplay.BouncerClientsNote(new([row], 1, 1, at, Truncated: true)));
+        Assert.NotEqual(PgDisplay.BouncerClientsNote(new([], 0, 0, at)), PgDisplay.BouncerClientsNote(new([], 0)));
+        Assert.Null(DarlingPgBouncerReader.SharedPorts([new("a:6432", "ok", null, null, 1, 1, 1, at)]));
+    }
 }

@@ -3369,6 +3369,27 @@ internal static class PgDisplay
             ? $"Last read {SnapshotTime(collectedAtUtc)}, more than 5 minutes ago."
             : "";
 
+    /// <summary>The line above the pools: the run they are from when the newest one failed, and how many were cut.</summary>
+    internal static string BouncerPoolsNote(int shown, int total, DateTime? olderRunUtc) =>
+        JoinNotes(
+            olderRunUtc is { } at ? $"Read {SnapshotTime(at)}." : "",
+            DarlingPgBouncerReader.CutNote(shown, total, "pools, the most waiting first"));
+
+    /// <summary>The line above the traffic: the addresses without figures, and how many rows were cut.</summary>
+    internal static string BouncerTrafficNote(DarlingPgBouncerReader.TrafficPage traffic, DarlingPgBouncerReader.SharedPort? shared) =>
+        JoinNotes(shared?.Line ?? "", DarlingPgBouncerReader.CutNote(traffic.Rows.Count, traffic.Total, "databases, the busiest first"));
+
+    /// <summary>The line above the clients: when they were read, whether there were any, and what is missing.</summary>
+    internal static string BouncerClientsNote(DarlingPgBouncerReader.ClientPage clients) =>
+        clients.CollectedAtUtc is not { } at
+            ? "No client list is stored in this window."
+            : JoinNotes(
+                clients.Rows.Count == 0 ? $"No client was connected at {SnapshotTime(at)}." : $"Read {SnapshotTime(at)}.",
+                DarlingPgBouncerReader.CutNote(clients.Rows.Count, clients.RowsTotal, "groups, the largest first"),
+                clients.Truncated ? DarlingPgBouncerReader.ClientsTruncatedNote : "");
+
+    private static string JoinNotes(params string[] notes) => string.Join(" ", notes.Where(n => n.Length > 0));
+
     /// <summary>One member of the Patroni Cluster grid (#12875).</summary>
     internal sealed class PatroniMemberRow
     {

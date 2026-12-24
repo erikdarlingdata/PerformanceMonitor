@@ -28,8 +28,41 @@ public static class DarlingPgBouncerReader
     /// <summary>A newest run older than this is stale. The pools are read every minute.</summary>
     public static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(5);
 
-    /// <summary>Why no console of a run answered. A precondition is one a person can fix.</summary>
-    public sealed record ConsoleFailure(bool IsPrecondition, string Message);
+    /// <summary>Why no console of the newest run answered. A precondition is one a person can fix. <see cref="Line"/> is the short text
+    /// a screen shows above older data.</summary>
+    public sealed record ConsoleFailure(bool IsPrecondition, string Message, string Line, DateTime FailedAtUtc);
+
+    /// <summary>The newest run in which a console answered, empty when none did, and the failure when the newest run is a later one.</summary>
+    public sealed record PoolsView(List<PoolRow> Rows, ConsoleFailure? Failure);
+
+    /// <summary>The addresses without traffic figures because several PgBouncer processes share their port.</summary>
+    public sealed record SharedPort(IReadOnlyList<string> Addresses, string Line, string Message);
+
+    /// <summary>The shared-port addresses of an answer, or null when there is none.</summary>
+    public static SharedPort? SharedPorts(IReadOnlyList<ConsoleRow> consoles)
+    {
+        var shared = consoles.Where(c => c.SharesPort).Select(c => c.Address).ToList();
+        if (shared.Count == 0)
+        {
+            return null;
+        }
+
+        return new SharedPort(
+            shared,
+            shared.Count == consoles.Count
+                ? "No traffic: several PgBouncer processes share one port (so_reuseport)."
+                : string.Create(CultureInfo.InvariantCulture, $"No traffic for {shared.Count} of {consoles.Count} addresses that share a port (so_reuseport)."),
+            "With so_reuseport on, each sign-in can reach another PgBouncer process, and each process has its own totals. "
+            + "Give each process its own port and list one address per process in pgBouncer in darling.json. "
+            + "Traffic returns when no sample of the window was taken with so_reuseport on.");
+    }
+
+    /// <summary>What a list cut at the row limit says, or empty text when it holds every row.</summary>
+    public static string CutNote(int shown, long total, string what) =>
+        total > shown ? string.Create(CultureInfo.InvariantCulture, $"Showing {shown} of {total} {what}.") : "";
+
+    /// <summary>What the client list says when the console listed more clients than were read.</summary>
+    public const string ClientsTruncatedNote = "Client counts are too low: PgBouncer has more clients than one read holds.";
 
     /// <summary>The pools of a run without its total rows, the most waiting first.</summary>
     public static List<PoolRow> OrderPools(IEnumerable<PoolRow> rows) =>
@@ -50,21 +83,27 @@ public static class DarlingPgBouncerReader
             return null;
         }
 
+        var at = newest[0].CollectionTimeUtc;
         var said = string.Join(" ", consoles.Select(c => c.ConsoleMessage).Where(m => !string.IsNullOrEmpty(m)).Distinct());
 
         /* A refused login is the one a person can fix, so it wins over a mix of failures, as the collector's run status does. */
         if (consoles.Any(c => c.ConsoleStatus == "refused_login"))
         {
             return new ConsoleFailure(
-                true, $"PgBouncer refused the login for {server}. The login must be in stats_users or admin_users of pgbouncer.ini. {said}".TrimEnd());
+                true, $"PgBouncer refused the login for {server}. The login must be in stats_users or admin_users of pgbouncer.ini. {said}".TrimEnd(),
+                "PgBouncer refused the login in the newest run. Older data is shown.", at);
         }
 
         if (consoles.All(c => c.ConsoleStatus == "no_console"))
         {
-            return new ConsoleFailure(true, $"The PgBouncer address of {server} answered and is not PgBouncer's admin console. {said}".TrimEnd());
+            return new ConsoleFailure(
+                true, $"The PgBouncer address of {server} answered and is not PgBouncer's admin console. {said}".TrimEnd(),
+                "The newest run found no PgBouncer console. Older data is shown.", at);
         }
 
-        return new ConsoleFailure(false, $"PgBouncer did not answer for {server}. {said}".TrimEnd());
+        return new ConsoleFailure(
+            false, $"PgBouncer did not answer for {server}. {said}".TrimEnd(),
+            "PgBouncer did not answer in the newest run. Older data is shown.", at);
     }
 
     /// <summary>What an address with no stored sample says when the newest run left no error.</summary>
@@ -121,7 +160,7 @@ public static class DarlingPgBouncerReader
     /// <summary>An address's newest total row in the window.</summary>
     public sealed record ConsoleRow(
         string Address, string? Status, string? Message, string? Version, long? Clients, long? MaxClientConn,
-        long? DefaultPoolSize, DateTime SeenAtUtc);
+        long? DefaultPoolSize, DateTime SeenAtUtc, bool SharesPort = false);
 
     public sealed record WaitingPoint(DateTime TimeUtc, long ClientsWaiting, long? MaxWaitUs);
 
@@ -133,7 +172,11 @@ public static class DarlingPgBouncerReader
         string Address, string? State, string? Database, string? Username, string? Application, string? ClientAddr, long Clients,
         long? MaxWaitUs, bool IsOther);
 
-    public sealed record ClientPage(IReadOnlyList<ClientRow> Rows, long GroupsTotal);
+    /// <summary>The largest rows of the newest clients run. <see cref="CollectedAtUtc"/> is null when no run is stored in the window.</summary>
+    public sealed record ClientPage(
+        IReadOnlyList<ClientRow> Rows, long GroupsTotal, long RowsTotal = 0, DateTime? CollectedAtUtc = null, bool Truncated = false);
+
+    public sealed record TrafficPage(IReadOnlyList<TrafficRow> Rows, long Total);
 
     public const string NewestPoolsSql = """
         SELECT
@@ -150,6 +193,10 @@ public static class DarlingPgBouncerReader
                   AND   n.collection_time <= $3)
         ORDER BY p.pgbouncer_address
         """;
+
+    /// <summary><see cref="NewestPoolsSql"/> for the newest run in which a console answered.</summary>
+    public static readonly string AnsweredPoolsSql = NewestPoolsSql.Replace(
+        "AND   n.collection_time <= $3)", "AND   n.collection_time <= $3 AND n.is_total AND n.console_status = 'ok')", StringComparison.Ordinal);
 
     /// <summary>An address that answered with no pool has 0 clients. One that did not answer has none known.</summary>
     public const string ConsolesSql = """
@@ -172,7 +219,16 @@ public static class DarlingPgBouncerReader
                 AND   p.collection_time = n.collection_time
                 AND   p.pgbouncer_address = n.pgbouncer_address
                 AND   NOT p.is_total), 0)::bigint END,
-            n.max_client_conn, n.default_pool_size, n.collection_time
+            n.max_client_conn, n.default_pool_size, n.collection_time,
+            EXISTS (
+                SELECT 1
+                FROM pg_pgbouncer_pools AS s
+                WHERE s.server_id = $1
+                AND   s.collection_time > $2
+                AND   s.collection_time <= $3
+                AND   s.pgbouncer_address = n.pgbouncer_address
+                AND   s.is_total
+                AND   s.so_reuseport)
         FROM newest AS n
         ORDER BY n.pgbouncer_address
         """;
@@ -198,7 +254,8 @@ public static class DarlingPgBouncerReader
 
     /// <summary>
     /// The difference between neighbouring rows of one address and database. A pair in which any total went down is a restart
-    /// and counts as nothing. A rate divides by the seconds of the pairs that carried its total. <c>$4</c> is the row limit.
+    /// and counts as nothing. A rate divides by the seconds of the pairs that carried its total. An address whose
+    /// port several processes share is left out, because its totals come from different processes. <c>$4</c> is the row limit.
     /// </summary>
     public const string TrafficSql = """
         WITH rows AS (
@@ -218,6 +275,15 @@ public static class DarlingPgBouncerReader
             WHERE s.server_id = $1
             AND   s.collection_time > $2
             AND   s.collection_time <= $3
+            AND   NOT EXISTS (
+                      SELECT 1
+                      FROM pg_pgbouncer_pools AS t
+                      WHERE t.server_id = $1
+                      AND   t.collection_time > $2
+                      AND   t.collection_time <= $3
+                      AND   t.pgbouncer_address = s.pgbouncer_address
+                      AND   t.is_total
+                      AND   t.so_reuseport)
             WINDOW w AS (PARTITION BY s.pgbouncer_address, s.database_name ORDER BY s.collection_time)),
         pairs AS (
             SELECT *,
@@ -238,14 +304,15 @@ public static class DarlingPgBouncerReader
                 / NULLIF(SUM(xacts) FILTER (WHERE NOT restarted AND wait_us IS NOT NULL), 0))::float8,
             (SUM(received) FILTER (WHERE NOT restarted))::bigint,
             (SUM(sent) FILTER (WHERE NOT restarted))::bigint,
-            (SUM(logins) FILTER (WHERE NOT restarted))::bigint
+            (SUM(logins) FILTER (WHERE NOT restarted))::bigint,
+            COUNT(*) OVER ()
         FROM pairs
         GROUP BY pgbouncer_address, database_name
         ORDER BY queries_per_second DESC NULLS LAST, transactions_per_second DESC NULLS LAST, pgbouncer_address, database_name
         LIMIT $4
         """;
 
-    /// <summary>The newest clients run in the window. <c>$4</c> is the row limit.</summary>
+    /// <summary>The newest clients run in the window. A run without a client has one row with no address. <c>$4</c> is the row limit.</summary>
     public const string ClientsSql = """
         WITH newest AS (
             SELECT c.*
@@ -256,20 +323,39 @@ public static class DarlingPgBouncerReader
                       FROM pg_pgbouncer_clients AS n
                       WHERE n.server_id = $1
                       AND   n.collection_time > $2
-                      AND   n.collection_time <= $3))
+                      AND   n.collection_time <= $3)),
+        run AS (
+            SELECT
+                MAX(a.collected_at) AS collected_at, SUM(a.total)::bigint AS groups_total, SUM(a.stored)::bigint AS rows_total,
+                bool_or(a.cut) AS rows_cut
+            FROM (
+                SELECT
+                    MAX(collection_time) AS collected_at, MAX(groups_total) AS total, COUNT(*) FILTER (WHERE clients > 0) AS stored,
+                    bool_or(rows_cut) AS cut
+                FROM newest
+                GROUP BY pgbouncer_address) AS a)
         SELECT
             n.pgbouncer_address, n.state, n.database_name, n.username, n.application_name, n.client_addr, n.clients, n.max_wait_us,
-            n.is_other,
-            (SELECT SUM(a.total)::bigint
-             FROM (SELECT MAX(groups_total) AS total FROM newest GROUP BY pgbouncer_address) AS a)
-        FROM newest AS n
+            n.is_other, r.groups_total, r.rows_total, r.collected_at, r.rows_cut
+        FROM run AS r
+        LEFT JOIN newest AS n ON n.clients > 0
         ORDER BY n.clients DESC, n.pgbouncer_address, n.database_name, n.username, n.application_name, n.client_addr, n.state
         LIMIT $4
         """;
 
-    public static Task<List<PoolRow>> GetNewestPoolsAsync(
-        NpgsqlDataSource dataSource, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
-        ReadAsync(dataSource, NewestPoolsSql, serverId, startUtc, endUtc, null, r => new PoolRow(
+    /// <summary>The pools to show: the newest run, or the newest answered one when no console of the newest run answered.</summary>
+    public static async Task<PoolsView> GetPoolsViewAsync(
+        NpgsqlDataSource dataSource, int serverId, string server, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    {
+        var newest = await PoolsAsync(dataSource, NewestPoolsSql, serverId, startUtc, endUtc, cancellationToken);
+        return NoConsoleAnswered(server, newest) is { } failure
+            ? new PoolsView(await PoolsAsync(dataSource, AnsweredPoolsSql, serverId, startUtc, endUtc, cancellationToken), failure)
+            : new PoolsView(newest, null);
+    }
+
+    private static Task<List<PoolRow>> PoolsAsync(
+        NpgsqlDataSource dataSource, string sql, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken) =>
+        ReadAsync(dataSource, sql, serverId, startUtc, endUtc, null, r => new PoolRow(
             Utc(r, 0), r.GetString(1), r.GetBoolean(2), Text(r, 3), Text(r, 4), Text(r, 5), Text(r, 6), Text(r, 7), Number(r, 8),
             Number(r, 9), Number(r, 10), Number(r, 11), Number(r, 12), Number(r, 13), Number(r, 14), Number(r, 15), Text(r, 16),
             r.IsDBNull(17) ? null : r.GetInt32(17), Number(r, 18), r.IsDBNull(19) ? null : r.GetBoolean(19)), cancellationToken);
@@ -277,7 +363,7 @@ public static class DarlingPgBouncerReader
     public static Task<List<ConsoleRow>> GetConsolesAsync(
         NpgsqlDataSource dataSource, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
         ReadAsync(dataSource, ConsolesSql, serverId, startUtc, endUtc, null, r => new ConsoleRow(
-            r.GetString(0), Text(r, 1), Text(r, 2), Text(r, 3), Number(r, 4), Number(r, 5), Number(r, 6), Utc(r, 7)), cancellationToken);
+            r.GetString(0), Text(r, 1), Text(r, 2), Text(r, 3), Number(r, 4), Number(r, 5), Number(r, 6), Utc(r, 7), r.GetBoolean(8)), cancellationToken);
 
     public static Task<List<WaitingPoint>> GetWaitingAsync(
         NpgsqlDataSource dataSource, int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default) =>
@@ -285,24 +371,35 @@ public static class DarlingPgBouncerReader
             dataSource, WaitingSql, serverId, startUtc, endUtc, (endUtc - startUtc).TotalSeconds / MaxWaitingPoints,
             r => new WaitingPoint(Utc(r, 0), r.GetInt64(1), Number(r, 2)), cancellationToken);
 
-    public static Task<List<TrafficRow>> GetTrafficAsync(
+    public static async Task<TrafficPage> GetTrafficAsync(
         NpgsqlDataSource dataSource, int serverId, DateTime startUtc, DateTime endUtc, int limit,
-        CancellationToken cancellationToken = default) =>
-        ReadAsync(dataSource, TrafficSql, serverId, startUtc, endUtc, limit, r => new TrafficRow(
-            r.GetString(0), Text(r, 1), Real(r, 2), Real(r, 3), Real(r, 4), Real(r, 5), Real(r, 6), Number(r, 7), Number(r, 8),
-            Number(r, 9)), cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        var rows = await ReadAsync(dataSource, TrafficSql, serverId, startUtc, endUtc, limit, r => (
+            Row: new TrafficRow(
+                r.GetString(0), Text(r, 1), Real(r, 2), Real(r, 3), Real(r, 4), Real(r, 5), Real(r, 6), Number(r, 7), Number(r, 8),
+                Number(r, 9)),
+            Total: r.GetInt64(10)), cancellationToken);
+
+        return new TrafficPage(rows.ConvertAll(x => x.Row), rows.Count == 0 ? 0 : rows[0].Total);
+    }
 
     public static async Task<ClientPage> GetClientsAsync(
         NpgsqlDataSource dataSource, int serverId, DateTime startUtc, DateTime endUtc, int limit,
         CancellationToken cancellationToken = default)
     {
         var rows = await ReadAsync(dataSource, ClientsSql, serverId, startUtc, endUtc, limit, r => (
-            Row: new ClientRow(
+            Row: r.IsDBNull(0) ? null : new ClientRow(
                 r.GetString(0), Text(r, 1), Text(r, 2), Text(r, 3), Text(r, 4), Text(r, 5), r.GetInt64(6), Number(r, 7),
                 r.GetBoolean(8)),
-            Total: Number(r, 9)), cancellationToken);
+            Groups: Number(r, 9) ?? 0,
+            Stored: Number(r, 10) ?? 0,
+            At: r.IsDBNull(11) ? (DateTime?)null : Utc(r, 11),
+            Cut: !r.IsDBNull(12) && r.GetBoolean(12)), cancellationToken);
 
-        return new ClientPage(rows.ConvertAll(x => x.Row), rows.Count == 0 ? 0 : rows[0].Total ?? 0);
+        return rows.Count == 0
+            ? new ClientPage([], 0)
+            : new ClientPage(rows.Select(x => x.Row).OfType<ClientRow>().ToList(), rows[0].Groups, rows[0].Stored, rows[0].At, rows[0].Cut);
     }
 
     private static async Task<List<T>> ReadAsync<T>(

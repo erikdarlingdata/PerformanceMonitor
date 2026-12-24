@@ -6,7 +6,7 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
-import { localTime } from "../../util.js";
+import { localTime, noteStrip } from "../../util.js";
 
 /* #12844: the PgBouncer in front of a PostgreSQL server, six panels over one get_pg_bouncer reply. */
 const DASH = "\u2014";
@@ -59,7 +59,25 @@ function byAddress(columns) {
   return (data) => (new Set(((data && data.consoles) || []).map((c) => c.address)).size > 1 ? [{ key: "address", label: "PgBouncer" }, ...columns] : columns);
 }
 
-const staleNote = (data) => (data && data.stale === true ? "Last read " + localTime(data.collected_at) + ", more than 5 minutes ago." : null);
+const joined = (...notes) => notes.filter(Boolean).join(" ") || null;
+const cutNote = (data, rowsKey, totalKey, what) => (data && data[totalKey] > (data[rowsKey] || []).length ? "Showing " + data[rowsKey].length + " of " + data[totalKey] + " " + what + "." : null);
+
+const poolsNote = (data) => joined(
+  data && data.stale === true ? "Last read " + localTime(data.collected_at) + ", more than 5 minutes ago." : data && data.newest_failure ? "Read " + localTime(data.collected_at) + "." : null,
+  cutNote(data, "pools", "pools_total", "pools, the most waiting first"));
+
+const trafficNote = (data) => joined(data && data.traffic_omitted && data.traffic_omitted.note, cutNote(data, "traffic", "traffic_total", "databases, the busiest first"));
+
+const clientsNote = (data) => (data && data.clients_collected_at ? joined(
+  (data.clients || []).length ? "Read " + localTime(data.clients_collected_at) + "." : null,
+  cutNote(data, "clients", "clients_total", "groups, the largest first"),
+  data.clients_truncated === true ? "Client counts are too low: PgBouncer has more clients than one read holds." : null) : null);
+
+/* The line above the panels when the newest run failed and the panels show older data. */
+export const pgBouncerIntro = {
+  when: (data) => !!(data && data.newest_failure),
+  strip: (data) => noteStrip({ noteShort: data.newest_failure.note }, data.newest_failure.message),
+};
 
 export function pgBouncerSpecs(ctx) {
   const chart = { viz: "line", rowsKey: "waiting", xKey: "time", span: 2, dataStartNote: true, subtitle: ctx.label, hideWhenNotCollected: true, emptyText: "No PgBouncer sample was stored in this window." };
@@ -70,11 +88,21 @@ export function pgBouncerSpecs(ctx) {
     table("PgBouncer Pools", "pools", PG_BOUNCER_POOL_COLUMNS, "No PgBouncer pool is stored.", {
       subtitle: "Waiting clients have sent a query and have no server connection yet.",
       columnsFrom: byAddress(PG_BOUNCER_POOL_COLUMNS),
-      noteFrom: staleNote,
+      noteFrom: poolsNote,
       noteQuiet: true,
     }),
-    table("PgBouncer Traffic", "traffic", PG_BOUNCER_TRAFFIC_COLUMNS, "No PgBouncer traffic sample is stored.", { columnsFrom: byAddress(PG_BOUNCER_TRAFFIC_COLUMNS) }),
-    table("PgBouncer Clients", "clients", PG_BOUNCER_CLIENT_COLUMNS, "No PgBouncer client is stored.", { columnsFrom: byAddress(PG_BOUNCER_CLIENT_COLUMNS) }),
+    table("PgBouncer Traffic", "traffic", PG_BOUNCER_TRAFFIC_COLUMNS, "No PgBouncer traffic sample is stored.", {
+      columnsFrom: byAddress(PG_BOUNCER_TRAFFIC_COLUMNS),
+      noteFrom: trafficNote,
+      noteQuiet: true,
+      noRowsFrom: (data) => (data && data.traffic_omitted && data.traffic_omitted.message) || null,
+    }),
+    table("PgBouncer Clients", "clients", PG_BOUNCER_CLIENT_COLUMNS, "No PgBouncer client list is stored.", {
+      columnsFrom: byAddress(PG_BOUNCER_CLIENT_COLUMNS),
+      noteFrom: clientsNote,
+      noteQuiet: true,
+      noRowsFrom: (data) => (data && data.clients_collected_at ? "No client was connected at " + localTime(data.clients_collected_at) + "." : null),
+    }),
     table("PgBouncer Console", "consoles", PG_BOUNCER_CONSOLE_COLUMNS, "No PgBouncer console is stored.", { noteFrom: (data) => (data && data.last_error) || null, noteQuiet: true }),
   ];
 }

@@ -854,18 +854,18 @@ LIMIT 1";
         return (await snapshot, await run, await history);
     }
 
-    /// <summary>Whether a PgBouncer address is stored for the server, and the newest pools run of the window (#12844).</summary>
-    public async Task<(bool HasAddress, List<DarlingPgBouncerReader.PoolRow> Newest)> GetPgBouncerPresenceAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
+    /// <summary>Whether a PgBouncer address is stored for the server, and the pools to show for the window (#12844).</summary>
+    public async Task<(bool HasAddress, DarlingPgBouncerReader.PoolsView Pools)> GetPgBouncerPresenceAsync(
+        int serverId, string server, DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default)
     {
         var address = DarlingPgBouncerReader.HasAddressAsync(_dataSource, serverId, cancellationToken);
-        var newest = DarlingPgBouncerReader.GetNewestPoolsAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);
+        var newest = DarlingPgBouncerReader.GetPoolsViewAsync(_dataSource, serverId, server, startUtc, endUtc, cancellationToken);
         await Task.WhenAll(address, newest);
         return (await address, await newest);
     }
 
     /// <summary>The other PgBouncer reads of the window (#12844), the same reads <c>get_pg_bouncer</c> serves.</summary>
-    public async Task<(List<DarlingPgBouncerReader.ConsoleRow> Consoles, List<DarlingPgBouncerReader.WaitingPoint> Waiting, List<DarlingPgBouncerReader.TrafficRow> Traffic, DarlingPgBouncerReader.ClientPage Clients, (string Status, string? Error)? Run)> GetPgBouncerAsync(
+    public async Task<(List<DarlingPgBouncerReader.ConsoleRow> Consoles, List<DarlingPgBouncerReader.WaitingPoint> Waiting, DarlingPgBouncerReader.TrafficPage Traffic, DarlingPgBouncerReader.ClientPage Clients, (string Status, string? Error)? Run)> GetPgBouncerAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default)
     {
         var consoles = DarlingPgBouncerReader.GetConsolesAsync(_dataSource, serverId, startUtc, endUtc, cancellationToken);

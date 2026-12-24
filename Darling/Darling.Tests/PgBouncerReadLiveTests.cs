@@ -142,6 +142,8 @@ public sealed class DarlingMcpPgBouncerToolsLiveTests
 
         var traffic = answer.GetProperty("traffic");
         Assert.Equal(2, traffic.GetArrayLength());
+        Assert.Equal(3, answer.GetProperty("traffic_total").GetInt64());
+        Assert.Equal(3, answer.GetProperty("clients_total").GetInt64());
         Assert.Equal(new[] { A, B }, Each(answer, "traffic", "address"));
         var busiest = traffic[0];
         Assert.Equal(10.0, busiest.GetProperty("queries_per_second").GetDouble());
@@ -191,7 +193,72 @@ public sealed class DarlingMcpPgBouncerToolsLiveTests
     });
 
     [Theory]
-    [InlineData(null, null, null, "not_collected", "Set pgbouncer_addresses")]
+    [InlineData("refused_login", "precondition")]
+    [InlineData("unreachable", "unavailable")]
+    public Task AFailedNewestRunKeepsTheWindowsDataAndSaysWhy(string failed, string status) => WithStoreAsync(A, async (postgres, c) =>
+    {
+        var now = DateTime.UtcNow;
+        await TotalAsync(c, now.AddMinutes(-3), A);
+        await PoolAsync(c, now.AddMinutes(-3), A, "one", 1, 4);
+        await StatsAsync(c, now.AddMinutes(-4), A, "one", 0);
+        await StatsAsync(c, now.AddMinutes(-3), A, "one", 600);
+        await TotalAsync(c, now.AddMinutes(-1), A, failed, "said so");
+
+        var answer = await ReadAsync(postgres);
+
+        Assert.Equal(status, answer.GetProperty("newest_failure").GetProperty("status").GetString());
+        Assert.Contains("said so", answer.GetProperty("newest_failure").GetProperty("message").GetString()!, StringComparison.Ordinal);
+        Assert.Equal(new[] { "4" }, Each(answer, "pools", "clients_waiting"));
+        Assert.Equal(new[] { "4" }, Each(answer, "waiting", "clients_waiting"));
+        Assert.Equal(new[] { "one" }, Each(answer, "traffic", "database"));
+        Assert.Equal(new[] { failed }, Each(answer, "consoles", "status"));
+    });
+
+    [Fact]
+    public Task AClientsRunWithNoClientReplacesTheOlderList() => WithStoreAsync(A, async (postgres, c) =>
+    {
+        var now = DateTime.UtcNow;
+        await TotalAsync(c, now.AddMinutes(-1), A);
+        await ClientAsync(c, now.AddMinutes(-20), "gone", 9);
+
+        var before = await ReadAsync(postgres);
+        await ClientAsync(c, now.AddMinutes(-10), "", 0);
+        var after = await ReadAsync(postgres);
+
+        Assert.Equal(new[] { "gone" }, Each(before, "clients", "application"));
+        Assert.Empty(Each(after, "clients", "application"));
+        var times = new[] { before, after }.Select(a => a.GetProperty("clients_collected_at").GetDateTimeOffset().UtcDateTime).ToArray();
+        Assert.Equal(10, (times[1] - times[0]).TotalMinutes, 0.1);
+        Assert.False(after.GetProperty("clients_truncated").GetBoolean());
+
+        await DarlingMcpTestData.ExecAsync(c, TestContext.Current.CancellationToken, "UPDATE collect.pg_pgbouncer_clients SET rows_cut = TRUE WHERE clients = $1", 0L);
+
+        Assert.True((await ReadAsync(postgres)).GetProperty("clients_truncated").GetBoolean());
+    });
+
+    [Fact]
+    public Task AnAddressWhoseProcessesShareAPortHasNoTraffic() => WithStoreAsync(A, async (postgres, c) =>
+    {
+        var last = DateTime.UtcNow.AddMinutes(-1);
+        foreach (var address in new[] { A, B })
+        {
+            await TotalAsync(c, last, address);
+            await StatsAsync(c, last.AddMinutes(-1), address, "one", 0);
+            await StatsAsync(c, last, address, "one", 600);
+        }
+
+        await DarlingMcpTestData.ExecAsync(
+            c, TestContext.Current.CancellationToken, "UPDATE collect.pg_pgbouncer_pools SET so_reuseport = TRUE WHERE pgbouncer_address = $1", A);
+
+        var answer = await ReadAsync(postgres);
+
+        Assert.Equal(new[] { B }, Each(answer, "traffic", "address"));
+        Assert.Equal(new[] { A }, answer.GetProperty("traffic_omitted").GetProperty("addresses").EnumerateArray().Select(e => e.GetString()));
+        Assert.Contains("so_reuseport", answer.GetProperty("traffic_omitted").GetProperty("message").GetString()!, StringComparison.Ordinal);
+    });
+
+    [Theory]
+    [InlineData(null, null, null, "not_collected", "Set pgBouncer in")]
     [InlineData(A, null, null, "unavailable", "address 1: said so")]
     [InlineData(A, "refused_login", "refused_login", "precondition", "stats_users")]
     [InlineData(A, "no_console", "no_console", "precondition", "not PgBouncer's admin console")]

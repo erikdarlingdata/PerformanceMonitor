@@ -84,6 +84,15 @@ public sealed class WebPgScreensTests
 
         Assert.Equal(Enumerable.Repeat<string?>("none", 6), Texts("bouncerShown"));
         Assert.Equal(new[] { "session, paused", "transaction" }, Texts("bouncerModes"));
+        var failed = Texts("bouncerFailed");
+        Assert.Equal(7, failed.Length);
+        Assert.Contains("failure line", failed[0], StringComparison.Ordinal);
+        Assert.Contains("failure detail", failed[0], StringComparison.Ordinal);
+        Assert.Contains("1 of 40", failed[3], StringComparison.Ordinal);
+        Assert.Contains("shared port", failed[4], StringComparison.Ordinal);
+        Assert.Contains("1 of 30", failed[4], StringComparison.Ordinal);
+        Assert.Contains("No client", failed[5], StringComparison.Ordinal);
+        Assert.Contains("counts", failed[5], StringComparison.Ordinal);
         Assert.Equal(new[] { "sev-Warning", null, null }, Texts("bouncerWaits"));
         Assert.Equal(new[] { "All other groups", "active" }, Texts("bouncerStates"));
         Assert.Equal(

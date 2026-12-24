@@ -71,7 +71,8 @@ public sealed class PgBouncerPoolsCollector : PgBouncerCollectorBase<PgBouncerPo
         string? BackendHost = null,
         int? BackendPort = null,
         long? PoolSize = null,
-        bool? Paused = null);
+        bool? Paused = null,
+        bool? SoReuseport = null);
 
     public override string Name => "pg_pgbouncer_pools";
 
@@ -100,6 +101,7 @@ public sealed class PgBouncerPoolsCollector : PgBouncerCollectorBase<PgBouncerPo
         new CollectorColumn("backend_port", CollectorColumnType.Integer),
         new CollectorColumn("pool_size", CollectorColumnType.BigInt),
         new CollectorColumn("paused", CollectorColumnType.Boolean),
+        new CollectorColumn("so_reuseport", CollectorColumnType.Boolean),
     };
 
     public override void WritePayload(Row row, ICollectorRowWriter writer, CollectorContext context)
@@ -127,7 +129,8 @@ public sealed class PgBouncerPoolsCollector : PgBouncerCollectorBase<PgBouncerPo
             .Value(row.BackendHost)
             .Value(row.BackendPort)
             .Value(row.PoolSize)
-            .Value(row.Paused);
+            .Value(row.Paused)
+            .Value(row.SoReuseport);
     }
 }
 
@@ -192,7 +195,8 @@ public sealed class PgBouncerStatsCollector : PgBouncerCollectorBase<PgBouncerSt
 
 /// <summary>
 /// Who is connected to PgBouncer: a row per state, database, user, application and client address for the largest groups of
-/// each address, plus one <c>is_other</c> row for the rest.
+/// each address, plus one <c>is_other</c> row for the rest. An address that answered with no client has one row of 0 clients.
+/// <c>rows_cut</c> is true when the console listed more clients than were read, so the counts are too low.
 /// </summary>
 public sealed class PgBouncerClientsCollector : PgBouncerCollectorBase<PgBouncerClientsCollector.Row>
 {
@@ -212,7 +216,8 @@ public sealed class PgBouncerClientsCollector : PgBouncerCollectorBase<PgBouncer
         string? ClientAddr,
         long Clients,
         long? MaxWaitUs,
-        long GroupsTotal);
+        long GroupsTotal,
+        bool RowsCut = false);
 
     public override string Name => "pg_pgbouncer_clients";
 
@@ -231,6 +236,7 @@ public sealed class PgBouncerClientsCollector : PgBouncerCollectorBase<PgBouncer
         new CollectorColumn("clients", CollectorColumnType.BigInt),
         new CollectorColumn("max_wait_us", CollectorColumnType.BigInt),
         new CollectorColumn("groups_total", CollectorColumnType.BigInt),
+        new CollectorColumn("rows_cut", CollectorColumnType.Boolean),
     };
 
     public override void WritePayload(Row row, ICollectorRowWriter writer, CollectorContext context)
@@ -245,6 +251,7 @@ public sealed class PgBouncerClientsCollector : PgBouncerCollectorBase<PgBouncer
             .Value(row.ClientAddr)
             .Value(row.Clients)
             .Value(row.MaxWaitUs)
-            .Value(row.GroupsTotal);
+            .Value(row.GroupsTotal)
+            .Value(row.RowsCut);
     }
 }
