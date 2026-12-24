@@ -11,7 +11,9 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net.Sockets;
 using System.Threading.Tasks;
+using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 using PerformanceMonitorLite.Windows;
@@ -24,6 +26,7 @@ namespace PerformanceMonitorLite.Tests;
 /// status line, in plain words: the server can't be reached, or the login was refused, or the list could not be read and the log
 /// has the details. A refused login with no database set is a failure, not a one-row list of master. The exception's own text stays out of the dialog, and no message box opens: the load runs on the test's
 /// thread, and a modal box there would stop the test from returning. The reader is replaced so no server is needed to fail.
+/// Save writes nothing until a load has succeeded (#13110).
 /// </summary>
 [InMemoryCredentials]
 [Collection("application-theme")]
@@ -87,6 +90,94 @@ public sealed class ExcludedDatabasesDialogLoadFailureTests
         Assert.False(ExcludedDatabasesDialog.CanFallBackToConnectedDatabase("MASTER"));
         Assert.False(ExcludedDatabasesDialog.CanFallBackToConnectedDatabase(""));
         Assert.False(ExcludedDatabasesDialog.CanFallBackToConnectedDatabase(null));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SaveAfterAFailedRead_LeavesTheSavedListAlone(bool xeSessionsMode)
+    {
+        var seen = SaveWith(xeSessionsMode, () => Task.FromException<List<string>>(new SocketException((int)SocketError.TimedOut)));
+
+        Assert.Equal(SavedNames, seen.OnServer);
+        Assert.Equal(SavedNames, seen.Reloaded);
+        Assert.False(seen.SaveEnabled);
+        Assert.EndsWith("Save is off, so the saved list is not changed.", seen.Status, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SaveBeforeTheReadFinishes_LeavesTheSavedListAlone(bool xeSessionsMode)
+    {
+        var unfinished = new TaskCompletionSource<List<string>>();
+
+        var seen = SaveWith(xeSessionsMode, () => unfinished.Task);
+
+        Assert.Equal(SavedNames, seen.OnServer);
+        Assert.Equal(SavedNames, seen.Reloaded);
+        Assert.False(seen.SaveEnabled);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SaveAfterAGoodRead_StoresTheTickedNames_AndKeepsAMissingOne(bool xeSessionsMode)
+    {
+        var seen = SaveWith(xeSessionsMode, () => Task.FromResult(new List<string> { "Sales", "Scratch", "Unticked" }), tick: "Sales");
+
+        Assert.True(seen.SaveEnabled);
+        Assert.Equal(new[] { "Sales", "Scratch", "Archive" }, seen.OnServer);
+        Assert.Equal(new[] { "Sales", "Scratch", "Archive" }, seen.Reloaded);
+    }
+
+    private static readonly string[] SavedNames = ["Archive", "Scratch"];
+
+    /// <summary>
+    /// Opens the dialog on a server saved with <see cref="SavedNames"/> and raises Click on Save. RaiseEvent reaches Save_Click on a
+    /// disabled button too. ShowDialog is needed because a window opened any other way refuses a DialogResult.
+    /// </summary>
+    private static (bool SaveEnabled, string Status, List<string> OnServer, List<string> Reloaded) SaveWith(
+        bool xeSessionsMode, Func<Task<List<string>>> read, string? tick = null)
+    {
+        var dir = DialogWalkTestHost.ScratchDir("ExcludedDbSave");
+        try
+        {
+            return StaTestThread.Run(() => DialogWalkTestHost.WithTheme(() =>
+            {
+                var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = "sql-reporting-02.corp.example", DisplayName = "Reporting replica", IsEnabled = true };
+                List<string> Edited(ServerConnection s) => xeSessionsMode ? s.XeSessionDatabases : s.ExcludedDatabases;
+                Edited(server).AddRange(SavedNames);
+                var manager = new ServerManager(dir);
+                manager.AddServer(server);
+                var dialog = new ExcludedDatabasesDialog(manager, server, xeSessionsMode) { DatabaseListReader = read };
+                var saveEnabled = false;
+                var status = string.Empty;
+                dialog.ContentRendered += (_, _) =>
+                {
+                    var save = (Button)dialog.FindName("SaveButton");
+                    saveEnabled = save.IsEnabled;
+                    status = ((TextBlock)dialog.FindName("StatusText")).Text;
+                    if (tick is not null)
+                    {
+                        ((ItemsControl)dialog.FindName("DatabasesItemsControl")).Items.Cast<DatabaseExclusionItem>().Single(i => i.Name == tick).IsExcluded = true;
+                    }
+
+                    save.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                    if (dialog.IsVisible)
+                    {
+                        dialog.Close();
+                    }
+                };
+                StaTestThread.PlaceOffScreen(dialog);
+                dialog.ShowDialog();
+                return (saveEnabled, status, Edited(server).ToList(), Edited(new ServerManager(dir).GetServerById(server.Id)!).ToList());
+            }));
+        }
+        finally
+        {
+            DialogWalkTestHost.Delete(dir);
+        }
     }
 
     /// <summary>Drives the real read path, with only the query replaced: the connection string, the fallback and the wording are the dialog's own.</summary>

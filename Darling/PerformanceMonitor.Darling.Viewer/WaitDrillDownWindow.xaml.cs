@@ -17,7 +17,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using PerformanceMonitor.Common;
 using PerformanceMonitor.Ui;
-using static PerformanceMonitor.Ui.WaitDrillDownHelper;
+using static PerformanceMonitor.Common.WaitDrillDownHelper;
 
 namespace PerformanceMonitor.Darling.Viewer;
 

@@ -210,7 +210,7 @@ function watchPlotWidth(host, draw, key, drawnW) {
  * spec: { points, xKey, series:[{key,label,color}], formatValue?, clampMax?, unit?, mode?, thresholds? }
  *   points     — array of row objects; each row[xKey] is a naive-UTC ISO string, each row[series.key] a number.
  *   clampMax   — cap the y-axis top at this value (percentage charts pass 100 so the domain never exceeds 100).
- *   unit       — a short y-axis unit caption ("%", "ms", "ms/s", ...).
+ *   unit       — a short y-axis unit caption ("%", "ms", "ms/sec", ...).
  *   mode       — "line" (default; plain polylines), "area" (each series filled to the baseline), "stacked"
  *                (series stacked on one another — the "parts of a whole over time" view; the y-domain is the
  *                per-bucket stack SUM), or "stacked-bar" (the same stack, drawn as a vertical bar per bucket
@@ -489,12 +489,12 @@ export function renderLineChart(spec) {
       scaleY2 = (v) => M.t + (1 - (v - s2.min) / (s2.max - s2.min)) * PLOT_H;
       for (let ti = 0; ti < s2.ticks.length; ti++) {
         const y = scaleY2(s2.ticks[ti]);
-        const label = svg("text", { x: plotRight + 8, y: y + 4, "text-anchor": "start", fill: normalizeColor(series2.color) });
+        const label = svg("text", { x: plotRight + 8, y: y + 4, "text-anchor": "start", style: "fill:" + normalizeColor(series2.color) });
         label.textContent = yLabels2[ti];
         axis.appendChild(label);
       }
       if (series2.unit && series2.unit !== "%" && !ticksCarryUnit(yLabels2)) {
-        axis.appendChild(unitCaption(series2.unit, plotRight + 8, "start", W, { fill: normalizeColor(series2.color) }, MENU_BTN_CLEAR_PX));
+        axis.appendChild(unitCaption(series2.unit, plotRight + 8, "start", W, { style: "fill:" + normalizeColor(series2.color) }, MENU_BTN_CLEAR_PX));
       }
     }
 
@@ -703,7 +703,7 @@ export function renderLineChart(spec) {
           const hit = svg("line", { class: "annotation-hit", x1: mx, y1: M.t, x2: mx, y2: M.t + PLOT_H });
           const title = svg("title");
           const lbl = ev.label == null || ev.label === "" ? "" : String(ev.label);
-          title.textContent = layer.displayName + (lbl ? " · " + lbl : "") + " · " + t.toLocaleString();
+          title.textContent = layer.displayName + (lbl ? ", " + lbl : "") + ", " + t.toLocaleString();
           hit.appendChild(title);
           g.appendChild(hit);
           drawn++;
@@ -954,7 +954,7 @@ export function renderBarChart(spec) {
       const track = svg("rect", { class: drillable ? "bar-track drillable" : "bar-track", x: barLeft, y, width: barW, height: rowH, rx: 3 });
       const bar = svg("rect", { class: drillable ? "bar drillable" : "bar", x: barLeft, y, width: w, height: rowH, rx: 3, fill: color });
       const title = svg("title");
-      title.textContent = (d.label == null || d.label === "" ? "—" : String(d.label)) + " · " + valueTexts[i] + (drillable ? " · click to filter" : "");
+      title.textContent = (d.label == null || d.label === "" ? "—" : String(d.label)) + ", " + valueTexts[i] + (drillable ? ", click to filter" : "");
       bar.appendChild(title);
       if (drillable) {
         const fire = () => onSelect(d.drill);
@@ -1036,7 +1036,7 @@ export function renderPieChart(spec) {
     const drillable = !!(onSelect && d.drill);
     const path = svg("path", { class: drillable ? "pie-slice drillable" : "pie-slice", d: donutArc(cx, cy, rOuter, rInner, angle, angle + sweep), fill: normalizeColor(d.color) });
     const title = svg("title");
-    title.textContent = `${d.label} · ${formatValue(d.value)} (${Math.round((d.value / total) * 100)}%)` + (drillable ? " · click to filter" : "");
+    title.textContent = `${d.label}, ${formatValue(d.value)} (${Math.round((d.value / total) * 100)}%)` + (drillable ? ", click to filter" : "");
     path.appendChild(title);
     if (drillable) path.addEventListener("click", () => onSelect(d.drill));
     root.appendChild(path);
@@ -1145,8 +1145,8 @@ export function renderScatterChart(spec) {
       const title = svg("title");
       title.textContent =
         (d.label == null || d.label === "" ? "—" : String(d.label)) +
-        " · " + formatX(Number(d.x)) + " · " + formatY(Number(d.y)) +
-        (drillable ? " · click to filter" : "");
+        ", " + formatX(Number(d.x)) + ", " + formatY(Number(d.y)) +
+        (drillable ? ", click to filter" : "");
       dot.appendChild(title);
       if (drillable) dot.addEventListener("click", () => onSelect(d.drill));
       root.appendChild(dot);

@@ -117,8 +117,8 @@ public sealed class WebPlainTextTests
 
         var page = Run([mcp], out _)[0];
 
-        /* The page also turns the collector's key into its display name, which the desktop text does not. */
-        Assert.Equal(reader.Replace("tempdb_stats", "Tempdb Stats", StringComparison.Ordinal), page);
+        /* The page also turns the collector's key into words, as CollectorWords does on the desktop's screens. */
+        Assert.Equal(reader.Replace("tempdb_stats", "tempdb Stats", StringComparison.Ordinal), page);
         Assert.DoesNotContain("Act on that sentence", page, StringComparison.Ordinal);
     }
 
@@ -339,7 +339,7 @@ public sealed class WebPlainTextTests
         Assert.DoesNotContain("narrow the bucket", o[0]);
         Assert.Contains("narrow the time range to see it", o[0]);
         Assert.DoesNotContain("wait_time_ms_per_second", o[1]);
-        Assert.StartsWith("Wait ms/s is recomputed", o[1]);
+        Assert.StartsWith("Wait ms/sec is recomputed", o[1]);
         Assert.StartsWith("Coll/s is recomputed", o[2]);
         Assert.DoesNotContain("top_application_name", o[3]);
         Assert.Contains("the top application, its connection count, the top host and its connection count are", o[3]);
@@ -353,13 +353,13 @@ public sealed class WebPlainTextTests
     [Fact]
     public void TheSystemHealthEventNames_AreSaidInWords_WithTheCountsPlural()
     {
-        /* Every event type the parser names, read from its public constants, so a seventh type fails here until the page says it in words. */
+        /* Every event type the parser names, read from its public constants, so a new type fails here until the page says it in words. */
         var types = typeof(SystemHealthParser)
             .GetFields(BindingFlags.Public | BindingFlags.Static)
             .Where(f => f.IsLiteral && f.FieldType == typeof(string) && f.Name.EndsWith("Event", StringComparison.Ordinal))
             .Select(f => (string)f.GetRawConstantValue()!)
             .ToArray();
-        Assert.Equal(6, types.Length);
+        Assert.Equal(11, types.Length);
         var inputs = types.SelectMany(t => new[]
         {
             $"1431 {t} event(s) were captured for SQL2025 in the last 24 hour(s) and none qualified.",
@@ -377,6 +377,11 @@ public sealed class WebPlainTextTests
                 SystemHealthParser.MemoryNodeOomEvent => "memory node out-of-memory",
                 SystemHealthParser.ErrorReportedEvent => "error",
                 SystemHealthParser.WaitInfoEvent => "wait",
+                SystemHealthParser.DeadlockedSchedulersEvent => "deadlocked schedulers",
+                SystemHealthParser.NonYieldingSchedulerEvent => "non-yielding scheduler",
+                SystemHealthParser.NonYieldingIocpEvent => "non-yielding IOCP listener",
+                SystemHealthParser.NonYieldingResourceMonitorEvent => "non-yielding resource monitor",
+                SystemHealthParser.StalledDispatcherEvent => "stalled dispatcher",
                 _ => throw new InvalidOperationException("an event type the page has no words for: " + types[i]),
             };
             Assert.StartsWith($"1431 {word} events were captured for SQL2025 in the last 24 hours", o[i * 3]);
@@ -540,6 +545,7 @@ public sealed class WebPlainTextTests
             /* A user's own get_ word is no tool and stays. */
             "Could not find dbo.get_orders; ask for get_pg_xmin_horizon again.",
             "Nothing to report.",
+            "The pg_io_stats collector did not run in this range, so nothing was watched.",
         ], out _);
         Assert.Equal("No findings in the requested time range. This does not show that analysis ran in this range.", o[0]);
         Assert.Equal("If a replica is supposed to be attached, check the Slots section of the Replication tab.", o[1]);
@@ -548,9 +554,11 @@ public sealed class WebPlainTextTests
         Assert.Equal("3 point-in-time fact(s) could still be read here.", o[4]);
         Assert.Equal("Could not find dbo.get_orders; ask for the Horizon Holders section of the Vacuum tab again.", o[5]);
         Assert.Equal("Nothing to report.", o[6]);
+        /* The words the desktop's CollectorWords uses. */
+        Assert.Equal("The I/O Stats collector did not run in this range, so nothing was watched.", o[7]);
         foreach (var line in o)
         {
-            Assert.DoesNotMatch(@"(analyze_server|audit_config|trace_flags|get_pg_replication_slots)", line);
+            Assert.DoesNotMatch(@"\b(analyze_server|audit_config|trace_flags|get_pg_replication_slots)\b", line);
         }
     }
 

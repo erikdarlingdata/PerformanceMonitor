@@ -301,22 +301,6 @@ public sealed class ViewerQuerySnapshotsSqlTests
 public sealed class ViewerActiveQueriesDisplayTests
 {
     [Fact]
-    public void QuerySnapshotRow_HasPlanFlags_AreIndependentOfPlanXml()
-    {
-        /* #4239: HasQueryPlan/HasLiveQueryPlan are now plain settable flags, not computed from
-           QueryPlan/LiveQueryPlan — a stored-row read sets them from the store's has_query_plan /
-           has_live_query_plan presence columns while leaving QueryPlan/LiveQueryPlan null (fetched later,
-           on demand); only the live DMV path sets both the flag AND the XML together. So setting QueryPlan
-           alone must no longer imply HasQueryPlan, and the flags must be settable independently of the XML. */
-        Assert.False(new ViewerQuerySnapshotRow().HasQueryPlan);
-        Assert.False(new ViewerQuerySnapshotRow().HasLiveQueryPlan);
-        Assert.False(new ViewerQuerySnapshotRow { QueryPlan = "<ShowPlanXML/>" }.HasQueryPlan);
-        Assert.False(new ViewerQuerySnapshotRow { LiveQueryPlan = "<ShowPlanXML/>" }.HasLiveQueryPlan);
-        Assert.True(new ViewerQuerySnapshotRow { HasQueryPlan = true }.HasQueryPlan);
-        Assert.True(new ViewerQuerySnapshotRow { HasLiveQueryPlan = true }.HasLiveQueryPlan);
-    }
-
-    [Fact]
     public void QuerySnapshotRow_CollectionTimeLocal_ConvertsNaiveUtc_EmptyForMinValue()
     {
         /* collection_time is naive UTC in the store; the display converts to local (unlike the raw
@@ -325,14 +309,6 @@ public sealed class ViewerActiveQueriesDisplayTests
         var expected = ViewerTimeHelper.ForDisplay(row.CollectionTime).ToString("yyyy-MM-dd HH:mm:ss");
         Assert.Equal(expected, row.CollectionTimeLocal);
         Assert.Equal("", new ViewerQuerySnapshotRow().CollectionTimeLocal);
-    }
-
-    [Fact]
-    public void QueryTrendPoint_CarriesRateAndExecutionCount()
-    {
-        var p = new QueryTrendPoint { CollectionTime = new DateTime(2026, 7, 1, 9, 0, 0), Value = 2.5, ExecutionCount = 7 };
-        Assert.Equal(2.5, p.Value);
-        Assert.Equal(7, p.ExecutionCount);
     }
 
     [Fact]

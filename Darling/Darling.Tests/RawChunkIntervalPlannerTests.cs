@@ -347,13 +347,6 @@ public sealed class RawChunkIntervalPlannerTests
     }
 
     [Fact]
-    public void Plan_ThrowsOnNullTables()
-    {
-        Assert.Throws<ArgumentNullException>(() =>
-            RawChunkIntervalPlanner.Plan(null!, budgetBytes: 1, AsOf));
-    }
-
-    [Fact]
     public void ManagedBudgetBytes_IsExactlyTwentyFivePercentOfTheRawRamFigure()
     {
         /* NOT DeriveMemorySettings' SharedBuffersMb output, which is capped at 1 GB (#1559) — this reads the

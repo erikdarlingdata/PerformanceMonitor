@@ -342,8 +342,8 @@ out.pageWiring = {
   queryDuration: panelRuns("Query Duration Trend"),
   executionsPerSecond: panelRuns("Executions per Second"),
   procedureDuration: panelRuns("Procedure Duration Trend"),
-  queryStrip: stripRuns("Query duration"),
-  procedureStrip: stripRuns("Procedure duration"),
+  queryStrip: stripRuns("Query Duration"),
+  procedureStrip: stripRuns("Procedure Duration"),
 };
 
 out.split = charts.splitAtGaps([0, 1, 2, 3, 4], [0, 1, 2, 100, 101], 10).map((r) => r.join(","));

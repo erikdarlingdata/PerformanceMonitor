@@ -72,7 +72,7 @@ public sealed class WebStatusTextsTests
         Assert.DoesNotContain("Current Active Queries", banner, StringComparison.Ordinal);
 
         /* The notice says why a seat that can edit still cannot do this, and where the script is. */
-        Assert.Contains("This seat can edit", notice, StringComparison.Ordinal);
+        Assert.Contains("Run live now is not available.", notice, StringComparison.Ordinal);
         Assert.Contains("postgres.webConnectionString", notice, StringComparison.Ordinal);
         Assert.Contains("provision-roles.sql", notice, StringComparison.Ordinal);
         Assert.Contains("GitHub repository", notice, StringComparison.Ordinal);
@@ -135,10 +135,11 @@ public sealed class WebStatusTextsTests
         /* #9117: the page's fixed first line told a reader of an Aurora writer to look at the Slots panel, advice the read itself drops there. */
         var run = Run();
         var aurora = run.GetProperty("replicasAurora").GetString()!;
-        Assert.StartsWith("No standby was streaming from", aurora, StringComparison.Ordinal);
-        Assert.Contains("Aurora readers use the shared storage volume", aurora, StringComparison.Ordinal);
+        /* #12805: the visible line is the panel's Aurora sentence, and the read's own answer is behind "More detail". */
+        Assert.StartsWith("No replica was connected in this window. Aurora readers use the shared storage volume", aurora, StringComparison.Ordinal);
+        Assert.Contains("More detail", aurora, StringComparison.Ordinal);
+        Assert.Contains("No standby was streaming from", aurora, StringComparison.Ordinal);
         Assert.DoesNotContain("Slots", aurora, StringComparison.Ordinal);
-        Assert.DoesNotContain("More detail", aurora, StringComparison.Ordinal);
 
         var stock = run.GetProperty("replicasStock").GetString()!;
         Assert.StartsWith("No replica was connected in this window. That is expected on a server with no replicas.", stock, StringComparison.Ordinal);

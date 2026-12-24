@@ -666,7 +666,7 @@ public sealed class DarlingWebNamedTokenTests
         { "POST", "/api/mcp-tokens" }, { "POST", "/api/mcp-tokens/0123456789abcdef/revoke" },
         // Alerting: rules, settings, routes, mute rules, dismiss
         { "POST", "/api/alerts" }, { "PUT", "/api/alerts/3" }, { "DELETE", "/api/alerts/3" }, { "POST", "/api/alerts/validate" }, { "POST", "/api/alerts/test" },
-        { "PUT", "/api/alert-settings/daily-report" }, { "PUT", "/api/alert-settings/database-protection" },
+        { "PUT", "/api/alert-settings/daily-report" }, { "PUT", "/api/alert-settings/database-protection" }, { "PUT", "/api/alert-settings" }, { "PUT", "/api/service-flags" },
         { "PUT", "/api/threshold-overrides" }, { "PUT", "/api/environment-profiles" },
         { "POST", "/api/notification-routes" }, { "PUT", "/api/notification-routes/2" }, { "DELETE", "/api/notification-routes/2" },
         { "POST", "/api/mute-rules" }, { "PATCH", "/api/mute-rules/abc" }, { "PUT", "/api/mute-rules/abc/enabled" }, { "DELETE", "/api/mute-rules/abc" },

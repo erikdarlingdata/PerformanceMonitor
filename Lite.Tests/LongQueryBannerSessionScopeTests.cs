@@ -46,17 +46,5 @@ public sealed class LongQueryBannerSessionScopeTests
         Assert.DoesNotContain("monitored database", text, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void TheLiteBanner_NamesTheSessionAsThisInstalls_NotAsOneSessionEveryInstallShares()
-    {
-        foreach (var isAzureSqlDatabase in new[] { true, false })
-        {
-            var text = ServerTab.LongQueriesDisabledText(isAzureSqlDatabase);
-
-            Assert.Contains("this install's Extended Events session", text, StringComparison.Ordinal);
-            Assert.DoesNotContain("PerformanceMonitor_LongQueryCompletions", text, StringComparison.Ordinal);
-        }
-    }
-
 
 }

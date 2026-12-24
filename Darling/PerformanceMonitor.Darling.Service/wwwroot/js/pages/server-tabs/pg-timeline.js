@@ -20,6 +20,7 @@
  * The alerts row is get_alert_history for this server (#12339), the engine-neutral alert log; each mark names the alert and its severity.
  */
 import { el, mount, axisTime, windowFromHours, readToolWithinKeptHistory, keptWindowStrip, emptyStrip, readErrorStrip } from "../../util.js";
+import { firstSentence } from "../../plain-text.js";
 import { clipToSpan, sharedDomain } from "../overview-strips.js";
 import { buildTimeline, brushWindow, TIMELINE_READ_PARAMS } from "./pg-timeline-model.js";
 import { gapThresholdMs, splitAtGaps, xTickIntervals } from "../../chart-gaps.js";
@@ -73,7 +74,7 @@ export function drawTimeline(model, domain, width, onBrush) {
 
   const sentence = (g, text, cx, cy, hover) => {
     const none = svg("text", { class: "strip-none", x: cx, y: cy, "text-anchor": "middle" });
-    none.textContent = clip(text, chars);
+    none.textContent = clip(text.length > chars ? firstSentence(text) : text, chars);
     const full = svg("title");
     full.textContent = hover || text;
     none.appendChild(full);
@@ -273,7 +274,7 @@ export function fillPgTimeline(body, server, ctx, tools) {
 
 /** The Timeline tab's one panel: the strips and marker rows for `server` (see fillPgTimeline). */
 export function pgTimelinePanel(server, ctx, tools) {
-  const { panel, body } = panelShell("PostgreSQL timeline", ctx.label + ", drag across the strips to see the top queries for that range", 2, tools.server, null, null, null, "line");
+  const { panel, body } = panelShell("PostgreSQL Timeline", "drag across a strip for its top queries", 2, tools.server, null, null, null, "line");
   fillPgTimeline(body, server, ctx, tools);
   return panel;
 }

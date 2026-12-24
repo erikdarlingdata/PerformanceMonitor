@@ -28,6 +28,9 @@ public partial class ExcludedDatabasesDialog : Window
     private readonly ServerConnection _server;
     private ObservableCollection<DatabaseExclusionItem> _items = new();
 
+    /// <summary>True once <see cref="_items"/> holds a finished load. Until then it is no list to save: it would replace the saved one (#13110).</summary>
+    private bool _loaded;
+
     /// <summary>Set when master could not be enumerated (an Azure server-firewall block, or a contained
     /// login without master rights) and the list fell back to just the connected database — the picker then
     /// shows an explanatory note instead of a raw error, mirroring the collectors' single-database
@@ -75,6 +78,8 @@ public partial class ExcludedDatabasesDialog : Window
 
     private async Task LoadAsync()
     {
+        _loaded = false;
+        SaveButton.IsEnabled = false;
         StatusText.Text = "Loading databases…";
         DatabasesItemsControl.ItemsSource = null;
         _masterUnreachableFellBackToConnectedDb = false;
@@ -122,12 +127,14 @@ public partial class ExcludedDatabasesDialog : Window
                 : _xeSessionsMode
                     ? $"{CountText.Plural(liveDatabases.Count, "database")} on this server, {existingExclusions.Count} on the list (none = every database)."
                     : $"{CountText.Plural(liveDatabases.Count, "database")} on this server, {existingExclusions.Count} currently excluded.";
+            _loaded = true;
+            SaveButton.IsEnabled = true;
         }
         catch (Exception ex)
         {
             /* One message, in the dialog's own status line: the exception's text goes to the log, not to the person. */
             AppLogger.Error("ExcludedDatabasesDialog", $"Could not read the database list from {_server.DisplayNameWithIntent}", ex);
-            StatusText.Text = LoadFailureText(_server.DisplayNameWithIntent, ex);
+            StatusText.Text = LoadFailureText(_server.DisplayNameWithIntent, ex) + " Save is off, so the saved list is not changed.";
         }
     }
 
@@ -251,6 +258,11 @@ ORDER BY d.name;", connection);
 
     private void Save_Click(object sender, RoutedEventArgs e)
     {
+        if (!_loaded)
+        {
+            return;
+        }
+
         try
         {
             var checkedNames = _items

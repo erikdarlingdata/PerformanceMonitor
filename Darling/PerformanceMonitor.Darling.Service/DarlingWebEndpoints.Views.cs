@@ -911,7 +911,7 @@ public static partial class DarlingWebEndpoints
             ["get_analysis_findings"] = R(CatAnalysis, "Persisted analysis findings for a server.", PServer(), PHours(24), PAsOf(), PLimit(MaxRowLimit), PBool("include_drilldown", false), PBool("full_text", true)),
 
             /* ── sessions (DarlingMcpSessionTools) ── */
-            ["get_active_queries"] = R(CatSessions, "Currently-active queries, optionally blocking-only.", PServer(), PHours(1), PDatabases(), PBool("blocking_only", false), PText("wait_type"), PLimit(50), PAsOf(), PText("tag"), PText("collection_time"), PBool("snapshots_only", false), PBool("include_monitor", false)),
+            ["get_active_queries"] = R(CatSessions, "Currently-active queries, optionally blocking-only.", PServer(), PHours(1), PDatabases(), PBool("blocking_only", false), PText("wait_type"), PLimit(50), PAsOf(), PText("tag"), PText("collection_time"), PBool("snapshots_only", false), PBool("include_monitor", false), PBool("related", false)),
             ["get_session_stats"] = R(CatSessions, "Session-level summary counters for a server.", PServer()),
             ["get_waiting_tasks"] = R(CatSessions, "Tasks currently waiting, with wait type and duration.", PServer(), PHours(1), PLimit(30), PDatabases(), PAsOf(), PBool("include_monitor", false)),
 
@@ -977,7 +977,7 @@ public static partial class DarlingWebEndpoints
             ["get_query_store_regressions"] = R(CatData, "Queries whose Query Store performance got WORSE vs their baseline.", PServer(), PHours(24), PDatabases(), PLimit(50), PBool("full_text", true), PAsOf()),
             ["get_query_store_clutter"] = R(CatData, "The Query Store CLUTTER view: per database the collector's read cost (how often and by how much it was the slowest fan-out item), plan churn (plans per query, arrivals per day, one-shot plans) and the options row, each with raw numbers and a decomposed verdict; ONE per-server overhead block (non-sleep QDS_* wait deltas with the excluded sleep waits named, and the Query Store memory clerk). Replicas excluded by architecture with the reason on the row; query_capture_mode (ALL / AUTO / CUSTOM / NONE) carried with capture_mode_known beside it, null meaning a capture older than the V137 rung rather than NONE. window_truncated says the raw tier did not hold the whole window. Composed from collected rows - no new query against the server.", PServer(), PHours(24), PLimit(DarlingMcpQueryStoreClutterTools.DefaultLimit), PBool("include_fleet_median", false), PAsOf(), PDatabases()),
             ["get_resource_use_by_tag"] = R(CatData, "Resource use rolled up by query tag, one section per source (plan cache, Query Store, procedures, blocking, deadlocks); sections are never summed. Omit the server for the fleet.", PServer(), PHours(24), PText("tag"), PLimit(DarlingMcpQueryTagRollupTools.DefaultLimit), PAsOf()),
-            ["get_query_store_query_history"] = R(CatData, "One Query Store query's executions, duration and CPU per plan over the window (requires database_name, query_id).", PReqText("database_name"), PReqInt("query_id"), PServer(), PHours(24), PAsOf()),
+            ["get_query_store_query_history"] = R(CatData, "One Query Store query's executions, duration and CPU per plan over the window (requires database_name, query_id); detail=snapshots lists every stored snapshot.", PReqText("database_name"), PReqInt("query_id"), PServer(), PHours(24), PAsOf(), PText("detail"), PLimit(McpHelpers.MaxTop), PInt("offset", 0)),
             ["get_query_store_hints"] = R(CatData, "Which Query Store hints are in place: one entry per hint in its database's newest capture, with the query, the hint text, its source, whether the engine records a failure (FAILING or NO_FAILURE) and the query text (database_name optional). SQL Server 2022 and later.", PServer(), PHours(24), PAsOf(), PDatabases()),
             ["get_forced_plans"] = R(CatData, "Whether each Query Store force works: one entry per plan forced in its database's newest capture, with a state (WORKING, NOT_EXERCISED, IGNORED, FAILING, UNKNOWN_PLAN_NOT_COLLECTED or REMOVED) and the evidence, listed FAILING first, then the forces still in effect, then REMOVED, then in database and plan order. state_counts_returned covers the listed forces only (database_name optional).", PServer(), PHours(24), PAsOf(), PDatabases()),
             ["get_plan_force_precheck"] = R(CatData, "Reads one Query Store plan before anyone forces it: verdict blocked (plan_not_found or plan_already_forced, a force that cannot work) or not_blocked (never safe), the warnings with stable codes for the agent's own instructions to weigh, what a person should read first, and the checks the store could not answer (requires database_name, query_id, plan_id; compare_plan_id optional).", PReqText("database_name"), PReqInt("query_id"), PReqInt("plan_id"), PInt("compare_plan_id"), PServer(), PHours(24), PAsOf()),
@@ -1103,6 +1103,8 @@ public static partial class DarlingWebEndpoints
             ["get_memory_pressure_events"] = R(CatMemoryGrants, "Memory-pressure events in the window.", PServer(), PHours(24), PAsOf()),
             ["get_resource_semaphore"] = R(CatMemoryGrants, "Resource-semaphore state over time.", PServer(), PHours(24), PAsOf()),
 
+            ["get_headroom_projection"] = R(CatMemoryGrants, "PerfCast's CPU headroom projection, limits and plan risk for one server.", PServer(), PInt("lookback_days", 28), PInt("lookahead_days", 28), PDouble("queries_multiplier", 1), PText("level_shift"), PBool("include_hours", false), PAsOf(), PInt("offset", 0)),
+
             /* ── object / index stats (DarlingMcpObjectStatsTools) ── */
             ["get_database_sizes"] = R(CatObjects, "Per-database size breakdown.", PServer(), PDatabases()),
             ["get_pvs_stats"] = R(CatObjects, "ADR persistent version store state per database, with an optional top-5 size trend.", PServer(), PInt("trend_hours_back", 0), PDatabases()),
@@ -1141,7 +1143,7 @@ public static partial class DarlingWebEndpoints
             ["get_health_parser_memory_broker"] = R(CatSystemHealth, "system_health: memory-broker ring-buffer entries.", PServer(), PHours(24), PLimit(50), PAsOf()),
             ["get_health_parser_memory_conditions"] = R(CatSystemHealth, "system_health: resource-monitor memory conditions.", PServer(), PHours(24), PLimit(50), PAsOf()),
             ["get_health_parser_memory_node_oom"] = R(CatSystemHealth, "system_health: per-node out-of-memory events.", PServer(), PHours(24), PLimit(50), PAsOf()),
-            ["get_health_parser_scheduler_issues"] = R(CatSystemHealth, "system_health: non-yielding scheduler issues.", PServer(), PHours(24), PLimit(50), PAsOf()),
+            ["get_health_parser_scheduler_issues"] = R(CatSystemHealth, "system_health: scheduler problems and CPU or memory warnings.", PServer(), PHours(24), PLimit(50), PAsOf()),
             ["get_health_parser_severe_errors"] = R(CatSystemHealth, "system_health: severe (sev >= 19) errors.", PServer(), PHours(24), PLimit(50), PAsOf(), PDatabases()),
             ["get_health_parser_significant_waits"] = R(CatSystemHealth, "system_health: individual 500 ms+ waits with their statement.", PServer(), PHours(24), PLimit(50), PAsOf()),
             ["get_health_parser_system_health"] = R(CatSystemHealth, "system_health: the raw parsed session records. chart=true answers one row per time bucket (mean CPU) across the whole window instead of the newest limit rows; bucket_minutes picks the width.", PServer(), PHours(24), PLimit(50), PAsOf(), PBool("chart", false), PInt("bucket_minutes")),
@@ -1848,7 +1850,7 @@ public static partial class DarlingWebEndpoints
     /// <summary>The bare-array list wire shape (no definition body), with <c>enabled</c> so the list can badge a paused rule and
     /// <c>last_fired</c> (#3360), the naive-UTC ISO-8601 instant the rule last fired (null when never). Shared with the MCP list surface
     /// through this builder and <see cref="CustomAlertRuleSummary"/>.</summary>
-    internal static JsonArray BuildRuleSummariesNode(IReadOnlyList<CustomAlertRuleSummary> rules)
+    internal static JsonArray BuildRuleSummariesNode(IReadOnlyList<CustomAlertRuleSummary> rules, IReadOnlyDictionary<long, int>? firing = null)
     {
         var array = new JsonArray();
         foreach (var rule in rules)
@@ -1866,6 +1868,9 @@ public static partial class DarlingWebEndpoints
                 ["expires_at_utc"] = CustomAlertExpiry.Format(rule.ExpiresAtUtc),
                 ["expired"] = rule.IsExpiredAt(DateTime.UtcNow),
             });
+            /* #12805: how many servers the rule is firing on, when the caller read the state rows; a rule with none is 0. */
+            if (firing is not null)
+                array[^1]!["firing_servers"] = firing.TryGetValue(rule.Id, out var servers) ? servers : 0;
         }
 
         return array;

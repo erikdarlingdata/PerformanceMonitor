@@ -19,7 +19,7 @@
  */
 
 import { FILTERED, readScope } from "./database-filter-reads.js";
-import { plainText, shortEmptyLine } from "./plain-text.js";
+import { plainText, shortEmptyLine, longEmptyLine, rangeCut } from "./plain-text.js";
 import { MEAN_ONLY_READS, TREND_POINT_READS, withPlotPoints } from "./trend-points.js";
 
 /* ─────────────────────────── DOM builders (textContent-only) ─────────────────────────── */
@@ -274,16 +274,20 @@ export function emptyStrip(message) {
 /**
  * #7410: an empty reply as the page shows it. When the reply names a setup step in its structured `hints` (shortEmptyLine) the strip
  * says one plain sentence and the tool's full text sits behind a click ("More detail", the native disclosure above). A reply with no
- * such field shows its text as emptyStrip always did. `line` (optional) is the sentence to use in place of the one built from `hints`.
+ * such field shows a short message whole and a long one as one sentence (longEmptyLine, #12805). `line` (optional) is the sentence to use in place of the one built from `hints`.
  */
 export function plainEmptyStrip(res, line) {
-  const short = line === undefined ? shortEmptyLine(res) : line;
+  const short = line === undefined ? shortEmptyLine(res) || longEmptyLine(res) : line;
   if (!short) return emptyStrip(res.message);
   const nodes = [localizeIsoText(short)];
   if (typeof res.message === "string" && res.message && res.message !== short) {
     nodes.push(disclosure("More detail", localizeIsoText(res.message), { title: "What the read said, in full" }));
   }
   return el("div", { class: "strip empty plain-empty" }, nodes);
+}
+/** #12805: a reply's own message as a strip, a long one shortened as plainEmptyStrip does. `fallback` is the page's sentence for a reply with none. */
+export function replyStrip(res, fallback) {
+  return res && res.message ? plainEmptyStrip(res) : emptyStrip(fallback);
 }
 
 /**
@@ -304,7 +308,7 @@ export function claimBlockedBy(res, desc) {
   if (own && said(own.state)) return own.state === "all_clear" ? null : said(own.note) || UNWATCHED_TEXT;
   const key = desc && desc.floorKey;
   const sources = [key ? getPath(body, key) : body, key ? getPath(hints, key) : null, hints];
-  const cut = sources.find((s) => s && typeof s === "object" && ((said(s.window_state) && s.window_state !== "all_clear") || s.window_truncated === true));
+  const cut = sources.find(rangeCut);
   const finding = status === "empty" && !message ? said(body.finding) : null;
   if (cut) {
     /* A finding that already carries the window sentence says more than the sentence alone. One without it can be the read's own all-clear. */
@@ -406,10 +410,33 @@ export function noValuesText(data) {
   return "No point in this period holds a value, so there is nothing to draw.";
 }
 
+/* #12805: long sentences a notice says short, by how each begins and ends. The whole note stays behind "More detail". */
+const RESTART_HEAD = "PostgreSQL restarted in this window, so Requested";
+const RESTART_SHORT = "PostgreSQL restarted in this window, so checkpoint details are blank.";
+const SHORT_NOTES = [
+  ["The window reaches further back than ", "so the older part of it was not read.", "Older data in this range was not read."],
+  [RESTART_HEAD, "across a restart.", RESTART_SHORT],
+  [RESTART_HEAD, "the same counters.", RESTART_SHORT],
+];
+
+function shortNote(text) {
+  if (typeof text !== "string") return text;
+  for (const [head, tail, short] of SHORT_NOTES) {
+    const from = text.indexOf(head);
+    const to = from < 0 ? -1 : text.indexOf(tail, from);
+    if (to >= 0) return text.slice(0, from) + short + text.slice(to + tail.length);
+  }
+  return text;
+}
+
 /** A non-fatal caveat about otherwise-good data (e.g. the #1665 partial-window notice). The sentence may be one the service
     wrote for an MCP caller (a width note, a truncation note), so it passes through plainText like every message (#5644 W8). */
 export function noticeStrip(message) {
-  return el("div", { class: "strip notice", role: "status" }, [startOfSentence(localizeIsoText(plainText(message)))]);
+  const text = startOfSentence(localizeIsoText(plainText(message)));
+  const short = shortNote(text);
+  if (short !== text) return noticeStripWithDetail(short, message);
+  /* A late data start is a routine fact, so it is the quiet caption. */
+  return el("div", { class: "strip notice", role: "status", ...(text.startsWith("Data starts ") ? { "data-quiet": "1" } : {}) }, [text]);
 }
 
 /**
@@ -475,9 +502,16 @@ export function chartNoteText(data, kind, readsNewestHours = false) {
   const width = bucketWidthText(data);
   if (!width) return null;
   if (width === "is one collection") return "Each point is one collection.";
-  const sentence = (kind === "level" ? "Each point " + width + " and is the average of the samples in it." : "Each point " + width + ".") +
-    (kind === "summed" ? " A bucket the window cuts short holds smaller counts; rates are true rates over the time the bucket covers." : "");
+  const sentence = kind === "level" ? "Each point " + width + " and is the average of the samples in it." : "Each point " + width + ".";
   return data.source === "hourly" && !readsNewestHours ? sentence + " " + HOURLY_TRAIL_TEXT : sentence;
+}
+
+/** #12805: the part of a summed chart's note the page keeps off the line, for the title; null for any other chart. */
+export function chartNoteDetail(data, kind) {
+  const width = bucketWidthText(data);
+  return kind === "summed" && width && width !== "is one collection"
+    ? "A bucket the window cuts short holds smaller counts; rates are true rates over the time the bucket covers."
+    : null;
 }
 
 /**
@@ -495,7 +529,12 @@ const HOURLY_TRAIL_TEXT = "The newest two or three hours are not in this chart y
  * `subject` is the lead ("History", "History for this query").
  */
 export function trendHeadNote(d, subject) {
-  const head = subject + " starts " + d.effective_hours_back + " hours back, not the " + d.hours_back + " the window asked for. ";
+  return subject + " starts " + d.effective_hours_back + " hours back.";
+}
+
+/** #12805: why trendHeadNote's history starts late, for the title. */
+export function trendHeadReason(d) {
+  const head = "Short of the " + d.hours_back + " hours asked for. ";
   if (d.start_older_than_tier === true) {
     const days = Number(d.tier_keeps_days);
     return head + "The earlier part has aged out of this tier" + (days > 0 ? ", which keeps " + days + (days === 1 ? " day" : " days") + " of data." : ".");
@@ -506,7 +545,7 @@ export function trendHeadNote(d, subject) {
 /** The note line under a chart for a trend read (see chartNoteText), or null when the read states no width. */
 export function chartNote(data, kind) {
   const text = chartNoteText(data, kind);
-  return text ? el("div", { class: "mp-metric-note", text }) : null;
+  return text ? el("div", { class: "mp-metric-note", text, title: chartNoteDetail(data, kind) }) : null;
 }
 
 /**
@@ -589,7 +628,8 @@ export const BLOCKING_SOURCES = ["blocked-process-report", SAMPLED_BLOCKING_SOUR
 export function sourceText(data, desc) {
   if (!desc || !desc.sourceKey) return null;
   const tag = getPath(data, desc.sourceKey);
-  return BLOCKING_SOURCES.includes(tag) ? "Source: " + tag : null;
+  if (!BLOCKING_SOURCES.includes(tag)) return null;
+  return "Source: " + (tag === SAMPLED_BLOCKING_SOURCE ? "DMV snapshots" : "blocked process reports");
 }
 
 /** The empty `.panel-source` span renderPanel puts after the subtitle of a panel that names a `sourceKey` (#7543). */
@@ -752,7 +792,7 @@ export function effectiveSpanText(hours) {
 }
 
 /**
- * #9116: "The heat map covers the last 4 days, not the whole time range." for a window-floor read that carries `effective_start` and the window's
+ * #9116: "The heat map covers only the last 4 days of the time range." for a window-floor read that carries `effective_start` and the window's
  * end under `desc.floorSpan.endKey`, as the Query Store clutter strips say it from `effective_hours_back`. Null when the descriptor names no
  * subject, or either instant is missing or unreadable, or the data starts at or after the window's end.
  */
@@ -763,7 +803,7 @@ function floorSpanLead(source, desc) {
   const end = parseUtc(source[named.endKey]);
   if (!start || !end) return null;
   const span = effectiveSpanText((end.getTime() - start.getTime()) / 3600000);
-  return span ? named.subject + " covers " + span + ", not the whole time range." : null;
+  return span ? named.subject + " covers only " + span + " of the time range." : null;
 }
 
 /**
@@ -779,7 +819,7 @@ function floorSpanLead(source, desc) {
  * not the window: the note then draws only over an `empty` answer, which is a claim about the window. A read that measures its own floor in a nested block (the Query Store clutter read's `window`) names it in
  * `floorKey`, and the fields are read from there instead of from the top level. A panel over one arm of a read whose arms can be cut at
  * different points (#9382: the Query Store clutter read's plan churn and wait arms) names it in `armSpan` ({ key, subject }): the strip says
- * "<subject> covers <that arm's span>, not the whole time range." from the arm's own `key` in the floor block, and a panel whose arm is not
+ * "<subject> covers only <that arm's span> of the time range." from the arm's own `key` in the floor block, and a panel whose arm is not
  * cut (the key is null) draws no strip, whatever the other arm's note says. The note is text, never markup (R4).
  */
 export function windowFloorStrip(data, desc, drawn = null) {
@@ -791,7 +831,7 @@ export function windowFloorStrip(data, desc, drawn = null) {
   const source = desc.floorKey ? getPath(data, desc.floorKey) : data;
   if (source && source.window_truncated === true && desc.armSpan && typeof desc.armSpan.key === "string" && typeof desc.armSpan.subject === "string") {
     const armSpan = effectiveSpanText(source[desc.armSpan.key]);
-    return armSpan ? noticeStrip(desc.armSpan.subject + " covers " + armSpan + ", not the whole time range.") : null;
+    return armSpan ? noticeStrip(desc.armSpan.subject + " covers only " + armSpan + " of the time range.") : null;
   }
   if (source && source.window_truncated === true) {
     /* #13022: the axis was trimmed, so the picture does not show that the range starts earlier. A duration trend's reply carries no note of its own. */
@@ -805,7 +845,7 @@ export function windowFloorStrip(data, desc, drawn = null) {
     /* #8929: a note written for an MCP caller says "covers effective_hours_back"; this page says the span the reply states. */
     const span = effectiveSpanText(source.effective_hours_back);
     if (!chart || desc.dataStartNote === true) {
-      if (span) return noticeStrip(note.replace(/\beffective_hours_back, not hours_back\b/g, span + ", not the whole time range").replace(/\beffective_hours_back\b/g, span));
+      if (span) return noticeStrip(note.replace(/\beffective_hours_back, not hours_back\b/g, "only " + span + " of the time range").replace(/\beffective_hours_back\b/g, span));
       /* #9116: a read that sends no `effective_hours_back` (the heat map's reply carries `effective_start` and `window_end`) names where its data starts in
          the same form, from those two instants, when the panel's descriptor says what to call itself (`floorSpan`). */
       const lead = floorSpanLead(source, desc);
@@ -826,14 +866,14 @@ export function windowFloorStrip(data, desc, drawn = null) {
 function chartStartText(source, picked) {
   const named = parseUtc(source.data_start_utc) || parseUtc(source.effective_start);
   const start = named ? Math.min(named.getTime(), picked.firstPoint) : NaN;
-  if (start > picked.windowStart) return dataStartText(...[start, picked.windowStart, picked.windowEnd].map((ms) => localTime(new Date(ms).toISOString())));
+  if (start > picked.windowStart) return dataStartText(localTime(new Date(start).toISOString()));
   const note = source.truncation_note;
   return typeof note === "string" && note.trim() ? note : null;
 }
 
-/** The sentence for data that starts inside the window, from three instants already in the page's clock. */
-function dataStartText(first, start, end) {
-  return "Partial window: this panel's data starts at " + first + ", after the window's start at " + start + ". It runs to " + end + ".";
+/** The sentence for data that starts inside the window, from an instant already in the page's clock. */
+function dataStartText(first) {
+  return "Data starts " + first;
 }
 
 /**
@@ -884,24 +924,22 @@ export function cappedReadNote(data, desc) {
   const total = Number(data.total_snapshots);
   const counts = shown > 0 && total > shown ? shown.toLocaleString() + " of " + total.toLocaleString() + " snapshots" : "rows";
   return {
-    text: "Partial window: this " + noun + " shows only the newest " + counts + ", back to " + localTime(oldest) + ", because it stops at its row limit.",
+    text: "Newest " + counts + " only, back to " + localTime(oldest),
     oldest,
   };
 }
 
 /**
- * The subtitle a row-capped panel gets in place of its window label (#5644 W12): "last 24 hours" over a page that reaches back
- * one hour claimed a window the data does not cover. Null when the panel is not a row-capped one (the label stays).
+ * True when a panel's read was row-capped (#5644 W12), so a window label in its heading is not true: "last 24 hours" over a page
+ * that reaches back one hour claims a window the data does not cover. The strip above the panel says how far back the rows go.
  */
-export function partialWindowSubtitle(data, desc) {
-  if (desc && desc.windowNote === false) return null;
+export function isPartialWindow(data, desc) {
+  if (desc && desc.windowNote === false) return false;
   if (data && typeof data === "object" && data.window_truncated === true) {
-    if (typeof data.oldest_shown_utc !== "string" || !parseUtc(data.oldest_shown_utc)) return null;
-    if (desc && desc.viz !== "table" && desc.viz !== "line") return null;
-    return "newest rows only, back to " + localTime(data.oldest_shown_utc);
+    if (typeof data.oldest_shown_utc !== "string" || !parseUtc(data.oldest_shown_utc)) return false;
+    return !desc || desc.viz === "table" || desc.viz === "line";
   }
-  const capped = cappedReadNote(data, desc);
-  return capped ? "newest rows only, back to " + localTime(capped.oldest) : null;
+  return cappedReadNote(data, desc) !== null;
 }
 
 /** The heading's `.panel-sub` span of a panel node, or null. */
@@ -920,12 +958,12 @@ function panelSubNode(panel) {
   return head ? find(head) : null;
 }
 
-/** Replaces the window label in a panel's heading (its `.panel-sub` span) when the read was row-capped. A no-op otherwise. */
+/** Clears the window label in a panel's heading (its `.panel-sub` span) when the read was row-capped (#12805: the strip above the
+    panel already says how far back the rows go, so the heading does not say it again). A no-op otherwise. */
 export function markPartialSubtitle(panel, data, desc) {
-  const text = partialWindowSubtitle(data, desc);
-  if (!text) return;
+  if (!isPartialWindow(data, desc)) return;
   const sub = panelSubNode(panel);
-  if (sub) sub.textContent = " " + text;
+  if (sub) sub.textContent = "";
 }
 
 /**
@@ -998,12 +1036,11 @@ export function windowNoteText(data) {
   const first = at(data.data_start_utc);
   if (start && end && oldest) {
     return (
-      "Partial window: this grid shows only the newest rows, back to " + oldest + ", because it stops at its row limit. " +
-      "The window you asked for runs from " + start + " to " + end + "."
+      "Newest rows only, back to " + oldest
     );
   }
   if (start && end && first) {
-    return dataStartText(first, start, end);
+    return dataStartText(first);
   }
 
   const effective = data.effective_start;
@@ -1569,6 +1606,12 @@ export function fmtStatusWord(v) {
   const word = v.trim();
   if (word.toLowerCase() === "ok") return "OK";
   return /^[a-z][a-z_ ]*$/.test(word) ? word[0].toUpperCase() + word.slice(1).replace(/_/g, " ") : word;
+}
+/** #12805: an alert row's Value or Threshold with the unit the desktop apps show: the reply's own text (AlertMetricClassifier), else one decimal. */
+export function alertValueText(a, key, bare) {
+  const text = a[key + "_text"];
+  if (typeof text === "string" && text) return text;
+  return isStateZero(a, key) ? "—" : bare ? bare(a[key]) : fmtNum(a[key], 1);
 }
 export function fmtBool(v) {
   return v === true ? "yes" : v === false ? "no" : "—";

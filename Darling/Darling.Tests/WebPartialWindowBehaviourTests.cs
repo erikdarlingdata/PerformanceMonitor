@@ -77,10 +77,10 @@ public sealed class WebPartialWindowBehaviourTests
     {
         var r = Run();
         const string Tail = "The window reaches further back than this server's raw query statistics retains (or this server has been monitored for less time than that), so the older part of it was not read.";
-        Assert.Equal("The heat map covers the last 4 days, not the whole time range. " + Tail, S(r, "heatmapFloor"));
-        Assert.Equal("The heat map covers the last 6 hours, not the whole time range. " + Tail, S(r, "heatmapFloorShortSpan"));
-        Assert.Equal(Tail, S(r, "heatmapNoSubject"));
-        Assert.Equal(Tail, S(r, "heatmapNoEnd"));
+        Assert.Equal("The heatmap covers only the last 4 days of the time range. Older data in this range was not read.More detailThe heatmap covers only the last 4 days of the time range. " + Tail, S(r, "heatmapFloor"));
+        Assert.Equal("The heatmap covers only the last 6 hours of the time range. Older data in this range was not read.More detailThe heatmap covers only the last 6 hours of the time range. " + Tail, S(r, "heatmapFloorShortSpan"));
+        Assert.Equal("Older data in this range was not read.More detail" + Tail, S(r, "heatmapNoSubject"));
+        Assert.Equal("Older data in this range was not read.More detail" + Tail, S(r, "heatmapNoEnd"));
         Assert.Null(S(r, "heatmapNotCut"));
     }
 
@@ -250,12 +250,11 @@ public sealed class WebPartialWindowBehaviourTests
     public void ACappedPanelsHeading_DropsItsWindowLabel_AndAnyOtherKeepsIt()
     {
         var r = Run();
-        var oldest = S(r, "oldestLocal")!;
-        Assert.Equal("newest rows only, back to " + oldest, S(r, "subtitleActive"));
-        Assert.Equal("newest rows only, back to " + oldest, S(r, "subtitleServer"));
-        Assert.Null(S(r, "subtitleDataStart"));
-        Assert.Null(S(r, "subtitleCovered"));
-        Assert.Equal("Active Queries newest rows only, back to " + oldest, S(r, "headingCapped"));
+        Assert.True(r.GetProperty("partialActive").GetBoolean());
+        Assert.True(r.GetProperty("partialServer").GetBoolean());
+        Assert.False(r.GetProperty("partialDataStart").GetBoolean());
+        Assert.False(r.GetProperty("partialCovered").GetBoolean());
+        Assert.Equal("Active Queries", S(r, "headingCapped"));
         Assert.Equal(" not the heading", S(r, "bodyUntouched"));
         Assert.Equal("Active Queries last 24 hours", S(r, "headingCovered"));
         Assert.Equal("No sub", S(r, "headingWithoutSub"));

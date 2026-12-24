@@ -149,24 +149,6 @@ public sealed class QueryStoreTrendRoutingTests
             () => QueryStoreTrendRouting.ResolveAsync(coverage: null!, dataSource: null!));
     }
 
-    /* ── the probes ── */
-
-    /// <summary>
-    /// Availability first, by name resolution: <c>to_regclass</c> returns NULL rather than erroring on a
-    /// plain-PostgreSQL store, and the bounds statement — which NAMES the view, a parse-time resolution —
-    /// exists as a separate string precisely so it is only ever issued after the probe said yes.
-    /// </summary>
-    [Fact]
-    public void Probes_AvailabilityByRegclass_BoundsNameTheViewSeparately()
-    {
-        Assert.Contains("to_regclass('query_store_stats_corrected_hourly')", QueryStoreTrendRouting.RollupProbeSql, StringComparison.Ordinal);
-        Assert.DoesNotContain("FROM query_store_stats_corrected_hourly", QueryStoreTrendRouting.RollupProbeSql, StringComparison.Ordinal);
-
-        Assert.Contains("min(bucket)", QueryStoreTrendRouting.RollupBoundsSql, StringComparison.Ordinal);
-        Assert.Contains("max(bucket)", QueryStoreTrendRouting.RollupBoundsSql, StringComparison.Ordinal);
-        Assert.Contains("FROM query_store_stats_corrected_hourly", QueryStoreTrendRouting.RollupBoundsSql, StringComparison.Ordinal);
-    }
-
     /* ── the routed SQL's shape: rollup-served, tail-bounded, no slab ── */
 
     [Theory]

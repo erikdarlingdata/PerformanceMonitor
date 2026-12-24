@@ -65,6 +65,31 @@ public sealed class MuteRulesBehaviourTests
     }
 
     [Fact]
+    public void ANewRule_EndsIn24Hours_AnEditedRuleKeepsItsOwnEnd_AndAClearedBoxMeansNever()
+    {
+        if (!TryRun("newRuleEnd", out var r)) return;
+
+        Assert.InRange(r.GetProperty("fresh").GetDouble(), 23.9, 24.0);
+        Assert.InRange(r.GetProperty("link").GetDouble(), 23.9, 24.0);
+        Assert.Equal("", r.GetProperty("edited").GetString());
+        Assert.False(r.GetProperty("cleared").TryGetProperty("expires_at_utc", out _));
+    }
+
+    [Fact]
+    public void TheMetricBox_SuggestsTheViewersNames()
+    {
+        if (!TryRun("metricChoices", out var r)) return;
+
+        Assert.Equal(
+            new[]
+            {
+                "Blocking Detected", "Blocking Wait Time", "Deadlocks Detected", "High CPU", "Capacity at ceiling", "Poison Wait",
+                "Runnable Queue", "Client Timeouts", "Long-Running Query", "tempdb Space", "Volume Free Space", "Long-Running Job",
+            },
+            r.GetProperty("choices").EnumerateArray().Select(c => c.GetString()!));
+    }
+
+    [Fact]
     public void APatchCarriesOnlyTheChangedFields_AndNeverEnabled()
     {
         if (!TryRun("patch", out var r)) return;
