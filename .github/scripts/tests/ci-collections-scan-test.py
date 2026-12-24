@@ -223,8 +223,8 @@ def make_mirror(root):
         os.makedirs(os.path.join(root, folder))
         with open(os.path.join(root, folder, name), "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
-    # #10820: Lite.Tests links a [Collection] class in from a folder that is neither test tree, as it links WpfExitSwitchTests in from
-    # Darling.Tests and the UI smoke walk's guards in from tools/. The project file writes its separators as backslashes.
+    # #10820: Lite.Tests links a [Collection] class in from a folder that is neither test tree, as it links
+    # the UI smoke walk's guards in from tools/. The project file writes its separators as backslashes.
     os.makedirs(os.path.join(root, "tools", "linked"))
     with open(os.path.join(root, "tools", "linked", "LinkedTiming.cs"), "w", encoding="utf-8", newline="\n") as f:
         f.write('[Collection("timing")] // the exit time is a clock; the timing collection runs alone.\npublic sealed class LinkedTimingTests\n{\n}\n')

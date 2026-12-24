@@ -1239,7 +1239,7 @@ public sealed class ProcedurePlanLocatorLiveTests
 
         public static async Task<Rig> OpenAsync(CancellationToken ct)
         {
-            var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+            var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
             var connection = new NpgsqlConnection(scratch.ConnectionString);
             await connection.OpenAsync(ct);
             await PgMigrations.MigrateAsync(connection, ct);

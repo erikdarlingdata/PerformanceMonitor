@@ -322,9 +322,10 @@ public sealed partial class ViewerDataService
                    length stays the denominator. */
                 CASE WHEN date_trunc('second', MAX(interval_end_time_utc)) > date_trunc('second', timezone('UTC', now()))
                      THEN extract(epoch FROM (date_trunc('second', MAX(snapshot_time)) - date_trunc('second', point_time)))
-                END AS open_covered_seconds
+                END AS open_covered_seconds,
+                /* On every point, so the range is read once. */
+                bool_or(bool_or(snapshot_time IS NULL)) OVER () AS has_legacy
             FROM placed
-            WHERE point_time < $3
             GROUP BY point_time
         ),
         rated AS
@@ -340,15 +341,17 @@ public sealed partial class ViewerDataService
                      THEN CASE WHEN open_covered_seconds >= 60 THEN open_covered_seconds END
                      ELSE interval_seconds
                 END AS interval_seconds,
-                CASE WHEN open_covered_seconds < interval_seconds THEN open_covered_seconds END AS covered_seconds
+                CASE WHEN open_covered_seconds < interval_seconds THEN open_covered_seconds END AS covered_seconds,
+                has_legacy
             FROM raw
         )
         SELECT
             point_time AS collection_time,
             CASE WHEN interval_seconds > 0 THEN total_duration_ms / interval_seconds END AS duration_ms_per_second,
             CASE WHEN interval_seconds > 0 THEN CAST(total_executions AS DOUBLE PRECISION) / interval_seconds END AS executions_per_second,
-            EXISTS (SELECT 1 FROM placed WHERE snapshot_time IS NULL) AS has_legacy
+            has_legacy
         FROM rated
+        WHERE point_time < $3
         ORDER BY point_time
         """;
 

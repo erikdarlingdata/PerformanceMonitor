@@ -107,7 +107,7 @@ public sealed class DarlingFleetReaderSqlTests
         Assert.Contains(source, sql, StringComparison.Ordinal);
         Assert.Contains("WHERE server_id = s.server_id", sql, StringComparison.Ordinal);
         /* collection_time leads for the frame AND the cost; on the CPU read sample_time is the within-batch
-           tiebreak — LatestCpuReadShapeSqlTests carries the frame half. The LIMIT belongs to the probe. */
+           tiebreak. The LIMIT belongs to the probe. */
         Assert.Matches(Regex.Escape(ordering) + @"\s+LIMIT 1\s+\) AS latest", sql);
         Assert.Contains("WHERE s.is_enabled", sql, StringComparison.Ordinal);
         Assert.Contains(DarlingFleetReader.SqlServerCollectedTargetSql, sql, StringComparison.Ordinal);

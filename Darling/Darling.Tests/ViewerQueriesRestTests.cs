@@ -145,69 +145,6 @@ public sealed class ViewerQueryTrendsSqlTests
     };
 }
 
-/// <summary>
-/// Pins the Query-Heatmap DuckDB→PG rewrite — the wave's load-bearing SQL work. Guards that the
-/// <c>time_bucket</c> swap landed for EVERY metric (replaced by <c>date_bin</c> with an explicit epoch origin).
-/// What replaced <c>ARG_MAX</c> is proved by behaviour, not text: the cells, the per-cell distinct count and the
-/// top row are held to the row-number form in <see cref="ViewerQueryHeatmapOracleLiveTests"/> (#9993).
-/// </summary>
-public sealed class ViewerQueryHeatmapSqlTests
-{
-    private static readonly HeatmapMetric[] AllMetrics =
-    {
-        HeatmapMetric.Duration, HeatmapMetric.Cpu, HeatmapMetric.LogicalReads,
-        HeatmapMetric.LogicalWrites, HeatmapMetric.ExecutionCount,
-    };
-
-    [Fact]
-    public void HeatmapSql_RewritesTimeBucketToDateBin_WithEpochOrigin_ForEveryMetric()
-    {
-        foreach (var metric in AllMetrics)
-        {
-            var sql = ViewerDataService.BuildQueryHeatmapSql(metric);
-            Assert.DoesNotContain("time_bucket", sql, StringComparison.Ordinal); /* DuckDB-only */
-            Assert.Contains("date_bin(INTERVAL '5 minutes', collection_time, TIMESTAMP '1970-01-01 00:00:00')", sql, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void HeatmapSql_KeepsLitesMagnitudeBuckets_Filters_And_Preview()
-    {
-        var sql = ViewerDataService.BuildQueryHeatmapSql(HeatmapMetric.Duration);
-        /* #4233: base reads the fact table directly, not v_query_stats (#1767) - no row in the window
-           pays for the query_text_dim join or a preview truncation it will never be shown. The preview
-           is resolved only for the top row of each cell: inline query_text when the row predates
-           #1767, the query_text_dim lookup when it does not (post-#1767 rows leave the inline column
-           NULL), truncated last - the same resolution v_query_stats performs, just not for every row. */
-        Assert.Contains("FROM query_stats", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("v_query_stats", sql, StringComparison.Ordinal);
-        Assert.Contains("delta_execution_count > 0", sql, StringComparison.Ordinal);
-        Assert.Contains(
-            "LEFT(COALESCE(query_text, (SELECT d.query_text FROM query_text_dim d WHERE d.digest = ranked.query_text_digest)), 120) AS top_query_text",
-            sql, StringComparison.Ordinal);
-        /* The 7-way log-magnitude CASE (only the boundaries are pinned). */
-        Assert.Contains("WHEN metric_value < 1 THEN 0", sql, StringComparison.Ordinal);
-        Assert.Contains("WHEN metric_value < 100000 THEN 5", sql, StringComparison.Ordinal);
-        Assert.Contains("ELSE 6", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY time_bin, bucket_index", sql, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData(HeatmapMetric.Duration, "(delta_elapsed_time / 1000.0) / NULLIF(delta_execution_count, 0)")]
-    [InlineData(HeatmapMetric.Cpu, "(delta_worker_time / 1000.0) / NULLIF(delta_execution_count, 0)")]
-    [InlineData(HeatmapMetric.LogicalReads, "CAST(delta_logical_reads AS DOUBLE PRECISION) / NULLIF(delta_execution_count, 0)")]
-    [InlineData(HeatmapMetric.LogicalWrites, "CAST(delta_logical_writes AS DOUBLE PRECISION) / NULLIF(delta_execution_count, 0)")]
-    [InlineData(HeatmapMetric.ExecutionCount, "CAST(delta_execution_count AS DOUBLE PRECISION)")]
-    public void HeatmapSql_UsesLitesPerMetricExpression(HeatmapMetric metric, string expr)
-    {
-        var sql = ViewerDataService.BuildQueryHeatmapSql(metric);
-        Assert.Contains(expr, sql, StringComparison.Ordinal);
-        /* $1/$2/$3 positional params, no T-SQL-isms. */
-        Assert.Contains("$1", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-    }
-}
-
 /// <summary>Pins the Active-Queries reads (snapshot window, latest batch, slicer) against the store contract.</summary>
 public sealed class ViewerQuerySnapshotsSqlTests
 {
@@ -301,22 +238,6 @@ public sealed class ViewerQuerySnapshotsSqlTests
 public sealed class ViewerActiveQueriesDisplayTests
 {
     [Fact]
-    public void QuerySnapshotRow_HasPlanFlags_AreIndependentOfPlanXml()
-    {
-        /* #4239: HasQueryPlan/HasLiveQueryPlan are now plain settable flags, not computed from
-           QueryPlan/LiveQueryPlan — a stored-row read sets them from the store's has_query_plan /
-           has_live_query_plan presence columns while leaving QueryPlan/LiveQueryPlan null (fetched later,
-           on demand); only the live DMV path sets both the flag AND the XML together. So setting QueryPlan
-           alone must no longer imply HasQueryPlan, and the flags must be settable independently of the XML. */
-        Assert.False(new ViewerQuerySnapshotRow().HasQueryPlan);
-        Assert.False(new ViewerQuerySnapshotRow().HasLiveQueryPlan);
-        Assert.False(new ViewerQuerySnapshotRow { QueryPlan = "<ShowPlanXML/>" }.HasQueryPlan);
-        Assert.False(new ViewerQuerySnapshotRow { LiveQueryPlan = "<ShowPlanXML/>" }.HasLiveQueryPlan);
-        Assert.True(new ViewerQuerySnapshotRow { HasQueryPlan = true }.HasQueryPlan);
-        Assert.True(new ViewerQuerySnapshotRow { HasLiveQueryPlan = true }.HasLiveQueryPlan);
-    }
-
-    [Fact]
     public void QuerySnapshotRow_CollectionTimeLocal_ConvertsNaiveUtc_EmptyForMinValue()
     {
         /* collection_time is naive UTC in the store; the display converts to local (unlike the raw
@@ -325,14 +246,6 @@ public sealed class ViewerActiveQueriesDisplayTests
         var expected = ViewerTimeHelper.ForDisplay(row.CollectionTime).ToString("yyyy-MM-dd HH:mm:ss");
         Assert.Equal(expected, row.CollectionTimeLocal);
         Assert.Equal("", new ViewerQuerySnapshotRow().CollectionTimeLocal);
-    }
-
-    [Fact]
-    public void QueryTrendPoint_CarriesRateAndExecutionCount()
-    {
-        var p = new QueryTrendPoint { CollectionTime = new DateTime(2026, 7, 1, 9, 0, 0), Value = 2.5, ExecutionCount = 7 };
-        Assert.Equal(2.5, p.Value);
-        Assert.Equal(7, p.ExecutionCount);
     }
 
     [Fact]

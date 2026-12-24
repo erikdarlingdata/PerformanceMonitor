@@ -92,7 +92,7 @@ SELECT (SELECT coalesce(max(request_alert_id), 0) FROM investigation_request_ale
        $1, $2, $3, $4, k.key, $6, $7, $8, $9, $10
 FROM (SELECT unnest($5::VARCHAR[]) AS key) AS k";
 
-    /* InvestigationDuckDbSpikeTests (a): a NULL once_key never conflicts, and a repeated key inserts nothing, so Darling's
+    /* A NULL once_key never conflicts, and a repeated key inserts nothing, so Darling's
        partial-index arbiter (WHERE once_key IS NOT NULL) is not needed. */
     internal const string JournalSql = @"
 INSERT INTO investigation_journal (journal_id, event_time, request_id, route_id, server_id, event, actor, reason, detail, once_key)
@@ -429,7 +429,7 @@ SELECT request_id FROM investigation_requests WHERE state NOT IN ('open', 'claim
 
     private DateTime Now() => Micro(_utcNow());
 
-    /// <summary>A time as DuckDB keeps it: UTC, truncated to the microsecond (InvestigationDuckDbSpikeTests (d)).</summary>
+    /// <summary>A time as DuckDB keeps it: UTC, truncated to the microsecond.</summary>
     internal static DateTime Micro(DateTime value)
     {
         var utc = DateTime.SpecifyKind(value, DateTimeKind.Utc);

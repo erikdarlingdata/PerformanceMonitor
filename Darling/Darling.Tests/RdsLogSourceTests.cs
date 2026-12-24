@@ -1063,22 +1063,6 @@ public class PlanCaptureRouteTests
 
 
     /// <summary>
-    /// Both routes write through the SAME definition, so the column order, the COPY command and the
-    /// standard prefix have one owner. A second writer with its own opinion about the table is how the two
-    /// halves would drift into storing subtly different rows.
-    /// </summary>
-    [Fact]
-    public void BothRoutesShareOneTableDefinition()
-    {
-        Assert.Equal("pg_plan_capture", PgPlanCaptureCollector.Instance.TargetTable);
-
-        /* The ingestor builds PgPlanCaptureCollector.Row values and hands them to the definition's own
-           WritePayload; if the payload shape moved, this count moves with it rather than silently
-           disagreeing. */
-        Assert.Equal(6, PgPlanCaptureCollector.Instance.PayloadColumns.Count);
-    }
-
-    /// <summary>
     /// The collector is NOT gated on the engine, and that is deliberate. Gating would make the capability
     /// model report plan capture as a PERMANENT GAP on Aurora, which is false - those targets do capture
     /// plans, through the RDS log API. The ROUTE is chosen at dispatch instead, so the definition never

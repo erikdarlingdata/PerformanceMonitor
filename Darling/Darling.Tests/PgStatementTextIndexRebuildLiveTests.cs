@@ -109,7 +109,7 @@ VALUES (1, 1, 'SELECT 1', timestamp '2026-01-01', timestamp '2026-01-01'), (1, 2
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var store = await OpenStoreAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await SeedServersAsync(store, 2, ct);
@@ -137,7 +137,7 @@ VALUES (1, 1, 'SELECT 1', timestamp '2026-01-01', timestamp '2026-01-01'), (1, 2
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var store = await OpenStoreAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await SeedServersAsync(store, 2, ct);
@@ -176,7 +176,7 @@ VALUES (1, 1, 'SELECT 1', timestamp '2026-01-01', timestamp '2026-01-01'), (1, 2
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var store = await OpenStoreAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await SeedServersAsync(store, 2, ct);
@@ -199,7 +199,7 @@ VALUES (1, 1, 'SELECT 1', timestamp '2026-01-01', timestamp '2026-01-01'), (1, 2
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var store = await OpenStoreAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await SeedServersAsync(store, 2, ct);
@@ -220,7 +220,7 @@ VALUES (1, 1, 'SELECT 1', timestamp '2026-01-01', timestamp '2026-01-01'), (1, 2
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var store = await OpenStoreAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await SeedServersAsync(store, 1, ct);
@@ -245,7 +245,7 @@ VALUES (1, 1, 'SELECT 1', timestamp '2026-01-01', timestamp '2026-01-01'), (1, 2
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var store = await OpenStoreAsync(scratch, ct);
         await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
         await SeedServersAsync(store, 1, ct);
@@ -292,7 +292,7 @@ VALUES (1, 1, 'SELECT 1', timestamp '2026-01-01', timestamp '2026-01-01'), (1, 2
     {
         Assert.SkipWhen(string.IsNullOrEmpty(BaseConnectionString), SkipText);
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(BaseConnectionString!, ct);
         await using var store = await OpenStoreAsync(scratch, ct);
         await using var holder = new NpgsqlConnection(scratch.ConnectionString);
         await holder.OpenAsync(ct);

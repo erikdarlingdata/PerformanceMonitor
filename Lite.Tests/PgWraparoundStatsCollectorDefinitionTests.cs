@@ -107,9 +107,8 @@ public class PgWraparoundStatsCollectorDefinitionTests
     /// row reads fine despite <c>datallowconn = false</c> (verified on live Aurora 17.7).</para>
     /// <para>The per-database enumeration in <c>ITargetProvider.BuildDatabaseListPlan</c> DOES exclude
     /// templates, and must: it opens a connection per database and template0 refuses them. Two queries, two
-    /// correct answers — so do NOT "fix" the inconsistency by aligning them. That counterpart is pinned by
-    /// <c>Darling.Tests.TargetProviderTests.PostgresDatabaseList_SkipsTemplatesAndClosedDatabases</c>;
-    /// it cannot be asserted here because the provider lives in the Darling service project.</para>
+    /// correct answers — so do NOT "fix" the inconsistency by aligning them. <c>PostgresDatabaseListScreenLivePostgresTests</c>
+    /// in Darling.Tests covers that counterpart.</para>
     /// </summary>
     [Fact]
     public void ReadsTheSharedCatalogAndIncludesTemplates()

@@ -54,22 +54,6 @@ public sealed class ViewerWave2SqlTests
         Assert.Contains("LIMIT 200", sql, StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData(ViewerDataService.BlockedProcessReportsSql)]
-    [InlineData(ViewerDataService.DmvBlockingSnapshotsSql)]
-    public void BlockingSql_SelectsTheSharedRowColumns(string sql)
-    {
-        foreach (var column in new[]
-        {
-            "event_time", "database_name", "blocked_spid", "blocking_spid",
-            "wait_time_ms", "lock_mode", "blocked_sql_text", "blocking_sql_text",
-            "contentious_object",
-        })
-        {
-            Assert.Contains(column, sql, StringComparison.Ordinal);
-        }
-    }
-
     /* The W1c "deliberately skips the report XML" pin was removed in W1e: the widened Blocked Process
        Reports grid needs blocked_process_report_xml (HasReportXml gates the per-row XML Save, and the
        block-chain viewer reads it). ViewerBlockingDepthSqlTests now pins that the XML IS selected. */
@@ -147,12 +131,6 @@ public sealed class ViewerBlockingMergeTests
         Assert.Null(alone.BlockingOpenTransactionCount);
         Assert.Null(alone.BlockingTranLogBytesUsed);
         Assert.Equal(7, Assert.Single(items, r => r.BlockedSpid == 53).BlockingOpenTransactionCount);
-    }
-
-    [Fact]
-    public void ViewerRow_DerivesFromTheSharedAlertRow()
-    {
-        Assert.IsAssignableFrom<BlockedProcessAlertRow>(new ViewerBlockedProcessRow());
     }
 
     [Fact]

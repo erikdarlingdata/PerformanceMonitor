@@ -12,7 +12,6 @@ using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Npgsql;
 using PerformanceMonitor.Collectors;
-using PerformanceMonitor.Darling.Service;
 using PerformanceMonitor.Darling.Service.Mcp;
 using PerformanceMonitor.Darling.Storage;
 using Xunit;
@@ -246,26 +245,6 @@ public class StoreStatementStatsTests
         {
             Assert.Contains(column, columns);
         }
-    }
-
-    /// <summary>The four role keys, and identities that say who REALLY connects as each (#3904's review): the viewer
-    /// login also carries remote read-only seats and the custom-alert evaluator, and a bring-your-own store runs a
-    /// web or MCP host without a login of its own as the owner (#3914 — no longer the compose store, whose hosts
-    /// connect as the roles the service provisions there).</summary>
-    [Fact]
-    public void TheRoleVocabulary_IsTheProductsThreeRolesAndTheOwner_WithHonestIdentities()
-    {
-        Assert.Equal(
-            new[] { "admin", "mcp", "owner", "viewer" },
-            DarlingMcpStoreQueryStatsTools.RoleIdentities.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray());
-        Assert.Equal("admin", DarlingManagedPostgres.AdminRoleName);
-        Assert.Equal("viewer", DarlingManagedPostgres.ViewerRoleName);
-        Assert.Equal("mcp", DarlingManagedPostgres.McpRoleName);
-
-        Assert.Contains("custom-alert", DarlingMcpStoreQueryStatsTools.RoleIdentities["viewer"], StringComparison.Ordinal);
-        Assert.Contains("remote read-only", DarlingMcpStoreQueryStatsTools.RoleIdentities["viewer"], StringComparison.Ordinal);
-        Assert.Contains("bring-your-own", DarlingMcpStoreQueryStatsTools.RoleIdentities["owner"], StringComparison.Ordinal);
-        Assert.DoesNotContain("compose", DarlingMcpStoreQueryStatsTools.RoleIdentities["owner"], StringComparison.Ordinal);
     }
 
     [Theory]

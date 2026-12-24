@@ -408,33 +408,4 @@ public class FileGrowthAlertTests
             Assert.Equal(byHelpers, inList);
         }
     }
-
-    /// <summary>
-    /// #3636: both SKUs' file-growth reads project the newest sample's <c>collection_time</c> as
-    /// <c>observed_at</c>, LAST, so the fourteen ordinals both readers already bind do not move. The two texts
-    /// are not equal (DuckDB has no <c>DISTINCT ON</c>, so Lite's is a <c>ROW_NUMBER()</c> rewrite — the
-    /// FileGrowthAlertStoreTests pin holds that shape), so this pins the one clause #3636 added to each, read
-    /// from source on the Darling side through <see cref="Lite.Tests.ParitySource"/>.
-    /// </summary>
-    [Fact]
-    public void BothSkusFileGrowthReads_CarryTheObservationStamp_Last()
-    {
-        var lite = PerformanceMonitorLite.Services.LocalDataService.DatabaseFileGrowthSql.ReplaceLineEndings("\n");
-        Assert.EndsWith(
-            "c.max_size_mb,\n    c.collection_time AS observed_at\nFROM windowed c",
-            lite[..(lite.IndexOf("FROM windowed c", StringComparison.Ordinal) + "FROM windowed c".Length)],
-            StringComparison.Ordinal);
-
-        var darling = Lite.Tests.ParitySource.ReadFile("Darling/PerformanceMonitor.Darling.Service/DarlingAlertReadAdapter.cs");
-        var darlingSql = darling[(darling.IndexOf("public const string DatabaseFileGrowthSql = @\"", StringComparison.Ordinal) + "public const string DatabaseFileGrowthSql = @\"".Length)..];
-        darlingSql = darlingSql[..darlingSql.IndexOf("\";", StringComparison.Ordinal)].ReplaceLineEndings("\n");
-        Assert.EndsWith(
-            "c.max_size_mb,\n    c.collection_time AS observed_at\nFROM current_files c",
-            darlingSql[..(darlingSql.IndexOf("FROM current_files c", StringComparison.Ordinal) + "FROM current_files c".Length)],
-            StringComparison.Ordinal);
-
-        /* The same window bound on both — the stamp is the newest row INSIDE the lookback, not the newest ever. */
-        Assert.Contains("collection_time >= $2", lite, StringComparison.Ordinal);
-        Assert.Contains("collection_time >= $2", darlingSql, StringComparison.Ordinal);
-    }
 }

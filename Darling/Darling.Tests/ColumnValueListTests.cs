@@ -18,8 +18,7 @@ namespace Darling.Tests;
 /// <summary>
 /// The value-list column filter (#5565): the list builder (distinct, ignore-case, sorted, blank flag, 1,000 cap,
 /// search), the tick selection and its mode choice, the match, the chip text, which columns get a list, and the
-/// popup's list model (Select All under a search, the notes). The shared fixture cases run in
-/// <see cref="ColumnValueFilterCasesTests"/>.
+/// popup's list model (Select All under a search, the notes).
 /// </summary>
 public sealed class ColumnValueListTests
 {

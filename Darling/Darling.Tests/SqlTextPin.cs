@@ -33,9 +33,8 @@ namespace Darling.Tests;
 /// <para><b>A needle whose aliases carry the claim does not come through here.</b> The distinction is the
 /// one Erik drew on the issue: a pin greping one statement's spelling to assert a BEHAVIOUR is the defect,
 /// while a pin comparing spellings to assert they AGREE is sound, because agreement of text is the
-/// property. <c>IndexUsageTruncationTests.TheCountAndTheRowsShareTheirFilter</c> is the clearest case and
-/// stays on plain <see cref="Assert.Contains(string, string?, StringComparison)"/>; so does
-/// <c>DarlingMcpPvsToolsTests</c>'s join condition, whose content is a relationship BETWEEN two aliases —
+/// property. <c>DarlingMcpPvsToolsTests</c>'s join condition stays on plain
+/// <see cref="Assert.Contains(string, string?, StringComparison)"/> for that reason: its content is a relationship BETWEEN two aliases —
 /// normalising it would turn <c>ON t.database_name = p.database_name</c> into
 /// <c>ON database_name = database_name</c> and stop it noticing a join rewritten against one side twice.</para>
 ///
@@ -45,8 +44,7 @@ namespace Darling.Tests;
 ///
 /// <para><b>Nor is it a substitute for executing the claim.</b> Where the doc comment states a behaviour
 /// that a real store can be asked about, the behavioural assertion belongs in the live suite and this is
-/// the always-runs structural guard beneath it — <c>IndexUsageTruncationTests</c> carries both, and says
-/// which is which.</para>
+/// the always-runs structural guard beneath it.</para>
 /// </summary>
 internal static class SqlTextPin
 {

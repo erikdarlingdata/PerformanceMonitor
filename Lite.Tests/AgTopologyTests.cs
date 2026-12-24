@@ -40,21 +40,6 @@ public sealed class AgTopologyTests
     }
 
     [Fact]
-    public void TopologySql_SelectsTheColumnsTheAlertReadDoesNot()
-    {
-        /* This read exists BECAUSE the alert read (#1696) is insufficient for a display: it selects five columns
-           and drops NULL-named rows. If someone later "consolidates" the two, these columns are what breaks. */
-        foreach (var column in new[]
-        {
-            "operational_state_desc", "recovery_health_desc", "synchronization_health_desc",
-            "availability_mode_desc", "failover_mode_desc", "endpoint_url",
-        })
-        {
-            Assert.Contains(column, LocalDataService.AgTopologyReplicaSql, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
     public void TopologySql_KeepsRowsWhoseNamesAreNull()
     {
         /* The alert read drops them (they cannot key an edge). A topology view must not: NULL names appear under

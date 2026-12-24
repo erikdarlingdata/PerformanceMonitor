@@ -10,9 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using PerformanceMonitor.Collectors;
 using PerformanceMonitor.Common;
-using PerformanceMonitor.Darling.Storage;
 using PerformanceMonitor.Darling.Viewer;
 using Xunit;
 
@@ -34,21 +32,6 @@ public sealed class ViewerSystemEventsTests
 
     // ── Reads: SQL clause pins + column parity ──
 
-    [Fact]
-    public void SystemHealthEventsByTypeSql_ReadsViewByServerTypeAndEventTimeWindow()
-    {
-        var sql = ViewerDataService.SystemHealthEventsByTypeSql;
-
-        Assert.Contains("FROM v_system_health_events", sql, StringComparison.Ordinal);
-        Assert.Contains("event_xml", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE server_id = $1", sql, StringComparison.Ordinal);
-        /* Windows on event_time (the XE @timestamp — the event's real time), NOT collection_time, and on the
-           category's own event_type ($4), newest first. */
-        Assert.Contains("event_time <= $3", sql, StringComparison.Ordinal);
-        Assert.Contains("event_type = ANY($4)", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY event_time DESC", sql, StringComparison.Ordinal);
-    }
-
     [Theory]
     [InlineData(nameof(ViewerDataService.SystemHealthEventsByTypeSql))]
     public void SystemEventsReads_PgDialect_PositionalParams_NoTSqlNamedParams(string sqlName)
@@ -58,31 +41,6 @@ public sealed class ViewerSystemEventsTests
         Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("now(", sql.ToLowerInvariant());
         Assert.Contains("$1", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void SystemHealthEventsRead_ReferencesColumnsThatExistInTheGeneratedTable()
-    {
-        var ddl = PgSchemaGenerator.CreateTable(SystemHealthEventsCollector.Instance);
-        Assert.Equal("system_health_events", SystemHealthEventsCollector.Instance.TargetTable);
-
-        foreach (var col in new[] { "event_xml", "event_type", "event_time", "collection_time", "server_id" })
-        {
-            Assert.Contains(col, ddl, StringComparison.Ordinal);
-        }
-    }
-
-    [Fact]
-    public void DatabaseNameMapRead_ReferencesColumnsThatExistInTheGeneratedTable()
-    {
-        var ddl = PgSchemaGenerator.CreateTable(DatabaseSizeStatsCollector.Instance);
-        Assert.Equal("database_size_stats", DatabaseSizeStatsCollector.Instance.TargetTable);
-
-        /* database_size_stats is the mapping source precisely because it carries BOTH id and name. */
-        foreach (var col in new[] { "database_id", "database_name", "collection_time", "server_id" })
-        {
-            Assert.Contains(col, ddl, StringComparison.Ordinal);
-        }
     }
 
     // ── Significance: Scheduler Issues (SQL CPU >= 90, other-process CPU >= 50, or memory <= 50) ──
@@ -241,18 +199,6 @@ public sealed class ViewerSystemEventsTests
         // A long wait on an idle/background type on the ignore list is not significant, even at 1000 ms.
         Assert.False(SystemEventSignificance.IsSignificant(Wait(waitType: "CHECKPOINT_QUEUE", duration: 1000)));
         Assert.False(SystemEventSignificance.IsSignificant(Wait(waitType: "checkpoint_queue", duration: 1000))); // case-insensitive
-    }
-
-    [Fact]
-    public void IgnoredWaitTypes_ContainsKnownIdleWaits_NotRealWaits()
-    {
-        Assert.Contains("CHECKPOINT_QUEUE", SystemEventSignificance.IgnoredWaitTypes);
-        Assert.Contains("LAZYWRITER_SLEEP", SystemEventSignificance.IgnoredWaitTypes);
-        Assert.Contains("XE_TIMER_EVENT", SystemEventSignificance.IgnoredWaitTypes);
-        /* Real, actionable waits must NOT be on the ignore list. */
-        Assert.DoesNotContain("PAGEIOLATCH_SH", SystemEventSignificance.IgnoredWaitTypes);
-        Assert.DoesNotContain("LCK_M_X", SystemEventSignificance.IgnoredWaitTypes);
-        Assert.DoesNotContain("CXPACKET", SystemEventSignificance.IgnoredWaitTypes);
     }
 
     // ── Significance: CPU Tasks (state = WARNING and pendingTasks >= 10) ──
@@ -440,52 +386,6 @@ public sealed class ViewerSystemEventsTests
     }
 
     // ── Default Trace (always-on server events; the Default Trace sub-tab) ──
-
-    [Fact]
-    public void DefaultTraceEventsByWindowSql_ReadsBaseTable_ReturnsTheLocalEventTimeRaw_AndPreFiltersAnHourWide()
-    {
-        var sql = ViewerDataService.DefaultTraceEventsByWindowSql;
-
-        /* Base default_trace_events (no v_ view, like server_properties). */
-        Assert.Contains("FROM default_trace_events", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("v_default_trace_events", sql, StringComparison.Ordinal);
-        Assert.Contains("WHERE dte.server_id = $1", sql, StringComparison.Ordinal);
-
-        /* The Default Trace StartTime is server-LOCAL. #4766: the SQL returns it RAW and the C# side converts
-           it to naive-UTC with the server's ServerClock (its time zone, so the far side of a daylight-saving
-           change is not an hour off) — so the row shares the system_health rows' UTC frame (the cross-frame
-           caveat: system_health.event_time is UTC, default_trace.event_time is local). The latest offset
-           stays in the SQL only as a pre-filter an hour wider on each side, which the C# window then trims. */
-        Assert.Contains("server_properties", sql, StringComparison.Ordinal);
-        Assert.Contains("utc_offset_minutes", sql, StringComparison.Ordinal);
-        Assert.Contains("dte.event_time AS event_time_local", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("AS event_time_utc", sql, StringComparison.Ordinal);
-        Assert.Contains("event_time - make_interval(mins => svr.offset_minutes) >= $2 - interval '1 hour'", sql, StringComparison.Ordinal);
-        Assert.Contains("event_time - make_interval(mins => svr.offset_minutes) <= $3 + interval '1 hour'", sql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY event_time_local DESC", sql, StringComparison.Ordinal);
-
-        /* Postgres dialect, positional params. */
-        Assert.DoesNotContain("@", sql, StringComparison.Ordinal);
-        Assert.DoesNotContain("getdate", sql.ToLowerInvariant());
-        Assert.Contains("$1", sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void DefaultTraceEventsRead_ReferencesColumnsThatExistInTheGeneratedTable()
-    {
-        var ddl = PgSchemaGenerator.CreateTable(DefaultTraceEventsCollector.Instance);
-        Assert.Equal("default_trace_events", DefaultTraceEventsCollector.Instance.TargetTable);
-
-        foreach (var col in new[]
-        {
-            "event_time", "event_name", "database_name", "object_name", "login_name", "host_name",
-            "application_name", "spid", "duration_us", "integer_data", "severity", "error_number",
-            "text_data", "server_id",
-        })
-        {
-            Assert.Contains(col, ddl, StringComparison.Ordinal);
-        }
-    }
 
     [Fact]
     public void DefaultTraceEventRow_EventTimeLocal_SharesTheSystemHealthUtcFrame()

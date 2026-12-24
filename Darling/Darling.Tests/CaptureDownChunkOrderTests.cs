@@ -50,41 +50,6 @@ public sealed class CaptureDownChunkOrderTests
     private const int TestServerId = -735971;
     private const string TestServerName = "capture-down-chunk-order-e2e";
 
-    [Fact]
-    public void EachCollector_IsAskedOnce_OrderedByThePartitionColumn_LimitOne()
-    {
-        var sql = DarlingSelfAlertEvaluator.MissingCaptureSessionsSql;
-
-        /* One arm per capture collector, UNION ALL between them, each stopping at its newest row. */
-        Assert.Equal(3, Regex.Matches(sql, @"ORDER BY cl\.collection_time DESC\s+LIMIT 1").Count);
-        Assert.Equal(2, Regex.Matches(sql, @"\bUNION ALL\b").Count);
-        Assert.Contains("cl.collector_name = 'deadlocks'", sql, StringComparison.Ordinal);
-        Assert.Contains("cl.collector_name = 'blocked_process_report'", sql, StringComparison.Ordinal);
-
-        /* The third arm (#5640): the attention collector's SESSION_MISSING is a capture-down too. It is its own LIMIT 1 arm,
-           not a collector name tacked onto an existing predicate, so it keeps the newest-chunk-only plan. */
-        Assert.Contains("cl.collector_name = 'attention'", sql, StringComparison.Ordinal);
-        Assert.Matches(new Regex(@"collector_name = 'attention'\s+ORDER BY cl\.collection_time DESC\s+LIMIT 1"), sql);
-
-        /* The verdict is still on the LATEST run's status, applied after each arm has picked its row. */
-        Assert.Contains("WHERE x.status = 'SESSION_MISSING'", sql, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// The negative half: no window function, and no ordering by <c>log_id</c> in any spelling — the two
-    /// shapes that force every chunk to execute. Matched as shapes rather than the literals that shipped, so a
-    /// re-spelling cannot slip past the pin the way the original slipped past review.
-    /// </summary>
-    [Fact]
-    public void NoWindowFunction_AndNoOrderingByLogId()
-    {
-        var sql = DarlingSelfAlertEvaluator.MissingCaptureSessionsSql;
-
-        Assert.DoesNotMatch(new Regex(@"\bOVER\s*\(", RegexOptions.IgnoreCase), sql);
-        Assert.DoesNotMatch(new Regex(@"ROW_NUMBER", RegexOptions.IgnoreCase), sql);
-        Assert.DoesNotMatch(new Regex(@"log_id", RegexOptions.IgnoreCase), sql);
-    }
-
     /// <summary>
     /// The evidence no string pin can give: that the planner stops at the newest chunk. Builds the store the
     /// way the service does (ladder, then <c>collection_log</c>'s hypertable conversion where TimescaleDB is

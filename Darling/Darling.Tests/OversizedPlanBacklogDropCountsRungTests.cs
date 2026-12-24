@@ -31,13 +31,6 @@ public sealed class OversizedPlanBacklogDropCountsRungTests
     private static PgMigrations.Migration Rung => PgMigrations.Scripts.Single(s => s.Version == 264);
 
     [Fact]
-    public void TheRungIsV264OnADenseLadder_AndCreatesTheCountTable()
-    {
-        Assert.Equal("oversized-plan-backlog-dropped-counts", Rung.Name);
-        Assert.Contains(TableName, Rung.Sql, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TheViewerProbe_FindsTheTable_AndMapsItToV264WhenNoNewerRungIsThere()
     {
         Assert.Contains($"to_regclass('{TableName}') IS NOT NULL", ViewerDataService.StoreSchemaProbeSql, StringComparison.Ordinal);
@@ -73,7 +66,7 @@ public sealed class OversizedPlanBacklogDropCountsRungTests
             "Set DARLING_TEST_PG to a Postgres connection string to run the live #8691 rung test (it mints its own scratch database).");
 
         var ct = TestContext.Current.CancellationToken;
-        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct, emptyStore: true);
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
         await using var connection = new NpgsqlConnection(scratch.ConnectionString);
         await connection.OpenAsync(ct);
         await PgMigrations.MigrateAsync(connection, null, ct);

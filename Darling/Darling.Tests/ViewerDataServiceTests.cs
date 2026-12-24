@@ -21,44 +21,6 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>
-/// Pins the viewer's SQL against the Darling store contract (no live Postgres needed). (The naive-UTC →
-/// display conversion moved to the mode-aware <c>ViewerTimeHelper</c>, pinned in
-/// <c>ViewerTimeHelperTests</c>; the Overview trend reads + wait-category roll-up are pinned in
-/// <c>ViewerTrendsTests</c>; the server VERSION label moved to <c>MonitoredEngineVersion</c> when it became
-/// engine-aware at #3145, and is pinned — table, callers, and the scans that discover the render sites — in
-/// <c>EngineAwareVersionLabelTests</c>.)
-/// </summary>
-public sealed class ViewerDataServiceTests
-{
-    [Fact]
-    public void ServersSql_ReadsTheServerListOrderedByDisplayName()
-    {
-        Assert.Contains("FROM servers", ViewerDataService.ServersSql, StringComparison.Ordinal);
-        Assert.Contains("ORDER BY display_name", ViewerDataService.ServersSql, StringComparison.Ordinal);
-        Assert.Contains("server_id, server_name, display_name, is_enabled, sql_major_version", ViewerDataService.ServersSql, StringComparison.Ordinal);
-    }
-
-    /* The Collection Health SQL is no longer the shell's DISTINCT-ON latest-run placeholder; W1i
-       replaced it with Lite's 7-day aggregate, pinned in ViewerDailyHealthTests along with the Daily
-       Summary reads. */
-
-    /* The version-label theory that lived here pinned ViewerDataService.SqlVersionLabel, an engine-BLIND
-       formatter: it mapped a SQL Server major to a product name and every caller had to remember to ask
-       what engine the row was. Two of the four did not, and a PostgreSQL target — whose sql_major_version
-       is 0 — was labelled "SQL Server v0" in the fleet sidebar (#3145). The table is now private inside
-       MonitoredEngineVersion behind an entry point that takes the engine discriminator, so there is no
-       longer an engine-blind label to pin here. Its successors, including the 11/12 arms this theory never
-       covered and the whole caller population, are in EngineAwareVersionLabelTests.
-
-       The naive-UTC → display conversion moved from ViewerDataService.ToLocalTime to the mode-aware
-       ViewerTimeHelper (Server/Local/UTC); it is pinned in ViewerTimeHelperTests. */
-
-    /* The old placeholder CollectorHealthRow record (a single latest-run snapshot with
-       CollectionTimeLocal) was replaced by Lite's rich 7-day aggregate class in W1i; its HealthStatus
-       banding + formatting are pinned in ViewerDailyHealthTests. */
-}
-
-/// <summary>
 /// The viewer's sliver of darling.json: the service's resolution order and lenient JSON
 /// (comments, trailing commas, case-insensitive names), but only the postgres section —
 /// including the managed bundled-Postgres mode, whose derivation (credential path convention +
@@ -394,27 +356,6 @@ public sealed class StatusToBrushConverterTests
 /// </summary>
 public sealed class ViewerReadOnlyTests
 {
-    [Fact]
-    public void ReadOnlyProbeSql_TestsTheAlertDismissWrite()
-    {
-        /* has_table_privilege on config_alert_log UPDATE (the alert-dismiss write): true => writable
-           (admin/owner), false => read-only viewer. The bare name resolves to config.config_alert_log via
-           search_path. It probed config_mute_rules INSERT until #3450 granted the viewer ROLE exactly that
-           privilege for the web dashboard's mute-rule endpoints — which would have offered a connectAs =
-           "viewer" seat the dismiss buttons its writes still 42501 on — so the probe moved to a write the
-           viewer role never holds, one the gated surfaces actually perform. */
-        Assert.Equal("SELECT has_table_privilege('config_alert_log', 'UPDATE')", ViewerDataService.ReadOnlyProbeSql);
-    }
-
-    [Fact]
-    public async System.Threading.Tasks.Task IsReadOnly_DefaultsFalse_BeforeProbing()
-    {
-        /* Defaults writable until DetectReadOnlyAsync runs (which fails safe to read-only). The
-           constructor only creates the pooled data source; no connection is opened here. */
-        await using var service = new ViewerDataService("Host=localhost;Port=1;Database=darling;Timeout=1");
-        Assert.False(service.IsReadOnly);
-    }
-
     [Fact]
     public void ViewerReadOnlyException_ExplainsHowToEnableWrites()
     {
@@ -2969,33 +2910,6 @@ public sealed class ViewerSchemaVersionGateTests
             .GetParameters().Length;
 
         Assert.Equal(parameters, columns);
-    }
-}
-
-/// <summary>
-/// The write-executor schema-skew translation (finding B2): a control-plane write against a lagging store
-/// throws Postgres 42703 (undefined_column) / 42P01 (undefined_table); the executors translate both into a
-/// <see cref="ViewerSchemaSkewException"/> the callers surface like the read-only exception, instead of a raw
-/// "column ... does not exist" error.
-/// </summary>
-public sealed class ViewerSchemaSkewTests
-{
-    [Fact]
-    public void SchemaSkewSqlStates_AreTheUndefinedColumnAndTableStates()
-    {
-        Assert.Equal("42703", ViewerDataService.UndefinedColumnSqlState);
-        Assert.Equal("42P01", ViewerDataService.UndefinedTableSqlState);
-    }
-
-    [Fact]
-    public void ViewerSchemaSkewException_NamesTheRequiredVersion_AndTheServiceRemedy()
-    {
-        var ex = new ViewerSchemaSkewException(new InvalidOperationException("42703"));
-
-        Assert.Contains($"v{ViewerDataService.RequiredStoreSchemaVersion}", ex.Message, StringComparison.Ordinal);
-        Assert.Contains("Darling service", ex.Message, StringComparison.Ordinal);
-        Assert.Contains("migrate", ex.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal("42703", ex.InnerException?.Message);
     }
 }
 

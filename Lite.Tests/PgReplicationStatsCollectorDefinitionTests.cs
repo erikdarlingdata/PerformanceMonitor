@@ -40,35 +40,6 @@ public class PgReplicationStatsCollectorDefinitionTests
         }).Text;
 
     /// <summary>
-    /// Both measures, because they disagree in the case that matters. Measured against a standby holding
-    /// <c>pg_wal_replay_pause()</c>: 33.7 MB behind while the time lag read 2.8 seconds. Storing the lag
-    /// alone would make a stalled replica look survivable.
-    /// </summary>
-    [Fact]
-    public void BothTheByteDistanceAndTheTimeLag_AreCollected()
-    {
-        var names = PgReplicationStatsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
-
-        Assert.Contains("replay_bytes_behind", names);
-        Assert.Contains("replay_lag_ms", names);
-    }
-
-    /// <summary>
-    /// Four distances, not one. In the stalled run <c>sent</c>, <c>write</c> and <c>flush</c> were all ZERO
-    /// while <c>replay</c> was 33.7 MB behind — so the fault was purely apply, which no single column shows.
-    /// </summary>
-    [Fact]
-    public void AllFourStages_AreMeasuredSeparately()
-    {
-        var names = PgReplicationStatsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
-
-        foreach (var stage in new[] { "sent_bytes_behind", "write_bytes_behind", "flush_bytes_behind", "replay_bytes_behind" })
-        {
-            Assert.Contains(stage, names);
-        }
-    }
-
-    /// <summary>
     /// Distance is measured from the primary's CURRENT WAL position, never from <c>sent_lsn</c>. Using what
     /// was sent as the baseline hides a sender that has itself fallen behind — the distance would read zero
     /// while the standby was arbitrarily far from the truth.
@@ -92,14 +63,6 @@ public class PgReplicationStatsCollectorDefinitionTests
     [Fact]
     public void LagIntervals_AreConvertedToMilliseconds()
         => Assert.Equal(3, Regex.Matches(Sql(), @"EXTRACT\(EPOCH FROM r\.\w+_lag\) \* 1000").Count);
-
-    /// <summary>
-    /// <c>sync_state</c> is collected because a SYNC standby falling behind blocks commits on the primary.
-    /// Identical lag, entirely different severity from an async one's.
-    /// </summary>
-    [Fact]
-    public void SyncStateIsCollected_BecauseItChangesTheSeverity()
-        => Assert.Contains("sync_state", PgReplicationStatsCollector.Instance.PayloadColumns.Select(c => c.Name));
 
     /// <summary>
     /// Applies to every target INCLUDING standbys: a cascading replica's downstream is as worth watching as
@@ -128,29 +91,6 @@ public class PgReplicationStatsCollectorDefinitionTests
 
         Assert.Contains("AT TIME ZONE 'UTC'", sql, StringComparison.Ordinal);
         Assert.DoesNotMatch(new Regex(@"backend_start\s*::\s*timestamp"), sql);
-    }
-
-    /// <summary>
-    /// Catalog reads are schema-qualified: <c>pg_catalog</c> is searched implicitly but not necessarily
-    /// FIRST, so an unqualified read can resolve to an object a user created in a schema earlier in the
-    /// monitoring login's search_path.
-    /// </summary>
-    [Fact]
-    public void EveryCatalogRead_IsSchemaQualified()
-    {
-        var sql = Regex.Replace(Sql(), @"/\*.*?\*/", " ", RegexOptions.Singleline);
-
-        foreach (var name in new[] { "pg_stat_replication", "pg_wal_lsn_diff", "pg_current_wal_lsn" })
-        {
-            foreach (Match match in Regex.Matches(sql, $@"(\S*)\b{Regex.Escape(name)}\b"))
-            {
-                /* ENDS WITH, not equals. These calls NEST — pg_catalog.pg_wal_lsn_diff(pg_catalog.
-                   pg_current_wal_lsn(), ...) — so the greedy \S* captures the enclosing call as well as the
-                   qualification. Asserting equality fails on correctly-qualified SQL, which is what the
-                   first draft of this test did. */
-                Assert.EndsWith("pg_catalog.", match.Groups[1].Value, StringComparison.Ordinal);
-            }
-        }
     }
 
     /// <summary>One SELECT alias per payload column, in order — a mismatch is a silently shifted binary

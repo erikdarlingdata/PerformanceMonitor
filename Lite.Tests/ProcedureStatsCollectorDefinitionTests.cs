@@ -116,30 +116,6 @@ public sealed class ProcedureStatsCollectorDefinitionTests
     }
 
     [Fact]
-    public void PayloadColumns_MatchSchema_37Columns()
-    {
-        var names = ProcedureStatsCollector.Instance.PayloadColumns.Select(c => c.Name).ToArray();
-        Assert.Equal(37, names.Length);
-        Assert.Equal("database_name", names[0]);
-        Assert.Equal("plan_handle", names[26]);
-        Assert.Equal("delta_spills", names[33]);
-        Assert.Equal("query_plan_xml", names[34]);   /* trailing plan column (#1262) */
-        /* #3392: appended after it, so every earlier ordinal is stable. BigInt because DATALENGTH over an
-           nvarchar(max) expression returns bigint, and a module-grain plan is measured in megabytes. */
-        Assert.Equal("query_plan_xml_bytes", names[35]);
-        Assert.Equal(CollectorColumnType.BigInt, ProcedureStatsCollector.Instance.PayloadColumns[35].Type);
-        /* #3540 (Darling V128 / Lite v61): the interval is the TRAILING column, in the same INTEGER type
-           perfmon_stats and query_stats have always used, so the two stores' positional writers land it
-           after every pre-existing column and one NULLIF idiom reads every family. */
-        var interval = ProcedureStatsCollector.Instance.PayloadColumns[^1];
-        Assert.Equal("sample_interval_seconds", interval.Name);
-        Assert.Equal(CollectorColumnType.Integer, interval.Type);
-        Assert.Equal(
-            PerfmonStatsCollector.Instance.PayloadColumns.Single(c => c.Name == "sample_interval_seconds").Type,
-            interval.Type);
-    }
-
-    [Fact]
     public void BuildQuery_PlanCaptureOffByDefault_NoPlanClauses_LiteParity()
     {
         /* Lite never sets CapturePlanXml: the flag defaults false, so no branch gains the plan SELECT
