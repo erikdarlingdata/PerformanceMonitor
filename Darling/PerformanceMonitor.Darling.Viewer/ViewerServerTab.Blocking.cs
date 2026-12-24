@@ -174,9 +174,9 @@ public partial class ViewerServerTab
                 var lockWaitsUnwatched = lockWaits.Count > 0 ? null
                     : await Timed(timer, "Lock Wait trend watched range read", UnwatchedSentenceAsync("wait_stats", startUtc, endUtc));
                 var blockingUnwatched = blocking.Count > 0 ? null
-                    : await Timed(timer, "Blocking trend watched range read", UnwatchedSentenceAsync("blocked_process_report", startUtc, endUtc, "dmv_blocking_snapshot"));
+                    : await Timed(timer, "Blocking trend watched range read", UnwatchedOrLossAsync("blocked_process_report", NoBlockedProcessReportsText, startUtc, endUtc, "dmv_blocking_snapshot"));
                 var deadlocksUnwatched = deadlocks.Count > 0 ? null
-                    : await Timed(timer, "Deadlock trend watched range read", UnwatchedSentenceAsync("deadlocks", startUtc, endUtc));
+                    : await Timed(timer, "Deadlock trend watched range read", UnwatchedOrLossAsync("deadlocks", NoDeadlocksText, startUtc, endUtc));
                 ClientStep(timer, "Lock Wait trend chart draw", () =>
                 {
                     RenderLockWaitTrendChart(lockWaits);
@@ -232,16 +232,21 @@ public partial class ViewerServerTab
                 /* #12948: read before the draw, because a flat zero line and a 0 in the strip claim that the range was watched. */
                 var statsUnwatched = await Timed(timer, "Blocking stats watched range read", _dataService.BlockingStatsUnwatchedAsync(
                     _server.ServerId, durationStats.Count > 0, deadlockCounts.Count > 0 || deadlockSeverity.Count > 0, startUtc, endUtc, BannerTime));
+                /* #13066: the charts only, because the strip turns its zeros into "--" for an unwatched range and lost events leave them as they are. */
+                var blockingNote = statsUnwatched.Blocking ?? (durationStats.Count > 0 ? null
+                    : await Timed(timer, "Blocking stats lost events read", _dataService.LossSentenceAsync(_server.ServerId, "blocked_process_report", NoBlockedProcessReportsText, startUtc, endUtc, BannerTime)));
+                var deadlocksNote = statsUnwatched.Deadlocks ?? (deadlockCounts.Count > 0 || deadlockSeverity.Count > 0 ? null
+                    : await Timed(timer, "Deadlock stats lost events read", _dataService.LossSentenceAsync(_server.ServerId, "deadlocks", NoDeadlocksText, startUtc, endUtc, BannerTime)));
                 ClientStep(timer, "Blocking stats chart draw", () =>
                 {
                     RenderBlockingDurationChart(durationStats);
                     RenderBlockingTotalDurationChart(durationStats);
                     RenderDeadlockWaitChart(deadlockSeverity);
                     RenderDeadlockTotalWaitChart(deadlockSeverity);
-                    ChartPanel.ShowUnwatched(BlockingDurationChart, statsUnwatched.Blocking);
-                    ChartPanel.ShowUnwatched(BlockingTotalDurationChart, statsUnwatched.Blocking);
-                    ChartPanel.ShowUnwatched(DeadlockWaitChart, statsUnwatched.Deadlocks);
-                    ChartPanel.ShowUnwatched(DeadlockTotalWaitChart, statsUnwatched.Deadlocks);
+                    ChartPanel.ShowUnwatched(BlockingDurationChart, blockingNote);
+                    ChartPanel.ShowUnwatched(BlockingTotalDurationChart, blockingNote);
+                    ChartPanel.ShowUnwatched(DeadlockWaitChart, deadlocksNote);
+                    ChartPanel.ShowUnwatched(DeadlockTotalWaitChart, deadlocksNote);
                     UpdateBlockingStatsSummary(durationStats, deadlockCounts, deadlockSeverity, statsUnwatched);
                 });
                 await ShowEventDataStartAsync(
@@ -296,15 +301,15 @@ public partial class ViewerServerTab
     private const string NoDeadlocksText = PerformanceMonitor.Common.DeadlockGridEmptyText.NoDeadlocks;
 
     /// <summary>
-    /// The Blocked Process Reports range's <see cref="EmptyRangeNoteAsync"/>, read at most once: the grid and its slicer share it.
+    /// The Blocked Process Reports range's <see cref="EmptyCaptureNoteAsync"/>, read at most once: the grid and its slicer share it.
     /// The grid also lists DMV snapshot rows, so either collector watches it.
     /// </summary>
     private Lazy<Task<string?>> BlockedProcessReportsNote(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer) =>
-        new(() => Timed(timer, "Blocked Process Reports watched range read", EmptyRangeNoteAsync("blocked_process_report", startUtc, endUtc, "dmv_blocking_snapshot")));
+        new(() => Timed(timer, "Blocked Process Reports watched range read", EmptyCaptureNoteAsync("blocked_process_report", NoBlockedProcessReportsText, startUtc, endUtc, "dmv_blocking_snapshot")));
 
     /// <summary><see cref="BlockedProcessReportsNote"/> for the Deadlocks grid and its slicer.</summary>
     private Lazy<Task<string?>> DeadlocksNote(DateTime startUtc, DateTime endUtc, ViewerLoadTimer? timer) =>
-        new(() => Timed(timer, "Deadlocks watched range read", EmptyRangeNoteAsync("deadlocks", startUtc, endUtc)));
+        new(() => Timed(timer, "Deadlocks watched range read", EmptyCaptureNoteAsync("deadlocks", NoDeadlocksText, startUtc, endUtc)));
 
     /// <summary>
     /// Words an empty grid before its rows are bound, so it never shows an all-clear for a range that was not watched (#12948).

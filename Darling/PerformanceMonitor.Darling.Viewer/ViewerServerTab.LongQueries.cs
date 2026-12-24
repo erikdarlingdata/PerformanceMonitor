@@ -142,10 +142,10 @@ public partial class ViewerServerTab
         /* #12948: with the trace off its own banner is the reason the grid is empty. */
         if (rows.Count == 0 && traceOn != false && LongQueriesDisabledWarning.Visibility != Visibility.Visible)
         {
+            var ownText = PerformanceMonitor.Ui.LongQueriesEmptyText.Text(traceEnabled: true);
             PerformanceMonitor.Ui.EmptyState.SetText(
                 LongQueryCompletionsGrid,
-                await Timed(timer, "watched range read", EmptyRangeNoteAsync("long_query_completions", startUtc, endUtc))
-                    ?? PerformanceMonitor.Ui.LongQueriesEmptyText.Text(traceEnabled: true));
+                await Timed(timer, "watched range read", EmptyCaptureNoteAsync("long_query_completions", ownText, startUtc, endUtc)) ?? ownText);
         }
 
         _longQueryFilterMgr!.UpdateData(rows);

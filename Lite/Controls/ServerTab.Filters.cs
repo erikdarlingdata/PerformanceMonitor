@@ -39,8 +39,8 @@ public partial class ServerTab : UserControl
            sub-tabs use, instead of showing a bare header row. Grids without wording here say EmptyState.DefaultGridText. */
         EmptyState.SetText(QuerySnapshotsGrid, "No active queries in this window.");
         EmptyState.SetText(ProcedureStatsGrid, "No procedure executions in this window.");
-        EmptyState.SetText(BlockedProcessReportGrid, "No blocked process reports in this window.");
-        EmptyState.SetText(DeadlockGrid, PerformanceMonitor.Common.DeadlockGridEmptyText.NoDeadlocks);
+        EmptyState.SetText(BlockedProcessReportGrid, NoBlockedProcessReportsText);
+        EmptyState.SetText(DeadlockGrid, NoDeadlocksText);
         /* The two plan-correction grids are worded by the server's version, which this tab learns before its first load. */
         ApplyPlanCorrectionEmptyTexts(PlanCorrectionTarget());
         _runningJobsFilterMgr = new DataGridFilterManager<RunningJobRow>(RunningJobsGrid);

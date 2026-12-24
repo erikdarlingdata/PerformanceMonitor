@@ -405,6 +405,82 @@ VALUES ($1, $2, $3, $4, $5, 12, 'SUCCESS', 0)", _nextId++, _serverId, ServerName
         });
     }
 
+    /// <summary>
+    /// #13066: an empty Blocking or Long Query surface over a watched range says that events were lost, and the summary counts stay zeros.
+    /// Over a stopped range it gives only the watched-range sentence.
+    /// </summary>
+    [Theory]
+    [InlineData(Held)]
+    [InlineData(Stopped)]
+    public async Task ServerTab_EmptyCaptureSurfaces_SayTheLoss_OnlyOverAWatchedRange(string shape)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        await SeedRunsAsync(shape, 24, "deadlocks", "blocked_process_report", "dmv_blocking_snapshot", "wait_stats", "long_query_completions");
+        await _seed.ExecuteAsync("UPDATE collection_log SET error_message = 'ring_buffer_evicted=12 ring_buffer_loss_window_s=60 ring_buffer_events_limit=1000' WHERE collection_time = $1",
+            Naive(_end.AddHours(-20)));
+        var (from, to) = (Naive(_end.AddHours(-24)), Naive(_end));
+
+        WithTab(async tab =>
+        {
+            var problems = new System.Collections.Generic.List<string>();
+            T Find<T>(string name) where T : class => tab.FindName(name) as T ?? throw new Xunit.Sdk.XunitException(name + " is not on the tab");
+            void Check(string name, string? said, string own)
+            {
+                var ok = shape == Held
+                    ? said?.StartsWith(own, StringComparison.Ordinal) == true && said.Contains("lost events", StringComparison.Ordinal)
+                    : said?.Contains("was watched", StringComparison.Ordinal) == true && !said.Contains("lost events", StringComparison.Ordinal);
+                if (!ok)
+                {
+                    problems.Add($"{name} said: {said}");
+                }
+            }
+
+            string Card(string chart) => ((PerformanceMonitor.Ui.ChartPanel)Find<ScottPlot.WPF.WpfPlot>(chart).Parent).EmptyText;
+            const string noReports = "No blocked process reports";
+            const string noDeadlocks = "No deadlocks";
+            typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(tab, [from, to]);
+            var tabs = Find<System.Windows.Controls.TabControl>("BlockingSubTabControl");
+            for (var index = 0; index <= 4; index++)
+            {
+                tabs.SelectedIndex = index;
+                await Call(tab, "RefreshBlockingAsync", 24, from, to);
+            }
+
+            Check("BlockingSlicer", Find<TimeRangeSlicerControl>("BlockingSlicer").EmptyText, noReports);
+            Check("DeadlockSlicer", Find<TimeRangeSlicerControl>("DeadlockSlicer").EmptyText, noDeadlocks);
+            foreach (var chart in new[] { "BlockingTrendChart", "BlockingDurationChart", "BlockingTotalDurationChart" })
+            {
+                Check(chart, Card(chart), noReports);
+            }
+
+            foreach (var chart in new[] { "DeadlockTrendChart", "DeadlockWaitChart", "DeadlockTotalWaitChart" })
+            {
+                Check(chart, Card(chart), noDeadlocks);
+            }
+
+            foreach (var count in new[] { "BlockingStatsEventCountText", "BlockingStatsDeadlockCountText", "BlockingStatsDeadlockVictimsText" })
+            {
+                Assert.Equal(shape == Held ? "0" : "--", Find<System.Windows.Controls.TextBlock>(count).Text);
+            }
+
+            /* The trace switch decides whether the grid asks for the loss. */
+            var trace = typeof(ServerTab).GetField("_isLongQueryTraceEnabled", Private)!;
+            const string own = "No long-running query completions";
+            var grid = Find<System.Windows.Controls.DataGrid>("LongQueryCompletionsGrid");
+            trace.SetValue(tab, (Func<bool>)(() => true));
+            await Call(tab, "RefreshLongQueriesAsync", 24, from, to);
+            Check("LongQueryCompletionsGrid", PerformanceMonitor.Ui.EmptyState.GetText(grid), own);
+            if (shape == Held)
+            {
+                trace.SetValue(tab, (Func<bool>)(() => false));
+                await Call(tab, "RefreshLongQueriesAsync", 24, from, to);
+                Assert.DoesNotContain("lost events", PerformanceMonitor.Ui.EmptyState.GetText(grid) ?? "", StringComparison.Ordinal);
+            }
+
+            Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+        });
+    }
+
     /// <summary>A grid with a row keeps the banner over it, and the strip shows its bars.</summary>
     [Fact]
     public async Task ServerTab_DeadlockInAStoppedRange_KeepsTheBanner()

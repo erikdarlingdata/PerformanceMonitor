@@ -1015,7 +1015,7 @@ public partial class ServerTab : UserControl
         }
 
         _deadlockTrendHover?.Clear();
-        EmptyState.Show(DeadlockTrendChart, data.Count == 0, "No deadlocks in this window.", clearOfBaseline: true);
+        EmptyState.Show(DeadlockTrendChart, data.Count == 0, NoDeadlocksText, clearOfBaseline: true);
         if (data.Count == 0)
         {
             /* No deadlocks — show a flat line at zero so the chart looks active */

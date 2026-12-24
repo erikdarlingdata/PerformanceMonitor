@@ -1504,8 +1504,9 @@ public partial class ServerTab : UserControl
             if (data.Count == 0)
             {
                 var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-                await ShowEmptyStripWatchedAsync(BlockingSlicer, load, BlockedProcessReportsWindowTruncatedBanner, "No blocked process reports in this window.", NothingNote,
-                    () => JudgeRelationForBannerAsync(QueryWindowRelation.BlockedProcessReports, windowStart, windowEnd, overRows: false));
+                await ShowEmptyStripWatchedAsync(BlockingSlicer, load, BlockedProcessReportsWindowTruncatedBanner, NoBlockedProcessReportsText, NothingNote,
+                    () => JudgeRelationForBannerAsync(QueryWindowRelation.BlockedProcessReports, windowStart, windowEnd, overRows: false),
+                    () => LossSentenceAsync("blocked_process_report", NoBlockedProcessReportsText, windowStart, windowEnd));
             }
             else
                 BlockingSlicer.LoadData(data, "Blocking Events", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));
@@ -1536,8 +1537,9 @@ public partial class ServerTab : UserControl
             if (data.Count == 0)
             {
                 var (windowStart, windowEnd) = LocalDataService.GetQueriesTabWindowUtc(hoursBack, fromDate, toDate);
-                await ShowEmptyStripWatchedAsync(DeadlockSlicer, load, DeadlocksWindowTruncatedBanner, "No deadlocks in this window.", NothingNote,
-                    () => JudgeRelationForBannerAsync(QueryWindowRelation.Deadlocks, windowStart, windowEnd, overRows: false));
+                await ShowEmptyStripWatchedAsync(DeadlockSlicer, load, DeadlocksWindowTruncatedBanner, NoDeadlocksText, NothingNote,
+                    () => JudgeRelationForBannerAsync(QueryWindowRelation.Deadlocks, windowStart, windowEnd, overRows: false),
+                    () => LossSentenceAsync("deadlocks", NoDeadlocksText, windowStart, windowEnd));
             }
             else
                 DeadlockSlicer.LoadData(data, "Deadlocks", slicerStart, slicerEnd, PerformanceMonitor.Common.SlicerBuckets.MinutesFor(slicerStart, slicerEnd));

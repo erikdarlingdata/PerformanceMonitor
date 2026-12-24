@@ -97,7 +97,8 @@ public partial class ServerTab
                 RefreshCappedGridBannerAsync(QueryWindowRelation.LongQueryCompletions, LongQueriesWindowTruncatedBanner, windowStart, windowEnd, task.Result, LocalDataService.LongQueryGridCap, LongQueryRowTimeUtc);
             /* With the trace off the banner speaks and the grid stays silent. */
             if (traceEnabled)
-                await ShowEmptyGridWatchedAsync(LongQueryCompletionsGrid, LongQueriesWindowTruncatedBanner, "long_query_completions", task.Result.Count, LongQueriesEmptyText.Text(traceEnabled: true), BannerAsync);
+                await ShowEmptyGridWatchedAsync(LongQueryCompletionsGrid, LongQueriesWindowTruncatedBanner, "long_query_completions", task.Result.Count, LongQueriesEmptyText.Text(traceEnabled: true), BannerAsync,
+                    () => LossSentenceAsync("long_query_completions", LongQueriesEmptyText.Text(traceEnabled: true), windowStart, windowEnd));
             else
                 await BannerAsync();
         }
