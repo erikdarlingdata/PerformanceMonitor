@@ -137,7 +137,9 @@ FROM unnest($3::text[]) AS c, generate_series($4::timestamp, $5::timestamp, inte
                     }
                     else
                     {
-                        Assert.Contains(sentence, text, StringComparison.Ordinal);
+                        /* These two say on their own that no run is recorded, and why a reader has none. */
+                        var ownText = runsForPercent < 0 && panel.Note is ("PgTableBloatNote" or "PgIndexUsageNote");
+                        Assert.Contains(ownText ? "run is recorded for this server in this window" : sentence, text, StringComparison.Ordinal);
                         Assert.DoesNotContain(panel.Healthy, text, StringComparison.Ordinal);
                         if (runsForPercent < 0 && SetupNotes.TryGetValue(panel.Note, out var setup))
                         {
