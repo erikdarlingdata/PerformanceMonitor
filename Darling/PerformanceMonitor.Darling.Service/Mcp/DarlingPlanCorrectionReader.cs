@@ -248,6 +248,15 @@ ORDER BY lower(database_name), database_name";
         string? Reason,
         DateTime CollectionTime);
 
+    /// <summary>#13036: whether the server has any stored row, which tells a purged or quiet range from a server that never stored a cycle.</summary>
+    public static async Task<bool> HasRowsAsync(NpgsqlDataSource postgres, int serverId, CancellationToken cancellationToken = default)
+    {
+        await using var command = postgres.CreateCommand("SELECT EXISTS (SELECT 1 FROM plan_correction WHERE server_id = $1)");
+        command.CommandTimeout = McpCommandDeadlines.ReadSeconds;
+        command.Parameters.AddWithValue(serverId);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
     /// <summary>The newest <paramref name="cap"/> recommendation rows over the window. Callers detecting
     /// truncation pass <c>limit + 1</c> and read the extra row as the signal. <paramref name="databases"/> (#5244) narrows
     /// to the chosen databases before the cap (<see cref="DatabaseFilter.All"/>, the default: every database), and <paramref name="queryId"/>

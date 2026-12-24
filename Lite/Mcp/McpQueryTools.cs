@@ -2270,7 +2270,8 @@ public sealed class McpQueryTools
 
     /// <summary>
     /// #12948: <paramref name="answer"/> with the sentence of a <paramref name="verdict"/> that is not an all-clear at the end of its
-    /// <c>message</c>, and that verdict's window keys in <c>hints</c>. An all-clear returns the answer as it was.
+    /// <c>message</c>, and that verdict's window keys in <c>hints</c>. An all-clear returns the answer as it was. A range whose rows are
+    /// not held gets the sentence alone (#13036).
     /// </summary>
     private static string WithWatchSentence(string answer, WatchVerdict verdict, DateTime windowEnd)
     {
@@ -2280,7 +2281,7 @@ public sealed class McpQueryTools
         }
 
         var notice = default(McpWindowNotice).Judged(verdict, windowEnd);
-        node["message"] = $"{node["message"]?.GetValue<string>().TrimEnd()} {verdict.Sentence}".TrimStart();
+        node["message"] = verdict.Kind == WatchKind.NotHeld ? verdict.Sentence : $"{node["message"]?.GetValue<string>().TrimEnd()} {verdict.Sentence}".TrimStart();
         var hints = node["hints"] as System.Text.Json.Nodes.JsonObject ?? new System.Text.Json.Nodes.JsonObject();
         hints["effective_start"] = notice.EffectiveStart;
         hints["effective_end"] = notice.EffectiveEnd;

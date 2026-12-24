@@ -61,6 +61,34 @@ public sealed class DarlingMcpPlanCorrectionTools
     internal static string NoQueryIdRowsMessage(long queryId, DatabaseFilter databaseFilter) =>
         FormattableString.Invariant($"No plan correction rows matched query_id {queryId}{(databaseFilter.IsAll ? "" : DarlingMcpBlockingTools.ForChosenDatabases(databaseFilter))} in the window.");
 
+    /// <summary>The sentence of an answer with no recommendation row and no tuning snapshot, with what the watched-range rule said.</summary>
+    private static async Task<string> EmptyTextAsync(
+        NpgsqlDataSource postgres, int serverId, string serverName, int hoursBack, DatabaseFilter databaseFilter, long? queryId, McpWindowNotice notice,
+        CancellationToken cancellationToken)
+    {
+        /* #10845: under a query_id the empty answer names the filter, whatever the tuning snapshot holds. */
+        var noQueryRows = queryId is long id ? NoQueryIdRowsMessage(id, databaseFilter) : null;
+        if (!databaseFilter.IsAll)
+        {
+            return notice.AfterText(noQueryRows ?? $"No plan correction data found{DarlingMcpBlockingTools.ForChosenDatabases(databaseFilter)}.");
+        }
+
+        var watched = notice.WatchSentence is { } sentence ? " " + sentence : "";
+        /* #7813: the version decides the sentence, read from the registry the way the PVS tool reads it. */
+        var target = await DarlingMcpPvsTools.ReadTargetAsync(postgres, serverId, cancellationToken);
+        /* #13036: "has not stored a cycle" is true only of a server with no row at all. */
+        if (!PerformanceMonitor.Collectors.PlanCorrectionCollector.Instance.AppliesTo(target)
+            || !await DarlingPlanCorrectionReader.HasRowsAsync(postgres, serverId, cancellationToken))
+        {
+            return (noQueryRows is null ? "" : noQueryRows + " ") + PerformanceMonitor.Collectors.PlanCorrectionCollector.NoRowsMessage(target) + watched;
+        }
+
+        return noQueryRows is not null
+            ? noQueryRows + watched
+            : notice.QuietUnlessCut(
+                factual: $"No plan correction data was collected for {serverName} {McpHelpers.InTheLast(CountText.Plural(hoursBack, "hour"))}", coveredClaim: ".");
+    }
+
     [DarlingToolAccess(ToolAccess.Read)]
     [McpServerTool(Name = "get_plan_corrections"), Description(
         "Automatic plan correction (APC): FORCE_LAST_GOOD_PLAN recommendations/actions in the window ending at as_of, newest capture first, plus each database's tuning state. Rows recur per capture, not per distinct recommendation. THE PAGE IS BOUNDED BY limit, NOT hours_back: truncated means more rows existed; oldest/newest_returned_collection_time bound the page. budget_truncated: the 32 KB budget cut the page. automatic_tuning ignores the window: the latest snapshot; each row's as_of says when. All timestamps are UTC. No rows and no automatic_tuning: empty (not_collected checked first). <<GUIDE>> Gets SQL Server automatic plan correction (APC) activity: the engine's FORCE_LAST_GOOD_PLAN recommendations and actions over the window, NEWEST CAPTURE FIRST, plus each database's current automatic-tuning enablement state. Use when a query's plan changed suddenly - APC forcing or unforcing a plan is a first-class explanation - or to check whether automatic tuning is on and actually working (desired vs actual state). Rows come from sys.dm_db_tuning_recommendations captured on a schedule, and the collector RE-CAPTURES every open recommendation on every cycle, so the same recommendation appears once per capture and a few open recommendations fill a page fast. THE PAGE IS BOUNDED BY limit, NOT BY hours_back: recommendations_returned is how many rows you got, truncated says the window held more than limit, and oldest_returned_collection_time / newest_returned_collection_time bound the page - under newest-first ordering the oldest stamp IS how far back this read reached, and on a server with open recommendations a week-long request at the default limit reaches back hours, not days. Raise limit or narrow hours_back when truncated is true. query_id narrows the rows to one Query Store query before limit and the budget cut, and the payload echoes it. A query_id is per database, so pass database_name with it: without it the rows of every database that uses that id come back, each naming its database_name. automatic_tuning is a latest-snapshot read that ignores the window entirely; its as_of stamps say when. A recommendation's state moves through Active/Verifying/Success/Reverted as the engine acts. query_text is a preview by default, capped at 150 characters with query_text_truncated marking whichever rows were actually cut - pass full_text=true for the whole regressed statement on every row instead, the same opt-in get_query_store_top uses. Every timestamp here is UTC, including valid_since / last_refresh / execute_action_initiated_time / revert_action_initiated_time - sys.dm_db_tuning_recommendations reports those four in UTC and they are stored and returned unconverted - so they order correctly against collection_time and against get_query_store_regressions.")]
@@ -138,23 +166,13 @@ public sealed class DarlingMcpPlanCorrectionTools
             {
                 /* #12948: nothing recommended counts only over the part of the range the collector watched. */
                 notice = notice.Judged(await DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, windowStart, now, logger, cancellationToken, "plan_correction")(), now);
-                var watched = notice.WatchSentence is { } sentence ? " " + sentence : "";
                 return McpHelpers.WithDatabase(
                            await DarlingEngineCapability.NotCollectedStatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "plan_correction", cancellationToken)
                            /* #10204: the collector's newest run recorded a named precondition: say what to fix instead of an empty or unavailable answer. */
                            ?? await DarlingRuntimePrecondition.StatusAsync(postgres, resolved.ServerId, resolved.DisplayName, "plan_correction", cancellationToken),
                            databaseFilter.Describe())
-                    ?? await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.StatusForDatabase("empty", (
-                        /* #10845: under a query_id the empty answer names the filter, whatever the tuning snapshot holds. */
-                        queryId is long emptyQueryId
-                            ? !databaseFilter.IsAll
-                                ? NoQueryIdRowsMessage(emptyQueryId, databaseFilter)
-                                /* With every database chosen the server-wide sentence follows, as it does without a query_id. */
-                                : NoQueryIdRowsMessage(emptyQueryId, databaseFilter) + " " + PerformanceMonitor.Collectors.PlanCorrectionCollector.NoRowsMessage(await DarlingMcpPvsTools.ReadTargetAsync(postgres, resolved.ServerId, cancellationToken))
-                        : !databaseFilter.IsAll
-                            ? $"No plan correction data found{DarlingMcpBlockingTools.ForChosenDatabases(databaseFilter)}."
-                            /* #7813: the version decides the sentence, read from the registry the way the PVS tool reads it. */
-                            : PerformanceMonitor.Collectors.PlanCorrectionCollector.NoRowsMessage(await DarlingMcpPvsTools.ReadTargetAsync(postgres, resolved.ServerId, cancellationToken))) + watched,
+                    ?? await DarlingServerOfflineNote.EmptyAsync(postgres, resolved.ServerId, resolved.DisplayName, now, McpHelpers.StatusForDatabase("empty",
+                        await EmptyTextAsync(postgres, resolved.ServerId, resolved.DisplayName, hours_back, databaseFilter, queryId, notice, cancellationToken),
                         databaseFilter.Describe(), /* #5244 review L2: the echo rides on an empty answer too */
                         notice.AsHints()), cancellationToken, windowStart);
             }

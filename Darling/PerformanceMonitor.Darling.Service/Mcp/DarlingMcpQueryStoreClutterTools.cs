@@ -405,6 +405,11 @@ public sealed class DarlingMcpQueryStoreClutterTools
 
             var includedWaits = waits.Where(w => !QueryStoreClutter.IsExcludedWaitType(w.WaitType)).ToList();
             var excludedPresent = waits.Where(w => QueryStoreClutter.IsExcludedWaitType(w.WaitType)).Select(w => w.WaitType).OrderBy(w => w, StringComparer.Ordinal).ToList();
+            /* #13036: no wait and no capture is a finding only over a range their own collectors watched. */
+            var waitsWatch = includedWaits.Count > 0 ? null
+                : await DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, requestedStart, now, logger, cancellationToken, "wait_stats")();
+            var clerkWatch = clerk.Captures > 0 ? null
+                : await DarlingMcpWindowNotice.WatchedBy(postgres, resolved.ServerName, requestedStart, now, logger, cancellationToken, "memory_clerks")();
             var databases = page.Select(r => new
             {
                 database_name = r.DatabaseName,
@@ -546,6 +551,7 @@ public sealed class DarlingMcpQueryStoreClutterTools
                             last_observed = Stamp(w.LastObserved),
                         }),
                         included_count = includedWaits.Count,
+                        window = waitsWatch is null ? null : new { state = waitsWatch.State, note = waitsWatch.Sentence },
                         total_wait_ms = includedWaits.Sum(w => w.WaitMsTotal),
                         total_wait_ms_per_hour = Round(QueryStoreClutter.TotalWaitMsPerHour(includedWaits), 1),
                         excluded_wait_types = QueryStoreClutter.ExcludedQdsWaitTypes,
@@ -563,7 +569,7 @@ public sealed class DarlingMcpQueryStoreClutterTools
                         latest_capture_at = Stamp(clerk.LatestCapture),
                         clerk_in_latest_capture = clerk.LatestCapture is { } lc && clerk.LatestClerkCapture is { } lcc && lcc == lc,
                         note = clerk.Captures == 0
-                            ? ClerkNoteNoCapture
+                            ? clerkWatch?.Sentence ?? ClerkNoteNoCapture
                             : clerk.ClerkSamples == 0
                                 ? ClerkNoteNeverAppeared
                                 : clerk.LatestClerkCapture == clerk.LatestCapture
