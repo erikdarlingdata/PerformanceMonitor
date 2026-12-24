@@ -9,7 +9,8 @@
 import { fmtMs, fmtInt, fmtNum, fmtPct, fmtBytes, el, disclosure, trendSubject } from "../../util.js";
 import { detailColumn, firstSentence, spillWord, cacheWord, rollbackWord, evictionNoteShort, pgTopWaitsHint, pgInsightsNotJoinedLine } from "../../pg-grid-text.js";
 import { plainText } from "../../plain-text.js";
-import { setPanelSignal, getPanelSignal } from "../../panels.js";
+import { setPanelSignal, getPanelSignal, drawController } from "../../panels.js";
+import { panelSlot } from "../../refresh-in-place.js";
 import { codeDisclosure, listCell, pgQueryIdText, fanout, pickerControl, tablePanel, withPgQueryLinks } from "./shared.js";
 import { pgBlockingTreeColumn } from "../block-chain.js";
 
@@ -192,21 +193,18 @@ export function pgConnectionNote(data) {
 let pgConnectionGroupBy = "user";
 
 export function pgConnectionBreakdownPanel(read, server, ctx) {
-  let current = null;
+  const slot = panelSlot();
   let drawing = null;
   const outer = getPanelSignal();
-  const build = () => {
+  const draw = () => {
     if (drawing) drawing.abort();
-    const mine = new AbortController();
+    const mine = drawController(outer);
     drawing = mine;
-    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
     const prior = getPanelSignal();
     setPanelSignal(mine.signal);
     const control = pickerControl("Group by", PG_CONNECTION_GROUPINGS, (value) => {
       pgConnectionGroupBy = value;
-      const next = build();
-      current.replaceWith(next);
-      current = next;
+      draw();
     }, pgConnectionGroupBy);
     const word = PG_CONNECTION_GROUPINGS.find((g) => g.value === pgConnectionGroupBy) || PG_CONNECTION_GROUPINGS[2];
     const panel = tablePanel(
@@ -230,10 +228,10 @@ export function pgConnectionBreakdownPanel(read, server, ctx) {
       { noteFrom: pgConnectionNote }
     );
     setPanelSignal(prior);
-    return panel;
+    slot.show([panel]);
   };
-  current = build();
-  return current;
+  draw();
+  return slot.outer;
 }
 
 export const PG_SESSION_ENDING_COLUMNS = [
@@ -806,19 +804,18 @@ let pgTopByStatement = false;
 /**
  * The Statement Evictions tile and the Top Query Shapes grid over one `read` (get_pg_top_queries, named by the tab so its registry lists it), with a "By statement" switch on the grid. Off
  * reads the default per-query rows. On sends group_by=fingerprint and draws the grouped columns. Both answers carry `queries` and `evictions`, so the
- * tile and the note read the same keys either way. Returns the two panels. A pick builds two new ones and puts them where the old ones are, so
- * the tab holds the same two siblings as before the switch existed. Each draw aborts the read before it (the same shape as tagFilteredCard).
+ * tile and the note read the same keys either way. Returns the two panels. A pick draws both again, each in its own slot, so
+ * the tab holds the same two siblings. Each draw aborts the read before it (the same shape as tagFilteredCard).
  */
 export function pgTopQueryPanels(read, server, ctx) {
-  let current = [];
+  const slots = [panelSlot(), panelSlot()];
   let drawing = null;
   /* The tab's signal, taken once: a pick comes long after the build, when the page's signal is no longer the one being set. */
   const outer = getPanelSignal();
-  const build = () => {
+  const draw = () => {
     if (drawing) drawing.abort();
-    const mine = new AbortController();
+    const mine = drawController(outer);
     drawing = mine;
-    if (outer) outer.addEventListener("abort", () => mine.abort(), { once: true });
     const prior = getPanelSignal();
     setPanelSignal(mine.signal);
     const byStatement = pgTopByStatement;
@@ -827,7 +824,7 @@ export function pgTopQueryPanels(read, server, ctx) {
       [{ value: "query", label: "Query" }, { value: "statement", label: "By statement" }],
       (value) => {
         pgTopByStatement = value === "statement";
-        redraw();
+        draw();
       },
       byStatement ? "statement" : "query"
     );
@@ -858,15 +855,10 @@ export function pgTopQueryPanels(read, server, ctx) {
       },
     ]);
     setPanelSignal(prior);
-    return panels;
+    slots.forEach((slot, i) => slot.show([panels[i]]));
   };
-  const redraw = () => {
-    const next = build();
-    current.forEach((old, i) => old.replaceWith(next[i]));
-    current = next;
-  };
-  current = build();
-  return current;
+  draw();
+  return slots.map((slot) => slot.outer);
 }
 
 export const PG_BLOCKING_CHAIN_COLUMNS = [
