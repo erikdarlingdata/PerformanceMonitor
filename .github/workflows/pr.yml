@@ -1667,7 +1667,9 @@ jobs:
     needs: [plan, build-darling, build-lite, analyzers, restore-harness, test, script-tests, script-tests-linux, pg-old-targets, pinned-hours, exporter, compaction-repro]
     # A run that does not go and is not train-blocked has nothing to say, so skip the runner; a failed plan job still reports.
     # The scheduled re-dispatch and an hourly run that found its commit already covered plan nothing and say nothing (#7819).
-    if: ${{ always() && github.event_name != 'schedule' && (needs.plan.result != 'success' || needs.plan.outputs.run == 'true' || needs.plan.outputs.outcome == 'train-blocked') }}
+    # A cancelled run says nothing either and must not wait for a runner: the plan set `CI result` to pending, which blocks a merge
+    # until another run writes it. A job that hit its time limit does not cancel the run, so its failure is still written.
+    if: ${{ !cancelled() && github.event_name != 'schedule' && (needs.plan.result != 'success' || needs.plan.outputs.run == 'true' || needs.plan.outputs.outcome == 'train-blocked') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
