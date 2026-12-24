@@ -204,6 +204,7 @@ Full entries: [docs/changelog/3.16.md](docs/changelog/3.16.md)
 - **PerfCast plan risks and the deadlock text re-mask no longer fail on compressed data** ([#12831])
 - **`get_current_waits_trend` and `get_store_host` notes match the reply** ([#12835], [#12988])
 - **The Current Waits note says what a gap can mean** ([#13079])
+- **Recommendations about costly queries name the query** ([#13056])
 
 ## [3.15.0] - 2026-12-10
 
@@ -10123,4 +10124,5 @@ Full entries: [docs/changelog/3.0.md](docs/changelog/3.0.md)
 [#13040]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13040
 [#13041]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13041
 [#13043]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13043
+[#13056]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13056
 [#13079]: https://github.com/erikdarlingdata/PerformanceMonitor/issues/13079
