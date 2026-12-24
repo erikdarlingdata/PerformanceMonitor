@@ -17,6 +17,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using PerformanceMonitor.Collectors;
+using PerformanceMonitor.Common;
 using PerformanceMonitor.Darling.Storage;
 
 namespace PerformanceMonitor.Darling.Storage;
@@ -598,6 +599,103 @@ internal static class ComposeStoreAvailability
         string.Create(
             CultureInfo.InvariantCulture,
             $"partial window: this panel's data starts at {dataStartUtc:yyyy-MM-dd HH:mm} UTC, after the window's start at {windowStartUtc:yyyy-MM-dd HH:mm} UTC. The panel covers {dataStartUtc:yyyy-MM-dd HH:mm} to {windowEndUtc:yyyy-MM-dd HH:mm} UTC.");
+
+    /* A quiet range and an unwatched one both answer 0 or no row from these, so a panel over them is judged even when it has rows (#13018). */
+    private static readonly HashSet<string> s_eventTables = new(StringComparer.Ordinal)
+    {
+        "deadlocks", "blocked_process_reports", "dmv_blocking_snapshots", "default_trace_events", "long_query_completions",
+        "system_health_events", "job_history", "plan_correction",
+    };
+
+    /* The panel's rows are already read, so a slow notice must not hold them back (#13018). */
+    private const int UnwatchedReadSeconds = 10;
+
+    /// <summary>
+    /// The notice for a panel whose source collector did not watch the whole window on every server in scope (#13018), else null. Null too for
+    /// a snapshot source that returned values, a source with no collector, a server whose engine does not run it, and a failed read.
+    /// </summary>
+    /// <param name="authorizedServerIds">The only servers the caller may be told about, or null for all.</param>
+    /// <param name="heldElsewhere">A rollup or an interval table served the panel, so the runs alone decide.</param>
+    internal static async Task<string?> FindUnwatchedNoticeAsync(
+        NpgsqlDataSource postgres, string sourceTable, bool rowsHoldNothing, bool heldElsewhere, IReadOnlyList<string>? servers,
+        IReadOnlyList<int>? authorizedServerIds, DateTime windowStartUtc, DateTime windowEndUtc, int commandTimeoutSeconds,
+        CancellationToken cancellationToken, ILogger? logger = null)
+    {
+        if ((!rowsHoldNothing && !s_eventTables.Contains(sourceTable))
+            || !DataWindowFloor.Source.TryForCollectorTable(sourceTable, out var source)
+            || (source.LogCollectorName ?? source.CollectorName)?.ToLowerInvariant() is not { } collector)
+        {
+            return null;
+        }
+
+        void Failed(Exception ex) =>
+            logger?.LogDebug(ex, "The watched range of a composed panel over {SourceTable} could not be read; the panel is answered without its notice.", sourceTable);
+
+        var readSeconds = Math.Min(commandTimeoutSeconds, UnwatchedReadSeconds);
+        /* One server's verdict comes from reads with their own longer timeout, so the token holds those to the cap. */
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(UnwatchedReadSeconds));
+
+        try
+        {
+            var names = new Dictionary<int, string>();
+            await using (var command = postgres.CreateCommand(
+                "SELECT server_id, server_name FROM collect.servers WHERE CASE WHEN $1::text[] IS NULL THEN is_enabled ELSE server_name = ANY($1) END AND ($2::integer[] IS NULL OR server_id = ANY($2))"))
+            {
+                command.CommandTimeout = readSeconds;
+                command.Parameters.Add(new NpgsqlParameter
+                {
+                    NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Text,
+                    Value = servers is { Count: > 0 } ? servers.ToArray() : DBNull.Value,
+                });
+                command.Parameters.Add(new NpgsqlParameter
+                {
+                    NpgsqlDbType = NpgsqlTypes.NpgsqlDbType.Array | NpgsqlTypes.NpgsqlDbType.Integer,
+                    Value = authorizedServerIds is null ? DBNull.Value : authorizedServerIds.ToArray(),
+                });
+                await using var reader = await command.ExecuteReaderAsync(deadline.Token);
+                while (await reader.ReadAsync(deadline.Token))
+                {
+                    names[reader.GetInt32(0)] = reader.GetString(1);
+                }
+            }
+
+            var gated = await FleetEngineGatedCollectors.ReadAsync(postgres, readSeconds, deadline.Token);
+            var pairs = names.Keys.Where(id => gated.GetValueOrDefault(id)?.Contains(collector) != true).Select(id => (id, collector)).ToList();
+            if (pairs.Count == 0)
+            {
+                return null;
+            }
+
+            /* Several servers are judged on their runs alone, so a fleet panel costs no read per server. */
+            var verdicts = await CardWatchReader.JudgePairsAsync(
+                postgres, pairs, (_, _) => heldElsewhere || pairs.Count > 1, windowStartUtc, windowEndUtc, readSeconds,
+                onFailure: Failed, overRows: true, cancellationToken: deadline.Token);
+            if (WatchVerdict.NoticeFor(verdicts.Select(v => (names[v.Key.ServerId], v.Value)).ToList()) is { } notice)
+            {
+                return notice;
+            }
+
+            /* The run log outlives most tables, so good runs do not show that the rows of an old range are still held. A table with no purge
+               edge has only its oldest row to go by, which a quiet table does not have, so it is not asked. No verdict is a failed read. */
+            if (pairs.Count == 1 || verdicts.Count == 0 || heldElsewhere || source.RetentionDefaultDays is null || windowEndUtc >= DateTime.UtcNow.AddDays(-1))
+            {
+                return null;
+            }
+
+            /* Read up to now: with the window's end, a start after it and no run at all both answer null. */
+            var floor = await DataWindowFloor.GetAsync(
+                postgres, [source], pairs.Select(p => names[p.id]).ToList(), windowStartUtc, DateTime.UtcNow, readSeconds, deadline.Token);
+            return floor >= windowEndUtc
+                ? "The store no longer holds the rows from the time of this range, so it cannot show whether anything happened."
+                : null;
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            Failed(ex);
+            return null;
+        }
+    }
 
     /// <summary>The notice for a newest-first list that hit its row cap (#4966): the grid shows the newest rows back to
     /// <paramref name="oldestShownUtc"/> and stops at its row limit, whatever the store holds before it. Times are UTC like

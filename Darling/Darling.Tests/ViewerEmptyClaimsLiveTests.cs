@@ -296,6 +296,8 @@ public sealed class ViewerEmptyClaimsLiveTests
             var one = await viewer.GetServerSummaryAsync(id, "s" + id, tiers, ct);
             Assert.Equal((id, expected, expected, expected), (id, card.MemorySeverity, fleet.Cards[id].MemorySeverity, one.MemorySeverity));
             Assert.Equal(expected != HealthSeverity.Unknown, card.MemoryWaiterCount.HasValue);
+            double? granted = expected != HealthSeverity.Unknown ? 100 : null;
+            Assert.Equal((id, granted, granted, granted), (id, card.GrantedMemoryMb, fleet.Cards[id].GrantedMemoryMb, one.GrantedMemoryMb));
             Assert.Equal(expected != HealthSeverity.Unknown, card.HasMemoryPressure.HasValue);
         }
 

@@ -1781,7 +1781,7 @@ internal static class DarlingTrendReader
         => BaselineDiscontinuityReader.ReadAsync(postgres, serverId, startUtc, endUtc, McpCommandDeadlines.ReadSeconds, cancellationToken);
 
     /// <summary>All the probes share one shape: a scalar that is null when no row qualifies.</summary>
-    private static async Task<bool> HasAnySampleAsync(
+    internal static async Task<bool> HasAnySampleAsync(
         NpgsqlDataSource postgres, string sql, int serverId, CancellationToken cancellationToken)
     {
         await using var command = postgres.CreateCommand(sql);

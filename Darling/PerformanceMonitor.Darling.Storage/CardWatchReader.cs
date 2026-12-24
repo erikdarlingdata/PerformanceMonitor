@@ -312,7 +312,7 @@ public static class CardWatchReader
     public static async Task<IReadOnlyDictionary<(int ServerId, string Collector), WatchVerdict>> JudgePairsAsync(
         NpgsqlDataSource postgres, IReadOnlyCollection<(int ServerId, string Collector)> pairs, Func<int, string, bool> heldElsewhere,
         DateTime startUtc, DateTime endUtc, int commandTimeoutSeconds, Func<DateTime, string>? formatTime = null,
-        Action<Exception>? onFailure = null, CancellationToken cancellationToken = default)
+        Action<Exception>? onFailure = null, bool overRows = false, CancellationToken cancellationToken = default)
     {
         var verdicts = new Dictionary<(int ServerId, string Collector), WatchVerdict>();
         try
@@ -323,11 +323,11 @@ public static class CardWatchReader
             {
                 if (heldElsewhere(key.ServerId, key.Collector))
                 {
-                    verdicts[key] = (range with { HeldFromUtc = range.StartUtc }).Judge(formatTime);
+                    verdicts[key] = (range with { HeldFromUtc = range.StartUtc }).Judge(formatTime, overRows);
                 }
                 else if (range is { RowsStored: 0 } || (range.LastOkUtc ?? range.PriorOkUtc) is null)
                 {
-                    verdicts[key] = range.Judge(formatTime);
+                    verdicts[key] = range.Judge(formatTime, overRows);
                 }
                 else
                 {
@@ -338,7 +338,7 @@ public static class CardWatchReader
             foreach (var part in stored.Chunk(4))
             {
                 var judged = await Task.WhenAll(part.Select(k => CollectorWatchReader.JudgeAsync(
-                    postgres, k.ServerId, null, k.Collector, startUtc, endUtc, formatTime, onFailure: onFailure, cancellationToken: cancellationToken)));
+                    postgres, k.ServerId, null, k.Collector, startUtc, endUtc, formatTime, overRows, onFailure: onFailure, cancellationToken: cancellationToken)));
                 for (var i = 0; i < part.Length; i++)
                 {
                     verdicts[part[i]] = judged[i];

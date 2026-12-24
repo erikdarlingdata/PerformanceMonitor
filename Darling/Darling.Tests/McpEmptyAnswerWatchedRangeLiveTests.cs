@@ -179,6 +179,112 @@ public sealed class McpEmptyAnswerWatchedRangeLiveTests
         });
     }
 
+    /// <summary>
+    /// #13018: a server whose Query Store history lies outside the range is told that, never that Query Store may be off, also when only the
+    /// interval table still holds it. A range that was watched and quiet stays empty, however long it is.
+    /// </summary>
+    [Theory]
+    [InlineData("top", "unwatched")]
+    [InlineData("trend", "unwatched")]
+    [InlineData("top", "interval_table_only")]
+    [InlineData("trend", "interval_table_only")]
+    [InlineData("top", "quiet")]
+    [InlineData("trend", "quiet")]
+    [InlineData("trend", "rollup_only")]
+    [InlineData("trend", "unwatched", "NoRowsDb")]
+    public async Task AnOldQueryStoreRange_OfAServerWithHistory_SaysWhereTheHistoryIs_AgainstDevPostgres(string tool, string state, string? database = null)
+    {
+        var cs = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live watched-range tests.");
+        var ct = TestContext.Current.CancellationToken;
+        const string name = "darling-mcp-old-query-store-range";
+        var serverId = ServerIdHelper.GetDeterministicHashCode(name);
+        await using var scratch = await ScratchPostgres.CreateAsync(cs!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PerformanceMonitor.Darling.Storage.PgMigrations.MigrateAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+
+        var now = WindowFloorLiveHarness.AnchorNow();
+        var end = now.AddDays(-5);
+        var held = DarlingMcpTestData.Naive(now.AddDays(state == "rollup_only" ? -10 : -1));
+        if (state == "rollup_only")
+        {
+            Assert.SkipWhen(!await LiveTimescaleProbe.TryEnableAsync(scratch.ConnectionString, ct), "The rollup needs TimescaleDB.");
+            await PerformanceMonitor.Darling.Storage.TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        }
+
+        await WindowFloorLiveHarness.SeedServerAsync(connection, name, now.AddDays(-30), "cpu_utilization", now.AddDays(-20), 60, now, Tables, ct);
+        if (state == "quiet")
+        {
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, name, "query_store", now.AddDays(-12), now, ct);
+        }
+
+        if (state == "interval_table_only")
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct,
+                "INSERT INTO collect.query_store_interval_wide (collection_time, server_id, first_execution_time) VALUES ($1, $2, $1)", held, serverId);
+        }
+        else
+        {
+            await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,
+    first_execution_time, last_execution_time, execution_count, avg_duration_us, avg_cpu_time_us, runtime_stats_interval_id, interval_start_time_utc)
+VALUES ($1, $2, $3, $4, 'AppDb', 1, 1, 'Regular', $2, $2, 10, 1000, 1000, 1, $2)", CollectionIdGenerator.Next(), held, serverId, name);
+        }
+
+        if (state == "rollup_only")
+        {
+            /* The raw row goes once both rollups hold its hour, as the raw purge leaves it. */
+            await PerformanceMonitor.Darling.Storage.TimescaleSupport.EnsureContinuousAggregatesAsync(connection, null, ct);
+            foreach (var (view, _, _, _, _) in PerformanceMonitor.Darling.Storage.TimescaleSupport.RollupViews)
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct, $"SELECT remove_continuous_aggregate_policy('collect.{view}', if_exists => true)");
+            }
+
+            foreach (var view in new[]
+                     {
+                         PerformanceMonitor.Darling.Storage.TimescaleSupport.QueryStoreStatsIntervalHourlyView,
+                         PerformanceMonitor.Darling.Storage.TimescaleSupport.QueryStoreStatsCorrectedHourlyView,
+                     })
+            {
+                await DarlingMcpTestData.ExecAsync(connection, ct,
+                    $"CALL refresh_continuous_aggregate('collect.{view}', $1::timestamp, $2::timestamp)", held.Date, held.Date.AddDays(1));
+            }
+
+            await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM query_store_stats WHERE server_id = $1", serverId);
+        }
+
+        /* The quiet range is longer than raw retention, where the run history alone proves nothing. */
+        var hours = state == "quiet" ? 120 : 24;
+        var asOf = end.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
+        var root = JsonDocument.Parse(tool == "top"
+            ? await DarlingMcpDataTools.GetQueryStoreTop(postgres, name, hours, 10, as_of: asOf, cancellationToken: ct)
+            : await DarlingMcpTrendTools.GetQueryStoreDurationTrend(postgres, name, hours, asOf, database, cancellationToken: ct)).RootElement;
+        var message = root.GetProperty("message").GetString()!;
+
+        /* The history is the server's, so the sentence does not claim it for a database that has none. */
+        if (database is not null)
+        {
+            Assert.Contains($"{name} has Query Store history", message, StringComparison.Ordinal);
+            Assert.DoesNotContain(database, message, StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotContain("may not be enabled", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("may be OFF", message, StringComparison.Ordinal);
+        Assert.Equal((state == "quiet" ? "empty" : "unavailable", message), (root.GetProperty("status").GetString(), message));
+        if (state == "rollup_only")
+        {
+            Assert.Contains("The query_store collector did not run in this range, so nothing was watched.", message, StringComparison.Ordinal);
+        }
+        else if (state != "quiet")
+        {
+            Assert.Contains("has Query Store history, but none of it falls between", message, StringComparison.Ordinal);
+            Assert.Contains("The query_store collector did not run in this range, so nothing was watched.", message, StringComparison.Ordinal);
+            Assert.Equal(state == "unwatched", message.Contains($"can be read from {held:yyyy-MM-dd HH:mm}Z", StringComparison.Ordinal));
+        }
+    }
+
     private const int OlderReadsId = -1301801;
     private const string OlderReadsServer = "pg-older-reads";
 

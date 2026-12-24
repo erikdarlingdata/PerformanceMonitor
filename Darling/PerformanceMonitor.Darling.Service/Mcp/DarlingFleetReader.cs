@@ -1184,7 +1184,7 @@ AND   c.column_name IS NOT NULL";
             /* #12100: a self-hosted target's host memory, where no SQL Server DMV figure exists. */
             MemoryMb = memory.MemoryMb ?? (isPostgres ? pgCpu.HostMemoryMb : null),
             BufferPoolMb = memory.BufferPoolMb,
-            GrantedMemoryMb = pressure.GrantedMemoryMb,
+            GrantedMemoryMb = memoryNotRead ? null : pressure.GrantedMemoryMb,
             MemoryWaiterCount = ServerMetricSources.DmvSourced(pressure.WaiterCount, memoryNotRead),
             MemoryTimeoutCount = ServerMetricSources.DmvSourced(pressure.TimeoutCount, memoryNotRead),
             MemoryForcedCount = ServerMetricSources.DmvSourced(pressure.ForcedCount, memoryNotRead),
@@ -2886,6 +2886,7 @@ public sealed class FleetServerCard
 
     [JsonPropertyName("memory_mb")] public double? MemoryMb { get; init; }
     [JsonPropertyName("buffer_pool_mb")] public double? BufferPoolMb { get; init; }
+    /* #13018: null when no grant snapshot was taken in the card's window. */
     [JsonPropertyName("granted_memory_mb")] public double? GrantedMemoryMb { get; init; }
     /* #7560: the four memory-grant readings below are null on a PostgreSQL target, as cpu_percent is when nothing measured
        it. PostgreSQL has no resource-semaphore view, so the old false and zeros read as "no memory pressure" when nothing

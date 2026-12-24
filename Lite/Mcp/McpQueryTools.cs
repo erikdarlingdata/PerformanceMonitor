@@ -555,6 +555,14 @@ public sealed class McpQueryTools
         return message is null ? null : McpHelpers.Status("unavailable", message);
     }
 
+    /// <summary>#13018: the message of a plain Query Store read that found nothing, for a server with history outside the range, or null when the
+    /// store holds none. Twin of Darling's <c>RetentionCause.OutsideHistoryAsync</c>.</summary>
+    private static async Task<string?> OutsideQueryStoreHistoryAsync(
+        LocalDataService dataService, int serverId, string serverName, DateTime start, DateTime end, WatchVerdict watched) =>
+        await dataService.GetOldestQueryStoreRowAsync(serverId) is { } historyStart
+            ? CollectorRuntimePrecondition.QueryStoreOutsideHistoryMessage(serverName, start, end, historyStart, "raw Query Store data", watched.Sentence)
+            : null;
+
     [McpServerTool(Name = "get_query_store_top"), Description("Cost-ranked top Query Store queries (heaviest first), not time-ordered. Requires Query Store enabled on target databases. window_truncated marks a window floor, not a page cut (no limit changes it), because stored history can be shorter than asked; effective_start / effective_hours_back give the reach actually served. truncated says top or the 32 KB budget cut rows, budget_truncated the budget alone. <<GUIDE>> Gets expensive queries from Query Store (persistent, survives restarts). Best for: historical analysis, queries no longer in plan cache. Requires Query Store enabled on target databases. Supports database and module filtering. Rows are per Query Store execution outcome (execution_type: Regular, Aborted, Exception): a plan with aborted executions returns one row per outcome, each with its own counts and averages. The execution_type filter keeps one outcome, and module_name keeps one module: the exact, case-sensitive schema-qualified name the collector records (get_top_procedures_by_cpu's full_name; Adhoc for ad-hoc statements, Unknown for an object it could not resolve), applied after interval deduplication and before ranking. When a filter matches nothing but the same read without the filters has rows, the answer is empty (a measured zero), not a Query Store precondition; a module_name miss also carries the window read (effective_start, effective_hours_back, window_truncated) as hints. query_text is a 400-character preview by default (query_text_truncated marks a cut row); full_text=true returns each row's whole statement. The page is also capped at the shared ~32 KB response budget, heaviest rows kept. truncated says rows were left out, by the top cap or by the budget; budget_truncated and budget_note are the budget cut alone, and budget_note says how many fit (window_truncated stays the window floor)." + McpHelpers.WindowTruncatedDescription)]
     public static async Task<string> GetQueryStoreTop(
         LocalDataService dataService,
@@ -660,6 +668,7 @@ public sealed class McpQueryTools
                         }, null, overRuns, nowUtc);
                 }
 
+                var watched = await dataService.JudgeWatchedRangeAsync(resolved.ServerId, "query_store", requestedStart, nowUtc);
                 return await McpEngineCapability.NotCollectedStatusAsync(dataService, serverManager, resolved.ServerId, resolved.DisplayName, "query_store")
                     /* #2546: the sentence below GUESSES ("may not be enabled"), and it had to, because the
                        read had no way to find out. The store has known all along — query_store_health
@@ -678,8 +687,11 @@ public sealed class McpQueryTools
                     /* #6226 (Darling's twin): the collector ran in the window and stored nothing, so nothing executed: empty, not a gap. */
                     ?? EmptyCollectorRan(
                         await dataService.GetCollectorRunFactsAsync(resolved.ServerId, "query_store", hours_back, asOfUtc: windowEnd),
-                        "query_store", hours_back, "Query Store intervals", database_name, McpHelpers.QueryStoreNoIntervalInWindow,
-                        await dataService.JudgeWatchedRangeAsync(resolved.ServerId, "query_store", windowEnd.AddHours(-hours_back), windowEnd))
+                        "query_store", hours_back, "Query Store intervals", database_name, McpHelpers.QueryStoreNoIntervalInWindow, watched)
+                    /* #13018 (Darling's twin): the sentence below is for a server that has stored nothing at all. */
+                    ?? (await OutsideQueryStoreHistoryAsync(dataService, resolved.ServerId, resolved.DisplayName, requestedStart, nowUtc, watched) is { } outside
+                        ? McpHelpers.Status(watched.IsAllClear ? "empty" : "unavailable", outside)
+                        : null)
                     ?? McpHelpers.Status("unavailable", "No Query Store data available. Query Store may not be enabled on target databases.");
             }
 
@@ -1773,6 +1785,22 @@ public sealed class McpQueryTools
                 }
 
                 var notice = await EmptyWindowNoticeAsync(dataService, QueryWindowRelation.QueryStoreStats, resolved.ServerId, startUtc, windowEnd, "query_store_stats");
+                /* #13018 (Darling's twin): a range nobody watched, or whose rows are gone, says where this server's history is. The history is
+                   asked of the whole server, so the sentence names no database. */
+                var watched = await dataService.JudgeWatchedRangeAsync(resolved.ServerId, "query_store", startUtc, windowEnd);
+                /* Runs that stored nothing leave no row, so the row floor of a range before the first stored row misses them. The judge does not. */
+                if (notice is not null && watched.IsAllClear)
+                {
+                    notice = WindowNotice(startUtc, startUtc, "query_store_stats", emptyAnswer: true).Judged(watched, windowEnd);
+                }
+
+                if (watched.Kind is WatchKind.NotWatched or WatchKind.NotHeld or WatchKind.EveryRunFailed
+                    && await OutsideQueryStoreHistoryAsync(dataService, resolved.ServerId, resolved.DisplayName, startUtc, windowEnd, watched) is { } outside)
+                {
+                    return await WithEmptyWindowNoticeAsync(
+                        EmptyStatus("empty", outside, startUtc, windowEnd, PerInterval, database, watched.State), dataService, notice, resolved.ServerId, startUtc, windowEnd);
+                }
+
                 return await WithEmptyWindowNoticeAsync(await EmptyTrendAsync(
                     dataService.HasAnyQueryStoreStatAsync(resolved.ServerId), resolved.DisplayName, database, hours_back,
                     startUtc, windowEnd, PerInterval,
