@@ -62,7 +62,7 @@ public sealed class SystemHealthEventsCollectorDefinitionTests
     }
 
     [Fact]
-    public void BuildQuery_CapturesExactlyTheSixFeederEvents_AndExcludesDeadlockSecurityConnectivity()
+    public void BuildQuery_CapturesTheFeederEvents_AndExcludesDeadlockSecurityConnectivity()
     {
         var text = SystemHealthEventsCollector.Instance.BuildQuery(MakeContext()).Text;
 
