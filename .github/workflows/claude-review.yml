@@ -771,7 +771,7 @@ jobs:
       - name: Claude review
         id: review
         if: ${{ env.HAS_OAUTH_TOKEN == 'true' }}
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
         # The action prints every message, tool results included, when ACTIONS_STEP_DEBUG is "true"
         # (base-action/src/parse-sdk-options.ts at v1). Pinned "false" here, the log keeps only the
         # result fields even on a run with debug logging turned on. show_full_output is left at its
@@ -896,6 +896,15 @@ jobs:
                 gh pr review ${{ github.event.pull_request.number }} --comment --body-file - <<'${{ steps.heredoc.outputs.tag || 'EOF' }}'
                 ...the block, with `## Verdict: LGTM` and `verdict=LGTM`...
                 ${{ steps.heredoc.outputs.tag || 'EOF' }}
+            A finding asks for changes only when you can write these three lines for it. Put them in
+            its inline comment:
+              Steps: what a user or a caller does with normal settings, and what happens then.
+              Loss: what it costs them, for example a wrong number, lost data, a broken screen or a
+              security hole.
+              Cause: the lines of this pull request that make it happen. When the base branch already
+              does the same, it is not this pull request's finding.
+            When you cannot write one of the three, the finding stays a comment that starts with
+            "Non-blocking:", and it does not change the verdict.
             Substantive explicitly does NOT include style nits, observations you yourself label
             non-blocking, or tradeoffs the code or the PR body already documents as deliberate:
             those stay comments, and the verdict is the clean one. Never use --approve — this token
