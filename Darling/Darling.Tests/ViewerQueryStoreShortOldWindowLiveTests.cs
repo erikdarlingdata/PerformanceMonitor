@@ -317,20 +317,25 @@ public sealed class ViewerQueryStoreShortOldWindowLiveTests
         Assert.Equal(before, await ReadAsync());
     }
 
-    private const string NoCoverage = "DELETE FROM collect.query_store_interval_wide_coverage WHERE server_id = @server_id";
-    private const string CoverageStartsInsideTheRange = "UPDATE collect.query_store_interval_wide_coverage SET filled_since = @at + interval '30 minutes' WHERE server_id = @server_id";
-    private const string RowWithNoIntervalStart = "UPDATE collect.query_store_interval_wide SET interval_start_time_utc = NULL WHERE server_id = @server_id AND query_id = 1";
+    /// <summary>#13062: a table row with no interval start has no place in the trend, so where raw no longer holds the range the table does not answer.</summary>
+    [Fact]
+    public async Task Trend_LeavesTheTableAlone_WhenARowHasNoIntervalStart()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var rig = await StartAsync(ct, timescale: false);
+        await DropDaySFromRawAsync(rig, ct);
+        await ExecAsync(rig, "UPDATE collect.query_store_interval_wide SET interval_start_time_utc = NULL WHERE server_id = @server_id AND query_id = 1", null, ct);
+        await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
 
-    /// <summary>#13062: on a store with the hourly rollup, query 6's interval is collected in two hours, at 10 executions and then at 25. The interval table counts
-    /// it once. Where the table cannot answer the whole range the rollup does, counts it in both hours, and the chart says so.</summary>
-    [Theory]
-    [InlineData(null, 25)]
-    [InlineData(NoCoverage, 35)]
-    [InlineData(CoverageStartsInsideTheRange, 35)]
-    [InlineData(RowWithNoIntervalStart, 35)]
-    [InlineData(BrokenRead, 35)]
-    [InlineData(BrokenDecision, 35)]
-    public async Task Trend_CountsAnIntervalCollectedInTwoHoursOnce_OrSaysThatTheRollupDoesNot(string? change, int executions)
+        var trend = await viewer.GetQueryStoreDurationTrendAsync(ServerId, S, End, literalEndUtc: End, cancellationToken: ct);
+
+        Assert.False(trend.FromTable);
+        Assert.Empty(trend.Points);
+    }
+
+    /// <summary>#13062: query 6's interval is collected in two hours, at 10 executions and then at 25. The hourly rollup counts it in both, and the chart says so.</summary>
+    [Fact]
+    public async Task Trend_FromTheHourlyRollup_SaysThatAnIntervalCountsInEachHour()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var rig = await StartAsync(ct);
@@ -344,20 +349,15 @@ public sealed class ViewerQueryStoreShortOldWindowLiveTests
         }
 
         await DropDaySFromRawAsync(rig, ct);
-        if (change is not null)
-        {
-            await ExecAsync(rig, change, change.Contains("@at", StringComparison.Ordinal) ? S : null, ct);
-        }
-
         await using var viewer = new ViewerDataService(rig.Scratch.ConnectionString);
+
         var trend = await viewer.GetQueryStoreDurationTrendAsync(ServerId, S, End, literalEndUtc: End, cancellationToken: ct);
 
         /* Queries 1 and 2 ran 3 times each. Every run takes 0.8 ms and every point covers an hour. */
-        Assert.Equal((executions + 6) * 0.8, trend.Points.Sum(p => p.Value) * 3600, 6);
-        var rollup = change is not null;
-        Assert.Equal(rollup, trend.Route.UseRollup);
-        Assert.Equal(rollup, ViewerServerTab.DescribeQueryStoreTrendCoverage(trend).Contains(ViewerServerTab.StraddlingIntervalNote, StringComparison.Ordinal));
-        Assert.Equal(rollup, ViewerServerTab.ShortTrendCoverage(trend, null).Contains(ViewerServerTab.StraddlingIntervalNote, StringComparison.Ordinal));
+        Assert.Equal((10 + 25 + 6) * 0.8, trend.Points.Sum(p => p.Value) * 3600, 6);
+        Assert.True(trend.Route.UseRollup);
+        Assert.Contains(ViewerServerTab.StraddlingIntervalNote, ViewerServerTab.DescribeQueryStoreTrendCoverage(trend), StringComparison.Ordinal);
+        Assert.Contains(ViewerServerTab.StraddlingIntervalNote, ViewerServerTab.ShortTrendCoverage(trend, null), StringComparison.Ordinal);
     }
 
     [Fact]

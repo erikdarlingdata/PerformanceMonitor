@@ -56,7 +56,7 @@ public sealed record QueryTrendSeries(List<QueryTrendPoint> Points, RetentionTie
 /// The chart discloses on this, not <c>Truncated</c>, as a late first point can just mean a quiet server.
 /// </param>
 /// <param name="RawStartUtc">#13010: where the served rows start when raw or the interval table answered and holds only part of the window, else null.</param>
-/// <param name="FromTable">#13062: the interval table answered. <c>Route</c> is raw-only then, because the points have raw's grain.</param>
+/// <param name="FromTable">#13062: the interval table answered. Its points have raw's grain.</param>
 public sealed record QueryStoreTrendSeries(
     List<QueryTrendPoint> Points, QueryStoreTrendRouting.QueryStoreTrendRoute Route, DateTime EffectiveStartUtc, DateTime? UnservedBeforeUtc, DateTime? RawStartUtc = null, bool FromTable = false)
 {
@@ -484,8 +484,8 @@ public sealed partial class ViewerDataService
     public static readonly TimeSpan QueryStoreDurationTrendMinWindow = TimeSpan.FromHours(48);
 
     /// <summary>
-    /// Query Store duration trend. On a store with the corrected rollup (#2736) the interval table answers when it holds the whole range,
-    /// because the rollup counts an interval collected in two hours twice (#13062), and the rollup answers otherwise. With no rollup, raw
+    /// Query Store duration trend. The corrected rollup answers where the store has it (#2736): it counts an interval collected in two
+    /// hours twice, and the chart says so (#13062), because the interval table takes seconds per day of a busy server. With no rollup, raw
     /// answers, or the table for a window of <see cref="QueryStoreDurationTrendMinWindow"/> or one that starts before raw's retention (#4310).
     /// <paramref name="literalEndUtc"/> is null for an open end.
     /// </summary>
@@ -497,16 +497,13 @@ public sealed partial class ViewerDataService
         var route = await QueryStoreTrendRouting.ResolveAsync(coverage, _dataSource, cancellationToken);
 
         (List<QueryTrendPoint> Points, DateTime ReadStart)? fromTable = null;
-        var mayReadTable = route.UseRollup
-            ? startUtc >= DateTime.UtcNow.AddDays(-QueryStoreIntervalPartitions.WideHorizonDays)
-            : QueryStoreIntervalWide.MayReadTable(startUtc, endUtc, QueryStoreDurationTrendMinWindow);
-        if (mayReadTable)
+        if (!route.UseRollup && QueryStoreIntervalWide.MayReadTable(startUtc, endUtc, QueryStoreDurationTrendMinWindow))
         {
             var schemaVersion = _cachedStoreSchemaVersion ??= await GetStoreSchemaVersionAsync(cancellationToken);
             if (schemaVersion is int version && version >= QueryStoreIntervalWideMinSchemaVersion)
             {
                 fromTable = await TryReadQueryStoreDurationTrendFromTableAsync(
-                    serverId, startUtc, endUtc, literalEndUtc, databaseNames, route.UseRollup, cancellationToken);
+                    serverId, startUtc, endUtc, literalEndUtc, databaseNames, cancellationToken);
             }
         }
 
@@ -515,7 +512,6 @@ public sealed partial class ViewerDataService
         if (fromTable is { } table)
         {
             points = table.Points;
-            route = QueryStoreTrendRouting.QueryStoreTrendRoute.RawOnly;
             rawStart = RawWindowFloor.IsTruncated(table.ReadStart, startUtc) ? table.ReadStart : null;
         }
         else if (route.UseRollup)
@@ -535,12 +531,11 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
-    /// The gate and table read on one REPEATABLE READ transaction so both see one snapshot (#4310). Null means "read the other source": the
-    /// gate refused, the table gave no point, or a fault. With <paramref name="rollupAnswers"/> the other source is the rollup, so the table has
-    /// to hold the range from its start. Without it the other source is raw, and a fault over a window raw holds none of is thrown (#13010).
+    /// The gate and table read on one REPEATABLE READ transaction so both see one snapshot (#4310). Null means "read raw": the gate
+    /// refused, the table gave no point, or a fault. A fault over a window raw holds none of is thrown (#13010).
     /// </summary>
     private async Task<(List<QueryTrendPoint> Points, DateTime ReadStart)?> TryReadQueryStoreDurationTrendFromTableAsync(
-        int serverId, DateTime startUtc, DateTime endUtc, DateTime? literalEndUtc, IReadOnlyList<string>? databaseNames, bool rollupAnswers, CancellationToken cancellationToken)
+        int serverId, DateTime startUtc, DateTime endUtc, DateTime? literalEndUtc, IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken)
     {
         try
         {
@@ -553,23 +548,11 @@ public sealed partial class ViewerDataService
             }
 
             /* A literal end does not refuse the table: raw's answer takes each interval's newest snapshot too, also one collected after the end.
-               The raw probe for legacy rows runs only where raw is the other source. It can read many compressed rows, and the statement's
-               has_legacy covers the whole range. */
+               The probe for legacy rows reads raw, and the statement's has_legacy covers the part of the range below raw's floor. */
             var plan = await QueryStoreIntervalWide.ResolveReadAsync(
-                connection, serverId, startUtc, endUtc, literalEndUtc, rollupAnswers ? TimeSpan.Zero : QueryStoreDurationTrendMinWindow,
-                ViewerCommandDeadlines.CurrentInteractiveReadSeconds, logger: null,
-                legacyRows: rollupAnswers ? QueryStoreIntervalWide.LegacyRows.Allow : QueryStoreIntervalWide.LegacyRows.Refuse,
+                connection, serverId, startUtc, endUtc, literalEndUtc, QueryStoreDurationTrendMinWindow,
+                ViewerCommandDeadlines.CurrentInteractiveReadSeconds, logger: null, legacyRows: QueryStoreIntervalWide.LegacyRows.Refuse,
                 cancellationToken, splitAtLiteralEnd: true, inTransaction: true);
-            if (rollupAnswers && (!plan.UseTable || plan.ReadStart > startUtc))
-            {
-                if (plan.DecisionFault is { } fault)
-                {
-                    System.Diagnostics.Trace.TraceWarning($"#13062 Query Store duration trend table check failed, so the rollup answers: {fault}");
-                }
-
-                return null;
-            }
-
             if (!plan.UseTable)
             {
                 if (plan.DecisionError is { } decisionError)
@@ -612,12 +595,6 @@ public sealed partial class ViewerDataService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            if (rollupAnswers)
-            {
-                System.Diagnostics.Trace.TraceWarning($"#13062 Query Store duration trend table read failed, so the rollup answers: {ex.GetType().Name}: {ex.Message}");
-                return null;
-            }
-
             await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
             System.Diagnostics.Trace.TraceWarning($"#4310 Query Store duration trend table read fell back to raw: {ex.GetType().Name}: {ex.Message}");
             return null;
