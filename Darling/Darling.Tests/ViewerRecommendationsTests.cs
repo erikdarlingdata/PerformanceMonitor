@@ -107,6 +107,23 @@ public sealed class ViewerRecommendationCardTests
         Assert.Contains("0xBBBB in Stock", headers[1], StringComparison.Ordinal);
     }
 
+    /// <summary>#13056: findings about several queries count once in the co-fired line, so they do not push the other finding out of it.</summary>
+    [Fact]
+    public void FourQueryFindings_StillNameTheOtherFindingOnEachQueryCard()
+    {
+        var rows = new[]
+        {
+            Row(Finding(0.9, "BAD_ACTOR_0xAAAA")), Row(Finding(0.8, "BAD_ACTOR_0xBBBB")), Row(Finding(0.7, "BAD_ACTOR_0xCCCC")),
+            Row(Finding(0.6, "BAD_ACTOR_0xDDDD")), Row(Finding(0.3, "CONFIG_IFI_DISABLED")),
+        };
+
+        var cards = RecommendationsViewModel.FromFindings(rows, "SQL2022").Sections.SelectMany(s => s.Cards).ToList();
+
+        var other = cards.Single(c => c.Title == rows[4].Title);
+        Assert.Equal(5, cards.Count);
+        Assert.All(cards.Where(c => c != other), c => Assert.Contains(other.Title, c.AdviceText!, StringComparison.Ordinal));
+    }
+
     [Fact]
     public void ComposeAdvice_JoinsRemediationThenInvestigation_NullWhenNeither()
     {

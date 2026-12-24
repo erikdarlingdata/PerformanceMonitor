@@ -553,6 +553,24 @@ public class LiteRecommendationsReaderTests
         Assert.Contains(items[0].Title, items[1].AdviceText!);
     }
 
+    /// <summary>#13056: findings about several queries count once in the line, so they do not push the other finding out of it.</summary>
+    [Fact]
+    public void MapFindings_FourQueryFindings_StillNameTheOtherFindingOnEachQueryCard()
+    {
+        var t = DateTime.UtcNow;
+        var items = LiteRecommendationsReader.MapFindings(new List<AnalysisFinding>
+        {
+            Finding("BAD_ACTOR_0xAAAA", 0.9, analysisTime: t),
+            Finding("BAD_ACTOR_0xBBBB", 0.8, "Sales", analysisTime: t),
+            Finding("BAD_ACTOR_0xCCCC", 0.7, "Sales", analysisTime: t),
+            Finding("BAD_ACTOR_0xDDDD", 0.6, "Sales", analysisTime: t),
+            Finding("CONFIG_IFI_DISABLED", 0.3, analysisTime: t),
+        }, ServerName, lens: null, forcePlanStates: null, forcePlanStateUnavailableReason: null);
+
+        Assert.EndsWith("0xAAAA", items[0].Title, StringComparison.Ordinal);
+        Assert.All(items.Take(4), i => Assert.Contains(items[4].Title, i.AdviceText!, StringComparison.Ordinal));
+    }
+
     [Fact]
     public void MapFindings_NoCoFiredLine_ForSingleFinding()
     {

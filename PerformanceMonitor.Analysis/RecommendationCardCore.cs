@@ -210,11 +210,28 @@ public sealed class RecommendationCardCore
         if (string.IsNullOrEmpty(advice?.Headline))
             return finding.RootFactKey;
 
+        return advice.Headline + QueryLabel(finding);
+    }
+
+    /// <summary>
+    /// The title without the query <see cref="TitleFor"/> added, for <see cref="AppendCoFired"/>: findings about several queries count once there,
+    /// so they do not push the other findings out of its three names.
+    /// </summary>
+    public static string CoFiredTitleFor(AnalysisFinding finding, string title)
+    {
+        ArgumentNullException.ThrowIfNull(finding);
+        ArgumentNullException.ThrowIfNull(title);
+        var label = QueryLabel(finding);
+        return label.Length > 0 && title.EndsWith(label, StringComparison.Ordinal) ? title[..^label.Length] : title;
+    }
+
+    private static string QueryLabel(AnalysisFinding finding)
+    {
         var key = finding.RootFactKey ?? string.Empty;
         if (!key.StartsWith(FactIdentity.SqlServerBadActorPrefix, StringComparison.Ordinal) || key.Length == FactIdentity.SqlServerBadActorPrefix.Length)
-            return advice.Headline;
+            return string.Empty;
 
-        var query = $"{advice.Headline}: query {key[FactIdentity.SqlServerBadActorPrefix.Length..]}";
+        var query = $": query {key[FactIdentity.SqlServerBadActorPrefix.Length..]}";
         return string.IsNullOrEmpty(finding.DatabaseName) ? query : $"{query} in {finding.DatabaseName}";
     }
 
