@@ -1424,6 +1424,7 @@ public partial class ViewerServerTab
         var xminAsk = PgWatchedAsync("pg_xmin_horizon", xminTask.Result.Rows.Count, startUtc, endUtc, timer);
         var autovacuumAsk = PgWatchedAsync("pg_autovacuum_stats", autovacuumTask.Result.Count, startUtc, endUtc, timer);
         await Task.WhenAll(sessionsAsk, xminAsk, autovacuumAsk);
+        _pgAutovacuumWatched = (startUtc, endUtc, await autovacuumAsk);
         askFanOut.Release();
         UpdateTruncationBanner(PgSessionStatesDataStartBanner, sessionsStart.Start, startUtc);
         UpdateTruncationBanner(PgXminDataStartBanner, xminStart.Start, startUtc);
@@ -1595,8 +1596,9 @@ public partial class ViewerServerTab
         {
             var section = await Timed(timer, "PostgreSQL vacuum advice read", _dataService.GetPgVacuumAdviceAsync(_server.ServerId, startUtc, endUtc));
             var rows = PgDisplay.VacuumAdvice(section);
+            var emptyText = rows.Count > 0 ? PgDisplay.NoVacuumAdviceText : await VacuumAdviceEmptyTextAsync(startUtc, endUtc, timer);
             ClientStep(timer, "PostgreSQL vacuum advice grid build", () => PgVacuumAdviceGrid.ItemsSource = rows);
-            ShowNote(PgVacuumAdviceNote, new PanelNoteText(PgDisplay.VacuumAdviceNote(section), null));
+            ShowNote(PgVacuumAdviceNote, new PanelNoteText(PgDisplay.VacuumAdviceNote(section, emptyText), null));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -2166,10 +2168,10 @@ public partial class ViewerServerTab
         var foreignKeys = rows.Count(r => r.Kind == "Foreign key");
 
         ShowNote(PgIndexGapsNote, rows.Count == 0
-            ? PanelNoteParts("pg_index_gaps", 0,
+            ? await WatchedPanelNotePartsAsync("pg_index_gaps", 0,
                 "No duplicate index, overlapping index or foreign key without an index was stored in this window.",
                 "No finding was stored in this window. The collector runs once a day and stores a row only for a finding, so an empty list is either a schema with none or a collector "
-                + "that has not run yet: Collection Health shows its runs.")
+                + "that has not run yet: Collection Health shows its runs.", startUtc, endUtc, timer)
             : new PanelNoteText($"{CountText.Plural(rows.Count - foreignKeys, "redundant index")} ({droppable} droppable), {CountText.Plural(foreignKeys, "foreign key")} without an index"
               + ". Scans are cumulative since each database's statistics were reset, so a count of 0 right after a reset says little, and a blank count means the usage collector has no row for the index. "
               + "Check which queries use an index before dropping it, and drop with DROP INDEX CONCURRENTLY.", null));

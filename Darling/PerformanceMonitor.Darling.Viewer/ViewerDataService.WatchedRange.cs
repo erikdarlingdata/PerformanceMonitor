@@ -34,6 +34,20 @@ public sealed partial class ViewerDataService
     }
 
     /// <summary>
+    /// The "No Block Chain" message. A range with no blocking rows that neither blocking collector watched says so (#13021). A range with
+    /// rows keeps the plain text, because the sentence says nothing was found.
+    /// </summary>
+    internal async Task<string> NoBlockChainTextAsync(int serverId, int spid, int pairRows, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime)
+    {
+        var unwatched = pairRows > 0
+            ? null
+            : (await JudgeWatchedRangeAsync(serverId, "blocked_process_report", "dmv_blocking_snapshot", startUtc, endUtc, formatTime)).Sentence;
+        return $"No reconstructable blocking chain for SPID {spid} in the selected range.\n\n" +
+            (unwatched ?? "The session may not have been blocked (or blocking) in any captured blocked-process " +
+                "report or DMV blocking snapshot in this window.");
+    }
+
+    /// <summary>
     /// Why the Blocking Stats figures with no rows are not zeros (#12948), or null for figures that have rows or were watched to the end.
     /// The blocking figures read the reports and the DMV snapshots, so either collector watches them.
     /// </summary>
