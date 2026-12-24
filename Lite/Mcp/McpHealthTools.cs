@@ -1745,9 +1745,9 @@ public sealed class McpHealthTools
                                 ? $"No blocking or deadlocks recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}"
                                 : $"No blocking{McpDatabaseSelection.ForChosen(new[] { database })} (and no deadlocks, which are not limited by database) recorded for {resolved.DisplayName} {McpHelpers.InTheLast(CountText.Plural(hours, "hour"))}",
                             /* #8146: a lossy window keeps the runs but not the all-clear; the lost events were never read. */
-                            coveredClaim: emptyLoss is null
+                            coveredClaim: emptyLoss is not { } claimed
                                 ? ". The blocking collectors have run successfully for this server, so there was no blocking or deadlock in this window."
-                                : ". The blocking collectors have run successfully for this server, but " + RingBufferLossAnswer.LostEventsClaim + "."),
+                                : ". The blocking collectors have run successfully for this server, but " + RingBufferLossAnswer.Claim(claimed) + "."),
                         new
                         {
                             effective_start = emptyNotice.EffectiveStart,

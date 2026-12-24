@@ -6,6 +6,8 @@
  * Licensed under the MIT License. See LICENSE file in the project root for full license information.
  */
 
+using System;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -24,8 +26,44 @@ public static class RingBufferLossAnswer
     /// The clause an empty answer gives instead of its all-clear when the window lost events (REVIEW-TRAPS:39): collector runs that saw
     /// nothing prove nothing about events the ring buffer evicted before those runs read it. It follows "but ". Both apps use this text.
     /// </summary>
-    public const string LostEventsClaim =
-        "the ring buffer lost events before they were collected (see hints.ring_buffer_loss), so the window is incomplete and finding nothing does not mean nothing happened";
+    private const string LostEventsClaim =
+        "the ring buffer lost events before they were collected, so the window is incomplete and finding nothing does not mean nothing happened";
+
+    /// <summary>
+    /// The clause for <paramref name="loss"/>, which follows "but ". A window with only unknown runs counted no loss, so it names the
+    /// session restart and the span that could not be counted (#13034). The times are the runs that found the restart.
+    /// </summary>
+    public static string Claim(RingBufferLossNote.LossWindow loss)
+    {
+        if (loss.Evicted > 0 || loss.Dropped > 0)
+        {
+            return LostEventsClaim;
+        }
+
+        var inv = CultureInfo.InvariantCulture;
+        if (loss.UnknownRuns > 1)
+        {
+            return string.Format(
+                inv,
+                "a capture session had restarted before {0:N0} collector runs (from {1:yyyy-MM-dd HH:mm} to {2:yyyy-MM-dd HH:mm} UTC), so events in the span before each of those runs could not be counted and some may be missing",
+                loss.UnknownRuns, loss.FirstLossUtc, loss.LastLossUtc);
+        }
+
+        var span = RingBufferLossNote.TryParse(loss.NewestNote, out var newest) && newest.WindowSeconds > 0
+            ? "in the " + RingBufferTruncationNote.FormatAge(newest.WindowSeconds)
+            : "shortly";
+        return string.Format(
+            inv,
+            "the capture session restarted {0} before the collector run at {1:yyyy-MM-dd HH:mm} UTC, so events in that span could not be counted and some may be missing",
+            span, loss.LastLossUtc);
+    }
+
+    /// <summary><see cref="Claim"/> as a sentence of its own.</summary>
+    public static string ClaimSentence(RingBufferLossNote.LossWindow loss)
+    {
+        var claim = Claim(loss);
+        return char.ToUpperInvariant(claim[0]) + claim[1..] + ".";
+    }
 
     /// <summary>
     /// The note a database-filtered answer adds to its <c>ring_buffer_loss</c> (#8146): the XE session and its ring buffer are the

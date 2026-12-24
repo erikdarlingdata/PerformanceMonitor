@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Linq;
 using PerformanceMonitor.Common;
 using Xunit;
 
@@ -241,6 +242,29 @@ public sealed class RingBufferLossNoteTests
         var note = (string)window!.Value.ToPayload()["note"]!;
 
         Assert.Contains("found by the runs between 2026-09-10 09:00 and 2026-09-10 11:00 UTC", note, StringComparison.Ordinal);
+    }
+
+    /* #13034: only a counted eviction or drop is a loss. A restart alone names the restart and its run's time. */
+    [Theory]
+    [InlineData(false, "ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60")]
+    [InlineData(false, "ring_buffer_loss_unknown=1")]
+    [InlineData(false, "ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60", "ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60")]
+    [InlineData(true, "ring_buffer_evicted=5 ring_buffer_loss_window_s=60")]
+    [InlineData(true, "xe_session_dropped=3 ring_buffer_loss_window_s=60")]
+    [InlineData(true, "ring_buffer_evicted=5 ring_buffer_loss_window_s=60", "xe_session_dropped=3 ring_buffer_loss_window_s=60")]
+    [InlineData(true, "ring_buffer_evicted=5 ring_buffer_loss_window_s=60", "ring_buffer_loss_unknown=1 ring_buffer_loss_window_s=60")]
+    public void Claim_SaysLostOnlyWhenALossWasCounted(bool lost, params string[] notes)
+    {
+        var t = new DateTime(2026, 9, 10, 9, 0, 0, DateTimeKind.Utc);
+        var window = RingBufferLossNote.LossWindow.FromRuns(notes.Select((note, i) => (t.AddHours(i), (string?)note)))!.Value;
+
+        var claim = RingBufferLossAnswer.Claim(window);
+
+        Assert.Equal(lost, claim.Contains("lost", StringComparison.Ordinal));
+        Assert.Equal(lost, claim.Contains("incomplete", StringComparison.Ordinal));
+        Assert.Equal(!lost, claim.Contains("restarted", StringComparison.Ordinal));
+        Assert.Equal(!lost, claim.Contains("2026-09-10 09:00", StringComparison.Ordinal));
+        Assert.DoesNotContain("hints.", claim, StringComparison.Ordinal);
     }
 
     [Fact]
