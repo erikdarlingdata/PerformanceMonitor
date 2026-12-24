@@ -216,8 +216,8 @@ async function pickers() {
   const load = (...rel) => import(pathToFileURL(path.join(scratch, ...rel)).href);
   const { el, mount } = await load("util.js");
   const { setPanelSignal } = await load("panels.js");
-  const { refreshUnit } = await load("refresh-in-place.js");
-  const { tagFilteredCard } = await load("pages", "server-tabs", "sql-queries.js");
+  const { refreshUnit, showPage, showRefreshError } = await load("refresh-in-place.js");
+  const { activeQueriesPanel, slicedTagCard, tagFilteredCard } = await load("pages", "server-tabs", "sql-queries.js");
   const { waitingTasksPanel } = await load("pages", "server-tabs", "sql-waits.js");
   const { collectionLogPanel, pickCollector } = await load("pages", "server-tabs", "sql-health.js");
   const { pgConnectionBreakdownPanel, pgTopQueryPanels } = await load("pages", "server-tabs", "pg-activity.js");
@@ -227,6 +227,8 @@ async function pickers() {
   const has = (n, name) => (" " + n.className + " ").includes(" " + name + " ");
 
   const ctx = { hours: 24, label: "last 24 hours" };
+  const end = Date.parse("2026-10-21T12:00:00Z");
+  const sliced = { ...ctx, startMs: end - 86400000, endMs: end, rangeKey: "preset:24" };
   const build = () => [
     tagFilteredCard("longqueries", (picker) => el("div", { class: "panel card" }, [picker])),
     waitingTasksPanel("a", ctx),
@@ -234,10 +236,14 @@ async function pickers() {
     queryHeatmapCard({ server: "a", hours: 24, label: "last 24 hours", columns: [], emptyText: "none" }),
     pgConnectionBreakdownPanel("get_pg_connections", "a", ctx),
     ...pgTopQueryPanels("get_pg_top_queries", "a", ctx),
+    activeQueriesPanel("a", sliced),
+    slicedTagCard("querystore", { server: "a", ctx: sliced }, (picker) => el("div", {}, [picker, waitingTasksPanel("a", ctx)]), true),
   ];
-  const [LONG, WAITING, LOG, HEATMAP, CONNECTIONS, EVICTIONS, SHAPES] = [0, 1, 2, 3, 4, 5, 6];
-  const live = new FakeNode("main");
-  live.isRoot = true;
+  const [LONG, WAITING, LOG, HEATMAP, CONNECTIONS, EVICTIONS, SHAPES, ACTIVE, STORE] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+  const main = new FakeNode("main");
+  main.isRoot = true;
+  const live = new FakeNode("div");
+  showPage(main, "server", [el("h1", {}, []), live]);
   let batch = null;
   const refresh = async () => {
     if (batch) batch.abort();
@@ -273,15 +279,32 @@ async function pickers() {
   r.redrawn["PostgreSQL top queries group"] = await redrawn([EVICTIONS, SHAPES], () => choose(SHAPES, "Group by", "statement"));
 
   /* A refresh whose read failed keeps the old card and says so. A pick that draws the card again takes that line away. */
-  const failed = () => all(live.children[WAITING]).some((n) => has(n, "refresh-error"));
+  const failed = (unit = WAITING) => all(live.children[unit]).some((n) => has(n, "refresh-error"));
   const answer = globalThis.fetch;
-  globalThis.fetch = async () => ({ status: 500, ok: false, text: async () => JSON.stringify({ status: "error", message: "boom" }) });
-  await refresh();
-  globalThis.fetch = answer;
+  const failedRefresh = async () => {
+    globalThis.fetch = async () => ({ status: 500, ok: false, text: async () => JSON.stringify({ status: "error", message: "boom" }) });
+    await refresh();
+    globalThis.fetch = answer;
+  };
+  await failedRefresh();
   r.errorAfterFailedRefresh = failed();
   choose(WAITING, "Monitor statements", "hide");
   await flush();
   r.errorAfterPick = failed();
+
+  /* The same with slots inside slots, beside a panel that is not drawn again and under the page's own line. */
+  const nested = { "Active Queries tag": () => choose(ACTIVE, "Tag", "x"), "Query Store tag": () => choose(STORE, "Tag", "x"),
+    "Query Store compare": () => choose(STORE, "Compare", "yesterday") };
+  r.nested = {};
+  for (const [name, act] of Object.entries(nested)) {
+    await failedRefresh();
+    showRefreshError(main, "server", "boom");
+    const lines = () => [failed(name.startsWith("Active") ? ACTIVE : STORE), failed(WAITING), main.children.some((n) => has(n, "refresh-error"))].join();
+    const before = lines();
+    act();
+    await flush();
+    r.nested[name] = before + " > " + lines();
+  }
   batch.abort();
   setPanelSignal();
   return r;

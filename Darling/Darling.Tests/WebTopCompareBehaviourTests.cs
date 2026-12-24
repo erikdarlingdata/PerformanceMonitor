@@ -204,5 +204,10 @@ public sealed class WebTopCompareBehaviourTests
         Assert.True(notRedrawn.Length == 0, "Not redrawn after a pick: " + string.Join(", ", notRedrawn));
         Assert.True(r.GetProperty("errorAfterFailedRefresh").GetBoolean(), "a failed refresh must say so on the page");
         Assert.False(r.GetProperty("errorAfterPick").GetBoolean(), "a pick must take the failed refresh line away");
+
+        // The picked panel's line, a neighbour panel's line, the page-wide line: only the first goes.
+        var nested = r.GetProperty("nested").EnumerateObject().Select(p => p.Name + ": " + p.Value.GetString()).ToArray();
+        Assert.Equal(3, nested.Length);
+        Assert.All(nested, n => Assert.EndsWith(": true,true,true > false,true,true", n));
     }
 }
