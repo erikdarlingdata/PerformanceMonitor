@@ -9,7 +9,7 @@
    A signed-in admin sees the form, anyone else sees the saved values as rows. Self-contained: admin.js hands this file its
    helpers, the way admin-agent-setup.js gets them. */
 
-import { el, readTool, apiWrite, browserZoneOrBlank } from "../util.js";
+import { el, showRefusal, readTool, apiWrite, browserZoneOrBlank } from "../util.js";
 
 /** The PUT body from the form's values. A blank time zone or title is sent as null, which clears the saved value (a blank zone
     means the service host's zone, a blank title means "Daily Health Report"). */
@@ -158,6 +158,7 @@ export function dailyReportEditor(group, repaint) {
       if (out.isError === false) reportDraft = null;
       if (out.isError === false && repaint) return repaint();
       result.replaceChildren(statusLine(out));
+      showRefusal(result);
     },
   });
 
