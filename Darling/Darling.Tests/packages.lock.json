@@ -773,22 +773,22 @@
       "performancemonitor.alerting": {
         "type": "Project",
         "dependencies": {
-          "PerformanceMonitor.Collectors": "[3.16.0, )",
-          "PerformanceMonitor.Common": "[3.16.0, )",
-          "PerformanceMonitor.Notifications": "[3.16.0, )"
+          "PerformanceMonitor.Collectors": "[3.17.0, )",
+          "PerformanceMonitor.Common": "[3.17.0, )",
+          "PerformanceMonitor.Notifications": "[3.17.0, )"
         }
       },
       "performancemonitor.analysis": {
         "type": "Project",
         "dependencies": {
           "Microsoft.SqlServer.TransactSql.ScriptDom": "[180.154.0, )",
-          "PerformanceMonitor.Common": "[3.16.0, )"
+          "PerformanceMonitor.Common": "[3.17.0, )"
         }
       },
       "performancemonitor.collectors": {
         "type": "Project",
         "dependencies": {
-          "PerformanceMonitor.Common": "[3.16.0, )"
+          "PerformanceMonitor.Common": "[3.17.0, )"
         }
       },
       "performancemonitor.common": {
@@ -807,12 +807,12 @@
           "Microsoft.Data.SqlClient": "[8.0.0, )",
           "Microsoft.Data.SqlClient.Extensions.Azure": "[8.0.0, )",
           "ModelContextProtocol": "[2.5.0, )",
-          "PerformanceMonitor.Analysis": "[3.16.0, )",
-          "PerformanceMonitor.Collectors": "[3.16.0, )",
-          "PerformanceMonitor.Common": "[3.16.0, )",
-          "PerformanceMonitor.Darling.Storage": "[3.16.0, )",
-          "PerformanceMonitor.Notifications": "[3.16.0, )",
-          "PerformanceMonitor.PlanAnalysis": "[3.16.0, )",
+          "PerformanceMonitor.Analysis": "[3.17.0, )",
+          "PerformanceMonitor.Collectors": "[3.17.0, )",
+          "PerformanceMonitor.Common": "[3.17.0, )",
+          "PerformanceMonitor.Darling.Storage": "[3.17.0, )",
+          "PerformanceMonitor.Notifications": "[3.17.0, )",
+          "PerformanceMonitor.PlanAnalysis": "[3.17.0, )",
           "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
@@ -822,8 +822,8 @@
           "Microsoft.Data.SqlClient": "[8.0.0, )",
           "Microsoft.Extensions.Logging.Abstractions": "[11.0.1, )",
           "Npgsql": "[11.0.0, )",
-          "PerformanceMonitor.Common": "[3.16.0, )",
-          "PerformanceMonitor.Darling.Storage": "[3.16.0, )",
+          "PerformanceMonitor.Common": "[3.17.0, )",
+          "PerformanceMonitor.Darling.Storage": "[3.17.0, )",
           "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
@@ -843,14 +843,14 @@
           "Microsoft.Extensions.Hosting.WindowsServices": "[10.0.16, )",
           "ModelContextProtocol": "[2.5.0, )",
           "ModelContextProtocol.AspNetCore": "[2.5.0, )",
-          "PerformanceMonitor.Alerting": "[3.16.0, )",
-          "PerformanceMonitor.Collectors": "[3.16.0, )",
-          "PerformanceMonitor.Common": "[3.16.0, )",
-          "PerformanceMonitor.Darling.Analysis": "[3.16.0, )",
-          "PerformanceMonitor.Darling.Remediation": "[3.16.0, )",
-          "PerformanceMonitor.Darling.Storage": "[3.16.0, )",
-          "PerformanceMonitor.Notifications": "[3.16.0, )",
-          "PerformanceMonitor.PlanAnalysis": "[3.16.0, )",
+          "PerformanceMonitor.Alerting": "[3.17.0, )",
+          "PerformanceMonitor.Collectors": "[3.17.0, )",
+          "PerformanceMonitor.Common": "[3.17.0, )",
+          "PerformanceMonitor.Darling.Analysis": "[3.17.0, )",
+          "PerformanceMonitor.Darling.Remediation": "[3.17.0, )",
+          "PerformanceMonitor.Darling.Storage": "[3.17.0, )",
+          "PerformanceMonitor.Notifications": "[3.17.0, )",
+          "PerformanceMonitor.PlanAnalysis": "[3.17.0, )",
           "System.Formats.Cbor": "[11.0.1, )",
           "System.IO.FileSystem.AccessControl": "[5.0.0, )",
           "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
@@ -862,12 +862,12 @@
           "Microsoft.Extensions.Logging.Abstractions": "[11.0.1, )",
           "ModelContextProtocol": "[2.5.0, )",
           "Npgsql": "[11.0.0, )",
-          "PerformanceMonitor.Alerting": "[3.16.0, )",
-          "PerformanceMonitor.Analysis": "[3.16.0, )",
-          "PerformanceMonitor.Collectors": "[3.16.0, )",
-          "PerformanceMonitor.Common": "[3.16.0, )",
-          "PerformanceMonitor.Notifications": "[3.16.0, )",
-          "PerformanceMonitor.PlanAnalysis": "[3.16.0, )",
+          "PerformanceMonitor.Alerting": "[3.17.0, )",
+          "PerformanceMonitor.Analysis": "[3.17.0, )",
+          "PerformanceMonitor.Collectors": "[3.17.0, )",
+          "PerformanceMonitor.Common": "[3.17.0, )",
+          "PerformanceMonitor.Notifications": "[3.17.0, )",
+          "PerformanceMonitor.PlanAnalysis": "[3.17.0, )",
           "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
@@ -876,15 +876,15 @@
         "dependencies": {
           "Hardcodet.NotifyIcon.Wpf": "[2.0.1, )",
           "ModelContextProtocol": "[2.5.0, )",
-          "PerformanceMonitor.Alerting": "[3.16.0, )",
-          "PerformanceMonitor.Analysis": "[3.16.0, )",
-          "PerformanceMonitor.Collectors": "[3.16.0, )",
-          "PerformanceMonitor.Common": "[3.16.0, )",
-          "PerformanceMonitor.Darling.Analysis": "[3.16.0, )",
-          "PerformanceMonitor.Darling.Storage": "[3.16.0, )",
-          "PerformanceMonitor.Notifications": "[3.16.0, )",
-          "PerformanceMonitor.PlanAnalysis": "[3.16.0, )",
-          "PerformanceMonitor.Ui": "[3.16.0, )",
+          "PerformanceMonitor.Alerting": "[3.17.0, )",
+          "PerformanceMonitor.Analysis": "[3.17.0, )",
+          "PerformanceMonitor.Collectors": "[3.17.0, )",
+          "PerformanceMonitor.Common": "[3.17.0, )",
+          "PerformanceMonitor.Darling.Analysis": "[3.17.0, )",
+          "PerformanceMonitor.Darling.Storage": "[3.17.0, )",
+          "PerformanceMonitor.Notifications": "[3.17.0, )",
+          "PerformanceMonitor.PlanAnalysis": "[3.17.0, )",
+          "PerformanceMonitor.Ui": "[3.17.0, )",
           "ScottPlot.WPF": "[5.1.59, )",
           "Velopack": "[1.2.161, )"
         }
@@ -893,7 +893,7 @@
         "type": "Project",
         "dependencies": {
           "Microsoft.Extensions.Logging.Abstractions": "[11.0.1, )",
-          "PerformanceMonitor.Analysis": "[3.16.0, )"
+          "PerformanceMonitor.Analysis": "[3.17.0, )"
         }
       },
       "performancemonitor.plananalysis": {
@@ -901,15 +901,15 @@
         "dependencies": {
           "Microsoft.Bcl.Cryptography": "[11.0.1, )",
           "Microsoft.Data.SqlClient": "[8.0.0, )",
-          "PerformanceMonitor.Common": "[3.16.0, )",
+          "PerformanceMonitor.Common": "[3.17.0, )",
           "System.Security.Cryptography.ProtectedData": "[11.0.1, )"
         }
       },
       "performancemonitor.ui": {
         "type": "Project",
         "dependencies": {
-          "PerformanceMonitor.Common": "[3.16.0, )",
-          "PerformanceMonitor.PlanAnalysis": "[3.16.0, )",
+          "PerformanceMonitor.Common": "[3.17.0, )",
+          "PerformanceMonitor.PlanAnalysis": "[3.17.0, )",
           "ScottPlot.WPF": "[5.1.59, )"
         }
       },

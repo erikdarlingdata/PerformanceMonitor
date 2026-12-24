@@ -1512,8 +1512,8 @@ ORDER BY " + PerformanceMonitor.Analysis.PlanRegressionRanking.OrderBySql + @", 
                 connection, context.ServerId, collectionBound, FactCommandTimeoutSeconds, _logger, context.CancellationToken);
             if (decisionError is not null)
             {
-                await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(
-                    decisionError, _postgres, [context.ServerId], AsNaive(context.TimeRangeEnd), FactCommandTimeoutSeconds, context.CancellationToken);
+                await QueryStoreIntervalWide.ThrowIfRawHoldsNoneOnConnectionAsync(
+                    decisionError, connection, aborted: null, [context.ServerId], AsNaive(context.TimeRangeEnd), FactCommandTimeoutSeconds, context.CancellationToken);
             }
 
             context.PlanRegressionReadsIntervalTable = readsTable;

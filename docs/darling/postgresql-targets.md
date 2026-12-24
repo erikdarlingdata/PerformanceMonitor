@@ -142,6 +142,13 @@ The queries for versions before 13 were run against real PostgreSQL 10 and 12 se
 
 Three of the 29 are outage predictors rather than performance metrics, which is deliberate: PostgreSQL's most damaging failures are quiet, slow, and fully predictable days ahead, and nothing in the engine raises its hand about them. They are read through the MCP tools (see [the tool list](configuration-mcp.md#mcp)), a web tab and — since #2530 — a WPF viewer tab: a PostgreSQL target gets **seven** inner tabs (Overview, Activity, Vacuum, Waits, I/O, Replication, Storage) in place of the nineteen SQL Server ones, chosen from `collect.servers.engine_kind`. The placement is derived from the collector catalog in both directions, so a new PostgreSQL collector cannot ship without a screen — or without the coverage pin's explicit, dated exemption, which is where `pg_database_size_stats` sits until its consumer lanes land (#3691).
 
+## Connection findings
+
+Two analysis findings watch the sessions of a PostgreSQL 14 or later server.
+
+- `ANOMALY_PG_CONNECTION_STORM` fires when new sessions per minute are far above normal for that server.
+- `PG_SESSIONS_DROPPED` fires when at least 20 sessions in the analysis window were abandoned, killed or ended by a fatal error. They must also be at least 5 percent of the sessions established in the window.
+
 ## Capacity forecast
 
 `get_pg_capacity_forecast` says when a server runs out of disk, transaction IDs, MultiXacts, sequence values or connections. It also gives each database's growth and its size in 90 days. A date is a UTC day, at most 365 days ahead. When there is no date, the answer says why. Disk dates on a self-hosted server need the `system_stats` extension. Aurora storage grows by itself, so an Aurora server has no disk date.
