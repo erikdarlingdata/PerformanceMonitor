@@ -256,6 +256,7 @@ VALUES ($1, $2, $3, 'avw-srv', $4, 'appdb', 16400, $5, false, $6, 1000, $7, 0, $
         await InsertAsync(connection, ct, 912_139, now.AddMinutes(-3), null, null, null, null, null, false, null, 0, 3, readable: false);
         await InsertAsync(connection, ct, 912_139, now.AddMinutes(-2), null, null, null, null, null, false, null, 0, 3, readable: false);
         await InsertAsync(connection, ct, 912_139, now.AddMinutes(-1), null, null, null, null, null, false, null, 0, 3);
+        await WindowFloorLiveHarness.SeedWatchedAsync(connection, "avw-mixed-idle", "pg_autovacuum_workers", now.AddHours(-25), now, ct);
 
         await using var dataSource = NpgsqlDataSource.Create(scratch.ConnectionString);
         using var mixed = JsonDocument.Parse(await DarlingMcpPgAutovacuumWorkersTools.GetPgAutovacuumWorkers(dataSource, "avw-mixed", 24, cancellationToken: ct));
@@ -334,6 +335,7 @@ WHERE false");
         /* The idle server: samples with no worker, taken by a login that can see every backend. */
         await InsertAsync(connection, ct, 912_134, now.AddMinutes(-2), null, null, null, null, null, false, null, 0, 3);
         await InsertAsync(connection, ct, 912_134, now.AddMinutes(-1), null, null, null, null, null, false, null, 0, 3);
+        await WindowFloorLiveHarness.SeedWatchedAsync(connection, "avw-idle", "pg_autovacuum_workers", now.AddHours(-25), now, ct);
         /* The blind server: the same shape, but the login could not see other backends, so zero is not a measurement. */
         await InsertAsync(connection, ct, 912_135, now.AddMinutes(-1), null, null, null, null, null, false, null, 0, 3, readable: false);
 

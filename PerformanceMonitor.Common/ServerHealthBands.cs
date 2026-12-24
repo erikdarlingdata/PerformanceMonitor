@@ -2222,7 +2222,7 @@ namespace PerformanceMonitor.Common
 
             /* #8146. A ring-buffer collector that lost events (evicted before the read, or dropped by the session)
                still records SUCCESS, so the counts on the newest run's note are the only record. An unknown-only
-               loss (the session restarted, nothing countable) is explained in the note but does not band. */
+               loss (another capture session, nothing countable) is explained in the note but does not band. */
             if (RingBufferLossNote.TryParse(latestRunNote, out var loss) && (loss.Evicted > 0 || loss.Dropped > 0))
             {
                 return Warning;

@@ -610,12 +610,12 @@ internal static class DarlingBlockingReader
 
     /// <summary>The same read restricted to rows that CARRY a graph — the population <c>get_deadlock_detail</c>
     /// pages over, so its <c>limit</c> counts graphs rather than rows it will have to discard. Same parameters
-    /// as <see cref="RecentDeadlocksSql"/>.</summary>
+    /// as <see cref="RecentDeadlocksSql"/>. The order is total (#12930): an offset page must not swap two deadlocks of one instant.</summary>
     public const string RecentDeadlocksWithGraphSql = RecentDeadlocksBody + """
 
         AND   deadlock_graph_xml IS NOT NULL
         AND   deadlock_graph_xml <> ''
-        ORDER BY deadlock_time DESC
+        ORDER BY deadlock_time DESC, collection_time DESC, deadlock_id DESC
         LIMIT $4
         """;
 

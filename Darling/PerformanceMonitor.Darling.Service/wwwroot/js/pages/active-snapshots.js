@@ -18,7 +18,7 @@
 
 import { el, mount, readToolWithinKeptHistory, loadingStrip, localTime, parseUtc } from "../util.js";
 import { getPanelSignal, setPanelSignal } from "../panels.js";
-import { SNAPSHOT_LATEST, SNAPSHOT_ALL, snapshotPick, setSnapshotPick } from "../snapshot-pick.js";
+import { SNAPSHOT_LATEST, SNAPSHOT_ALL, snapshotPick, setSnapshotPick, hasSnapshotPick } from "../snapshot-pick.js";
 import { windowParams } from "../time-slicer.js";
 
 export { SNAPSHOT_LATEST, SNAPSHOT_ALL, snapshotPick, setSnapshotPick, focusSnapshotAt } from "../snapshot-pick.js";
@@ -105,7 +105,8 @@ export function activeQueriesSnapshotSlot(server, ctx, wait, extraParams, drawTa
   let list = null;
 
   const build = (snapshots, truncatedNote, signal) => {
-    const pick = snapshotPick(server);
+    /* #12805: a wait drill-down opens on the whole window, as the apps' does. A pick, or a jump to a moment, still wins. */
+    const pick = wait && !hasSnapshotPick(server) ? SNAPSHOT_ALL : snapshotPick(server);
     const chosen = resolveSnapshotPick(pick, snapshots);
     /* A jump-to-moment pick is kept as the snapshot it resolved to, so a redraw does not drift to a newer nearest one. */
     if (pick && typeof pick === "object" && chosen.time) setSnapshotPick(server, chosen.time);

@@ -220,7 +220,7 @@ public sealed class DarlingMcpHealthToolsSurfaceAndSqlTests
     [Fact]
     public void ShortestSignalRetention_IsTheSignalsDefault_AndFollowsFleetOverrides()
     {
-        var none = System.Array.Empty<PerformanceMonitor.Darling.Service.ScheduleOverride>();
+        var none = System.Array.Empty<PerformanceMonitor.Darling.Storage.ScheduleOverride>();
         Assert.Equal(PerformanceMonitor.Darling.Service.DarlingRetention.DataRetentionBaseDays, Reader.ShortestSignalRetentionDays(none));
         Assert.Equal(30, PerformanceMonitor.Darling.Service.DarlingRetention.DataRetentionBaseDays);
         Assert.True(Reader.ShortestSignalRetentionDays(none) < PerformanceMonitor.Darling.Service.DarlingRetention.CollectionLogRetentionDays);
@@ -230,19 +230,19 @@ public sealed class DarlingMcpHealthToolsSurfaceAndSqlTests
         foreach (var collector in Reader.DailySummarySignalCollectors)
             Assert.True(CollectorScheduleDefaults.All.ContainsKey(collector), $"{collector} has no CollectorScheduleDefaults entry");
 
-        var shortened = new[] { new PerformanceMonitor.Darling.Service.ScheduleOverride(null, "deadlocks", null, 10, true) };
+        var shortened = new[] { new PerformanceMonitor.Darling.Storage.ScheduleOverride(null, "deadlocks", null, 10, true) };
         Assert.Equal(10, Reader.ShortestSignalRetentionDays(shortened));
 
         /* A PER-SERVER override does not move a shared-table purge, so it does not move the horizon. */
-        var perServer = new[] { new PerformanceMonitor.Darling.Service.ScheduleOverride(42, "deadlocks", null, 10, true) };
+        var perServer = new[] { new PerformanceMonitor.Darling.Storage.ScheduleOverride(42, "deadlocks", null, 10, true) };
         Assert.Equal(30, Reader.ShortestSignalRetentionDays(perServer));
 
         /* cpu_utilization is floored at the baseline window exactly as the purge floors it. */
-        var cpuShort = new[] { new PerformanceMonitor.Darling.Service.ScheduleOverride(null, "cpu_utilization", null, 5, true) };
+        var cpuShort = new[] { new PerformanceMonitor.Darling.Storage.ScheduleOverride(null, "cpu_utilization", null, 5, true) };
         Assert.Equal(30, Reader.ShortestSignalRetentionDays(cpuShort));
 
         var lengthened = Reader.DailySummarySignalCollectors
-            .Select(c => new PerformanceMonitor.Darling.Service.ScheduleOverride(null, c, null, 365, true)).ToArray();
+            .Select(c => new PerformanceMonitor.Darling.Storage.ScheduleOverride(null, c, null, 365, true)).ToArray();
         Assert.Equal(PerformanceMonitor.Darling.Service.DarlingRetention.CollectionLogRetentionDays, Reader.ShortestSignalRetentionDays(lengthened));
     }
 

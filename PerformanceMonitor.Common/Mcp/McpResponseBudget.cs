@@ -342,17 +342,49 @@ public static class McpResponseBudget
     /// </summary>
     public static string CapProceduresReply(string reply, int offset, DateTime windowEndUtc, bool moreThanTop, int budgetBytes = DefaultBytes)
     {
+        return CapOffsetReply(reply, "procedures", "heaviest first", "procedures", "top", offset, AsOfArgument(windowEndUtc),
+            (payload, count, inScope) => payload["truncated"] = moreThanTop || count < inScope, budgetBytes);
+    }
+
+    /// <summary>
+    /// #12927: get_waiting_tasks' reply held to the budget, oldest rows left off, the same on both apps.
+    /// <paramref name="times"/> are the page's row times as the reply prints its page bounds, newest first.
+    /// </summary>
+    public static string CapWaitingTasksReply(
+        string reply, int offset, DateTime windowEndUtc, bool moreThanPage, IReadOnlyList<string?> times, int budgetBytes = DefaultBytes) =>
+        CapOffsetReply(reply, "tasks", "newest capture first", "waiting tasks", "limit", offset, AsOfArgument(windowEndUtc),
+            (payload, kept, inScope) =>
+            {
+                payload["tasks_returned"] = kept;
+                payload["truncated"] = moreThanPage || kept < inScope;
+                payload["oldest_returned_collection_time"] = times[kept - 1];
+            }, budgetBytes);
+
+    /// <summary>#12927: the <c>as_of</c> a cut note names, so the next page reads the same window.</summary>
+    public static string AsOfArgument(DateTime windowEndUtc) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"as_of {windowEndUtc:yyyy-MM-ddTHH:mm:ss.FFFFFFF'Z'}");
+
+    /// <summary>
+    /// #12927: a paged reply held to the budget, cut from the end. A reply that fits is returned unchanged. A cut one adds
+    /// <c>budget_truncated</c> and <c>budget_note</c>, which names the offset, the <paramref name="pageArgument"/> and the
+    /// <paramref name="window"/> that return the rows left off, then <paramref name="caution"/>. <paramref name="onKept"/> gets
+    /// the payload, the rows kept and the rows the page held.
+    /// </summary>
+    public static string CapOffsetReply(
+        string reply, string arrayKey, string order, string noun, string pageArgument, int offset, string window,
+        Action<System.Text.Json.Nodes.JsonObject, int, int> onKept, int budgetBytes = DefaultBytes, string caution = "")
+    {
         if (System.Text.Encoding.UTF8.GetByteCount(reply) <= budgetBytes)
         {
             return reply;
         }
 
-        var inScope = (System.Text.Json.Nodes.JsonNode.Parse(reply)?["procedures"] as System.Text.Json.Nodes.JsonArray)?.Count ?? 0;
-        return CapArrayInReply(reply, "procedures", "heaviest first", "procedures",
+        var inScope = (System.Text.Json.Nodes.JsonNode.Parse(reply)?[arrayKey] as System.Text.Json.Nodes.JsonArray)?.Count ?? 0;
+        return CapArrayInReply(reply, arrayKey, order, noun,
             kept => string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                $"To read the ones left out, call again with offset {offset + kept}, top {inScope - kept}, as_of {windowEndUtc:yyyy-MM-ddTHH:mm:ss.FFFFFFF'Z'} and the same other arguments."),
+                $"To read the ones left out, call again with offset {offset + kept}, {pageArgument} {inScope - kept}, {window} and the same other arguments.{caution}"),
             "budget_truncated", "budget_note", budgetBytes,
-            (payload, count) => payload["truncated"] = moreThanTop || count < inScope);
+            (payload, count) => onKept(payload, count, inScope));
     }
 
     /// <summary>

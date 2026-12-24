@@ -623,6 +623,12 @@ LIMIT 1";
                 ViewerCommandDeadlines.CurrentInteractiveReadSeconds, cancellationToken)
             : Task.FromResult<DateTime?>(null);
 
+    /// <summary>#12948: whether <paramref name="collectorName"/> watched the range, so an empty panel can say what was watched.</summary>
+    internal Task<WatchVerdict> JudgePgWatchedAsync(string collectorName, int serverId, DateTime startUtc, DateTime endUtc, Func<DateTime, string> formatTime) =>
+        CollectorWatchReader.JudgeAsync(_dataSource, serverId, null, collectorName, startUtc, endUtc, formatTime,
+            onFailure: ex => ViewerLogger.Warn("Watched Range", $"{collectorName} runs read failed: {ex.Message}"),
+            cancellationToken: ViewerReadScope.Current);
+
     /// <summary>Activity tab: PostgreSQL deadlocks reported in the window (#2661), one row per distinct report. Windowed on when the
     /// deadlock HAPPENED, not on collection time: the <c>pg_read_file</c> route finds a report again for as long as it stays in the re-read tail.</summary>
     public Task<List<DarlingPgDeadlockReader.PgDeadlockRow>> GetPgDeadlocksAsync(
@@ -878,6 +884,11 @@ LIMIT 1";
     public Task<List<DarlingPgPlanCaptureReader.PgPlanCaptureRow>> GetPgPlanCaptureAsync(
         int serverId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default) =>
         DarlingPgPlanCaptureReader.GetPgPlanCaptureAsync(_dataSource, serverId, startUtc, endUtc, limit, cancellationToken);
+
+    /// <summary>One statement's captured plans with their JSON (#12805), for the query detail window's Open plan and Compare plans.</summary>
+    public Task<List<DarlingPgPlanCaptureReader.PgPlanCaptureRow>> GetPgQueryPlanCapturesAsync(
+        int serverId, long queryId, DateTime startUtc, DateTime endUtc, int limit, CancellationToken cancellationToken = default) =>
+        DarlingPgPlanCaptureReader.GetPgPlanCaptureAsync(_dataSource, serverId, startUtc, endUtc, limit, queryId, cancellationToken);
 
     /// <summary>Storage tab: per-column planner statistics (#2543), latest per column, ranked by suspicion: heavy skew first,
     /// then low correlation. Returns the ROWS only. Print the row count with <see cref="GetPgColumnStatsCoverageAsync"/>,

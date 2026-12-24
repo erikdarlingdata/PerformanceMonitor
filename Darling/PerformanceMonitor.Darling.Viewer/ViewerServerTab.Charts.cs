@@ -191,7 +191,7 @@ public partial class ViewerServerTab : IDisposable
         ClientStep(timer, "TempDB usage chart draw", () =>
         {
             RenderTempDbUsageChart(trend, startUtc, endUtc);
-            ViewerChartCards.SetSubtitle(TempDbChart, TempDbLogHolderLine.Build(holder, includeLogin: true));
+            ViewerChartCards.SetSubtitle(TempDbChart, TempDbLogHolderLine.BuildShort(holder), TempDbLogHolderLine.Build(holder, includeLogin: true));
         });
         ClientStep(timer, "TempDB size chart draw", () => RenderTempDbSizeChart(trend, startUtc, endUtc));
         ClientStep(timer, "TempDB file I/O chart draw", () => RenderTempDbFileIoChart(fileIo, startUtc, endUtc));
@@ -251,6 +251,13 @@ public partial class ViewerServerTab : IDisposable
             otherPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("OtherCpu"));
             ChartStyle.StyleScatter(otherPlot);
             _cpuHover?.Add(otherPlot, "Other");
+
+            var totalCpu = data.Select(d => d.TotalCpu ?? double.NaN).ToArray();
+            var totalPlot = CpuChart.Plot.Add.TimeSeries(times, totalCpu);
+            totalPlot.LegendText = "Total";
+            totalPlot.Color = ScottPlot.Color.FromHex(ChartPalette.SeriesColor("TotalCpu"));
+            ChartStyle.StyleScatter(totalPlot);
+            _cpuHover?.Add(totalPlot, "Total");
         }
 
         CpuChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
@@ -346,10 +353,7 @@ public partial class ViewerServerTab : IDisposable
 
         if (data.Count == 0)
         {
-            TempDbSizeChart.Plot.Axes.DateTimeTicksBottomUtc(ViewerTimeHelper.CurrentDisplayZone);
-            TempDbSizeChart.Plot.Axes.SetLimitsX(ChartXStart(TempDbSizeChart.Plot, rangeStart, rangeEnd), rangeEnd);
-            ReapplyAxisColors(TempDbSizeChart);
-            TempDbSizeChart.Refresh();
+            RefreshEmptyChart(TempDbSizeChart, "tempdb Allocated Size", "");
             return;
         }
 

@@ -206,14 +206,14 @@ public sealed class QueryStoreTopMcpLiveTests
 
     /// <summary>
     /// #8570: a read that names its databases takes the interval table at any window length, and the gate is asked with no
-    /// literal end, so a bounded end before <c>applied_through</c> takes the table too; a read over every database under
-    /// <see cref="DarlingDataReader.QueryStoreTopMinWindow"/> stays on raw. The day-2 interval of query 4 is collected three
+    /// literal end, so a bounded end before <c>applied_through</c> takes the table too; so does a read over every database under
+    /// <see cref="DarlingDataReader.QueryStoreTopMinWindow"/> that starts before raw's retention, on this store with no raw chunk floor (#12998). The day-2 interval of query 4 is collected three
     /// times (5, 12 and 20 executions) and the windows below end between its first and second collection. Raw places the
     /// window by the interval's start and reads every snapshot up to the collection ceiling, so each tier gives the newest, 20,
     /// and each table page equals raw's.
     /// </summary>
     [Fact]
-    public async Task ANamedReadOfAnyLength_AndABoundedEnd_ReadTheTable_AndEqualRaw_WhileAShortReadOfEveryDatabaseReadsRaw()
+    public async Task ANamedReadOfAnyLength_AndABoundedEnd_ReadTheTable_AndEqualRaw_AsDoesAnOldShortReadOfEveryDatabase()
     {
         var baseCs = BaseConnectionString;
         Assert.SkipWhen(string.IsNullOrEmpty(baseCs), "Set DARLING_TEST_PG to a Postgres connection string to run the #8570 MCP top routing live test.");
@@ -246,7 +246,8 @@ public sealed class QueryStoreTopMcpLiveTests
         Assert.Equal((await RawTopKeysAsync(connection, shortStart, boundedEnd, null, null, ct, qsB)).OrderBy(k => k).ToList(), KeysOf(named.Rows));
 
         var everyShort = await DarlingDataReader.GetQueryStoreTopWithReachAsync(postgres, ServerId, shortStart, boundedEnd, TestTop, all, null, null, ct);
-        Assert.True(everyShort.Table is null, "a short read of every database must read raw");
+        Assert.True(everyShort.Table is not null, "a short read of every database that starts before raw's retention must read the interval table");
+        Assert.Equal((await RawTopKeysAsync(connection, shortStart, boundedEnd, null, null, ct)).OrderBy(k => k).ToList(), KeysOf(everyShort.Rows));
         Assert.Equal(20, everyShort.Rows.Single(r => r.DatabaseName == "qsB" && r.QueryId == 4).TotalExecutions);
 
         var everyBounded = await DarlingDataReader.GetQueryStoreTopWithReachAsync(postgres, ServerId, WindowStart, boundedEnd, TestTop, all, null, null, ct);
@@ -270,8 +271,12 @@ public sealed class QueryStoreTopMcpLiveTests
         Assert.True(abortsNamed.Table is not null, "a short aborts read that names its database must read the interval table, as its probe does");
         var failed = abortsNamed.Rows.Single(r => r.QueryId == 2);
         Assert.Equal((4L, 1L), (failed.AbortedRuns, failed.ExceptionRuns));
+        /* A pending batch sends the read of every database to raw, so the two pages come from the two tiers. */
+        await ExecAsync(connection,
+            "INSERT INTO collect.query_store_interval_wide_pending (server_id, collection_time, database_name, recorded_at) VALUES (@server_id, @cutoff, 'qsA', @cutoff)",
+            WindowStart, ct);
         var abortsEvery = await DarlingQueryStoreAbortsReader.ReadAsync(postgres, ServerId, abortsStart, abortsEnd, TestTop, all, ct);
-        Assert.True(abortsEvery.Table is null, "a short aborts read of every database must read raw");
+        Assert.True(abortsEvery.Table is null, "an aborts read with a pending batch must read raw");
         Assert.Equal(abortsEvery.Rows.Where(r => r.DatabaseName == "qsB").ToList(), abortsNamed.Rows);
     }
 

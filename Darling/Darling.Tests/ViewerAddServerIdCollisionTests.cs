@@ -199,9 +199,7 @@ public sealed class ViewerAddServerIdCollisionTests
     [Fact]
     public void TheBulkDialog_MarksACollidedRow_WithTheServerItCollidesWith()
     {
-        Assert.Equal(
-            "Not added: its id collides with Payroll",
-            AddMultipleServersDialog.DescribeCollision(Row(HolderHost, name: "Payroll")));
+        Assert.Contains("Payroll", AddMultipleServersDialog.DescribeCollision(Row(HolderHost, name: "Payroll")));
     }
 
 

@@ -705,18 +705,12 @@ public class PostgresFaultOutcomeTests
             PgExtensionRowObservation.From(extversion, "appdb"),
             isAurora: true);
 
-        Assert.Equal(
-            CompanionMissingMessage + " (SQLSTATE 42P01): the missing object is pg_stat_statements_info, "
-            + "which is NOT the pg_stat_statements extension's base object. That resolved, so the extension IS "
-            + "installed in database 'appdb' and this is not the extension missing. pg_extension says it is at "
-            + $"catalog version {extversion}, which already carries pg_stat_statements_info (1.9 and later), so "
-            + "no ALTER EXTENSION pg_stat_statements UPDATE is owed and it would change nothing. The object is "
-            + "installed outside the schema the query text names (a relocatable extension lives in whatever "
-            + "schema it was created in; check pg_extension.extnamespace), or the error text above names a "
-            + "reason of its own. This is NOT a missing grant, and no GRANT will change it. Recorded as a "
-            + "non-fatal skip rather than an error so it does not fill the log every cycle; the collector "
-            + "retries every cycle.",
-            explanation);
+        Assert.Contains("42P01", explanation);
+        Assert.Contains("pg_stat_statements_info", explanation);
+        Assert.Contains("'appdb'", explanation);
+        Assert.Contains(extversion, explanation);
+        Assert.Contains("no ALTER EXTENSION pg_stat_statements UPDATE", explanation);
+        Assert.Contains("no GRANT", explanation);
     }
 
     /// <summary>

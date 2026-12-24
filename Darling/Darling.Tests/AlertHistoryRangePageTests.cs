@@ -185,8 +185,8 @@ public sealed class AlertHistoryRangePageTests
         Assert.DoesNotContain("older report", rows[0], StringComparison.Ordinal);
         Assert.Contains("open1", rows[1], StringComparison.Ordinal);
         var journal = r.GetProperty("journal").GetString()!;
-        Assert.Contains("opened · service", journal, StringComparison.Ordinal);
-        Assert.Contains("reported · agent:agent-a", journal, StringComparison.Ordinal);
+        Assert.Contains("opened, service", journal, StringComparison.Ordinal);
+        Assert.Contains("reported, agent:agent-a", journal, StringComparison.Ordinal);
         Assert.Equal(1, r.GetProperty("journalRead").GetInt32());
         Assert.Equal(2, r.GetProperty("pollReads").GetInt32());
         Assert.Equal(0, r.GetProperty("closedPollReads").GetInt32());
@@ -305,7 +305,7 @@ public sealed class AlertHistoryRangePageTests
         var r = Run("serverLabel");
         Assert.Equal("Server A", r.GetProperty("optionLabel").GetString());
         var meta = Assert.Single(r.GetProperty("meta").EnumerateArray()).GetString()!;
-        Assert.StartsWith("Server A · ", meta);
+        Assert.Equal("Server A", meta);
     }
 
     /// <summary>#7943: a poll whose read failed keeps the table and says so above it, and the next good poll reconciles the same rows, so

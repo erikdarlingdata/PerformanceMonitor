@@ -55,7 +55,7 @@ public sealed class ServerTabChartCardsTests
             tab.UpdateBlockingTotalDurationChart(new List<BlockingDurationStatsPoint> { new(t0, 2, 500, 300, 250, "blocked-process-report") }, 24, null, null);
             tab.UpdateBlockingTrendChart(new List<TrendPoint> { new() { Time = t0, Count = 2, Source = "DMV snapshot" } }, 24, null, null);
             Expect(found, "duration subtitle", Subtitle(tab.BlockingDurationChart), "Source: DMV snapshot");
-            Expect(found, "total duration subtitle", Subtitle(tab.BlockingTotalDurationChart), "Source: blocked-process-report");
+            Expect(found, "total duration subtitle", Subtitle(tab.BlockingTotalDurationChart), "Source: blocked process report");
             Expect(found, "duration axis", AxisOf(tab.BlockingDurationChart), "ms");
             Expect(found, "snapshot trend axis", AxisOf(tab.BlockingTrendChart), "snapshots/min");
 
@@ -71,6 +71,38 @@ public sealed class ServerTabChartCardsTests
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
     }
 
+    /// <summary>#12805: a panel shows a long sentence of its own shortened, and still gives way to the note and takes it back.</summary>
+    [Fact]
+    public void APanelShowingItsShortenedSentence_StillGivesWayToTheNothingCollectedNote()
+    {
+        const string own = "The trace_flags collector found no trace flags enabled on this server in this window. "
+            + "A flag set for one session only is not listed.";
+
+        var problems = WithTab(tab =>
+        {
+            var found = new List<string>();
+            var block = (TextBlock)tab.FindName("TraceFlagsNoDataMessage");
+            block.Text = own;
+            typeof(ServerTab).GetMethod("KeepOwnEmptyTexts", Instance)!.Invoke(tab, null);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(block, own);
+            var shortened = block.Text;
+            Assert.NotEqual(own, shortened);
+
+            var apply = typeof(ServerTab).GetMethod("ApplyNothingCollectedNote", Instance)!;
+            var nothing = typeof(ServerTab).GetField("_nothingCollected", Instance)!;
+
+            nothing.SetValue(tab, true);
+            apply.Invoke(tab, null);
+            Expect(found, "nothing collected", block.Text, ServerTab.NothingCollectedNote("chart-cards-test", isEnabled: true));
+
+            nothing.SetValue(tab, false);
+            apply.Invoke(tab, null);
+            Expect(found, "collected", block.Text, shortened);
+            return found;
+        });
+        Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
     /// <summary>#12900: the severe errors panel says nothing was collected while that holds, its own sentence after, and the engine's
     /// sentence whatever was collected.</summary>
     [Fact]
@@ -81,14 +113,14 @@ public sealed class ServerTabChartCardsTests
             var found = new List<string>();
             var block = (TextBlock)tab.FindName("SevereErrorsNoDataMessage");
             var own = block.Text;
-            var load = typeof(ServerTab).GetMethod("ShowSystemHealthEmptyState", Instance)!;
+            var load = typeof(ServerTab).GetMethod("ShowEventEmptyState", Instance)!;
             var apply = typeof(ServerTab).GetMethod("ApplyNothingCollectedNote", Instance)!;
             var nothing = typeof(ServerTab).GetField("_nothingCollected", Instance)!;
             typeof(ServerTab).GetMethod("KeepOwnEmptyTexts", Instance)!.Invoke(tab, null);
             void Draw(bool nothingCollected)
             {
                 nothing.SetValue(tab, nothingCollected);
-                load.Invoke(tab, new object[] { block, 0 });
+                load.Invoke(tab, new object[] { block, 0, "system_health_events" });
                 apply.Invoke(tab, null);
             }
 
@@ -120,7 +152,8 @@ public sealed class ServerTabChartCardsTests
 
             typeof(ServerTab).GetField("_engineEdition", Instance)!.SetValue(tab, PerformanceMonitor.Collectors.CollectorEngineCapability.AzureSqlDatabaseEngineEdition);
             Draw(true);
-            Expect(found, "engine gap", block.Text, ServerTab.SystemHealthGapNote("chart-cards-test", isAzureSqlDatabase: true)!);
+            Expect(found, "engine gap", block.Text,
+                PerformanceMonitor.Ui.EmptyState.ShownText(ServerTab.SystemHealthGapNote("chart-cards-test", isAzureSqlDatabase: true)!));
             return found;
         });
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
@@ -165,6 +198,22 @@ public sealed class ServerTabChartCardsTests
 
             Draw(new List<QueryTrendPoint>());
             Expect(found, "empty-window header", Header(tab.QueryDurationTrendChart), string.Empty);
+            return found;
+        });
+        Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
+    /// <summary>A chart with no rows draws only a baseline, which plots no point, so its card gets no mark.</summary>
+    [Fact]
+    public void AChartWithNoPoints_GetsNoZeroThroughoutMark()
+    {
+        var problems = WithTab(tab =>
+        {
+            var found = new List<string>();
+            var update = typeof(ServerTab).GetMethod("UpdateCurrentWaitsDurationChart", Instance)!;
+            update.Invoke(tab, new object?[] { new List<WaitingTaskTrendPoint>(), 24, null, null });
+            var header = ServerTab.CardOf(tab.CurrentWaitsDurationChart)!.HeaderContent as TextBlock;
+            Expect(found, "no-rows header", header?.Text, string.Empty);
             return found;
         });
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));

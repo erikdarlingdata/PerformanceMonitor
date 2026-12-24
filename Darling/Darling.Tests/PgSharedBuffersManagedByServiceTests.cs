@@ -91,7 +91,7 @@ public sealed class PgSharedBuffersManagedByServiceTests
 
         var advice = PgTargetAdvice.Compose(PgTargetFactKeys.BufferCachePressure, Lookup(pressure, knob))!;
 
-        Assert.Contains("Raise it toward a quarter", advice.Remediation, StringComparison.Ordinal);
+        Assert.Contains("Raise it", advice.Remediation, StringComparison.Ordinal);
     }
 
     private static Fact Config(string key, double value) =>

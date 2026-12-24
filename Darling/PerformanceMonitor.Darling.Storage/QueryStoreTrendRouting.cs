@@ -144,10 +144,12 @@ public static class QueryStoreTrendRouting
     /// <summary>
     /// The rollup-routed trend SQL. $1 server_id, $2/$3 window (naive UTC), $4 the raw boundary. $5 is the viewer's
     /// database filter (#1319) on every arm. The rollup arm uses <c>bucket &lt; $3</c>: a bucket is stamped at its START.
+    /// <para>A bucket or interval that overlaps the window's start is returned whole (#13035), so the first point can be
+    /// stamped before $2. An interval that started below $4 is the exception: the raw arm never takes it.</para>
     /// <para>The rollup arm takes buckets strictly BELOW $4 and raw at or above it, so a refresh between probe and read
     /// cannot serve a bucket twice. An interval starting below $4 lags until the next refresh: never admit it to the
     /// raw arm by <c>collection_time</c>, which counts it twice.</para>
-    /// <para>Raw chunk floor <c>GREATEST($2, $4) - 1 hour</c>, ceiling <c>$3 + 1 day</c> (the largest
+    /// <para>Raw chunk floor <c>GREATEST($2 - 1 day, $4) - 1 hour</c>, ceiling <c>$3 + 1 day</c> (the largest
     /// <c>INTERVAL_LENGTH_MINUTES</c>). Legacy rows (<c>interval_start_time_utc IS NULL</c>) below $4 come from the
     /// rollup.</para>
     /// <para>A rollup point is rated over its bucket width, a raw point over its stored interval (#4765), with LAG only
@@ -177,7 +179,8 @@ WITH rollup_points AS
         SUM(execution_count_sum) AS total_executions
     FROM {TimescaleSupport.QueryStoreStatsCorrectedHourlyView}
     WHERE server_id = $1
-    AND   bucket >= $2
+    /* #13035: an hour that overlaps the range's start belongs to the answer, one that ends at it does not. */
+    AND   bucket > $2 - interval '1 hour'
     AND   bucket < $3
     AND   bucket < $4{rollupFilter}
     GROUP BY bucket
@@ -208,11 +211,14 @@ placed AS
             ) AS rn
         FROM query_store_stats
         WHERE server_id = $1
-        AND   interval_start_time_utc >= $2
+        /* #13035: an interval that started before $2 and ends after it belongs to the answer. The one-day bound is
+           the longest INTERVAL_LENGTH_MINUTES, and a row that stored no end counts from its start. */
+        AND   interval_start_time_utc >= $2 - interval '1 day'
+        AND   (interval_start_time_utc >= $2 OR interval_end_time_utc > $2)
         AND   interval_start_time_utc >= $4
         AND   interval_start_time_utc < $3
         /* Tail-tight chunk exclusion — the #2736 fix. See the builder remarks for both margins. */
-        AND   collection_time >= GREATEST($2, $4) - interval '1 hour'
+        AND   collection_time >= GREATEST($2 - interval '1 day', $4) - interval '1 hour'
         AND   collection_time <= $3 + interval '1 day'
         AND   interval_start_time_utc IS NOT NULL{rawFilter}
     ) AS identified

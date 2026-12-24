@@ -10,6 +10,7 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Globalization;
+using PerformanceMonitor.Common;
 using System.Linq;
 
 namespace PerformanceMonitor.Collectors;
@@ -378,19 +379,30 @@ public static class CollectorRuntimePrecondition
     /// <param name="status">The <c>collection_log</c> status of that collector's most recent run.</param>
     /// <param name="errorMessage">That run's stored note, if any.</param>
     /// <param name="observedUtc">When that run happened.</param>
+    /// <param name="watched">The verdict on the range the read asked for (#12948), or null for a read with no range. One clean run is
+    /// no all-clear for a range that was not watched to its ends.</param>
     public static string? HealthyEmptyMessage(
         string serverName,
         string collectorName,
         string what,
         string? status,
         string? errorMessage,
-        DateTime? observedUtc)
+        DateTime? observedUtc,
+        WatchVerdict? watched = null)
     {
         if (observedUtc is not DateTime at
             || !string.Equals(status, "SUCCESS", StringComparison.OrdinalIgnoreCase)
             || (!string.IsNullOrWhiteSpace(errorMessage) && !CollectorMeasurementNote.IsMeasurementsOnly(errorMessage)))
         {
             return null;
+        }
+
+        if (watched is { IsAllClear: false })
+        {
+            return string.Format(
+                CultureInfo.InvariantCulture,
+                "No {0} are stored for {1}. The {2} collector's newest run ({3:yyyy-MM-dd HH:mm:ss} UTC) completed and found none. {4}",
+                what, serverName, collectorName, at, watched.Sentence);
         }
 
         return string.Format(
@@ -636,6 +648,42 @@ public static class CollectorRuntimePrecondition
                "run succeeded, but no Query Store sample has been stored yet. Query Store data arrives when its current " +
                $"interval closes ({interval}). This is not a sign that Query Store is off. Check again after that; " +
                "get_query_store_health shows its state.";
+    }
+
+    /// <summary>
+    /// #13018: a Query Store range that ends before the server's stored history starts, when nothing shows that the server was collected
+    /// before the range. The first-interval answer is for a server with no sample at all.
+    /// </summary>
+    public static string QueryStoreRangeBeforeHistoryMessage(DateTime rangeStart, DateTime rangeEnd, DateTime historyStart, string dataKind) =>
+        string.Format(
+            CultureInfo.InvariantCulture,
+            "This window ({0:MMM d} to {1:MMM d}) is older than this server's {3}, which starts {2:MMM d}, so there is nothing to compare. "
+            + "Nothing shows that Query Store was collected for this server before this window began, so this is NOT a report of zero regressions. "
+            + "Ask for a window that starts after {2:MMM d}.",
+            rangeStart, rangeEnd, historyStart, dataKind);
+
+    /// <summary>#13018: a server with stored Query Store samples and none in the range or its baseline.</summary>
+    public static string QueryStoreNothingInRangeMessage(string serverName, DateTime rangeStart, DateTime rangeEnd) =>
+        string.Format(
+            CultureInfo.InvariantCulture,
+            "{0} has Query Store samples, but none between {1:yyyy-MM-dd HH:mm}Z and {2:yyyy-MM-dd HH:mm}Z (this window and its baseline), so there is "
+            + "nothing to compare and this is NOT a report of zero regressions. get_collection_health shows whether the collector was running then.",
+            serverName, rangeStart, rangeEnd);
+
+    /// <summary>
+    /// #13018: a plain read of a range with no rows, on a server whose Query Store history lies outside it. <paramref name="historyStart"/> is where
+    /// the history that can be read starts, or null when unknown. <paramref name="watchSentence"/> is the watched-range sentence, or null.
+    /// </summary>
+    public static string QueryStoreOutsideHistoryMessage(
+        string serverName, DateTime rangeStart, DateTime rangeEnd, DateTime? historyStart, string dataKind, string? watchSentence)
+    {
+        var held = string.Create(
+            CultureInfo.InvariantCulture,
+            $"{serverName} has Query Store history, but none of it falls between {rangeStart:yyyy-MM-dd HH:mm}Z and {rangeEnd:yyyy-MM-dd HH:mm}Z.");
+        var before = historyStart is { } start && start >= rangeEnd
+            ? string.Create(CultureInfo.InvariantCulture, $" This window ends before this server's {dataKind}, which can be read from {start:yyyy-MM-dd HH:mm}Z.")
+            : "";
+        return held + before + (watchSentence is null ? "" : " " + watchSentence);
     }
 
     /// <summary>

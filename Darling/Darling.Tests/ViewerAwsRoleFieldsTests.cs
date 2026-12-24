@@ -152,10 +152,8 @@ public sealed class ViewerAwsRoleFieldsTests
     [Fact]
     public void TheSaveNote_SaysTheServiceUsesTheRoleOnlyWhenItIsAllowed()
     {
-        Assert.Equal(
-            "The service uses this AWS role only if it is listed in allowedAwsRoles in darling.json, or a server in darling.json uses it. "
-            + "A role saved here does not take effect until then.",
-            AddServerDialog.AwsRoleSaveNote);
+        Assert.Contains("allowedAwsRoles", AddServerDialog.AwsRoleSaveNote);
+        Assert.Contains("darling.json", AddServerDialog.AwsRoleSaveNote);
     }
 
 

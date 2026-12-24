@@ -40,6 +40,7 @@ import { formatComposedValue } from "./compose.js";
 import { gridTable } from "./panels.js";
 import { takePendingAlertSeed, metricSpecFromDesc } from "./alert-seed.js";
 import * as api from "./alerts-api.js";
+import { savedWithNewerEditsStrip, watchUnsavedEdits } from "./unsaved-edits.js";
 
 /* Debounce for the validate + test round-trips, matching the composer's preview debounce. */
 const CHECK_DEBOUNCE_MS = 350;
@@ -51,6 +52,12 @@ const MAX_WINDOW_HOURS = 24;
 const MIN_WINDOW_HOURS = 1 / 60;
 const MIN_INTERVAL_SECONDS = 30;
 const DEFAULT_WINDOW_HOURS = 1;
+
+/* #12805: what a new rule starts with, the same as the desktop viewer. A stored rule or a template that leaves one of these out
+   keeps the backend's own default instead (definitionToModel). */
+const NEW_RULE_WINDOW_HOURS = 15 / 60;
+const NEW_RULE_BREACH_SAMPLES = 3;
+const NEW_RULE_CLEAR_SAMPLES = 2;
 
 /* The evaluation-window choices (all within [MinWindowHours, MaxWindowHours]); a loaded rule's own window is added
    if it is not one of these, so the select always shows exactly what is applied. */
@@ -160,7 +167,7 @@ function blankModel() {
     expiresOriginal: null,
     expired: false,
     metric: scalarMetricModel(),
-    windowHours: DEFAULT_WINDOW_HOURS,
+    windowHours: NEW_RULE_WINDOW_HOURS,
     op: "gt",
     warn: "",
     critical: "",
@@ -168,8 +175,8 @@ function blankModel() {
     upper: "",
     critLower: "",
     critUpper: "",
-    breachSamples: 1,
-    clearSamples: 1,
+    breachSamples: NEW_RULE_BREACH_SAMPLES,
+    clearSamples: NEW_RULE_CLEAR_SAMPLES,
     scopeMode: "all",
     scopeServers: [],
     scopeTagId: null,
@@ -313,12 +320,12 @@ function buildDefinition(model) {
   const def = {
     metric,
     predicate,
-    hysteresis: { breachSamples: model.breachSamples, clearSamples: model.clearSamples },
+    hysteresis: { breachSamples: Number(model.breachSamples), clearSamples: Number(model.clearSamples) },
     scope: scopeToDefinition(model),
   };
 
   const interval = model.intervalSeconds.trim();
-  if (interval !== "") def.evaluationIntervalSeconds = parseInt(interval, 10);
+  if (interval !== "") def.evaluationIntervalSeconds = Number(interval);
   return def;
 }
 
@@ -401,9 +408,6 @@ function alertSaveBlocker(model) {
     }
   }
 
-  if (!(model.breachSamples >= 1)) return "Breach samples must be at least 1.";
-  if (!(model.clearSamples >= 1)) return "Clear samples must be at least 1.";
-
   if (model.scopeMode === "servers" && !model.scopeServers.length) {
     return "Pick at least one server, or scope the rule to all servers.";
   }
@@ -412,18 +416,24 @@ function alertSaveBlocker(model) {
     return "Pick a tag, or scope the rule to all servers.";
   }
 
-  const interval = model.intervalSeconds.trim();
-  if (interval !== "") {
-    const n = parseInt(interval, 10);
-    if (!(n >= MIN_INTERVAL_SECONDS)) return "The evaluation interval must be at least " + MIN_INTERVAL_SECONDS + " seconds.";
-  }
+  return cadenceProblem(model);
+}
 
+/** Why the sample counts or the interval cannot be sent, or null: each is digits only, at or above its floor. */
+function cadenceProblem(model) {
+  if (!wholeAtLeast(model.breachSamples, 1)) return "Samples to fire must be at least 1.";
+  if (!wholeAtLeast(model.clearSamples, 1)) return "Samples to resolve must be at least 1.";
+  const interval = model.intervalSeconds.trim();
+  if (interval !== "" && !wholeAtLeast(interval, MIN_INTERVAL_SECONDS)) {
+    return "The evaluation interval must be at least " + MIN_INTERVAL_SECONDS + " seconds.";
+  }
   return null;
 }
 
 /** Whether the definition is complete enough to send to /api/alerts/validate + /test (a chosen metric + a numeric
  *  warning threshold). Below this the preview area shows a neutral hint rather than a stream of "required" errors. */
 function readyToCheck(model) {
+  if (cadenceProblem(model)) return false;
   const metric = model.metric;
   if (!metric.measure && !metric.ratio) return false;
   if (metric.measure && !metric.aggregate) return false;
@@ -436,14 +446,14 @@ function readyToCheck(model) {
 function buildAlertEditor(main, ctx) {
   const { model } = ctx;
 
-  const nameInput = el("input", { class: "editor-input", type: "text", placeholder: "Rule name (required)", "aria-label": "Rule name" });
+  const nameInput = el("input", { class: "editor-input", type: "text", placeholder: "Rule name", "aria-label": "Rule name" });
   nameInput.value = model.name;
   nameInput.addEventListener("input", () => {
     model.name = nameInput.value;
     refreshSaveState();
   });
 
-  const descInput = el("input", { class: "editor-input", type: "text", placeholder: "Description (optional)", "aria-label": "Rule description" });
+  const descInput = el("input", { class: "editor-input", type: "text", placeholder: "Description", "aria-label": "Rule description" });
   descInput.value = model.description;
   descInput.addEventListener("input", () => {
     model.description = descInput.value;
@@ -456,7 +466,7 @@ function buildAlertEditor(main, ctx) {
   });
 
   /* #6235: the optional expiry, in UTC. Empty means the rule never expires; after it the rule stops evaluating and is marked expired. */
-  const expiresInput = el("input", { class: "editor-input", type: "datetime-local", "aria-label": "Rule expires (UTC)" });
+  const expiresInput = el("input", { class: "editor-input", type: "datetime-local", "aria-label": "Rule expires, UTC" });
   expiresInput.value = model.expiresAt;
   expiresInput.addEventListener("input", () => {
     model.expiresAt = expiresInput.value;
@@ -465,7 +475,7 @@ function buildAlertEditor(main, ctx) {
     class: "muted",
     text: model.expired
       ? "This rule has expired and is not evaluated. Move the expiry later or clear it to turn it back on."
-      : "UTC. Leave empty for a rule that does not expire.",
+      : "Leave empty for a rule that does not expire.",
   });
 
   const saveStatus = el("div", { class: "save-status" });
@@ -505,10 +515,11 @@ function buildAlertEditor(main, ctx) {
     scheduleCheck();
   }
 
+  let saving = false;
   function refreshSaveState() {
     const problem = alertSaveBlocker(model);
-    saveBtn.disabled = problem != null;
-    mount(saveStatus, problem ? el("span", { class: "muted", text: problem }) : null);
+    saveBtn.disabled = saving || problem != null;
+    if (!saving) mount(saveStatus, problem ? el("span", { class: "muted", text: problem }) : null);
   }
 
   /* The authority preview: POST /api/alerts/validate for the inline verdict, then — only when valid — POST
@@ -517,7 +528,7 @@ function buildAlertEditor(main, ctx) {
   async function runCheck() {
     const seq = ++checkSeq;
     if (!readyToCheck(model)) {
-      mount(previewBox, emptyStrip("Choose a metric and a warning threshold to preview what this rule would do."));
+      mount(previewBox, emptyStrip(cadenceProblem(model) || "Choose a metric and a warning threshold to preview what this rule would do."));
       return;
     }
     const request = previewRequest(model, ctx.editingId);
@@ -541,25 +552,31 @@ function buildAlertEditor(main, ctx) {
     mount(previewBox, renderTestResult(tres, model.metric.unit, ctx.recordKey));
   }
 
-  const deleteBtn = ctx.editingId != null ? buildDeleteButton(ctx.editingId, saveStatus) : null;
+  const deleteBtn = ctx.editingId != null ? buildDeleteButton(ctx.editingId, saveStatus, () => edits) : null;
+
+  const saveBody = () => ({
+    name: model.name.trim(),
+    description: model.description ? model.description : null,
+    enabled: model.enabled,
+    expires_at_utc: expiryForSave(model),
+    definition: modelToDefinition(model),
+  });
 
   async function onSave() {
+    if (saving) return;
+    saving = true;
     saveBtn.disabled = true;
     const problem = alertSaveBlocker(model);
     if (problem) {
+      saving = false;
       saveBtn.disabled = false;
       mount(saveStatus, el("span", { class: "strip error", text: problem }));
       return;
     }
 
     mount(saveStatus, el("span", { class: "muted", text: "Saving…" }));
-    const body = {
-      name: model.name.trim(),
-      description: model.description ? model.description : null,
-      enabled: model.enabled,
-      expires_at_utc: expiryForSave(model),
-      definition: modelToDefinition(model),
-    };
+    const body = saveBody();
+    const sent = edits.capture();
 
     let res;
     if (ctx.editingId != null) {
@@ -568,14 +585,25 @@ function buildAlertEditor(main, ctx) {
     } else {
       res = await api.createAlertRule(body);
     }
+    saving = false;
+    if (!edits.isOpen()) return;
 
     if (res.kind === "data" && res.data) {
-      location.hash = storeHash("#/alert-rules");
+      if (edits.saved(sent)) {
+        /* The rule has an id now, so the next save updates it. */
+        ctx.editingId = res.data.id;
+        ctx.loadedVersion = res.data.version;
+        saveBtn.textContent = "Save changes";
+        refreshSaveState();
+        mount(saveStatus, savedWithNewerEditsStrip());
+        return;
+      }
+      edits.leaveTo(storeHash("#/alert-rules"));
       return;
     }
 
-    saveBtn.disabled = false;
-    handleSaveError(res, saveStatus, ctx, main);
+    refreshSaveState();
+    handleSaveError(res, saveStatus, ctx, main, edits);
   }
 
   const footer = [saveBtn, cancelBtn];
@@ -591,7 +619,7 @@ function buildAlertEditor(main, ctx) {
       field("Name", nameInput),
       field("Description", descInput),
       field("Enabled", enabledBox, "field-enabled"),
-      field("Expires (UTC)", el("div", {}, [expiresInput, expiresHint]), "field-expires"),
+      field("Expires, UTC", el("div", {}, [expiresInput, expiresHint]), "field-expires"),
     ]),
     el("h3", { class: "section-title", text: "Metric" }),
     el("div", { class: "panel-editor card" }, [
@@ -611,6 +639,8 @@ function buildAlertEditor(main, ctx) {
   ]);
 
   if (model.stored) rememberAsBuilt(model);
+  /* A critical range with one bound typed is not in the definition yet, so both boxes are compared too. */
+  const edits = watchUnsavedEdits(main, () => [saveBody(), model.critLower, model.critUpper]);
   refreshSaveState();
   runCheck();
 }
@@ -636,13 +666,7 @@ function conditionSection(model, onChange) {
 
   /** A numeric input bound to model[key], re-checking save state + preview on every edit (like the old warn/crit). */
   function numField(label, key, placeholder) {
-    const input = el("input", { class: "editor-input", type: "number", step: "any", placeholder, "aria-label": label });
-    input.value = model[key];
-    input.addEventListener("input", () => {
-      model[key] = input.value;
-      onChange();
-    });
-    return field(label, input);
+    return field(label, thresholdInput(model, label, key, placeholder, onChange));
   }
 
   function drawCondition() {
@@ -654,18 +678,11 @@ function conditionSection(model, onChange) {
         numField("Critical upper bound", "critUpper", "optional"),
       ]);
       helpBox.textContent =
-        "The metric is aggregated to one value over the window, then tested against the band. 'Is outside the range' " +
-        "fires when the value is below the lower bound or above the upper bound; 'is within the range' fires when it " +
-        "falls inside (bounds inclusive). Leave the critical bounds blank for a single Warning tier, or set both for a " +
-        "second, more-severe Critical tier: for 'is outside the range' the critical band must be WIDER than the " +
-        "warning band (Critical fires when the value is even further outside); for 'is within the range' it must be " +
-        "NARROWER (Critical fires when the value is even deeper inside).";
+        "Leave the critical bounds blank for Warning only. Bounds are inclusive for 'within'.";
     } else {
-      mount(thresholdBox, [numField("Warning threshold", "warn", "warning value"), numField("Critical threshold", "critical", "critical value (optional)")]);
+      mount(thresholdBox, [numField("Warning threshold", "warn", "warning value"), numField("Critical threshold", "critical", "optional")]);
       helpBox.textContent =
-        "The metric is aggregated to one value over the window, then compared. Crossing the warning threshold fires " +
-        "a Warning; crossing the (more-extreme) critical threshold fires a Critical. Leave critical blank for a " +
-        "single Warning tier.";
+        "Leave critical blank for Warning only.";
     }
   }
 
@@ -718,6 +735,17 @@ function windowLabel(hours) {
   return "Last " + hours + (hours === 1 ? " hour" : " hours");
 }
 
+/** One threshold or bound box, bound to model[key]. */
+function thresholdInput(model, label, key, placeholder, onChange) {
+  const input = el("input", { class: "editor-input", type: "number", step: "any", placeholder, "aria-label": label });
+  input.value = model[key];
+  input.addEventListener("input", () => {
+    model[key] = typedText(input);
+    onChange();
+  });
+  return input;
+}
+
 /* ─────────────────────────── hysteresis ─────────────────────────── */
 
 /* How many consecutive evaluations gate a fire and a clear — so a single spike does not page and a single dip does
@@ -726,25 +754,25 @@ function hysteresisSection(model, onChange) {
   const breach = el("input", { class: "editor-input", type: "number", step: "1", min: "1", "aria-label": "Breach samples" });
   breach.value = String(model.breachSamples);
   breach.addEventListener("input", () => {
-    model.breachSamples = clampIntAtLeast(breach.value, 1);
+    model.breachSamples = typedText(breach);
     onChange();
   });
 
   const clear = el("input", { class: "editor-input", type: "number", step: "1", min: "1", "aria-label": "Clear samples" });
   clear.value = String(model.clearSamples);
   clear.addEventListener("input", () => {
-    model.clearSamples = clampIntAtLeast(clear.value, 1);
+    model.clearSamples = typedText(clear);
     onChange();
   });
 
   return el("div", {}, [
     el("div", { class: "composed-fields" }, [
-      field("Breach samples (to fire)", breach),
-      field("Clear samples (to resolve)", clear),
+      field("Samples to fire", breach),
+      field("Samples to resolve", clear),
     ]),
     el("div", {
       class: "block-help",
-      text: "The condition must hold for this many consecutive evaluations before the rule fires, and clear for this many before it resolves. 1 fires on the first breaching sample.",
+      text: "Consecutive evaluations needed to fire or resolve. 1 fires at once.",
     }),
   ]);
 }
@@ -795,7 +823,7 @@ function scopeSection(model, fleet, tags, onChange) {
       });
     });
     mount(list, rows);
-    mount(box, [list, el("div", { class: "block-help", text: "The rule fires per server; pick the servers it applies to." })]);
+    mount(box, [list, el("div", { class: "block-help", text: "The rule fires once per server." })]);
   }
 
   /* The tag picker: a single-select of the fleet tag forest, indented by depth. The rule evaluates every server
@@ -803,7 +831,7 @@ function scopeSection(model, fleet, tags, onChange) {
      — so adding or removing a server, or a sub-tag, re-scopes the rule without editing it. */
   function tagScope() {
     if (!tags.length) {
-      return noticeStrip("No fleet tags are defined yet. Create and assign tags in the desktop viewer's fleet view, then scope a rule to one.");
+      return noticeStrip("No fleet tags yet. Create and assign them in the desktop viewer's fleet view.");
     }
     const sel = el("select", { class: "editor-select", "aria-label": "Tag" });
     sel.appendChild(el("option", { value: "", text: "— pick a tag —" }));
@@ -826,7 +854,7 @@ function scopeSection(model, fleet, tags, onChange) {
       field("Tag", sel),
       el("div", {
         class: "block-help",
-        text: "The rule fires per server for every server assigned this tag OR any tag beneath it (the whole subtree). Membership is resolved fresh each evaluation, so adding or removing a server — or a sub-tag — re-scopes the rule automatically; a tag whose subtree has no servers matches nothing (the rule never fires).",
+        text: "Applies to servers with this tag or any tag under it.",
       }),
     ]);
   }
@@ -848,17 +876,17 @@ function checkRow(label, checked, onToggle) {
    default (the sweep's own interval) is right for almost every rule; a floor of MinEvaluationIntervalSeconds keeps
    a rule from asking to run faster than the collectors move. */
 function advancedSection(model, onChange) {
-  const input = el("input", { class: "editor-input", type: "number", step: "1", min: String(MIN_INTERVAL_SECONDS), placeholder: "default", "aria-label": "Evaluation interval (seconds)" });
+  const input = el("input", { class: "editor-input", type: "number", step: "1", min: String(MIN_INTERVAL_SECONDS), placeholder: "default", "aria-label": "Evaluation interval, seconds" });
   input.value = model.intervalSeconds;
   input.addEventListener("input", () => {
-    model.intervalSeconds = input.value;
+    model.intervalSeconds = typedText(input);
     onChange();
   });
   return el("details", { class: "alert-advanced" }, [
     el("summary", { text: "Advanced" }),
     el("div", { class: "cfg" }, [
-      field("Evaluation interval (seconds)", input),
-      el("div", { class: "block-help", text: "How often to evaluate this rule. Leave blank for the default cadence; at least " + MIN_INTERVAL_SECONDS + " seconds." }),
+      field("Evaluation interval, seconds", input),
+      el("div", { class: "block-help", text: "Leave blank for the default. Minimum " + MIN_INTERVAL_SECONDS + " seconds." }),
     ]),
   ]);
 }
@@ -924,7 +952,7 @@ export function renderTestResult(res, unit, recordKey = "") {
 
 /* ─────────────────────────── delete + errors ─────────────────────────── */
 
-function buildDeleteButton(id, saveStatus) {
+function buildDeleteButton(id, saveStatus, getEdits) {
   const btn = el("button", { class: "btn small danger", type: "button", text: "Delete" });
   btn.addEventListener("click", async () => {
     if (!window.confirm("Delete this alert rule? Any open incident for it is resolved first. This cannot be undone.")) {
@@ -934,7 +962,7 @@ function buildDeleteButton(id, saveStatus) {
     mount(saveStatus, el("span", { class: "muted", text: "Deleting…" }));
     const res = await api.deleteAlertRule(id);
     if (res.kind === "data") {
-      location.hash = storeHash("#/alert-rules");
+      if (getEdits().isOpen()) getEdits().leaveTo(storeHash("#/alert-rules"));
       return;
     }
     btn.disabled = false;
@@ -945,11 +973,11 @@ function buildDeleteButton(id, saveStatus) {
 
 /* On a 409 while EDITING, the row changed under us (stale version) or the name now collides — offer to reload the
    latest (discarding local edits), mirroring the view/notebook composers. */
-function handleSaveError(res, saveStatus, ctx, main) {
+function handleSaveError(res, saveStatus, ctx, main, edits) {
   const parts = [el("span", { text: res.message || "Could not save the alert rule." })];
   if (res.status === 409 && ctx.editingId != null) {
     const reload = el("button", { class: "btn small", type: "button", text: "Reload latest" });
-    reload.addEventListener("click", () => renderAlertEditor(main, ctx.editingId));
+    reload.addEventListener("click", () => edits.confirmReload(() => renderAlertEditor(main, ctx.editingId)));
     parts.push(reload);
   }
   mount(saveStatus, el("div", { class: "strip error" }, parts));
@@ -995,10 +1023,15 @@ function parseNumOrNull(raw) {
   return isFinite(n) ? n : null;
 }
 
-/** An integer >= min from a loose value, falling back to min. */
-function clampIntAtLeast(raw, min) {
-  const n = parseInt(raw, 10);
-  return isFinite(n) && n >= min ? n : min;
+/** A number box's text as typed. A box holding text it cannot read gives "", so that reads as "?" and is refused, not blank. */
+function typedText(input) {
+  return input.validity && input.validity.badInput ? "?" : input.value;
+}
+
+/** True when the value is digits only and at least min. */
+function wholeAtLeast(raw, min) {
+  const text = String(raw).trim();
+  return /^\d+$/.test(text) && Number(text) >= min;
 }
 
 /** An integer from a value, or a fallback. */

@@ -71,7 +71,7 @@ public sealed class QueryTagUsageBehaviourTests
         Assert.Equal(0, run.GetProperty("byTagReads").GetInt32());
         var strip = Assert.Single(run.GetProperty("strips").EnumerateArray());
         Assert.Contains("empty", strip.GetProperty("cls").GetString(), StringComparison.Ordinal);
-        Assert.Equal("No query tags are defined. Define one in Manage Query Tags to see resource use by tag.", strip.GetProperty("text").GetString());
+        Assert.Equal("No query tags are defined. Define a tag and a rule in Manage Query Tags to see resource use by tag.", strip.GetProperty("text").GetString());
         var link = Assert.Single(run.GetProperty("links").EnumerateArray());
         Assert.Equal("#/manage-query-tags", link.GetProperty("href").GetString());
         Assert.Equal("Manage Query Tags", link.GetProperty("text").GetString());
@@ -130,6 +130,16 @@ public sealed class QueryTagUsageBehaviourTests
         var deadlockText = run.GetProperty("deadlockText").GetString()!;
         Assert.Contains("None in the last 24 hours.", deadlockText);
         Assert.DoesNotContain("empty:", deadlockText);
+    }
+
+    /// <summary>#12805: a window with no work says so once, as the Viewer and Lite do, and a section that was not served keeps its own line.</summary>
+    [Fact]
+    public void AWindowWithNothingToShow_SaysWhyOnce()
+    {
+        var lines = Run().GetProperty("nothingLines").EnumerateArray().Select(l => l.GetString()).ToArray();
+        Assert.Equal("No resource use was collected in the window on this server.", lines[0]);
+        Assert.Null(lines[1]);
+        Assert.Null(lines[2]);
     }
 
     [Fact]
@@ -247,15 +257,26 @@ public sealed class QueryTagUsageBehaviourTests
         Assert.Empty(run.GetProperty("zeroBacklogNotes").EnumerateArray());
     }
 
+    /// <summary>#13005: the page prints the read's interval_note, also over a section with no rows.</summary>
+    [Fact]
+    public void TheQueryStoreCard_PrintsTheIntervalNote_WithAndWithoutRows()
+    {
+        var run = Run();
+        foreach (var name in new[] { "intervalNotes", "emptyIntervalNotes" })
+        {
+            Assert.Contains("the read's own sentence", run.GetProperty(name).EnumerateArray().Select(n => n.GetString()));
+        }
+    }
+
     [Fact]
     public void TheAvailabilityGroupCard_SaysAsReportedByTheDisplayName_AndFallsBackToTheKey()
     {
         // #6157: "As reported by <name>" read the connection key before.
         var run = Run();
-        Assert.StartsWith("As reported by Server A · ", run.GetProperty("agSubtitleNamed").GetString());
-        Assert.StartsWith("As reported by b · ", run.GetProperty("agSubtitleNoDisplayName").GetString());
-        Assert.StartsWith("As reported by zz · ", run.GetProperty("agSubtitleUnknown").GetString());
-        Assert.StartsWith("As reported by a · ", run.GetProperty("agSubtitleNoFleet").GetString());
+        Assert.StartsWith("As reported by Server A, ", run.GetProperty("agSubtitleNamed").GetString());
+        Assert.StartsWith("As reported by b, ", run.GetProperty("agSubtitleNoDisplayName").GetString());
+        Assert.StartsWith("As reported by zz, ", run.GetProperty("agSubtitleUnknown").GetString());
+        Assert.StartsWith("As reported by a, ", run.GetProperty("agSubtitleNoFleet").GetString());
     }
 
     [Fact]
@@ -399,6 +420,26 @@ public sealed class QueryTagUsageBehaviourTests
         Assert.Equal(1, fleet.GetProperty("pgTables").GetInt32());
         Assert.Contains("No rows in the window for this server.", fleet.GetProperty("pgText").GetString(), StringComparison.Ordinal);
         Assert.Contains("Fleet total", fleet.GetProperty("pgText").GetString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>#12948: a section whose range was not watched to its end is its sentence, never "None in" and never a table of zeros.</summary>
+    [Fact]
+    public void AnUnwatchedDeadlockSection_IsItsSentenceAlone()
+    {
+        const string failed = "did not run in this range";
+        const string partly = "Only this morning was watched";
+        var cards = Run().GetProperty("unwatched").EnumerateArray().ToList();
+        Assert.All(cards, card => Assert.Equal(0, card.GetProperty("tables").GetInt32()));
+        var text = cards.Select(card => card.GetProperty("text").GetString()!).ToList();
+        Assert.Contains(failed, text[0], StringComparison.Ordinal);
+        Assert.Contains(partly, text[1], StringComparison.Ordinal);
+        Assert.All(text.Take(2), t => Assert.DoesNotContain("None in", t, StringComparison.Ordinal));
+        Assert.Contains(failed, text[2], StringComparison.Ordinal);
+        Assert.Contains(partly, text[2], StringComparison.Ordinal);
+        Assert.Contains("None in", text[2], StringComparison.Ordinal);
+        Assert.DoesNotContain("Fleet total", text[2], StringComparison.Ordinal);
+        Assert.Contains("(1 of 2 servers measured)", Run().GetProperty("unwatchedTotal").GetString(), StringComparison.Ordinal);
+        Assert.Contains(failed, Run().GetProperty("unwatchedPg").GetString(), StringComparison.Ordinal);
     }
 
     private sealed class RowComparer : System.Collections.Generic.IEqualityComparer<string[]>

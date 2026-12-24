@@ -42,16 +42,67 @@ public partial class FleetSweepsTab : UserControl
         TimeRangePickerControl.Value = TimeRangeSpec.Relative(TimeSpan.FromHours(1));
     }
 
+    /// <summary>The least height of the four detail tabs under the sweep's header and banners.</summary>
+    private const double DetailTabsMinHeight = 130;
+
+    private void PagePart_SizeChanged(object sender, SizeChangedEventArgs e) => SizePage();
+
+    /// <summary>Keeps <see cref="DetailTabsMinHeight"/> under the header, and gives the page its rows' least height when the window is shorter (#12805).</summary>
+    private void SizePage()
+    {
+        DetailRow.MinHeight = Math.Max(160, DetailHeaderPanel.ActualHeight + DetailTabsMinHeight);
+        var least = PageGrid.RowDefinitions.Sum(row => row.Height.IsAuto ? row.ActualHeight : row.MinHeight);
+        PageGrid.Height = Math.Max(PageScrollViewer.ActualHeight, least);
+    }
+
     /// <summary>Wires the data service.</summary>
     public void Initialize(ViewerDataService dataService) => _dataService = dataService;
 
     /// <summary>Reloads the timeline, the selected sweep and the worklist (the shell calls this when the tab becomes visible / on the timer).</summary>
     public async Task RefreshAsync()
     {
+        /* The store host is asked of the service once per tab, then only by Refresh, never by the timer (#12805). */
+        var storeHost = _storeHostAsked ? Task.CompletedTask : LoadStoreHostAsync();
         await LoadTimelineAsync();
         await Task.WhenAll(LoadDetailAsync(), LoadWatchItemsAsync());
         StampIfLoaded();
+        await storeHost;
     }
+
+    private bool _storeHostAsked;
+
+    private async Task LoadStoreHostAsync()
+    {
+        if (_dataService == null)
+        {
+            return;
+        }
+
+        _storeHostAsked = true;
+        var gen = _loads.Claim(nameof(LoadStoreHostAsync));
+        StoreHost.ShowMessage("Loading...");
+        StoreHostView view;
+        try
+        {
+            view = await _dataService.RequestStoreHostAsync();
+        }
+        catch (ViewerReadOnlyException)
+        {
+            view = StoreHostView.Only(ViewerDataService.StoreHostNeedsEditText);
+        }
+        catch (Exception ex)
+        {
+            ViewerLogger.Error("FleetSweeps", "store host read failed", ex);
+            view = StoreHostView.Only(ViewerDataService.StoreHostFailedText);
+        }
+
+        if (!_loads.Superseded(nameof(LoadStoreHostAsync), gen))
+        {
+            StoreHost.Show(view);
+        }
+    }
+
+    private void StoreHostScroll_PreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e) => PageScroll.ForwardWheel(sender, e);
 
     /// <summary>Each load's last outcome: true once its read put its content on screen, false once a read failed. A load that a newer one
     /// superseded leaves its outcome to that newer load.</summary>
@@ -112,7 +163,7 @@ public partial class FleetSweepsTab : UserControl
                 _binding = false;
             }
 
-            NoRunsMessage.Text = "No sweeps in this span. Widen the span, or check that fleet_sweep.enabled is on: a gap in this timeline is a missed sweep, with its cause on the service log.";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(NoRunsMessage, "No sweeps in this span. Widen it, or check that fleet_sweep.enabled is on. The service log says why a sweep was missed.");
             NoRunsMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             LastRefreshedIndicator.Text = "Last refreshed " + ViewerTimeHelper.RefreshedStamp();
             _timelineLoaded = true;
@@ -156,8 +207,8 @@ public partial class FleetSweepsTab : UserControl
                 /* Absence is not a fault: no sweep yet (fresh install / engine off), or a selected sweep that retention has pruned. */
                 DetailHeaderPanel.Visibility = Visibility.Collapsed;
                 DetailTabs.Visibility = Visibility.Collapsed;
-                NoDetailMessage.Text = (id is null ? "No sweep has been recorded yet." : "Sweep not found.")
-                    + " Sweeps appear here once fleet_sweep.enabled is on and the cadence elapses.";
+                PerformanceMonitor.Ui.EmptyState.SetMessage(NoDetailMessage, (id is null ? "No sweep has been recorded yet." : "Sweep not found.")
+                    + " Sweeps appear here once fleet_sweep.enabled is on and the cadence elapses.");
                 NoDetailMessage.Visibility = Visibility.Visible;
                 _detailLoaded = true;
                 return;
@@ -191,7 +242,11 @@ public partial class FleetSweepsTab : UserControl
             ? Visibility.Visible : Visibility.Collapsed;
 
         TransitionsDataGrid.ItemsSource = FleetSweepsRows.Transitions(detail);
-        ChangesNote.Text = FleetSweepsRows.ChangesNote(detail);
+        PerformanceMonitor.Ui.EmptyState.SetMessage(ChangesNote, FleetSweepsRows.ChangesNote(detail));
+        /* An empty grid's note stands in its middle. Under rows it stays at the bottom, off them. */
+        var noRows = TransitionsDataGrid.Items.Count == 0;
+        ChangesNote.HorizontalAlignment = noRows ? HorizontalAlignment.Center : HorizontalAlignment.Stretch;
+        ChangesNote.VerticalAlignment = noRows ? VerticalAlignment.Center : VerticalAlignment.Bottom;
 
         /* The ledger tab shows whenever the sweep carries one (every master-off sweep), empty included: the operator sees what silence cost,
            or that it cost nothing. An alerts-on sweep carries none, because no such check was made. */
@@ -229,10 +284,10 @@ public partial class FleetSweepsTab : UserControl
 
             var rows = FleetSweepsRows.WatchItems(node);
             WatchItemsDataGrid.ItemsSource = rows;
-            WatchLabel.Text = closed ? "Closed watch items" : "Open right now (open + carried)";
-            NoWatchMessage.Text = closed
+            WatchLabel.Text = closed ? "Closed watch items" : "Open and carried";
+            PerformanceMonitor.Ui.EmptyState.SetMessage(NoWatchMessage, closed
                 ? "No closed watch items."
-                : "No watch items are open or carried.";
+                : "No watch items are open or carried.");
             NoWatchMessage.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             _watchItemsLoaded = true;
         }
@@ -281,5 +336,11 @@ public partial class FleetSweepsTab : UserControl
         }
     }
 
-    private async void RefreshButton_Click(object sender, RoutedEventArgs e) => await RefreshAsync();
+    private async void RefreshButton_Click(object sender, RoutedEventArgs e)
+    {
+        /* A first open asks inside RefreshAsync, so only a later press asks here. */
+        var storeHost = _storeHostAsked ? LoadStoreHostAsync() : Task.CompletedTask;
+        await RefreshAsync();
+        await storeHost;
+    }
 }

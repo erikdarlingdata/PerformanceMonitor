@@ -88,8 +88,13 @@ public sealed class DarlingPerformanceTrendsReadTests
             /* ── sampled, but outside the window: a quiet window, and widening IS the move ── */
             await SeedProcedureAsync(connection, ct, HoursAgo(48), executions: 10, elapsedUs: 5_000_000);
             await SeedQueryAsync(connection, ct, HoursAgo(48), executions: 10, elapsedUs: 5_000_000);
-            await RecordRunAsync(connection, ct, "procedure_stats");
-            await RecordRunAsync(connection, ct, "query_stats");
+            await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $2 WHERE server_id = $1", ServerId, DarlingMcpTestData.Naive(DateTime.UtcNow.AddDays(-3)));
+            /* #12948: both collectors ran over the whole hour. */
+            for (var minutes = 1; minutes <= 71; minutes += 10)
+            {
+                await RecordRunAsync(connection, ct, "procedure_stats", minutes);
+                await RecordRunAsync(connection, ct, "query_stats", minutes);
+            }
 
             var quietProcs = JsonDocument.Parse(
                 await DarlingMcpTrendTools.GetProcedureDurationTrend(postgres, ServerName, 1)).RootElement;
@@ -331,12 +336,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
     /// server in a window when it holds a row there or the collection log records a run there: a sparse table's quiet window has the runs and no rows.
     /// #7167: it is five minutes, not thirty: a run on the 30-minute offline threshold ages past it before the read, and the empty answer turns unavailable.
     /// </summary>
-    private static Task RecordRunAsync(NpgsqlConnection connection, CancellationToken ct, string table) =>
+    private static Task RecordRunAsync(NpgsqlConnection connection, CancellationToken ct, string table, int minutesAgo = 5) =>
         DarlingMcpTestData.ExecAsync(connection, ct,
             @"INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
 VALUES ($1,$2,$3,$4,$5,100,'SUCCESS',0)",
             CollectionIdGenerator.Next(), ServerId, ServerName, CollectorCatalog.All.First(c => c.TargetTable == table).Name,
-            DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-5)));
+            DarlingMcpTestData.Naive(DateTime.UtcNow.AddMinutes(-minutesAgo)));
 
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
@@ -543,7 +548,7 @@ public sealed class DarlingPerformanceTrendsTierRoutingLiveTests
         var unserved = JsonDocument.Parse(await DarlingMcpTrendTools.GetQueryDurationTrend(
             postgres, ServerName, hours_back: 2, as_of: "2026-03-04T09:00:00Z")).RootElement;
 
-        Assert.Equal("empty", unserved.GetProperty("status").GetString());
+        Assert.Equal("unavailable", unserved.GetProperty("status").GetString());
         var message = unserved.GetProperty("message").GetString()!;
         Assert.Contains(TimescaleSupport.QueryStatsHourlyView, message, StringComparison.Ordinal);
         Assert.Contains("2026-03-04T10:00:00", message, StringComparison.Ordinal);
@@ -569,6 +574,107 @@ public sealed class DarlingPerformanceTrendsTierRoutingLiveTests
         Assert.Equal(queries.GetProperty("effective_start").GetString(), single.GetProperty("effective_start").GetString());
         Assert.Equal(2, single.GetProperty("data_points").GetInt32());
         Assert.Equal(108, single.GetProperty("trend")[0].GetProperty("execution_count").GetInt64());
+    }
+
+    /// <summary>
+    /// #13018: an empty routed trend is <c>empty</c> only for a part of the range that the tier serves and the collector watched. A range the
+    /// tier does not reach is <c>unavailable</c>, on raw before the rollup has any hour and on the rollup after it.
+    /// </summary>
+    [Fact]
+    public async Task AnEmptyRoutedTrend_IsEmpty_OnlyForAServedAndWatchedPart()
+    {
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string (with TimescaleDB installed) to run the live #13018 test.");
+
+        var ct = TestContext.Current.CancellationToken;
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        Assert.True(await TimescaleSupport.TryEnableAsync(connection, null, ct), "the dev fixture is expected to have TimescaleDB installed");
+        await TimescaleSupport.ConvertToHypertablesAsync(connection, null, ct);
+        await DarlingMcpTestData.RegisterServerAsync(connection, ServerId, ServerName, ct);
+
+        var hour10 = new DateTime(2026, 3, 4, 10, 0, 0, DateTimeKind.Unspecified);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "UPDATE servers SET created_date = $1 WHERE server_id = $2", hour10.AddDays(-30), ServerId);
+        await SeedQueryAsync(connection, ct, hour10.AddMinutes(5), executions: 36, elapsedUs: 3_600_000);
+        await SeedProcedureAsync(connection, ct, hour10.AddMinutes(5), executions: 9, elapsedUs: 1_800_000);
+        await EnsureAggregatesWithoutRefreshPoliciesAsync(connection, ct);
+
+        /* Whether the collectors ran is the only thing that differs between the two passes. A whole range the tier does not reach stays
+           unavailable in both. "NoSuchDb" keeps the seeded rows out of the ranges that hold them. */
+        var wrong = new System.Collections.Generic.List<string>();
+        await CheckAsync("raw", collected: false);
+        await SeedRunsAsync();
+        await CheckAsync("raw", collected: true);
+
+        await RefreshRangeAsync(connection, TimescaleSupport.QueryStatsHourlyView, hour10, hour10.AddHours(2), ct);
+        await RefreshRangeAsync(connection, TimescaleSupport.ProcedureStatsHourlyView, hour10, hour10.AddHours(2), ct);
+        await CheckAsync("hourly", collected: true);
+        await DarlingMcpTestData.ExecAsync(connection, ct, "DELETE FROM collection_log WHERE server_id = $1", ServerId);
+        await CheckAsync("hourly", collected: false);
+
+        /* get_query_store_duration_trend has its own routing and its own answer for a range before its rollup's first hour. */
+        await DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO query_store_stats (collection_id, collection_time, server_id, server_name, database_name, query_id, plan_id, execution_type_desc,
+    first_execution_time, last_execution_time, execution_count, avg_duration_us, avg_cpu_time_us, runtime_stats_interval_id, interval_start_time_utc)
+VALUES ($1, $2, $3, $4, 'AppDb', 1, 1, 'Regular', $5, $2, 10, 1000, 1000, 1, $5)",
+            CollectionIdGenerator.Next(), hour10.AddMinutes(20), ServerId, ServerName, hour10.AddMinutes(5));
+        await RefreshRangeAsync(connection, TimescaleSupport.QueryStoreStatsIntervalHourlyView, hour10, hour10.AddHours(2), ct);
+        await RefreshRangeAsync(connection, TimescaleSupport.QueryStoreStatsCorrectedHourlyView, hour10, hour10.AddHours(2), ct);
+        await using (var postgres = NpgsqlDataSource.Create(scratch.ConnectionString))
+        {
+            var queryStore = JsonDocument.Parse(await DarlingMcpTrendTools.GetQueryStoreDurationTrend(
+                postgres, ServerName, hours_back: 2, as_of: "2026-03-04T09:00:00Z", cancellationToken: ct)).RootElement;
+            if (queryStore.GetProperty("status").GetString() != "unavailable"
+                || !queryStore.GetProperty("message").GetString()!.Contains("2026-03-04T10:00:00", StringComparison.Ordinal))
+            {
+                wrong.Add("Query Store, before the first hour: " + queryStore);
+            }
+        }
+
+        Assert.True(wrong.Count == 0, string.Join("\n", wrong));
+
+        Task SeedRunsAsync() => DarlingMcpTestData.ExecAsync(connection, ct, @"
+INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, duration_ms, status, rows_collected)
+SELECT row_number() OVER (), $1, $2, c, t, 10, 'SUCCESS', 0
+FROM unnest(ARRAY['query_stats', 'procedure_stats']) AS c, generate_series($3::timestamp, $4::timestamp, INTERVAL '1 minute') AS t",
+            ServerId, ServerName, hour10.AddHours(-5), hour10.AddHours(8));
+
+        async Task CheckAsync(string source, bool collected)
+        {
+            /* A new data source each time, because one remembers what the store had. */
+            await using var postgres = NpgsqlDataSource.Create(scratch.ConnectionString);
+            foreach (var (range, asOf, hours, served) in new[]
+            {
+                ("before the first hour", "2026-03-04T09:00:00Z", 2, false),
+                ("across the first hour", "2026-03-04T12:00:00Z", 5, true),
+                ("inside", "2026-03-04T18:00:00Z", 2, true),
+            })
+            {
+                /* The raw route's own reach starts inside this hour, and a range inside raw's reach is not the routed branch. */
+                if (range == "inside" && source == "raw")
+                {
+                    continue;
+                }
+
+                foreach (var answer in new[]
+                {
+                    await DarlingMcpTrendTools.GetQueryDurationTrend(postgres, ServerName, hours, asOf, database_name: "NoSuchDb", cancellationToken: ct),
+                    await DarlingMcpTrendTools.GetProcedureDurationTrend(postgres, ServerName, hours, asOf, database_name: "NoSuchDb", cancellationToken: ct),
+                })
+                {
+                    var root = JsonDocument.Parse(answer).RootElement;
+                    var status = root.GetProperty("status").GetString();
+                    Assert.Equal(source, root.GetProperty("source").GetString());
+                    if (status != (served && collected ? "empty" : "unavailable")
+                        || (range != "inside" && !root.GetProperty("message").GetString()!.Contains("UNSERVED rather than quiet", StringComparison.Ordinal)))
+                    {
+                        wrong.Add($"{status}: {source}, {range}, collected {collected}");
+                    }
+                }
+            }
+        }
     }
 
     private static async Task SeedQueryAsync(

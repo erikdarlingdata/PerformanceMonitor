@@ -512,4 +512,13 @@ public sealed class WebChartAxisBehaviourTests
         Assert.Equal(998d, c.GetProperty("x").GetDouble());
         Assert.Equal("end", c.GetProperty("anchor").GetString());
     }
+
+    /// <summary>The right axis' numbers and unit take the second line's colour in an inline style, so the stylesheet cannot grey them.</summary>
+    [Fact]
+    public void TheRightAxis_IsColouredByAnInlineStyle()
+    {
+        var c = Run().GetProperty("rightColoured");
+        Assert.True(c.GetProperty("numbers").GetInt32() > 0);
+        Assert.Equal("MB", Assert.Single(c.GetProperty("captions").EnumerateArray()).GetString());
+    }
 }

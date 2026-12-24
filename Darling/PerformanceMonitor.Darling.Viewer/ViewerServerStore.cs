@@ -217,11 +217,13 @@ public sealed class ViewerServerStore
 
     /// <summary>
     /// Imports another viewer's registry file and returns the counts. A server already held (same host, database and read-only
-    /// intent) is skipped. Each import gets a fresh id, since secrets never cross machines.
+    /// intent) is skipped. An empty entry, or one whose host is not allowed, is refused and logged. Each import gets a fresh id,
+    /// since secrets never cross machines.
+    /// <para>When the import throws, a failed save included, the registry is what it was before (#12973).</para>
     /// <para>A <see cref="FavoriteKey"/> entry is a star (#4768), in neither count. It is added only when absent, so a local unpin
     /// stands.</para>
     /// </summary>
-    public (int Imported, int Skipped) ImportServersFromFile(string path)
+    public (int Imported, int Skipped, int Refused) ImportServersFromFile(string path)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
 
@@ -230,52 +232,65 @@ public sealed class ViewerServerStore
 
         var imported = 0;
         var skipped = 0;
+        var refused = 0;
         var carriedStars = 0;
-        foreach (var entry in incoming)
+        var before = _servers.Count;
+        try
         {
-            if (string.IsNullOrWhiteSpace(entry.ServerName))
+            foreach (var entry in incoming)
             {
-                skipped++;
-                continue;
-            }
-
-            if (IsFavoriteKey(entry.ServerName))
-            {
-                if (GetByServerName(entry.ServerName) is null)
+                if (entry is null || string.IsNullOrWhiteSpace(entry.ServerName))
                 {
-                    entry.Id = Guid.NewGuid().ToString();
-                    _servers.Add(entry);
-                    carriedStars++;
+                    refused++;
+                    ViewerLogger.Warn(LogSource, "Import Settings did not import an entry: it is empty or has no server name.");
+                    continue;
                 }
 
-                continue;
+                if (IsFavoriteKey(entry.ServerName))
+                {
+                    if (GetByServerName(entry.ServerName) is null)
+                    {
+                        entry.Id = Guid.NewGuid().ToString();
+                        _servers.Add(entry);
+                        carriedStars++;
+                    }
+
+                    continue;
+                }
+
+                /* #6352: an imported entry is a new registration here: a host SqlClient would read as a named pipe or an admin
+                   connection is not imported (counted as refused). */
+                if (PerformanceMonitor.Common.ServerHostSetting.Refusal(entry.ServerName) is { } hostRefusal)
+                {
+                    refused++;
+                    ViewerLogger.Warn(LogSource, $"Import Settings did not import server '{ServerFieldText.Escape(entry.DisplayName ?? entry.ServerName)}': {hostRefusal}");
+                    continue;
+                }
+
+                if (FindSameServer(entry) is not null)
+                {
+                    skipped++;
+                    continue;
+                }
+
+                entry.Id = Guid.NewGuid().ToString();
+                _servers.Add(entry);
+                imported++;
             }
 
-            /* #6352: an imported entry is a new registration here: a host SqlClient would read as a named pipe or an admin
-               connection is not imported (counted as skipped). */
-            if (PerformanceMonitor.Common.ServerHostSetting.Refusal(entry.ServerName) is not null)
+            if ((imported > 0 || carriedStars > 0) && !Save())
             {
-                skipped++;
-                continue;
+                throw new IOException(
+                    $"The servers could not be saved to {Path.GetFileName(_filePath)}, so none was imported. See the viewer log for the reason.");
             }
-
-            if (FindSameServer(entry) is not null)
-            {
-                skipped++;
-                continue;
-            }
-
-            entry.Id = Guid.NewGuid().ToString();
-            _servers.Add(entry);
-            imported++;
         }
-
-        if (imported > 0 || carriedStars > 0)
+        catch
         {
-            Save();
+            _servers.RemoveRange(before, _servers.Count - before);
+            throw;
         }
 
-        return (imported, skipped);
+        return (imported, skipped, refused);
     }
 
     /// <summary>

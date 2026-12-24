@@ -8,9 +8,11 @@
 
 using System;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using PerformanceMonitor.Notifications;
+using PerformanceMonitor.Ui;
 using PerformanceMonitorLite.Models;
 using PerformanceMonitorLite.Services;
 
@@ -20,15 +22,29 @@ public partial class MuteRuleDialog : Window
 {
     public MuteRule Rule { get; private set; }
 
+    /// <summary>The store write, run while the dialog is open (#12961): null when it saved, else the text to show. Unset, Save only closes.</summary>
+    internal Func<Task<string?>>? Save { get; set; }
+
+    private readonly DialogSave _saver;
+
+    private readonly CustomTimeEntry _customExpiry;
+
+    /// <summary>The rule being edited, as stored: a pattern it already holds stays savable (#12952).</summary>
+    private readonly MuteRule? _stored;
+
     public MuteRuleDialog(MuteRule? existingRule = null)
     {
         InitializeComponent();
+        _saver = new DialogSave(this, SaveButton, StatusText);
+        _customExpiry = new CustomTimeEntry(ExpirationCombo, ExpirationCustom, ExpirationCustomPanel, ExpirationCustomHint, ExpirationCustomBox,
+            index => ExpiryFromSelection(index, _keptExpiry, DateTime.UtcNow) ?? _keptExpiry);
         AppendCensusMetrics();
 
         if (existingRule != null)
         {
             Title = "Edit Mute Rule";
             HeaderText.Text = "Edit Mute Rule";
+            _stored = existingRule;
             Rule = existingRule.Clone();
             PopulateFromRule(Rule);
         }
@@ -51,15 +67,15 @@ public partial class MuteRuleDialog : Window
         else
             /* #8350: an alert with no metric name cannot be muted by type. Say so, instead of leaving "(any)" to read as a choice. */
             MetricScopeNote.Visibility = Visibility.Visible;
-        if (!string.IsNullOrEmpty(context.DatabaseName))
+        if (MuteRulePatternFields.AllowsDatabase(context.MetricName) && !string.IsNullOrEmpty(context.DatabaseName))
             DatabasePatternBox.Text = context.DatabaseName;
-        if (context.SeedQueryTextPattern(PerformanceMonitor.Common.SensitiveStatements.Text) is { } seededQueryText)
+        if (MuteRulePatternFields.AllowsQueryText(context.MetricName) && context.SeedQueryTextPattern(PerformanceMonitor.Common.SensitiveStatements.Text) is { } seededQueryText)
             QueryTextPatternBox.Text = seededQueryText;
-        if (!string.IsNullOrEmpty(context.WaitType))
+        if (MuteRulePatternFields.AllowsWaitType(context.MetricName) && !string.IsNullOrEmpty(context.WaitType))
             WaitTypePatternBox.Text = context.WaitType;
-        if (!string.IsNullOrEmpty(context.JobName))
+        if (MuteRulePatternFields.AllowsJobName(context.MetricName) && !string.IsNullOrEmpty(context.JobName))
             JobNamePatternBox.Text = context.JobName;
-        if (!string.IsNullOrEmpty(context.ClientAppName))
+        if (MuteRulePatternFields.AllowsClientApp(context.MetricName) && !string.IsNullOrEmpty(context.ClientAppName))
             ClientAppPatternBox.Text = context.ClientAppName;
     }
 
@@ -167,7 +183,8 @@ public partial class MuteRuleDialog : Window
             0 => nowUtc.AddHours(1),
             1 => nowUtc.AddHours(24),
             2 => nowUtc.AddDays(7),
-            _ => null
+            3 => null,
+            _ => throw new ArgumentOutOfRangeException(nameof(selectedIndex), "Only a preset has a fixed expiry.") /* "Custom" is not "Never" (#12805) */
         };
     }
 
@@ -192,18 +209,19 @@ public partial class MuteRuleDialog : Window
 
     private void Save_Click(object sender, RoutedEventArgs e)
     {
+        _saver.ClearRefusal();
         Rule.Reason = string.IsNullOrWhiteSpace(ReasonBox.Text) ? null : ReasonBox.Text.Trim();
         Rule.ServerName = string.IsNullOrWhiteSpace(ServerNameBox.Text) ? null : ServerNameBox.Text.Trim();
 
-        Rule.DatabasePattern = DatabasePatternBox.Visibility == Visibility.Visible && !string.IsNullOrWhiteSpace(DatabasePatternBox.Text)
+        Rule.DatabasePattern = !string.IsNullOrWhiteSpace(DatabasePatternBox.Text)
             ? DatabasePatternBox.Text.Trim() : null;
-        Rule.QueryTextPattern = QueryTextPatternBox.Visibility == Visibility.Visible && !string.IsNullOrWhiteSpace(QueryTextPatternBox.Text)
+        Rule.QueryTextPattern = !string.IsNullOrWhiteSpace(QueryTextPatternBox.Text)
             ? QueryTextPatternBox.Text.Trim() : null;
-        Rule.WaitTypePattern = WaitTypePatternBox.Visibility == Visibility.Visible && !string.IsNullOrWhiteSpace(WaitTypePatternBox.Text)
+        Rule.WaitTypePattern = !string.IsNullOrWhiteSpace(WaitTypePatternBox.Text)
             ? WaitTypePatternBox.Text.Trim() : null;
-        Rule.JobNamePattern = JobNamePatternBox.Visibility == Visibility.Visible && !string.IsNullOrWhiteSpace(JobNamePatternBox.Text)
+        Rule.JobNamePattern = !string.IsNullOrWhiteSpace(JobNamePatternBox.Text)
             ? JobNamePatternBox.Text.Trim() : null;
-        Rule.ClientAppPattern = ClientAppPatternBox.Visibility == Visibility.Visible && !string.IsNullOrWhiteSpace(ClientAppPatternBox.Text)
+        Rule.ClientAppPattern = !string.IsNullOrWhiteSpace(ClientAppPatternBox.Text)
             ? ClientAppPatternBox.Text.Trim() : null;
 
         if (MetricCombo.SelectedIndex > 0 && MetricCombo.SelectedItem is ComboBoxItem selected)
@@ -211,7 +229,29 @@ public partial class MuteRuleDialog : Window
         else
             Rule.MetricName = null;
 
-        Rule.ExpiresAtUtc = ExpiryFromSelection(ExpirationCombo.SelectedIndex, _keptExpiry, DateTime.UtcNow);
+        if (MuteRulePatternFields.Unusable(Rule, _stored) is { } unusable)
+        {
+            MessageBox.Show(MuteRulePatternFields.DialogRefusal(unusable, Rule.MetricName), "Mute Rule", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        var nowUtc = DateTime.UtcNow;
+        if (_customExpiry.IsChosen)
+        {
+            var (expiry, problem) = _customExpiry.Resolve("Expires After");
+            problem ??= CustomTimeEntry.PastRefusal(expiry, "Expires After", nowUtc);
+            if (problem is not null)
+            {
+                _saver.Refuse(problem);
+                return;
+            }
+
+            Rule.ExpiresAtUtc = expiry;
+        }
+        else
+        {
+            Rule.ExpiresAtUtc = ExpiryFromSelection(ExpirationCombo.SelectedIndex, _keptExpiry, nowUtc);
+        }
 
         if (Rule.ServerName == null && Rule.MetricName == null && Rule.DatabasePattern == null
             && Rule.QueryTextPattern == null && Rule.WaitTypePattern == null && Rule.JobNamePattern == null
@@ -223,7 +263,7 @@ public partial class MuteRuleDialog : Window
             if (result != MessageBoxResult.Yes) return;
         }
 
-        DialogResult = true;
+        _saver.Run(Save);
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e)
@@ -237,11 +277,12 @@ public partial class MuteRuleDialog : Window
 
         var metric = (MetricCombo.SelectedItem as ComboBoxItem)?.Content?.ToString();
 
-        bool showDatabase = MuteRulePatternFields.AllowsDatabase(metric);
-        bool showWaitType = MuteRulePatternFields.AllowsWaitType(metric);
-        bool showQueryText = MuteRulePatternFields.AllowsQueryText(metric);
-        bool showJobName = MuteRulePatternFields.AllowsJobName(metric);
-        bool showClientApp = MuteRulePatternFields.AllowsClientApp(metric);
+        /* A box that holds text stays on screen (#12952): a hidden one would be saved without the person seeing it. */
+        bool showDatabase = MuteRulePatternFields.AllowsDatabase(metric) || !string.IsNullOrWhiteSpace(DatabasePatternBox.Text);
+        bool showWaitType = MuteRulePatternFields.AllowsWaitType(metric) || !string.IsNullOrWhiteSpace(WaitTypePatternBox.Text);
+        bool showQueryText = MuteRulePatternFields.AllowsQueryText(metric) || !string.IsNullOrWhiteSpace(QueryTextPatternBox.Text);
+        bool showJobName = MuteRulePatternFields.AllowsJobName(metric) || !string.IsNullOrWhiteSpace(JobNamePatternBox.Text);
+        bool showClientApp = MuteRulePatternFields.AllowsClientApp(metric) || !string.IsNullOrWhiteSpace(ClientAppPatternBox.Text);
 
         DatabaseLabel.Visibility = DatabasePatternBox.Visibility = showDatabase ? Visibility.Visible : Visibility.Collapsed;
         WaitTypeLabel.Visibility = WaitTypePatternBox.Visibility = showWaitType ? Visibility.Visible : Visibility.Collapsed;

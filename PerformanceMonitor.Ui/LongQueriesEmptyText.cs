@@ -17,6 +17,6 @@ public static class LongQueriesEmptyText
     /// <summary>The grid's empty text: a plain "none in this window" when the trace is on, that the trace is off when it is off.</summary>
     /// <param name="traceEnabled">Whether the long_query_completions collector is enabled for this server.</param>
     public static string Text(bool traceEnabled) => traceEnabled
-        ? "No long-running query completions in the selected time window."
+        ? "No long-running query completions in this window."
         : "The long-query completion trace is off for this server, so no completions are collected.";
 }

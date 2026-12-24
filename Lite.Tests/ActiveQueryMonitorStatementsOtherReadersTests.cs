@@ -103,7 +103,7 @@ INSERT INTO query_snapshots
 VALUES ($1, $2, $3, $4, 61, 'TestDb', 'SELECT victim', 'running', 60, 'LCK_M_X', 1000, 600000, 'Orders.Api', 0, '0xABD')",
             _nextId--, at, _serverId, ServerName);
 
-        static PerformanceMonitor.Ui.WaitDrillDownHelper.SnapshotInfo Info(QuerySnapshotRow r) => new()
+        static PerformanceMonitor.Common.WaitDrillDownHelper.SnapshotInfo Info(QuerySnapshotRow r) => new()
         {
             SessionId = r.SessionId,
             BlockingSessionId = r.BlockingSessionId,
@@ -114,10 +114,10 @@ VALUES ($1, $2, $3, $4, 61, 'TestDb', 'SELECT victim', 'running', 60, 'LCK_M_X',
         Assert.Equal(61, Assert.Single(waiters).SessionId);
 
         var grid = (await _dataService.GetAllQuerySnapshotsInRangeAsync(_serverId, hoursBack: 1)).Select(Info);
-        Assert.Empty(PerformanceMonitor.Ui.WaitDrillDownHelper.WalkBlockingChains(waiters, grid));
+        Assert.Empty(PerformanceMonitor.Common.WaitDrillDownHelper.WalkBlockingChains(waiters, grid));
 
         var all = (await _dataService.GetAllQuerySnapshotsInRangeAsync(_serverId, hoursBack: 1, includeMonitor: true)).Select(Info);
-        var head = Assert.Single(PerformanceMonitor.Ui.WaitDrillDownHelper.WalkBlockingChains(waiters, all));
+        var head = Assert.Single(PerformanceMonitor.Common.WaitDrillDownHelper.WalkBlockingChains(waiters, all));
         Assert.Equal(60, head.SessionId);
         Assert.Equal(1, head.BlockedSessionCount);
     }

@@ -269,6 +269,10 @@ public sealed partial class DarlingWorker
 
     private sealed record AnalysisPassResult(AnalysisPassStatus Status, int FindingCount, string? Message);
 
+    /// <summary>The state marker's message for a pass that ran: why its empty result is not an all-clear (#12948), or null.</summary>
+    internal static string? ZeroFindingNote(int findingCount, WindowCoverage? coverage, string? collectionCaveat) =>
+        findingCount > 0 ? null : WindowCoverage.NotAllClearNote(coverage, collectionCaveat);
+
     /// <summary>
     /// One analysis pass for a server, shared by the scheduled sweep and <c>analyze_now</c>. A fresh
     /// <see cref="DarlingAnalysisService"/> per run, and the 120-second timeout leaves the in-flight marker set until the task
@@ -442,8 +446,8 @@ public sealed partial class DarlingWorker
                engine's message when the pass hit the 24h data-span gate ("still collecting"); false +
                the engine's message when the pass cleared the gate but the window itself collected zero
                facts (#3524/#3551 — a dead-collector shape, "collection appears broken"; false-with-a-
-               message is a shape only this arm writes, so the viewer distinguishes it without a schema
-               change); cleared (false + null) when a real pass completed on measured facts, which is
+               message is how the viewer tells it apart without a schema change, and a partly watched pass
+               writes it too, #12948); cleared (false + null) when a real pass completed on measured facts, which is
                how both miss markers self-heal. Failure-isolated like the other observability writes.
                Only the REAL terminal states write it — a Skipped/TimedOut/Error pass (handled above /
                in the catch) leaves the last known marker untouched. */
@@ -468,8 +472,11 @@ public sealed partial class DarlingWorker
                 return new AnalysisPassResult(AnalysisPassStatus.Ran, 0, CollectionCaveats.Compose(windowEmpty, collectionCaveat));
             }
 
+            /* #12948: a pass with no finding that saw only part of its window, or could not read some facts, is not an
+               all-clear either. Its reason goes in the same shape, so the Viewer shows it in the all-clear's place. */
             await DarlingObservability.WriteAnalysisStateAsync(
-                _postgres!, serverId, insufficientData: false, null, _logger, stoppingToken);
+                _postgres!, serverId, insufficientData: false, ZeroFindingNote(findings.Count, analysisService.LastWindowCoverage, collectionCaveat),
+                _logger, stoppingToken);
             return new AnalysisPassResult(AnalysisPassStatus.Ran, findings.Count, collectionCaveat);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

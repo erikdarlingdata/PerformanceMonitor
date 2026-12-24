@@ -16,14 +16,14 @@
 
 import { renderPanel, VIZ } from "../../panels.js";
 import { READ_FIELDS } from "../../read-fields.js";
-import { el, mount, loadingStrip, readErrorStrip, errorStrip, readTool, fmtInt } from "../../util.js";
+import { claimBlockedBy, el, mount, loadingStrip, readErrorStrip, errorStrip, readTool, fmtInt, snapshotAgeSubtitle } from "../../util.js";
 import { plainText } from "../../plain-text.js";
 import { gatedEmptyStrip, PG_NOT_COLLECTED } from "./gate.js";
 const CPU_HOURS = 24;
 const TOP_HOURS = 24;
 const TOP_LIMIT = 5;
 /* The summary tiles are a 24-hour aggregate; the Memory panel below shows the latest snapshot under some of the same labels. */
-const SUMMARY_TITLE = "Summary";
+const SUMMARY_TITLE = "Utilization Efficiency";
 const SUMMARY_SUBTITLE = "Last 24 hours";
 
 /* The service names the verdict and the band; the browser only picks a colour for the label it was sent. */
@@ -58,7 +58,7 @@ export const MEMORY_STATS = [
   { key: "target_server_memory_mb", label: "Target server", format: "mb" },
   { key: "buffer_pool_mb", label: "Buffer pool", format: "mb" },
   { key: "plan_cache_mb", label: "Plan cache", format: "mb" },
-  { key: "system_memory_state", label: "System state", format: "text", small: true, nullKey: "system_memory_state_note" },
+  { key: "system_memory_state", label: "System state", format: "text", small: true, wrap: true, nullKey: "system_memory_state_note" },
   { key: "sql_memory_model", label: "Memory model", format: "text", small: true },
 ];
 
@@ -67,7 +67,7 @@ export const MEMORY_STATS = [
 const DERIVED_KEYS = ["verdict_label", "verdict_sev", "day_label", "monthly_cost_text", "annual_cost_text", "workers_in_use"];
 
 const SUMMARY_STATS = [
-  /* #7562: the word UNDER PROVISIONED is wider than a tile at the full value size and broke before its last letter, so it takes the small size. */
+  /* #7562: the words Under provisioned are wider than a tile at the full value size and broke before its last letter, so it takes the small size. */
   { key: "verdict_label", label: "Verdict", format: "text", small: true },
   { key: "health_score", label: "Health", format: "int" },
   { key: "monthly_cost_text", label: "Budget", format: "text" },
@@ -103,7 +103,7 @@ const TREND_COLUMNS = [
 const TOP_TOTAL_COLUMNS = [
   { key: "database_name", label: "Database", name: true },
   { key: "cpu_share_pct", label: "CPU %", format: "num1" },
-  { key: "io_share_pct", label: "IO %", format: "num1" },
+  { key: "io_share_pct", label: "I/O %", format: "num1" },
   { key: "cpu_time_ms", label: "CPU (ms)", format: "int" },
   { key: "execution_count", label: "Execs", format: "int" },
 ];
@@ -111,7 +111,7 @@ const TOP_TOTAL_COLUMNS = [
 const TOP_AVG_COLUMNS = [
   { key: "database_name", label: "Database", name: true },
   { key: "avg_cpu_ms", label: "Avg CPU (ms)", format: "num2" },
-  { key: "avg_io_mb", label: "Avg IO (MB)", format: "num2" },
+  { key: "avg_io_mb", label: "Avg I/O (MB)", format: "num2" },
   { key: "execution_count", label: "Execs", format: "int" },
 ];
 /* top-keys:end */
@@ -123,7 +123,8 @@ function verdictLabel(v, samples) {
   if (v === "NOT_APPLICABLE") return "N/A";
   if (v === "NOT_JUDGED_SECONDARY") return "Not judged (secondary replica)";
   if (v === "NOT_ENOUGH_DATA") return samples == null ? "not enough data yet" : "not enough data yet (" + fmtInt(samples) + (samples === 1 ? " sample)" : " samples)");
-  return String(v).replace(/_/g, " ");
+  const words = String(v).replace(/_/g, " ").toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 function trendDay(s) {
@@ -147,7 +148,7 @@ function loadUtilization(body, server, ctx) {
         verdict_label: verdictLabel(data.verdict, data.cpu && data.cpu.cpu_samples),
         monthly_cost_text: hasCost ? "$" + fmtInt(data.monthly_cost_usd) + "/mo" : null,
         annual_cost_text: data.annual_cost_usd != null ? "$" + fmtInt(data.annual_cost_usd) + "/yr" : null,
-        workers_in_use: data.cpu && data.cpu.current_workers != null ? fmtInt(data.cpu.current_workers) : "n/a",
+        workers_in_use: data.cpu && data.cpu.current_workers != null ? fmtInt(data.cpu.current_workers) : "--",
       };
       const stats = SUMMARY_STATS
         .filter((s) => hasCost || (s.key !== "monthly_cost_text" && s.key !== "annual_cost_text"))
@@ -185,13 +186,14 @@ function loadTopDatabases(body, server, ctx) {
       const res = await readTool("get_finops", { server, view: "database_resources", hours: TOP_HOURS, limit: TOP_LIMIT }, ctx && ctx.signal);
       if (res.kind === "aborted" || res.kind === "auth") return;
       if (res.kind === "error") return mount(body, readErrorStrip(res.message));
-      if (res.kind === "empty") return mount(body, [el("h3", { text: "Top Databases by CPU" }), gatedEmptyStrip(res, ctx)]);
+      if (res.kind === "empty") return mount(body, [el("h3", { text: "Top Databases by Total CPU" }), gatedEmptyStrip(res, ctx)]);
       const data = res.data || {};
+      const claim = claimBlockedBy(res);
       mount(body, [
         el("h3", { text: "Top Databases by Total CPU" }),
-        VIZ.table(data, { rowsKey: "top_by_total", columns: TOP_TOTAL_COLUMNS, emptyText: "No database used CPU in the last 24 hours." }),
+        VIZ.table(data, { rowsKey: "top_by_total", columns: TOP_TOTAL_COLUMNS, emptyText: claim || "No database used CPU in the last 24 hours." }),
         el("h3", { text: "Top Databases by Avg CPU / Execution" }),
-        VIZ.table(data, { rowsKey: "top_by_avg", columns: TOP_AVG_COLUMNS, emptyText: "No database had executions in the last 24 hours." }),
+        VIZ.table(data, { rowsKey: "top_by_avg", columns: TOP_AVG_COLUMNS, emptyText: claim || "No database had executions in the last 24 hours." }),
       ]);
     } catch (e) {
       if (e?.name !== "AbortError") mount(body, errorStrip("Could not render this tab: " + (e && e.message ? e.message : String(e))));
@@ -243,14 +245,18 @@ export const tab = {
           viz: "stat",
           stats: MEMORY_STATS,
           noteKey: "memory_note",
-          noteShort: "On an Azure SQL Database these figures are the database's own memory limit, not the host's. Utilization near 100% is normal once the database has grown to that limit.",
+          noteShort: "On Azure SQL Database these are the database's memory limit, so near 100% is normal once it has grown.",
           span: 2,
         }),
       ]),
       section("sizes", [
         renderPanel({
           title: "Database Sizes",
-          subtitle: "latest snapshot",
+          subtitle: "Allocated against used",
+          subtitleFrom: (data) => {
+            const aged = snapshotAgeSubtitle("latest snapshot", data);
+            return aged ? "Allocated against used, " + aged : null;
+          },
           read: "get_database_sizes",
           notCollectedLine: ctx && ctx.postgres ? PG_NOT_COLLECTED : null,
           params: { server },

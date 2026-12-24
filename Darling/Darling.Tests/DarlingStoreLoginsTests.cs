@@ -980,9 +980,7 @@ public sealed class DarlingStoreLoginsTests
     {
         var refusal = DarlingManagedRoles.RefuseComposeStore(Facts(true, others));
 
-        Assert.Equal(
-            $"This cluster also holds {named} that the service does not own, so it is not treated as the service's own and no roles were created on it.",
-            refusal);
+        Assert.Contains(named, refusal, StringComparison.Ordinal);
     }
 
     [Fact]

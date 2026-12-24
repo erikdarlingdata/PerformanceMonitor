@@ -21,7 +21,7 @@ using Xunit;
 namespace Darling.Tests;
 
 /// <summary>#12862, #12863: the PostgreSQL tabs' sections start together and draw on their own, and the readability points of those tabs.</summary>
-/* #1776 own-store: the one live test mints its own scratch database. */
+/* #1776 own-store: each live test mints its own scratch database. */
 [Collection("viewer-time-statics")]
 public sealed class ViewerPostgresTabSectionsTests
 {
@@ -66,6 +66,32 @@ public sealed class ViewerPostgresTabSectionsTests
 
         held.SetResult();
         await all;
+    }
+
+    [Fact]
+    public void SectionsWithManyReads_NeverHoldMoreThanTheReadLimit_AndAllRun()
+    {
+        var limit = ViewerReadFanOut.MaxConcurrentReads;
+        var inFlight = 0;
+        var peak = 0;
+        var ran = 0;
+        var sections = new[] { 4, 3, 2, limit + 5, limit, 1, limit - 1, 4 }.Select(reads => new ViewerServerTab.PgSection(
+            async () =>
+            {
+                var counted = Math.Min(reads, limit);
+                peak = Math.Max(peak, inFlight += counted);
+                await Task.Yield();
+                inFlight -= counted;
+                ran++;
+            },
+            _ => { },
+            reads)).ToList();
+
+        /* One thread, so the counters need no lock. */
+        StaTestThread.Run(() => ViewerServerTab.RunPgSectionsAsync(sections));
+
+        Assert.Equal(sections.Count, ran);
+        Assert.Equal(limit, peak);
     }
 
     /// <summary>The Storage tab against a store nothing is at: the bloat and index reads are held, so the other sections report their own failures
@@ -178,6 +204,62 @@ public sealed class ViewerPostgresTabSectionsTests
 
         Assert.Contains("collector health", afterFailure, StringComparison.Ordinal);
         Assert.Equal(own, afterSuccess);
+    }
+
+    [Fact]
+    public Task AHeldTopQueriesRead_DoesNotKeepTheBlockingGridFromDrawing_AgainstDevPostgres() =>
+        WithTopQueriesHeld(tab => WaitUntil(() => tab.PgBlockingChainsGrid.Items.Count == 1));
+
+    [Fact]
+    public Task AHeldTopQueriesRead_DoesNotKeepTheLockStatisticsSectionFromStarting_AgainstDevPostgres() =>
+        WithTopQueriesHeld(tab => WaitUntil(() => tab.PgLockStatsNote.Text.Length > 0));
+
+    /// <summary>Loads the Activity tab while a transaction of this test holds the statement table, so the reads of it wait until the rollback.</summary>
+    private static async Task WithTopQueriesHeld(Func<ViewerServerTab, Task> whileHeld)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var baseConnectionString = Environment.GetEnvironmentVariable("DARLING_TEST_PG");
+        Assert.SkipWhen(string.IsNullOrEmpty(baseConnectionString), "Set DARLING_TEST_PG to a Postgres connection string to run the live held-read test.");
+        await using var scratch = await ScratchPostgres.CreateAsync(baseConnectionString!, ct);
+        var end = QueryGridSeed.NowToTheMinute();
+
+        await using var connection = new NpgsqlConnection(scratch.ConnectionString);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await EventGridSeed.AddServerAsync(connection, PostgresServer.ServerId, PostgresServer.ServerName, end.AddHours(-2), "pg_blocking", end, clockOffsetMinutes: null, ct);
+        await using (var edge = new NpgsqlCommand(
+            "INSERT INTO pg_blocking_edges (collection_id, collection_time, server_id, server_name, blocked_backend_id, blocked_pid, blocking_backend_id, blocking_pid, blocked_pid_count, blocking_is_idle_in_transaction, query_text_may_be_truncated) " +
+            "VALUES (1, $1, $2, $3, 1, 100, 2, 200, 1, FALSE, FALSE)", connection))
+        {
+            edge.Parameters.AddWithValue(DateTime.SpecifyKind(end.AddMinutes(-5), DateTimeKind.Unspecified));
+            edge.Parameters.AddWithValue(PostgresServer.ServerId);
+            edge.Parameters.AddWithValue(PostgresServer.ServerName);
+            await edge.ExecuteNonQueryAsync(ct);
+        }
+
+        WithTab(new ViewerDataService(scratch.ConnectionString), PostgresServer, async tab =>
+        {
+            Assert.Empty(tab.PgLockStatsNote.Text);
+            await using var hold = await connection.BeginTransactionAsync(ct);
+            await using (var statement = new NpgsqlCommand("LOCK TABLE pg_statement_stats IN ACCESS EXCLUSIVE MODE", connection, hold))
+            {
+                await statement.ExecuteNonQueryAsync(ct);
+            }
+
+            var load = tab.LoadInnerTabAsync(ViewerServerTab.PgActivityInnerTabIndex, new ViewerLoadTimer(0));
+            try
+            {
+                await whileHeld(tab);
+                Assert.False(load.IsCompleted);
+                /* The held read is still waiting: it has not timed out and let the next section start. */
+                Assert.Null(tab.PartialFailureText);
+            }
+            finally
+            {
+                await hold.RollbackAsync(ct);
+                await load;
+            }
+        });
     }
 
     private static DarlingPgIndexUsageReader.PgIndexUsageRow IndexRow() =>

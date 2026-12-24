@@ -23,8 +23,8 @@ public partial class ViewerServerTab
     /// monitored database, so the banner must not say it is on the server.
     /// </summary>
     internal static string LongQueriesDisabledText(int engineEdition) =>
-        "The long-query completion trace is OFF for this server. It is opt-in because a completion trace adds overhead "
-        + "on busy servers. Turn it on in Settings → Collection Schedule → Edit Collector Schedules…, then tick "
+        "The long-query completion trace is off for this server because it adds load on busy servers. "
+        + "Turn it on in Settings → Collection Schedule → Edit Collector Schedules…, then tick "
         + "the 'long_query_completions' Enabled box. "
         + LongQueryCompletionsCollector.SessionScopeSentence(engineEdition == CollectorEngineCapability.AzureSqlDatabaseEngineEdition);
 
@@ -47,16 +47,18 @@ public partial class ViewerServerTab
         }
     }
 
-    /// <summary>Sets the "trace is off" note and the empty grid text from the trace check (see <see cref="TraceEnabledOrNullAsync"/>); never throws.</summary>
-    private async Task ApplyTraceNoteAsync(Task<bool> check)
+    /// <summary>Sets the "trace is off" note and the empty grid text from the trace check (see <see cref="TraceEnabledOrNullAsync"/>); never throws. Returns the check's answer, null when it failed.</summary>
+    private async Task<bool?> ApplyTraceNoteAsync(Task<bool> check)
     {
-        if (await TraceEnabledOrNullAsync(check) is bool traceEnabled)
+        var answer = await TraceEnabledOrNullAsync(check);
+        if (answer is bool traceEnabled)
         {
             LongQueriesDisabledWarning.Visibility = traceEnabled ? Visibility.Collapsed : Visibility.Visible;
-            /* The banner above the grid says the trace is off and where its switch is, so the grid's own empty text does not say it
-               again (#8307): with the trace on or off it reads as the grid of a trace with nothing in the window. */
-            PerformanceMonitor.Ui.EmptyState.SetText(LongQueryCompletionsGrid, PerformanceMonitor.Ui.LongQueriesEmptyText.Text(traceEnabled: true));
+            /* The banner says the trace is off and where its switch is, so an empty grid shows no second message then (#8307, #12805). */
+            PerformanceMonitor.Ui.EmptyState.SetText(LongQueryCompletionsGrid, traceEnabled ? PerformanceMonitor.Ui.LongQueriesEmptyText.Text(traceEnabled: true) : "");
         }
+
+        return answer;
     }
 
     /// <summary>#7573: whether the Active Queries grid and strip include the monitor's own statements (off by default, the same switch as Long Query Completions).</summary>
@@ -100,7 +102,7 @@ public partial class ViewerServerTab
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             /* #9365: one warning line in the Viewer log naming the tab and the read, and plain words in place of the driver's text. */
-            LongQueriesDisabledWarning.Text = ViewerRefreshFailure.Report($"{_server.DisplayName}: Long Query Completions", null, clock.ElapsedMilliseconds, ex, hasRange: true);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(LongQueriesDisabledWarning, ViewerRefreshFailure.Report($"{_server.DisplayName}: Long Query Completions", null, clock.ElapsedMilliseconds, ex, hasRange: true));
             LongQueriesDisabledWarning.Visibility = Visibility.Visible;
         }
     }
@@ -112,7 +114,7 @@ public partial class ViewerServerTab
     /// </summary>
     private async Task LoadLongQueriesAsync(ViewerLoadTimer? timer = null)
     {
-        LongQueriesDisabledWarning.Text = LongQueriesDisabledText(_server.EngineEdition);
+        PerformanceMonitor.Ui.EmptyState.SetShortened(LongQueriesDisabledWarning, LongQueriesDisabledText(_server.EngineEdition), null);
 
         /* #5555: the trace check does not depend on the grid's reads, so it starts beside them and is awaited once the grid is in.
            It used to be awaited first, which put one whole store round trip in front of the grid's two reads on every load. */
@@ -135,8 +137,17 @@ public partial class ViewerServerTab
         }
 
         /* #5555: the trace check only drives the note, so a failed check leaves the note as it was (logged) and the good grid is bound. */
-        await ApplyTraceNoteAsync(traceTask);
+        var traceOn = await ApplyTraceNoteAsync(traceTask);
         var rows = dataReadTask.Result;
+        /* #12948: with the trace off its own banner is the reason the grid is empty. */
+        if (rows.Count == 0 && traceOn != false && LongQueriesDisabledWarning.Visibility != Visibility.Visible)
+        {
+            var ownText = PerformanceMonitor.Ui.LongQueriesEmptyText.Text(traceEnabled: true);
+            PerformanceMonitor.Ui.EmptyState.SetText(
+                LongQueryCompletionsGrid,
+                await Timed(timer, "watched range read", EmptyCaptureNoteAsync("long_query_completions", ownText, startUtc, endUtc)) ?? ownText);
+        }
+
         _longQueryFilterMgr!.UpdateData(rows);
         /* #4966: the read windows on collection_time but the grid shows event_time, and a first collection stores the events
            the session still held, so the notice names the earlier of the coverage start and the earliest event shown; a full

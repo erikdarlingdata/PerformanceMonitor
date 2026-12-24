@@ -42,7 +42,7 @@ export function renderPgLogs(main, route) {
       el("a", { href: storeHash("#/server/") + encodeURIComponent(route.server) + "/activity", text: "Back to " + route.server }),
       el("div", { class: "range-control" }, [el("span", { text: "Range" }), picker.node]),
     ]),
-    el("h2", { class: "page-title", text: "Server log" }),
+    el("h2", { class: "page-title", text: "Server Log" }),
     buildChips(route),
     summary,
     events,

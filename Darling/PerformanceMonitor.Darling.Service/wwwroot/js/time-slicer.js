@@ -215,7 +215,11 @@ export function stripGap(strip, data, rowTimes = null) {
  */
 export function stripPaths(points, win, peak = null, gap = null) {
   const span = win.endMs - win.startMs;
-  const usable = (points || []).filter((p) => p && Number.isFinite(p.t) && Number.isFinite(p.v) && p.t >= win.startMs - 1 && p.t <= win.endMs + 1).sort((x, y) => x.t - y.t);
+  const known = (points || []).filter((p) => p && Number.isFinite(p.t) && Number.isFinite(p.v) && p.t <= win.endMs + 1).sort((x, y) => x.t - y.t);
+  const usable = known.filter((p) => p.t >= win.startMs - 1);
+  /* #13035: the newest sample before the window is a bucket that reaches into it, so it is drawn at the window's start, as the line charts do. */
+  const before = known.length - usable.length;
+  if (before > 0) usable.unshift({ ...known[before - 1], t: win.startMs });
   if (!usable.length || !(span > 0)) return { line: "", area: "", peak: 0, dots: [] };
   const top = peak || Math.max(...usable.map((p) => p.v), 0) || 1;
   /* #7416: ONE sample (or several at one instant) has no line to draw: "M x y" alone paints nothing. It is a stem from the baseline up to the
@@ -262,7 +266,7 @@ const pct = (f) => (f * 100).toFixed(3) + "%";
  * @param {object} o
  * @param {{startMs:number,endMs:number}} o.win the page range the strip spans
  * @param {{startMs:number,endMs:number}|null} [o.selection] the narrowed window held now
- * @param {string} [o.title] what the strip charts ("Query duration")
+ * @param {string} [o.title] what the strip charts ("Query Duration")
  * @param {(sel:{startMs:number,endMs:number}|null)=>void} o.onCommit called on release (or after the keys stop) with the new window, null for the whole range
  * @param {number} [o.minSpanMs] the narrowest selection
  * @param {number} [o.keyDelayMs] how long after the last arrow key the selection commits
