@@ -22,8 +22,8 @@ namespace PerformanceMonitor.Darling.Storage;
 /// first text sample, cut to <see cref="QueryTagSightingWriter.TextSampleChars"/>. <see cref="QueryTagMapBuilder.RunMapPassAsync"/> calls
 /// <see cref="FlushAsync"/> first, and a full buffer (<see cref="SightingBufferCap"/>) flushes at the next append.
 ///
-/// <para>A failed flush drops its entries and is logged (a lost sighting is tagged when its query is seen again), and never fails a
-/// collection cycle or a map pass. A flush cancelled by a stop puts back what it had not written, and
+/// <para>A failed flush is logged and never fails a collection cycle or a map pass. A failure that can pass by itself keeps entries for
+/// the next flush (#13111). Any other drops them (a lost sighting is tagged when its query is seen again). A flush cancelled by a stop puts back what it had not written, and
 /// <see cref="FlushOnShutdownAsync"/> makes one last flush. A flush skips the identities in <see cref="Seen"/>, whose row is complete
 /// and whose stamp is not due (#10224).</para>
 /// </summary>
@@ -39,15 +39,22 @@ public sealed class QueryTagSightingBuffer
     private readonly NpgsqlDataSource _postgres;
     private readonly ILogger? _logger;
     private readonly int _cap;
+    private readonly int _commandTimeoutSeconds;
     private readonly object _gate = new();
     private Dictionary<int, QueryTagSightingWriter.SightingSet> _byServer = new();
     private int _entries;
 
-    public QueryTagSightingBuffer(NpgsqlDataSource postgres, ILogger? logger = null, int cap = SightingBufferCap, QueryTagSightingSeenCache? seen = null)
+    public QueryTagSightingBuffer(
+        NpgsqlDataSource postgres,
+        ILogger? logger = null,
+        int cap = SightingBufferCap,
+        QueryTagSightingSeenCache? seen = null,
+        int commandTimeoutSeconds = QueryTagSightingWriter.CommandTimeoutSeconds)
     {
         _postgres = postgres ?? throw new ArgumentNullException(nameof(postgres));
         _logger = logger;
         _cap = cap > 0 ? cap : SightingBufferCap;
+        _commandTimeoutSeconds = commandTimeoutSeconds;
         Seen = seen ?? new QueryTagSightingSeenCache();
     }
 
@@ -114,8 +121,9 @@ public sealed class QueryTagSightingBuffer
     /// <summary>
     /// Writes what is buffered and empties the buffer. Opens no connection when empty. Entries are taken out under the lock, so two flushes
     /// never write one twice, and upserted in the seven-part identity order, so overlapping flushes lock rows in one order and never wait
-    /// on each other. A store failure drops the entries and logs, without throwing. A cancellation throws, after the
-    /// unwritten entries go back (counts summed, first sample kept).
+    /// on each other. A store failure logs without throwing: one that can pass by itself puts unwritten entries back, up to half the
+    /// cap, and any other drops them (#13111). A cancellation throws, after every unwritten entry goes back (counts summed, first
+    /// sample kept).
     /// </summary>
     /// <param name="cancellationToken">Cancels the flush.</param>
     /// <param name="stopNotice">Passed only by the shutdown flush (#9794): entries a stopping store refused are added to it instead of
@@ -145,13 +153,37 @@ public sealed class QueryTagSightingBuffer
         var progress = new QueryTagSightingWriter.WriteProgress();
         try
         {
-            return await QueryTagSightingWriter.WriteAsync(_postgres, rows, _logger, cancellationToken, progress, stopNotice, Seen).ConfigureAwait(false);
+            int written = await QueryTagSightingWriter.WriteAsync(
+                _postgres, rows, _logger, cancellationToken, progress, stopNotice, Seen, _commandTimeoutSeconds).ConfigureAwait(false);
+            if (progress.PassingFailure is not null)
+            {
+                KeepForNextFlush(rows, written, progress.PassingFailure);
+            }
+
+            return written;
         }
         catch (OperationCanceledException)
         {
-            PutBack(rows, progress.Written);
+            PutBack(rows, progress.Written, int.MaxValue);
             throw;
         }
+    }
+
+    /// <summary>Puts back what a failed flush did not write and logs how much was kept and dropped (#13111).</summary>
+    private void KeepForNextFlush(List<QueryTagSightingWriter.CollapsedSighting> rows, int written, string message)
+    {
+        /* Half the cap: a buffer put back full would make every collector's append wait on the slow store. */
+        int kept = PutBack(rows, written, _cap / 2);
+        int dropped = rows.Count - written - kept;
+        if (dropped == 0)
+        {
+            _logger?.LogWarning("Query-tag sightings: a write failed; {Kept} sighting(s) are kept for the next flush: {Message}", kept, message);
+            return;
+        }
+
+        _logger?.LogWarning(
+            "Query-tag sightings: a write failed; {Kept} sighting(s) are kept for the next flush and {Dropped} are dropped and tagged when next sighted: {Message}",
+            kept, dropped, message);
     }
 
     /// <summary>
@@ -180,11 +212,14 @@ public sealed class QueryTagSightingBuffer
         }
     }
 
-    private void PutBack(List<QueryTagSightingWriter.CollapsedSighting> rows, int written)
+    /// <summary>Folds the rows from <paramref name="written"/> on back in until the buffer holds <paramref name="limit"/> entries.</summary>
+    /// <returns>How many rows went back.</returns>
+    private int PutBack(List<QueryTagSightingWriter.CollapsedSighting> rows, int written, int limit)
     {
         lock (_gate)
         {
-            for (int i = written; i < rows.Count; i++)
+            int i = written;
+            for (; i < rows.Count && _entries < limit; i++)
             {
                 var row = rows[i];
                 if (!_byServer.TryGetValue(row.ServerId, out var set))
@@ -197,6 +232,8 @@ public sealed class QueryTagSightingBuffer
                 set.Merge(row);
                 _entries += set.Count - before;
             }
+
+            return i - written;
         }
     }
 }
