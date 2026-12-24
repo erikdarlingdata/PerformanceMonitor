@@ -104,9 +104,9 @@ public sealed class QueryStoreIntervalWideFirstExecFloorTests
         Assert.Equal(2, arms.Length);
 
         /* Arm 1 (#5523) is placed by interval_start_time_utc, so its range comes from the window: the first execution
-           lies inside the interval, which starts in [$2, $3) and spans at most a day. The collector-derived floor
+           lies inside the interval, which overlaps [$2, $3) and spans at most a day (#13035). The collector-derived floor
            (PurgeEdgeMarginSql) is arm 2's alone, which is placed by collection_time, and that arm takes the upper twin. */
-        Assert.Contains("first_execution_time >= $2 - " + QueryStoreIntervalWide.IntervalStartSlackSql, arms[0], StringComparison.Ordinal);
+        Assert.Contains("first_execution_time >= $2 - interval '1 day' - " + QueryStoreIntervalWide.IntervalStartSlackSql, arms[0], StringComparison.Ordinal);
         Assert.Contains("first_execution_time <= $3 + " + QueryStoreIntervalWide.IntervalStartFirstExecMarginSql, arms[0], StringComparison.Ordinal);
         Assert.DoesNotContain(QueryStoreIntervalWide.PurgeEdgeMarginSql, arms[0], StringComparison.Ordinal);
         Assert.Contains(Floor("$2"), arms[1], StringComparison.Ordinal);

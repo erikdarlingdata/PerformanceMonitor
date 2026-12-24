@@ -580,6 +580,12 @@ SELECT pg_catalog.current_setting('performance_monitor.is_aurora', true)";
     {
         var storageName = config.StorageName;
 
+        /* #12824: an entry stored before the rule still connects, and says so once per connect. */
+        if (PostgresHostSetting.Refusal(config.Host) is { } commaHost)
+        {
+            logger?.LogWarning("Server '{Server}': {Problem}", config.DisplayName, commaHost);
+        }
+
         /* #6143: an RDS Proxy endpoint accepts only the startup parameters AWS lists, and 'options' is not one. */
         var host = new NpgsqlConnectionStringBuilder(connectionString).Host;
         if (RdsEndpoint.IsProxyHost(host))
@@ -941,11 +947,15 @@ FROM pg_catalog.pg_control_system() AS s";
                 }
 
                 who = reader.IsDBNull(entries.Count) ? PerformanceMonitor.Darling.Storage.MonitoringGrantScript.PlaceholderLogin : reader.GetString(entries.Count);
-                missingText = PerformanceMonitor.Darling.Storage.MonitoringGrantScript.DescribeMissingGrants(PerformanceMonitor.Darling.Storage.MonitoringGrantScript.MissingGrants(entries, held, who));
+                /* The column after the login name: the database checked for Azure SQL Database (#13060), else a count (#6889). */
+                var hasLast = reader.FieldCount > entries.Count + 1 && !reader.IsDBNull(entries.Count + 1);
+                missingText = PerformanceMonitor.Darling.Storage.MonitoringGrantScript.DescribeMissingGrants(
+                    PerformanceMonitor.Darling.Storage.MonitoringGrantScript.MissingGrants(entries, held, who),
+                    isAzureSqlDatabase && hasLast ? reader.GetString(entries.Count + 1) : null);
 
-                /* #6889: the count of online user databases the login cannot enter rides after the login name (server scope only). */
+                /* #6889: the online user databases the login cannot enter (server scope only). */
                 long noUserDatabases = 0;
-                if (reader.FieldCount > entries.Count + 1 && !reader.IsDBNull(entries.Count + 1))
+                if (!isAzureSqlDatabase && hasLast)
                 {
                     noUserDatabases = Convert.ToInt64(reader.GetValue(entries.Count + 1), System.Globalization.CultureInfo.InvariantCulture);
                 }

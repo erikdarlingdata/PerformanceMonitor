@@ -68,6 +68,7 @@ public sealed class WaitTrendMissStatusTests : IClassFixture<SharedDuckDbFixture
     public async Task AStoredWaitTypeWithNoRowsInTheWindow_IsEmpty_AndKeepsTheTypoHint()
     {
         await SeedWaitAsync(DateTime.UtcNow.AddMinutes(-30), CollectedWait);
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, "TestServer", "wait_stats", 24);
         Assert.DoesNotContain("CXPACKET", IgnoredWaitTypes.Load());
 
         using var doc = JsonDocument.Parse(await McpWaitTools.GetWaitTrend(_dataService, _serverManager, "CXPACKET", "TestServer"));

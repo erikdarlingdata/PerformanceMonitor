@@ -601,12 +601,12 @@ public sealed class AsOfWindowAnchorLivePostgresTests
             Assert.Contains(RecentWait, widened, StringComparison.Ordinal);
             Assert.NotEqual(WaitTypesIn(anchored).Count, WaitTypesIn(widened).Count);
 
-            /* 4. The collection log — the read the gap was noticed on — moves with the anchor too, and its
-                  two-branch miss still tells a quiet window from a server that never collected. */
+            /* 4. The collection log — the read the gap was noticed on — moves with the anchor too, and a
+                  window without a logged run is not called quiet (#12948). */
             await PlantCollectionLogAsync(connection, incident, ct);
             var logAnchored = await DarlingMcpDataTools.GetCollectionLog(postgres, ServerName, 4, 200, anchor);
             Assert.Contains("wait_stats", logAnchored, StringComparison.Ordinal);
-            Assert.Equal("empty", StatusOf(await DarlingMcpDataTools.GetCollectionLog(postgres, ServerName)));
+            Assert.Equal("unavailable", StatusOf(await DarlingMcpDataTools.GetCollectionLog(postgres, ServerName)));
 
             /* 5. Refusals reach the caller as the tool's own message, not as a silently-different answer. */
             var future = await DarlingMcpDataTools.GetWaitStats(postgres, ServerName, 4, 20, DateTime.UtcNow.AddDays(1).ToString("o"));

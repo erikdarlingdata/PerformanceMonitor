@@ -32,7 +32,7 @@
 
 import { getSession, peekSession } from "../views-api.js";
 import { pgQueryIdLink, badActorQueryId, planCompareCall, pgQueryHref } from "./pg-query-link.js";
-import { el, apiGet, apiWrite, listOnlyNote, readToolWithinKeptHistory, keptWindowStrip, noticeStrip, readErrorStrip, emptyStrip, loadingStrip, localTime, bandClass, dbScopeChip, storeHash } from "../util.js";
+import { el, apiGet, apiWrite, listOnlyNote, readToolWithinKeptHistory, keptWindowStrip, noticeStrip, readErrorStrip, emptyStrip, dataClaimStrip, loadingStrip, localTime, bandClass, dbScopeChip, storeHash, plainEmptyStrip } from "../util.js";
 
 /** The desktop's severity cutoffs: >= 1.5 Critical, >= 0.75 Warning, else Info. */
 export function severityLabel(severity) {
@@ -174,7 +174,7 @@ export function plainChain(f) {
 /** One line for a chain of a merged row: its facts in words, its own severity and its own occurrences. */
 export function chainLine(c) {
   const n = Number(c.occurrences) || 0;
-  return c.path + " · " + c.label + " · " + n + (n === 1 ? " occurrence" : " occurrences");
+  return c.path + " (" + c.label + ", " + n + (n === 1 ? " occurrence)" : " occurrences)");
 }
 
 /**
@@ -292,7 +292,7 @@ export function groupFindings(findings) {
 export function groupHeader(group) {
   const title = findingTitle(group.primary);
   const n = group.items.length;
-  return title + " · " + (n > 1 ? n + " findings · " : "") + group.label.toUpperCase();
+  return title + ", " + (n > 1 ? n + " findings, " : "") + group.label;
 }
 
 /** A story key such as CONFIG_PG_TRACK_IO_TIMING as words: "Config PostgreSQL track io timing". Only used when a finding carries no headline. */
@@ -301,9 +301,17 @@ export function readableStory(key) {
   return words ? words[0].toUpperCase() + words.slice(1) : "";
 }
 
-/** The finding's own headline; a story key in words when it has none. Never the raw key. */
+const BAD_ACTOR_KEY = /^BAD_ACTOR_(.+)$/;
+
+/**
+ * The finding's own headline; a story key in words when it has none. Never the raw key. A per-query finding adds its query hash (#13056),
+ * because several of them share one headline. RecommendationCardCore.TitleFor also adds the database: this read returns none, and the card's text names it.
+ */
 export function findingTitle(f) {
-  return (f.advice && f.advice.headline) || readableStory(f.story_path) || f.category_name || f.category || "Finding";
+  const headline = f.advice && f.advice.headline;
+  const query = BAD_ACTOR_KEY.exec(rootKeyOf(f) || pathSegments(f)[0] || "");
+  if (headline && query) return headline + ": query " + query[1];
+  return headline || readableStory(f.story_path) || f.category_name || f.category || "Finding";
 }
 
 /* ─────────────────────────── state ─────────────────────────── */
@@ -412,8 +420,8 @@ export async function runAnalyzeNow(server) {
 export function generateUnavailableNote(managedStore) {
   return managedStore === true
     ? listOnlyNote(true, "an analysis cannot be started from this page", "To generate recommendations now")
-    : "Generate now is not available. This seat can edit, but the store login this dashboard connects with (postgres.webConnectionString) is not allowed to queue an analysis: the store's roles script has not been run since the service was upgraded. " +
-      "To fix it, run provision-roles.sql (from the Darling/tools folder of the project's GitHub repository) against the store as its owner, then reload this page. Or use the Viewer's Generate now.";
+    : "Generate now is not available. The store login in postgres.webConnectionString cannot queue an analysis. " +
+      "Run provision-roles.sql (from Darling/tools in the project's GitHub repository) against the store as its owner, then reload, or use the Viewer's Generate now.";
 }
 
 /* The server page rebuilds this tab on every poll, and a pass can outlast a poll, so the lock, the status line and the reload hook live
@@ -497,12 +505,12 @@ function card(server, f, showTitle) {
   const kids = [
     el("div", { class: "reco-head" }, [
       el("span", { class: badgeClass(label), text: label.toUpperCase() + severityText(f.severity) }),
-      f.category ? el("span", { class: "muted", text: " · " + (f.category_name || f.category) }) : null,
+      f.category ? el("span", { class: "muted", text: ", " + (f.category_name || f.category) }) : null,
     ]),
     showTitle ? el("h4", { text: findingTitle(f) }) : null,
     advice.investigation ? el("p", { class: "reco-advice" }, adviceNodes(advice.investigation)) : null,
     advice.remediation ? el("p", { class: "reco-advice" }, adviceNodes(advice.remediation)) : null,
-    el("div", { class: "muted", text: "Seen " + f.occurrences + "× · last " + localTime(f.last_seen) + (f.recurring_at_this_hour ? " · recurs at this hour" : "") }),
+    el("div", { class: "muted", text: "Seen " + f.occurrences + "×, last " + localTime(f.last_seen) + (f.recurring_at_this_hour ? ", recurs at this hour" : "") }),
   ];
   if (f.chains && f.chains.length > 1) {
     kids.push(el("div", { class: "muted", text: "Seen as " + f.chains.length + " chains: " + f.chains.map(chainLine).join("; ") }));
@@ -541,13 +549,13 @@ function groupNode(server, group) {
 /** The nodes for one read result (kept apart from the fetch so a test can drive it). */
 export function renderFindings(server, res) {
   if (res.kind === "error") return [readErrorStrip(res.message)];
-  if (res.kind === "empty") return [keptWindowStrip(res), emptyStrip(res.message)];
+  if (res.kind === "empty") return [keptWindowStrip(res), plainEmptyStrip(res)];
   if (res.kind !== "data") return [];
   const data = res.data || {};
   const groups = groupFindings(data.findings);
   /* #5558: databases left out because this node holds only a secondary copy of them in an availability group. */
   const replicaNote = typeof data.secondary_replica_note === "string" && data.secondary_replica_note ? noticeStrip(data.secondary_replica_note) : null;
-  if (!groups.length) return [keptWindowStrip(res), replicaNote, emptyStrip("No findings in this window.")];
+  if (!groups.length) return [keptWindowStrip(res), replicaNote, dataClaimStrip(data) || emptyStrip("No findings in this window.")];
   return [
     keptWindowStrip(res),
     replicaNote,

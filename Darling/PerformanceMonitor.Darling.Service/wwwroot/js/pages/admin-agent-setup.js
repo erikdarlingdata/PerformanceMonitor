@@ -21,7 +21,8 @@
    Self-contained: admin.js hands this file its helpers. */
 
 import { VIZ } from "../panels.js";
-import { el, mount, errorStrip, emptyStrip, noticeStrip, captionStrip, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
+import { el, mount, showRefusal, errorStrip, emptyStrip, noticeStrip, noticeStripWithDetail, captionStrip, disclosure, adminListOnlyNote, apiGet, apiWrite } from "../util.js";
+import { overLimit, limitLine } from "../investigation-writes.js";
 
 export const AGENT_LEVEL_CHOICES = [
   { value: "", label: "Inherit" },
@@ -48,29 +49,27 @@ export const SLACK_CHANNEL_ID_REFUSAL =
 /** Whether a bot channel box holds a channel id or nothing (blank is none, and fine). */
 export const slackChannelIdOk = (text) => String(text ?? "").trim() === "" || SLACK_CHANNEL_ID_SHAPE.test(String(text).trim());
 
-/** #7656: the bot setup text shown under the Slack bot channel box, one paragraph each, in the order a person does the work. */
+/** #7656: the bot setup text under the Slack bot channel box, in the order a person does the work. The first line shows; the rest is behind "More detail". */
 export const SLACK_BOT_SETUP_TEXT = [
-  "The bot posts one Slack thread per investigation request into this channel, as the bot, not through the alert webhook. Leave the box blank and this route opens no threads.",
-  "Requests that opened before you set the channel get no thread. A post not sent within 7 days of its event is never sent.",
-  "Make one Slack app and install it once with every scope it needs, so nobody reinstalls it later. Bot token scopes: chat:write, app_mentions:read, channels:history and groups:history. App-level token scope: connections:write. Save the bot token and the app-level token in the Slack bot tokens form under the routes here, or in the desktop Settings window.",
-  "Invite the bot to the channel. The bot posts only in channels it belongs to; a post to a channel it is not in fails with not_in_channel. A private channel works once the bot is invited.",
-  "Store the channel id, not the channel name. Names change; ids do not. An id starts with C or G and is shown in the channel's details in Slack.",
-  "Use a channel of its own for the bot. During an alert storm the alert webhook posts in bursts of 40 to 86 messages a minute, and request threads are hard to follow next to them. A shared channel still works.",
-  "After the app is reinstalled with new scopes, check every alert webhook still posts.",
-  "The data detail setting decides what the thread shows. Full, the default, posts literals such as names and values into the thread, and every member of the channel can read them.",
-  "One Slack app per store for buttons and mentions: Socket Mode hands each event to one of the app's open connections, so two stores listening on one app acknowledge and lose each other's events, and Slack never retries an acknowledged event. On a shared app, set the app-level token on one store only; the other stores post threads, with no buttons or mentions. A store still acts only on events from channels set on its own routes, and warns when events keep arriving for channels it does not own.",
-  "The app-level token turns the listener on: saved, the service holds two Socket Mode connections and hears presses and mentions in its channels; blank, it does not listen. Generate it on the app's Basic Information page under App-Level Tokens with the connections:write scope, and save it only here or in the desktop Settings window, never through an agent or an MCP call, where it would sit in the agent's transcript. The app manifest and the full setup are in docs/darling/slack-bot.md.",
+  "One Slack thread per investigation request, posted by the bot. Blank means no threads.",
+  "Requests opened before the channel was set get no thread. A post not sent within 7 days is never sent.",
+  "Bot token scopes: chat:write, app_mentions:read, channels:history and groups:history. App-level token scope: connections:write. Save both tokens in the Slack bot tokens form below or in the desktop Settings window.",
+  "Invite the bot to the channel, or posts fail with not_in_channel.",
+  "Give the bot its own channel. Alert bursts bury request threads.",
+  "After reinstalling the app with new scopes, check that alert webhooks still post.",
+  "With data detail Full, the default, everyone in the channel can read literals such as names and values.",
+  "Use one Slack app per store. Two stores listening on one app lose each other's events. On a shared app, set the app-level token on one store only.",
+  "The app-level token turns on buttons and mentions. Save it only here or in the desktop Settings window, never through an agent or MCP, where it stays in the transcript. Setup: docs/darling/slack-bot.md.",
 ];
 
 export const routesListOnly = (managed, adminWritesOff) => adminListOnlyNote(managed, "routes are listed only", "To add, edit or delete a route", adminWritesOff);
+export const ROUTES_EDITING_SHORT = "A blank webhook or key box keeps the saved value.";
 export const ROUTES_EDITING_NOTE =
-  "Add, edit and delete a route's agent channel, match, scope and destinations here. A webhook URL or key is sealed when saved and never " +
-  "shown again: a box left blank keeps the saved one, and Remove deletes it. Email recipients are shown and edited as plain text.";
+  "Saved webhook URLs and keys are never shown again. A blank box keeps the saved one. Email recipients show as plain text.";
 
 /** #7949: shown above the scope picker when the server list or the tag list could not be read as the tab painted. */
 export const SCOPES_UNREAD_NOTE =
-  "The list of servers or tags could not be read, so a server or tag may be missing from the scope list. A route or profile that already has " +
-  "a scope keeps it when saved. Reload the tab to read the lists again.";
+  "The server or tag list could not be read, so some scopes may be missing. Saved scopes are kept. Reload the tab.";
 
 /** The webhook destinations a route can carry: the body field, the label, the box key and the name configured_channels uses. */
 export const WEBHOOK_DESTINATIONS = [
@@ -217,6 +216,8 @@ export function routeOutcome(verb, res) {
 let routeEntries = null;
 let routeStatus = null;
 let routeBusy = false;
+/* The box the status is drawn in, the newest draw's: the 60 s poll can redraw the tab while a save is out. */
+let routeStatusBox = null;
 
 const statusNode = (status) => (status ? (status.isError ? errorStrip(status.message) : noticeStrip(status.message)) : null);
 
@@ -226,6 +227,8 @@ async function sendRoute(verb, entries, repaint, button) {
   routeBusy = true;
   if (button) button.disabled = true;
   let out;
+  /* False when the entries themselves were refused: nothing the tab reads can have changed, so only the message is drawn (#13014). */
+  let reread = true;
   try {
     if (verb === "delete") {
       out = routeOutcome(verb, await apiWrite("DELETE", "/api/notification-routes/" + entries.id));
@@ -233,10 +236,12 @@ async function sendRoute(verb, entries, repaint, button) {
       const built = routePayload(entries);
       if (built.error) {
         out = { message: built.error, isError: true };
+        reread = false;
       } else {
         const path = entries.id == null ? "/api/notification-routes" : "/api/notification-routes/" + entries.id;
         const res = await apiWrite(entries.id == null ? "POST" : "PUT", path, built.payload);
         out = routeOutcome(verb, res);
+        reread = !res || res.status !== 400;
         /* #7952: a 409 means the route was changed elsewhere since Edit was pressed, so the entries hold a stale version and every Save
            sent from them is refused again. Dropping the entries makes the next draw read the current route and its version, as the profile
            save does; the service's sentence stays in the status line, so the person sees the change and makes theirs again. */
@@ -250,7 +255,9 @@ async function sendRoute(verb, entries, repaint, button) {
   if (button) button.disabled = false;
   if (out.message) routeStatus = { message: out.message, isError: out.isError };
   if (out.isError === false) routeEntries = null;
-  await repaint();
+  if (reread) await repaint(out.isError);
+  else mount(routeStatusBox, statusNode(routeStatus));
+  showRefusal(routeStatusBox);
 }
 
 /** #7949: a scope picker's choices: the "all" choice, every server and every tag, then one choice for each stored scope ("s<id>" or "t<id>") the
@@ -287,20 +294,22 @@ function routeForm(options) {
     severities: select("severities", [{ value: "both", label: "Both (Warning and Critical)" }, { value: "critical", label: "Critical only" }, { value: "warning", label: "Warning only" }], entries.severities || "both"),
     reportNotice: select("reportNotice", REPORT_NOTICE_CHOICES, entries.reportNotice || "off"),
     /* #7109: whether a Level 3 action waits for a person's approval, and whether the person who asked may approve it. An admin seat sets any value. */
-    approval: select("approval", [{ value: "required", label: "Required (a person approves each Level 3 action)" }, { value: "off", label: "Off (Level 3 actions run without approval)" }], entries.approval || "required"),
+    approval: select("approval", [{ value: "required", label: "Required (a person approves each server action)" }, { value: "off", label: "Off (server actions run without approval)" }], entries.approval || "required"),
     singlePerson: select("singlePerson", [{ value: "false", label: "No (a second person approves)" }, { value: "true", label: "Yes (the person who asked may approve)" }], entries.singlePerson || "false"),
     level: select("level", AGENT_LEVEL_CHOICES, entries.level),
-    perHour: text("perHour", entries.perHour, { inputmode: "numeric" }),
-    perDay: text("perDay", entries.perDay, { inputmode: "numeric" }),
-    lease: text("lease", entries.lease, { inputmode: "numeric" }),
-    expiry: text("expiry", entries.expiry, { inputmode: "numeric" }),
+    perHour: text("perHour", entries.perHour, { inputmode: "numeric", title: "New requests this route opens in an hour, 1 to 60. Alerts that join an open request do not count." }),
+    perDay: text("perDay", entries.perDay, { inputmode: "numeric", title: "New requests this route opens in a day, 1 to 500." }),
+    lease: text("lease", entries.lease, { inputmode: "numeric", title: "How long an agent's claim lasts before the request opens again, 5 to 120 minutes." }),
+    expiry: text("expiry", entries.expiry, { inputmode: "numeric", title: "How long a request nobody claims stays open, 15 to 1440 minutes." }),
     resolutions: select("resolutions", [{ value: "", label: "Follow each channel" }, { value: "true", label: "Always send" }, { value: "false", label: "Never send" }], entries.resolutions),
     fallback: text("fallback", entries.fallback, { placeholder: "route number, blank = none" }),
     /* #7656: the Slack channel id the bot posts the route's request threads into. The setup text sits under the box. */
-    botChannel: text("botChannel", entries.botChannel || "", { placeholder: "channel id such as C0123ABCDEF, blank = no threads", autocomplete: "off", spellcheck: "false" }),
+    botChannel: text("botChannel", entries.botChannel || "", { placeholder: "channel id such as C0123ABCDEF", autocomplete: "off", spellcheck: "false" }),
   };
-  const botSetup = el("div", { class: "slack-bot-setup", "data-slack-bot-setup": "1" },
-    SLACK_BOT_SETUP_TEXT.map((line) => el("p", { class: "mute-label", text: line })));
+  const botSetup = el("div", { class: "slack-bot-setup", "data-slack-bot-setup": "1" }, [
+    el("span", { class: "mute-label", text: SLACK_BOT_SETUP_TEXT[0] }),
+    disclosure("More detail", SLACK_BOT_SETUP_TEXT.slice(1).map((line) => el("p", { class: "mute-label", text: line })), { title: "How to set up the Slack bot" }),
+  ]);
   const enabled = el("input", { type: "checkbox", "data-field": "enabled" });
   enabled.checked = entries.enabled;
   /* #6979: a report notice fires for a request of this route, and only a route with its own agent level (Investigate, Act or Act on servers)
@@ -327,7 +336,7 @@ function routeForm(options) {
     });
     box.value = (entries.hooks && entries.hooks[d.key]) || "";
     hookBoxes[d.key] = box;
-    const parts = [el("span", { class: "mute-label", text: d.label + (isSaved ? " (saved):" : " (none):") }), box];
+    const parts = [el("span", { class: "mute-label", text: d.label + (isSaved ? " (saved):" : ":") }), box];
     if (isSaved) {
       const remove = el("input", { type: "checkbox", "data-field": d.key + "Remove" });
       remove.checked = !!(entries.removes && entries.removes[d.key]);
@@ -376,10 +385,10 @@ function routeForm(options) {
 
 /** The nodes the Routes tab shows above its grid for an editing seat: the status of the last write and the form. */
 export function routeEditorNodes(options) {
-  const nodes = [];
-  const status = statusNode(routeStatus);
-  if (status) nodes.push(status);
-  nodes.push(captionStrip(ROUTES_EDITING_NOTE));
+  routeStatusBox = el("div", { "data-role": "route-status" }, statusNode(routeStatus));
+  const nodes = [routeStatusBox];
+  nodes.push(el("h3", { class: "section-title", text: routeEntries && routeEntries.id != null ? "Edit Route " + routeEntries.id : "Add Route" }));
+  nodes.push(noticeStripWithDetail(ROUTES_EDITING_SHORT, ROUTES_EDITING_NOTE, true));
   /* #7949: said when a list behind the Applies to box could not be read; a route's stored scope is kept either way. */
   if (options.scopesComplete === false) nodes.push(noticeStrip(SCOPES_UNREAD_NOTE));
   nodes.push(routeForm(options));
@@ -389,8 +398,8 @@ export function routeEditorNodes(options) {
 /** The nodes for a seat that lists only. */
 /* #6274: a seat that is not a signed-in admin lists only, and the service says why in its own sentence (sign in as an admin, or use the Viewer). */
 export function routeListOnlyNodes(message, managed, adminWritesOff) {
-  const status = statusNode(routeStatus);
-  return (status ? [status] : []).concat([captionStrip(message || routesListOnly(managed, adminWritesOff))]);
+  routeStatusBox = el("div", { "data-role": "route-status" }, statusNode(routeStatus));
+  return [routeStatusBox, captionStrip(message || routesListOnly(managed, adminWritesOff))];
 }
 
 /** The Routes grid's extra columns: Agent use for everyone, Change (Edit and Delete) for an editing seat. */
@@ -429,8 +438,7 @@ export async function readAgentSetupAccess(session) {
 
 export const profilesListOnly = (managed, adminWritesOff) => adminListOnlyNote(managed, "profiles are listed only", "To change one", adminWritesOff);
 export const PROFILES_NOTE =
-  "An environment profile is free text every agent brief carries for its scope: the fleet, one server or one tag. Write the server's role, " +
-  "business hours, owners, read limits and patterns known to be noisy. Saving blank text removes the scope's profile. Every change is journaled.";
+  "Sent to agents working on the fleet, a server or a tag: role, business hours, owners, limits, noisy patterns. Blank removes the profile.";
 
 export const PROFILE_COLUMNS = [
   { key: "scope", label: "Scope" },
@@ -439,11 +447,11 @@ export const PROFILE_COLUMNS = [
   { key: "modified_by", label: "By" },
 ];
 
-/** The scope's words: Fleet, or the server's or tag's name (its id when the name is not known). */
+/** The scope's words: All servers, or the server's or tag's name (its id when the name is not known). */
 export function profileScopeText(p, servers, tags) {
   if (p.scope_server_id != null) return "Server: " + ((servers.find((s) => s.id === p.scope_server_id) || {}).name || "id " + p.scope_server_id);
   if (p.scope_tag_id != null) return "Tag: " + ((tags.find((t) => t.id === p.scope_tag_id) || {}).name || "id " + p.scope_tag_id);
-  return "Fleet";
+  return "All servers";
 }
 
 /** What a profile write answer says: { message, isError }. */
@@ -462,9 +470,13 @@ export function profileOutcome(res) {
 }
 
 let profileScope = "";
-let profileText = null;
+/* The typed text of each scope until it is saved (#12970): {text, version, conflict, theirs}. `version` is the saved profile the text
+   was typed over, so a save after a redraw is still refused when somebody else saved in between. After a refusal `conflict` is true until
+   the next read, whose text becomes `theirs` and whose version the next save carries, so that save replaces it on purpose. */
+const profileDrafts = new Map();
 let profileStatus = null;
 let profileBusy = false;
+let profileStatusBox = null;
 
 /** The scope picker's value as the write's two ids. */
 export function profileScopeIds(value) {
@@ -482,9 +494,8 @@ export async function buildProfiles(body, generation, ctx) {
   const d = res.data || {};
   const canEdit = session.can_edit === true && d.can_edit === true;
   const profiles = Array.isArray(d.profiles) ? d.profiles : [];
-  const nodes = [];
-  const status = statusNode(profileStatus);
-  if (status) nodes.push(status);
+  profileStatusBox = el("div", { "data-role": "profile-status" }, statusNode(profileStatus));
+  const nodes = [profileStatusBox];
   nodes.push(captionStrip(canEdit ? PROFILES_NOTE : (typeof d.sign_in_message === "string" && d.sign_in_message) || profilesListOnly(session.managed_store === true, session.admin_writes_off === true)));
   if (canEdit && fleet.complete === false) nodes.push(noticeStrip(SCOPES_UNREAD_NOTE));
   if (canEdit) nodes.push(profileForm(profiles, fleet, d.max_length || 4000, ctx));
@@ -497,55 +508,88 @@ export async function buildProfiles(body, generation, ctx) {
 
 function profileForm(profiles, fleet, maxLength, ctx) {
   /* #7949: a profile's own scope is always a choice, so a profile whose server is not in the list can still be opened and removed. */
-  const choices = scopeChoices("Fleet", fleet.servers, fleet.tags,
+  const choices = scopeChoices("All servers", fleet.servers, fleet.tags,
     [profileScope].concat(profiles.map((p) => (p.scope_server_id != null ? "s" + p.scope_server_id : p.scope_tag_id != null ? "t" + p.scope_tag_id : ""))));
   const scope = el("select", { class: "tag-input", "data-field": "profile-scope" }, choices.map((o) => el("option", { value: o.value, text: o.label })));
   scope.value = profileScope;
-  const textBox = el("textarea", { class: "tag-input", rows: "8", maxlength: String(maxLength), "data-field": "profile-text" });
+  const textBox = el("textarea", { class: "tag-input", rows: "8", "data-field": "profile-text" });
+  const limit = limitLine(textBox, maxLength);
   const profileOf = (value) => {
     const ids = profileScopeIds(value);
     return profiles.find((x) => (x.scope_server_id ?? null) === ids.scope_server_id && (x.scope_tag_id ?? null) === ids.scope_tag_id);
   };
   const savedOf = (value) => profileOf(value)?.profile_text ?? "";
-  textBox.value = profileText !== null ? profileText : savedOf(profileScope);
+  const versionOf = (value) => profileOf(value)?.modified_at_utc ?? null;
+  const theirsBox = el("div", { "data-role": "profile-theirs" });
+  const showScope = () => {
+    const draft = profileDrafts.get(profileScope);
+    if (draft && draft.conflict) Object.assign(draft, { conflict: false, version: versionOf(profileScope), theirs: savedOf(profileScope) });
+    textBox.value = draft ? draft.text : savedOf(profileScope);
+    limit.sync();
+    mount(theirsBox, draft && draft.theirs
+      ? el("details", { open: "" }, [el("summary", { text: "The saved text" }), el("pre", { class: "code", "data-role": "profile-theirs-text", text: draft.theirs })])
+      : []);
+  };
+  showScope();
   scope.addEventListener("change", () => {
     profileScope = scope.value;
-    profileText = null;
-    textBox.value = savedOf(scope.value);
+    showScope();
   });
-  textBox.addEventListener("input", () => { profileText = textBox.value; });
+  textBox.addEventListener("input", () => {
+    limit.sync();
+    const draft = profileDrafts.get(profileScope);
+    if (draft) draft.text = textBox.value;
+    else profileDrafts.set(profileScope, { text: textBox.value, version: versionOf(profileScope), conflict: false, theirs: "" });
+  });
   const save = el("button", {
     class: "btn primary", type: "button", text: "Save profile", "data-action": "save-profile",
     onClick: async () => {
       if (profileBusy) return;
+      const over = overLimit("Profile", textBox.value, maxLength);
+      if (over) {
+        profileStatus = { message: "The profile was not saved. " + over, isError: true };
+        mount(profileStatusBox, statusNode(profileStatus));
+        showRefusal(profileStatusBox);
+        return;
+      }
       profileBusy = true;
       /* Disabled while the write runs, so a second press sends nothing; enabled again before the repaint. */
       save.disabled = true;
+      textBox.disabled = true;
+      scope.disabled = true;
+      const saving = scope.value;
+      const draft = profileDrafts.get(saving);
       let out;
       try {
-        /* The version the page read for this scope (#6274): a profile saved by someone else since is refused with 409, not overwritten.
+        /* The version the text was typed over (#6274): a profile saved by someone else since is refused with 409, not overwritten.
            A scope with no profile sends none, and the store refuses it if a profile has appeared. */
-        const read = profileOf(scope.value);
+        const version = draft ? draft.version : versionOf(saving);
         const res = await apiWrite("PUT", "/api/environment-profiles", {
-          ...profileScopeIds(scope.value), profile_text: textBox.value,
-          ...(read ? { expected_modified_at: read.modified_at_utc } : {}),
+          ...profileScopeIds(saving), profile_text: textBox.value,
+          ...(version !== null ? { expected_modified_at: version } : {}),
         });
         out = profileOutcome(res);
-        /* After a refusal the draft is dropped, so the repaint shows what is saved now and the next save carries its version. */
-        if (res && res.status === 409) profileText = null;
+        if (res && res.status === 409) {
+          profileDrafts.set(saving, { text: textBox.value, version, conflict: true, theirs: "" });
+          out.message = "The profile was not saved, because somebody else changed it first. Your text is kept. Save profile again to replace theirs.";
+        }
       } catch (e) {
         out = { message: "Could not save the profile: " + (e && e.message ? e.message : String(e)), isError: true };
       }
       profileBusy = false;
       save.disabled = false;
+      textBox.disabled = false;
+      scope.disabled = false;
       if (out.message) profileStatus = { message: out.message, isError: out.isError };
-      if (out.isError === false) profileText = null;
+      if (out.isError === false) profileDrafts.delete(saving);
       await ctx.repaint();
+      showRefusal(profileStatusBox);
     },
   });
   return el("div", { class: "tag-form", "data-profile-form": "1" }, [
     el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Scope:" }), scope]),
-    el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Profile:" }), textBox]),
+    el("label", { class: "tag-field" }, [el("span", { class: "mute-label", text: "Profile:" }), textBox, limit.node]),
     save,
+    theirsBox,
   ]);
 }

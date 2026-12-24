@@ -42,13 +42,24 @@ public sealed class DarlingMcpKnownPatternTools
         "The reply is held to the response budget: truncated = true says entries were left off the end (oldest id first) and budget_note " +
         "says how many; narrow with server_name or metric_name to see the rest. " +
         "Stored read; no monitored server is touched.")]
-    public static async Task<string> GetKnownPatterns(
+    public static Task<string> GetKnownPatterns(
         NpgsqlDataSource postgres,
         [Description("Server name or display name: this server's entries plus those for every server. Omit for all entries.")] string? server_name = null,
         [Description("Only entries for this alert metric (matched ignoring case) plus those for every metric. Omit for all.")] string? metric_name = null,
         [Description("Include entries whose expiry has passed. Default false.")] bool include_expired = false,
         McpDataDetailSetting? maskSetting = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetKnownPatterns(postgres, server_name, metric_name, include_expired, maskSetting, McpResponseBudget.DefaultBytes, cancellationToken);
+
+    /// <summary>The same read under a caller's reply budget. The web passes null and keeps every row it asked for.</summary>
+    internal static async Task<string> GetKnownPatterns(
+        NpgsqlDataSource postgres,
+        string? server_name,
+        string? metric_name,
+        bool include_expired,
+        McpDataDetailSetting? maskSetting,
+        int? responseByteBudget,
+        CancellationToken cancellationToken)
     {
         int? serverId = null;
         if (!string.IsNullOrWhiteSpace(server_name))
@@ -80,7 +91,7 @@ public sealed class DarlingMcpKnownPatternTools
                     new { configured_count = all.Count });
             }
 
-            return Reply(list, now, McpDataDetailMasker.ForAnswer(maskSetting?.Mode ?? McpDataDetail.Full));
+            return Reply(list, now, McpDataDetailMasker.ForAnswer(maskSetting?.Mode ?? McpDataDetail.Full), responseByteBudget);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -94,7 +105,7 @@ public sealed class DarlingMcpKnownPatternTools
     /// <paramref name="masker"/>'s free-text rule here. The host's key-name filter cannot take <c>note</c>: many tools use
     /// that key for fixed text.
     /// </summary>
-    internal static string Reply(IReadOnlyList<KnownPattern> list, DateTime now, McpDataDetailMasker masker)
+    internal static string Reply(IReadOnlyList<KnownPattern> list, DateTime now, McpDataDetailMasker masker, int? responseByteBudget = McpResponseBudget.DefaultBytes)
     {
         var rows = list.Select(e => new
         {
@@ -114,7 +125,7 @@ public sealed class DarlingMcpKnownPatternTools
             expired = e.ExpiresAtUtc is { } x && DateTime.SpecifyKind(x, DateTimeKind.Utc) <= now,
         }).ToList();
 
-        return McpResponseBudget.FitPrefix(rows.Count, n => JsonSerializer.Serialize(new
+        string Page(int n) => JsonSerializer.Serialize(new
         {
             entries_returned = n,
             entries_in_scope = rows.Count,
@@ -122,7 +133,9 @@ public sealed class DarlingMcpKnownPatternTools
             budget_note = n < rows.Count ? McpResponseBudget.PageCutNote(rows.Count, n, "oldest id first", "entries") : null,
             note_is = NoteFraming,
             known_patterns = rows.Take(n),
-        }, McpHelpers.JsonOptions)).Json;
+        }, McpHelpers.JsonOptions);
+
+        return responseByteBudget is int budget ? McpResponseBudget.FitPrefix(rows.Count, Page, budget).Json : Page(rows.Count);
     }
 
     /// <summary>

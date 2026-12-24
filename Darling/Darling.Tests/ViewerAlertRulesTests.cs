@@ -75,12 +75,11 @@ public sealed class ViewerAlertRulesTests
     {
         var existing = "{\"metric\":{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"unit\":\"ms\",\"hours\":1,"
             + "\"filters\":[{\"dimension\":\"wait_type\",\"op\":\"eq\",\"value\":\"CXPACKET\"}]},"
-            + "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":1},\"evaluationIntervalSeconds\":120}";
+            + "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":1}}";
         Assert.Null(AlertRuleEditorModel.Validate(existing));
 
         Assert.Null(AlertRuleEditorModel.TryBuild(existing, Form(warn: "9"), out var built));
         var root = JsonNode.Parse(built)!.AsObject();
-        Assert.Equal(120, (int)root["evaluationIntervalSeconds"]!);
         Assert.NotNull(root["metric"]!["filters"]);
         Assert.Equal(9, (double)root["predicate"]!["warnThreshold"]!);
     }
@@ -115,6 +114,25 @@ public sealed class ViewerAlertRulesTests
             /* The dropped labelBy leaves a rule the validator accepts, which an avg rule with labelBy kept would not be. */
             Assert.Null(refusal);
         }
+    }
+
+    // #12845: a saved grouped rule, written without the hysteresis, scope and unit the form always writes.
+    private const string GroupedRule =
+        "{\"metric\":{\"source\":\"wait_stats\",\"measure\":\"wait_time_ms\",\"aggregate\":\"sum\",\"hours\":1.0,\"groupBy\":[\"wait_type\"]},"
+        + "\"predicate\":{\"op\":\"ge\",\"warnThreshold\":5}}";
+
+    [Fact]
+    public void AGroupedRuleWithNoSettingChanged_BuildsTheStoredJson_AndAChangedOneDropsGroupBy()
+    {
+        // The form as the dialog fills it: the loaded values, with the default unit selected.
+        var untouched = AlertRuleEditorModel.Load(GroupedRule)! with { Unit = "ms" };
+
+        Assert.Null(AlertRuleEditorModel.TryBuild(GroupedRule, untouched, out var same));
+        Assert.Equal(GroupedRule, same);
+
+        Assert.Null(AlertRuleEditorModel.TryBuild(GroupedRule, untouched with { Warn = "9" }, out var changed));
+        Assert.Null(JsonNode.Parse(changed)!["metric"]!["groupBy"]);
+        Assert.Equal(9, (double)JsonNode.Parse(changed)!["predicate"]!["warnThreshold"]!);
     }
 
     private const string ScopeRuleHead =
@@ -212,6 +230,7 @@ public sealed class ViewerAlertRulesTests
         Assert.Equal("Firing on 2", AlertRuleRow.From(Rule(true, null), "All servers", 2, now).StateText);
         Assert.Equal("Quiet", AlertRuleRow.From(Rule(true, now.AddDays(1)), "All servers", 0, now).StateText);
         Assert.Equal("Never", AlertRuleRow.From(Rule(true, null), "All servers", 0, now).ExpiryText);
+        Assert.Equal("first second", AlertRuleRow.From(Rule(true, null) with { Description = "first\nsecond" }, "All servers", 0, now).DescriptionLine);
     }
 }
 

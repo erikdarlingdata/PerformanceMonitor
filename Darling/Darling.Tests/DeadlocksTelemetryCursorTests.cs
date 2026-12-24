@@ -159,7 +159,7 @@ public class DeadlocksTelemetryCursorTests
     {
         var q = DeadlocksCollector.Instance.BuildQuery(Ctx(azure: azure, managedInstance: managedInstance, db: null));
 
-        Assert.Equal(new[] { "@cutoff_time", "@last_execution_count" }, q.Parameters.Select(p => p.Name).ToArray());
+        Assert.Equal(new[] { "@cutoff_time", "@last_execution_count", "@last_created" }, q.Parameters.Select(p => p.Name).ToArray());
         Assert.DoesNotContain("@telemetry_cutoff_time", q.Text, StringComparison.Ordinal);
     }
 

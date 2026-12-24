@@ -1295,7 +1295,8 @@ public static class ComposeCompiler
                    NULL-aggregate group at the TOP of the ranking, ahead of every real value — and under
                    the LIMIT it evicted a legitimate member. */
                 sql.Append("ORDER BY value DESC NULLS LAST").Append(RankTieBreak(plan)).Append('\n');
-                sql.Append("LIMIT ").Append(p.AddInt(plan.TopN));
+                /* #12833: one row past a server-chosen limit tells the runner the answer is cut. */
+                sql.Append("LIMIT ").Append(p.AddInt(plan.TopNDefaulted ? plan.TopN + 1 : plan.TopN));
                 break;
             default: /* Scalar — a single aggregate row. */
                 sql.Append("LIMIT 1");

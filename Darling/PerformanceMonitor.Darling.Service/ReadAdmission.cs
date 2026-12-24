@@ -93,6 +93,7 @@ public sealed class ReadAdmission
         [DarlingWebEndpoints.InvestigationExportRoute] = "reads up to 2,000 cases with their reports, briefs and feedback into one file",
         /* #7643: the tool is keyed by name, so every call is heavy, not only the definition text search: that one reads every definition of a database with no index. */
         ["measure_store_table"] = "scans every row location of one store table, about a second per 250,000 pages",
+        ["get_headroom_projection"] = "projects one server's CPU, storage and limits from up to 28 days of samples, with no time window to band",
         ["find_schema_objects"] = "searches the text of a database's view, computed column, default, check and index filter definitions with no index",
     };
 
@@ -140,7 +141,7 @@ public sealed class ReadAdmission
         view is not null && ServerHeldRoutes.TryGetValue((route, view.Trim().ToLowerInvariant()), out var ttl) ? ttl : null;
 
     /// <summary>The shortest window, in hours, whose whole-fleet read takes the route's own TTL (#6800). A window under it keeps the
-    /// band's TTL and the band's rule for whether it is cached at all. It is where the by-tag rollup's Query Store section starts
+    /// band's TTL and the band's rule for whether it is cached at all. It is where the by-tag rollup's Query Store section starts for a recent window
     /// (<c>QueryStoreIntervalWide.TopMinWindow</c>, the field <c>DarlingQueryTagRollupReader.QueryStoreMinWindow</c> reads), so a retune of
     /// that threshold moves this floor with it.</summary>
     internal static readonly double FleetMinWindowHours = PerformanceMonitor.Darling.Storage.QueryStoreIntervalWide.TopMinWindow.TotalHours;

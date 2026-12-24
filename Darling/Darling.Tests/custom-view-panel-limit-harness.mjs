@@ -77,7 +77,7 @@ globalThis.location = { hash: "#/view/v1" };
 /* The scripted service. A view is a list of panels (or notebook cells) by id. Every compose run is held until the test answers it:
    `calls` is every run the page sent, in order, and `answer(call, status)` settles one (200 with a one-row table, or 429 with Retry-After 1). */
 const SOURCES = ["s1", "s2", "s3", "s4", "s5", "s6", "s7"];
-const READS = ["r1", "r2", "r3", "r4", "get_alert_history"];
+const READS = ["r1", "r2", "r3", "r4", "get_alert_history", "get_pg_index_candidates"];
 let view = null;
 const calls = [];
 let autoAnswer = false;
@@ -380,6 +380,14 @@ const out = {};
   const exportButton = all(main).find((n) => n.tag === "button" && n.textContent === "Export CSV");
   if (exportButton) { exportButton.fire("click"); await flush(); }
   out.alertHistoryViewCsv = !exportButton ? ["no Export CSV button"] : !downloads.length ? ["no download"] : (await downloads[downloads.length - 1].text()).replace(/^\uFEFF/, "").split(/\r?\n/).filter((l) => l.length);
+}
+
+/* #12989: a saved view's cell of the index candidates read, answered with no candidate. */
+{
+  const main = await open(dashboard([rpanel("get_pg_index_candidates", { columns: [{ key: "rank", label: "Rank" }], rowsKey: "candidates" })]));
+  calls[0].resolve(reply(200, { status: "empty", message: "Not read clean: qualstats (see sources).", sources: [{ name: "qualstats", state: "not_collected", reason: "Reason A." }], warnings: [], candidates: [] }));
+  await flush();
+  out.noCandidateCell = stripsOf(main).map((s) => s.text).join(" ");
 }
 
 console.log(JSON.stringify(out));

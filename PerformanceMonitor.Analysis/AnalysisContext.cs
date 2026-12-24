@@ -869,6 +869,17 @@ public sealed class WindowCoverage
     };
 
     /// <summary>
+    /// Why a pass with no finding is not an all-clear (#12948): it observed too little of its window, or it could not read some
+    /// facts (<paramref name="collectionCaveat"/>). Null when neither holds.
+    /// </summary>
+    public static string? NotAllClearNote(WindowCoverage? coverage, string? collectionCaveat) =>
+        CollectionCaveats.Compose(
+            coverage is { IsPartial: true }
+                ? $"PARTIAL COVERAGE: {coverage.Describe()}. The unobserved stretch could have held anything, and nothing here speaks for it."
+                : null,
+            collectionCaveat);
+
+    /// <summary>
     /// The <see cref="FactKey"/> context fact: Value is the observed fraction and the metadata carries the numbers behind the
     /// hole. Built here so both SKUs emit the same shape.
     /// </summary>

@@ -44,7 +44,7 @@ public partial class NotificationRoutesWindow : Window
         if (dataService.IsReadOnly)
         {
             ActionButtonsPanel.Visibility = Visibility.Collapsed;
-            ReadOnlyBanner.Text = "Read-only connection: routes can be viewed but not changed here, and their destination URLs are not shown. " + ViewerReadOnlyException.HowToConnectAsAdmin;
+            ReadOnlyBanner.Text = "Read-only connection. Routes can't be changed and URLs are hidden. " + ViewerReadOnlyException.HowToConnectAsAdmin;
             ReadOnlyBanner.Visibility = Visibility.Visible;
         }
 
@@ -73,6 +73,20 @@ public partial class NotificationRoutesWindow : Window
             }
 
             ViewerNotificationRouteScope.Annotate(routes, _scopeInputs);
+
+            /* A failed read leaves the use null, which reads "use unknown". */
+            try
+            {
+                var use = await _dataService.GetNotificationRouteAgentUseAsync();
+                foreach (var route in routes)
+                {
+                    route.AgentUse = use.TryGetValue(route.RouteId, out var counts) ? counts : (0, 0);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+            }
+
             _routes.Clear();
             foreach (var route in routes.OrderByDescending(r => r.RouteId))
             {
@@ -94,49 +108,42 @@ public partial class NotificationRoutesWindow : Window
     private async void AddRoute_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new NotificationRouteEditDialog(_scopeInputs, null, null, _routes) { Owner = this, NobodyCanApprove = await NobodyCanApproveAsync() };
-        if (dialog.ShowDialog() != true)
+        dialog.Save = () => SaveRouteAsync(dialog, null);
+        if (dialog.ShowDialog() == true)
         {
-            return;
-        }
-
-        try
-        {
-            await SaveRouteAsync(dialog.Route, null);
             await LoadRoutesAsync();
-        }
-        catch (Exception ex)
-        {
-            ShowError("Could not save the route", ex);
         }
     }
 
     /// <summary>
     /// Saves a route with its webhook destinations sealed (#5366). The key is asked for only when a destination was typed; a
-    /// route that keeps its saved values needs none. A key notice is shown once.
+    /// route that keeps its saved values needs none. A key notice is shown once. Answers null when it saved, else the refusal.
     /// </summary>
-    private async Task SaveRouteAsync(NotificationRouteRow route, NotificationRouteRow? stored)
+    private async Task<string?> SaveRouteAsync(NotificationRouteEditDialog dialog, NotificationRouteRow? stored)
     {
+        var route = dialog.Route;
         var parent = await _dataService.GetNotificationAsync() ?? NotificationRow.Defaults();
         ViewerPasswordSealer? sealer = null;
         string? refusal = null;
         if (ViewerWebhookSealing.NeedsKey(route, stored))
         {
-            var key = await ViewerPasswordKey.GetSealKeyAsync(_dataService, this);
+            var key = await ViewerPasswordKey.GetSealKeyAsync(_dataService, dialog);
             sealer = key.Sealer;
             refusal = key.Refusal;
             if (key.Notice is { } notice)
             {
-                MessageBox.Show(notice, "Notification Routes", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(dialog, notice, "Notification Routes", MessageBoxButton.OK, MessageBoxImage.Information);
             }
         }
 
         try
         {
             await _dataService.SaveNotificationRouteSealedAsync(route, stored, parent, sealer, refusal, Environment.UserName, default);
+            return null;
         }
         catch (ViewerPasswordRefusedException ex)
         {
-            throw new InvalidOperationException(ex.Message, ex);
+            return ex.Message;
         }
     }
 
@@ -161,19 +168,10 @@ public partial class NotificationRoutesWindow : Window
         }
 
         var dialog = new NotificationRouteEditDialog(_scopeInputs, selected, _dataService, _routes) { Owner = this, NobodyCanApprove = await NobodyCanApproveAsync() };
-        if (dialog.ShowDialog() != true)
+        dialog.Save = () => SaveRouteAsync(dialog, selected);
+        if (dialog.ShowDialog() == true)
         {
-            return;
-        }
-
-        try
-        {
-            await SaveRouteAsync(dialog.Route, selected);
             await LoadRoutesAsync();
-        }
-        catch (Exception ex)
-        {
-            ShowError("Could not update the route", ex);
         }
     }
 

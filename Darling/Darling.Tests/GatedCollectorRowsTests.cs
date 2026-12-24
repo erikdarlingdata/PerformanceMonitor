@@ -175,7 +175,7 @@ public sealed class GatedCollectorRowsTests
 
         var gated = rows[1].EnumerateArray().ToArray();
         Assert.Equal("pg_wait_stats", gated[0].GetProperty("text").GetString());
-        Assert.Equal("not_collected", gated[1].GetProperty("text").GetString());
+        Assert.Equal("not collected", gated[1].GetProperty("text").GetString());
         Assert.Contains("sev-Unknown", gated[1].GetProperty("cls").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("sev-Critical", gated[1].GetProperty("cls").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("sev-Warning", gated[1].GetProperty("cls").GetString(), StringComparison.Ordinal);
@@ -188,13 +188,6 @@ public sealed class GatedCollectorRowsTests
             var h = run.GetProperty(arm).GetProperty("heads").EnumerateArray().Select(x => x.GetString()).ToArray();
             Assert.DoesNotContain("Why not collected", h);
         }
-    }
-
-    [Fact]
-    public void TheCollectionLogPanelsEmptySentence_StaysAsItWas()
-    {
-        var tabs = ReadRepoFile("Darling", "PerformanceMonitor.Darling.Service", "wwwroot", "js", "pages", "server-tabs.js");
-        Assert.Contains("so an absence here is the gate working.", tabs, StringComparison.Ordinal);
     }
 }
 

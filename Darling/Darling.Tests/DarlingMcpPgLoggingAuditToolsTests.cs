@@ -444,7 +444,7 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
         foreach (var facet in new[] { FacetOf(audit, "log_temp_files"), FacetOf(audit, "log_checkpoints") })
         {
             Assert.Equal(DarlingPgLoggingAudit.Unknown, facet.Verdict);
-            Assert.Contains("IS in the stored snapshot", facet.CostNote, StringComparison.Ordinal);
+            Assert.Contains("is in the stored snapshot", facet.CostNote, StringComparison.Ordinal);
             Assert.Contains("'" + facet.Value + "'", facet.CostNote, StringComparison.Ordinal);
             Assert.DoesNotContain("not in the stored snapshot", facet.CostNote, StringComparison.Ordinal);
             Assert.Contains("could not read", facet.Remedy, StringComparison.Ordinal);
@@ -467,8 +467,8 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
         var audit = DarlingPgLoggingAudit.Audit(rows);
         var pending = FacetOf(audit, "log_lock_waits");
         Assert.True(pending.PendingRestart);
-        Assert.Contains("pending_restart is TRUE", pending.RestartNote, StringComparison.Ordinal);
-        Assert.Contains("RUNNING one", pending.RestartNote, StringComparison.Ordinal);
+        Assert.Contains("pending_restart is true", pending.RestartNote, StringComparison.Ordinal);
+        Assert.Contains("running one", pending.RestartNote, StringComparison.Ordinal);
         Assert.Contains("does not carry the file's value", pending.RestartNote, StringComparison.Ordinal);
 
         var plain = FacetOf(audit, "log_checkpoints");
@@ -526,7 +526,7 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
             Assert.StartsWith("Set " + facet.Setting + " = ", facet.Remedy, StringComparison.Ordinal);
             Assert.Contains("parameter group", facet.Remedy, StringComparison.Ordinal);
             Assert.Contains("ALTER SYSTEM is refused", facet.Remedy, StringComparison.Ordinal);
-            Assert.Contains("WITHOUT a reboot", facet.Remedy, StringComparison.Ordinal);
+            Assert.Contains("without a reboot", facet.Remedy, StringComparison.Ordinal);
             Assert.DoesNotContain("pg_reload_conf", facet.Remedy, StringComparison.Ordinal);
         }
 
@@ -553,7 +553,7 @@ public sealed class DarlingMcpPgLoggingAuditToolsTests
 
         var forcedStatic = FacetOf(audit, "log_checkpoints");
         Assert.Equal("restart", forcedStatic.ChangeNeeds);
-        Assert.Contains("RESTART", forcedStatic.Remedy, StringComparison.Ordinal);
+        Assert.Contains("Then restart", forcedStatic.Remedy, StringComparison.Ordinal);
 
         var plain = FacetOf(audit, "log_lock_waits");
         Assert.Equal("reload", plain.ChangeNeeds);

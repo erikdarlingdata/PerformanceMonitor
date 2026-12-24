@@ -23,9 +23,9 @@ public sealed class ViewerPgConnectionStatsTests
     {
         var points = new[] { Point(1.5) };
 
-        var states = PgDisplay.ConnectionStateLines(points, PgDisplay.UsableCeiling(Ceiling(0), End));
+        var states = PgDisplay.ConnectionStateLines(points);
 
-        Assert.Equal(97, states.Single(l => l.Label == "Usable ceiling").Values[0]);
+        Assert.Equal("Usable ceiling: 97 connections.", PgDisplay.UsableCeilingNote(PgDisplay.UsableCeiling(Ceiling(0), End)));
         Assert.Equal(6, states.Single(l => l.Label == "Idle").Values[0]);
         Assert.Equal(1.5, PgDisplay.ConnectionRateLines(points)[0].Values[0]);
     }
@@ -37,7 +37,7 @@ public sealed class ViewerPgConnectionStatsTests
 
         Assert.Null(PgDisplay.UsableCeiling(null, End));
         Assert.Null(PgDisplay.UsableCeiling(Ceiling(DarlingPgConnectionStatsReader.CeilingFreshDays + 1), End));
-        Assert.DoesNotContain(PgDisplay.ConnectionStateLines(points, null), l => l.Label == "Usable ceiling");
+        Assert.Equal("", PgDisplay.UsableCeilingNote(null));
         Assert.Empty(PgDisplay.ConnectionRateLines(points));
     }
 

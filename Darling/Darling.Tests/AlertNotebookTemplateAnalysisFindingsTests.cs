@@ -135,6 +135,24 @@ public sealed class AlertNotebookTemplateAnalysisFindingsTests
     }
 
     [Fact]
+    public void FoundFinding_SummaryCell_ShowsAJsonStoryAsThreeLiteralParts()
+    {
+        var finding = SampleFinding();
+        finding.StoryText = FactAdvice.SerializeForStoryText(new AdviceBlock(
+            "CPU is 4\u00D7 the baseline", "The server's [docs](https://example.invalid/x) query ran.", "Set `MAXDOP` to 4."));
+        var cells = InvokeAnalysisFindingTemplate(ContextFor(finding, missing: false));
+
+        var text = (string)cells.OfType<JsonObject>().Single(c => (string?)c["type"] == "markdown")["text"]!;
+
+        Assert.Contains("```text\nCPU is 4\u00D7 the baseline\n```", text, StringComparison.Ordinal);
+        Assert.Contains("```text\nThe server's [docs](https://example.invalid/x) query ran.\n```", text, StringComparison.Ordinal);
+        Assert.Contains("```text\nSet `MAXDOP` to 4.\n```", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("{\"h\":", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("\\u00", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("example.invalid", OutsideCode(text), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void FoundFinding_SummaryCell_NamesTheCategoryInPlainWords()
     {
         var finding = SampleFinding();

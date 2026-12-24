@@ -10,6 +10,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using PerformanceMonitor.Darling.Viewer;
+using PerformanceMonitor.Ui;
 using Xunit;
 
 namespace Darling.Tests;
@@ -41,7 +42,7 @@ public sealed class CollectorScheduleFilterTests
             _ = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             /* Npgsql opens no connection until a query runs; the window is not shown, so Loaded never fires and nothing reads the store. */
             var viewer = new ViewerDataService("Host=127.0.0.1;Port=1;Username=u;Database=d");
-            var window = new CollectorScheduleEditorWindow(viewer, new List<DarlingServer>());
+            var window = new CollectorScheduleEditorWindow(viewer, new List<DarlingServer>()) { AskLeave = () => MessageBoxResult.No };
             try
             {
                 body(window);

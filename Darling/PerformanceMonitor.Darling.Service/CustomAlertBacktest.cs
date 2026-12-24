@@ -8,7 +8,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -310,9 +309,11 @@ public static class CustomAlertBacktest
         int maxQueries,
         TimeSpan maxElapsed,
         CancellationToken cancellationToken,
-        SampleSet? sampleSet = null)
+        SampleSet? sampleSet = null,
+        TimeProvider? clock = null)
     {
-        var watch = Stopwatch.StartNew();
+        clock ??= TimeProvider.System;
+        var started = clock.GetTimestamp();
         using var timeCap = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeCap.CancelAfter(maxElapsed);
 
@@ -346,7 +347,7 @@ public static class CustomAlertBacktest
                 break;
             }
 
-            if (watch.Elapsed >= maxElapsed)
+            if (clock.GetElapsedTime(started) >= maxElapsed)
             {
                 stop = StopCap.Time;
                 break;
@@ -354,13 +355,13 @@ public static class CustomAlertBacktest
 
             var count = Math.Min(Math.Min(runLength[pick], server.Steps.Count - first), maxQueries - queries);
             cursor[pick] = first + count;
-            var visitStarted = watch.Elapsed;
+            var visitStarted = clock.GetElapsedTime(started);
             IReadOnlyDictionary<int, double?>? answered = null;
             if (sampleSet is not null && count > 1 && !setFailed.Contains(server))
             {
                 try
                 {
-                    answered = await sampleSet(server.Target, server.Steps.Skip(first).Take(count).ToArray(), maxElapsed - watch.Elapsed, timeCap.Token);
+                    answered = await sampleSet(server.Target, server.Steps.Skip(first).Take(count).ToArray(), maxElapsed - clock.GetElapsedTime(started), timeCap.Token);
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeCap.IsCancellationRequested)
                 {
@@ -391,7 +392,7 @@ public static class CustomAlertBacktest
                 }
                 else
                 {
-                    if (j > 0 && watch.Elapsed >= maxElapsed)
+                    if (j > 0 && clock.GetElapsedTime(started) >= maxElapsed)
                     {
                         stop = StopCap.Time;
                         break;
@@ -427,14 +428,13 @@ public static class CustomAlertBacktest
                 // the next set is sized by what this visit cost per step, against the time the cap has left.
                 runLength[pick] = setFailed.Contains(server)
                     ? 1
-                    : count > 1 ? NextSetSteps(TimeSpan.FromTicks((watch.Elapsed - visitStarted).Ticks / count), maxElapsed - watch.Elapsed) : runLength[pick];
+                    : count > 1 ? NextSetSteps((clock.GetElapsedTime(started) - visitStarted) / count, maxElapsed - clock.GetElapsedTime(started)) : runLength[pick];
             }
         }
 
-        watch.Stop();
         DateTime? stoppedAt = stop == StopCap.None
             ? null
             : servers.Select(s => s.NextStep).Where(t => t is not null).Min();
-        return new Run(servers, stop, stoppedAt, queries, watch.ElapsedMilliseconds);
+        return new Run(servers, stop, stoppedAt, queries, (long)clock.GetElapsedTime(started).TotalMilliseconds);
     }
 }

@@ -113,6 +113,9 @@ public partial class ViewerServerTab
         return EngineGapState(serverName, engineEdition, engineKind, collectorName, rowCount, awsRdsKind, note is not null, note, sqlMajorVersion);
     }
 
+    /// <summary>The sentence for a server with no collection at all (#12900).</summary>
+    internal static string NothingCollectedNote(string serverName) => $"Nothing has been collected from {serverName} yet.";
+
     /// <summary>
     /// <see cref="EngineGapStateFromRuns"/> for one server. It reads <c>collection_log</c> only when
     /// <see cref="NeedsCollectorRunRead"/> says, and not for a collector in <paramref name="collectorsSeenToRun"/>, to which it
@@ -132,12 +135,14 @@ public partial class ViewerServerTab
         DateTime? serviceStartedUtc = null;
         var needsRead = NeedsCollectorRunRead(serverName, engineEdition, engineKind, collectorName, rowCount, awsRdsKind, sqlMajorVersion);
         var seenToRun = collectorsSeenToRun?.Contains(collectorName) == true;
+        var lastRunRead = false;
 
         if (!seenToRun && needsRead)
         {
             try
             {
                 (collectorLastRunUtc, serverLastCollectedUtc, serverFirstCollectedUtc) = await readLastRun(serverId, collectorName);
+                lastRunRead = true;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -183,6 +188,14 @@ public partial class ViewerServerTab
             {
                 outcomeNote = null;
             }
+        }
+
+        /* #12900: a read that answered with no collection at all for the server: nothing here is an all-clear. A named skip says
+           more, and a failed read says nothing. */
+        if (lastRunRead && serverLastCollectedUtc is null && outcomeNote is null)
+        {
+            return EngineGapState(serverName, engineEdition, engineKind, collectorName, rowCount, awsRdsKind, collectorNeverRan: true,
+                neverRanNote: NothingCollectedNote(serverName), sqlMajorVersion);
         }
 
         return EngineGapStateFromRuns(
@@ -250,46 +263,117 @@ public partial class ViewerServerTab
             () => _dataService.GetServiceStartedAsync(), _server.SqlMajorVersion ?? 0);
 
     /// <summary>
+    /// For a grid whose only message is its empty text (#12805): with no rows it says the gap note in place of
+    /// <paramref name="ownText"/>. A grid with rows reads nothing.
+    /// </summary>
+    private Task ShowGridNoteAsync(DataGrid grid, string collectorName, int rowCount, string ownText) =>
+        ShowGridNoteAsync(grid, rowCount, ownText, () => EngineGapStateAsync(collectorName, 0));
+
+    internal static async Task ShowGridNoteAsync(
+        DataGrid grid, int rowCount, string ownText, Func<Task<(string Text, Visibility Visibility)>> readGap)
+    {
+        if (rowCount > 0)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetText(grid, ownText);
+            return;
+        }
+
+        var (text, visibility) = await readGap();
+
+        /* A newer read may have filled the grid meanwhile. */
+        if (grid.Items.Count > 0)
+        {
+            return;
+        }
+
+        PerformanceMonitor.Ui.EmptyState.SetText(grid, visibility == Visibility.Visible ? text : ownText);
+        PerformanceMonitor.Ui.EmptyState.Show(grid, true);
+    }
+
+    /// <summary>
+    /// Why an empty surface over a range is not an all-clear (#12948), or null when it is one: the engine gap or named skip first,
+    /// then the judge's sentence. <paramref name="orCollectorName"/> is a second collector whose rows the surface also shows.
+    /// </summary>
+    private async Task<string?> EmptyRangeNoteAsync(string collectorName, DateTime startUtc, DateTime endUtc, string? orCollectorName = null)
+    {
+        var (text, visibility) = await EngineGapStateAsync(collectorName, 0);
+        return visibility == Visibility.Visible ? text : await UnwatchedSentenceAsync(collectorName, startUtc, endUtc, orCollectorName);
+    }
+
+    /// <summary><see cref="EmptyRangeNoteAsync"/> for a grid that may have read a rollup, see <see cref="ViewerDataService.EmptyRangeClaimAsync"/>.</summary>
+    private async Task<string?> EmptyRoutedRangeNoteAsync(string collectorName, DateTime startUtc, DateTime endUtc, bool readRaw)
+    {
+        var (text, visibility) = await EngineGapStateAsync(collectorName, 0);
+        return visibility == Visibility.Visible ? text
+            : await _dataService.EmptyRangeClaimAsync(_server.ServerId, collectorName, startUtc, endUtc, readRaw);
+    }
+
+    /// <summary><see cref="EmptyRangeNoteAsync"/> for a surface of a capture-session collector, which can also have lost events (#13066).</summary>
+    private async Task<string?> EmptyCaptureNoteAsync(string collectorName, string ownText, DateTime startUtc, DateTime endUtc, string? orCollectorName = null)
+    {
+        var (text, visibility) = await EngineGapStateAsync(collectorName, 0);
+        return visibility == Visibility.Visible ? text : await UnwatchedOrLossAsync(collectorName, ownText, startUtc, endUtc, orCollectorName);
+    }
+
+    /// <summary><see cref="UnwatchedSentenceAsync"/>, then the collector's lost events (#13066).</summary>
+    private Task<string?> UnwatchedOrLossAsync(string collectorName, string ownText, DateTime startUtc, DateTime endUtc, string? orCollectorName = null) =>
+        _dataService.UnwatchedOrLossAsync(_server.ServerId, collectorName, orCollectorName, ownText, startUtc, endUtc, BannerTime);
+
+    /// <summary>The judge's sentence for an empty range that was not watched to its end, in the tab's display zone, or null (#12948).</summary>
+    private async Task<string?> UnwatchedSentenceAsync(string collectorName, DateTime startUtc, DateTime endUtc, string? orCollectorName = null) =>
+        (await _dataService.JudgeWatchedRangeAsync(_server.ServerId, collectorName, orCollectorName, startUtc, endUtc, BannerTime)).Sentence;
+
+    /// <summary>
     /// Fills a surface's message element once its data is bound, with what <see cref="EngineGapStateFromRuns"/> says.
     /// </summary>
     /// <param name="keepsOwnEmptyText">Whether the element has its own words for an empty surface with no note
     /// (the Trace Flags grid: "No trace flags are enabled"). The note's sentence replaces them where it applies.</param>
     private async Task ShowEngineGapAsync(TextBlock message, string collectorName, int rowCount, bool keepsOwnEmptyText = false)
     {
-        var (text, visibility) = await EngineGapStateAsync(collectorName, rowCount);
-
         if (!keepsOwnEmptyText)
         {
-            message.Text = text;
+            var (text, visibility) = await EngineGapStateAsync(collectorName, rowCount);
+            PerformanceMonitor.Ui.EmptyState.SetMessage(message, text);
             message.Visibility = visibility;
             return;
         }
 
-        if (!_ownNoDataText.ContainsKey(message))
-        {
-            _ownNoDataText[message] = message.Text;
-        }
+        await SetOwnNoDataTextAsync(message, collectorName, rowCount, range: null);
+        message.Visibility = rowCount == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
 
-        var gapShows = visibility == Visibility.Visible;
-        message.Text = gapShows ? text : _ownNoDataText[message];
-        message.Visibility = gapShows || rowCount == 0 ? Visibility.Visible : Visibility.Collapsed;
+    /// <summary>
+    /// <see cref="ShowEngineGapAsync"/> for an event grid read over a range: an empty one says so in its own words only when the
+    /// range was watched to its end (#12948).
+    /// </summary>
+    private async Task ShowEmptyRangeAsync(TextBlock message, string collectorName, int rowCount, DateTime startUtc, DateTime endUtc)
+    {
+        await SetOwnNoDataTextAsync(message, collectorName, rowCount, (startUtc, endUtc));
+        message.Visibility = rowCount == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>The words each change grid's empty-state element started with, so a note that stops applying hands them back.</summary>
     private readonly Dictionary<TextBlock, string> _ownNoDataText = [];
 
     /// <summary>
-    /// For an empty-state element that keeps its own words and its own visibility (the change grids): the note's sentence where
-    /// <see cref="EngineGapStateFromRuns"/> shows one, and the element's own words otherwise.
+    /// For an empty-state element that keeps its own words and its own visibility: the note's sentence where
+    /// <see cref="EngineGapStateFromRuns"/> or, over a <paramref name="range"/>, the judge gives one, and the element's own words otherwise.
     /// </summary>
-    private async Task SetChangesNoDataTextAsync(TextBlock message, string collectorName, int rowCount)
+    private async Task SetOwnNoDataTextAsync(TextBlock message, string collectorName, int rowCount, (DateTime StartUtc, DateTime EndUtc)? range)
     {
-        if (!_ownNoDataText.ContainsKey(message))
+        if (!_ownNoDataText.TryGetValue(message, out var ownText))
         {
-            _ownNoDataText[message] = message.Text;
+            ownText = message.Text;
+            _ownNoDataText[message] = ownText;
+        }
+
+        if (range is { } asked && rowCount == 0)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetMessage(message, await EmptyRangeNoteAsync(collectorName, asked.StartUtc, asked.EndUtc) ?? ownText);
+            return;
         }
 
         var (text, visibility) = await EngineGapStateAsync(collectorName, rowCount);
-        message.Text = visibility == Visibility.Visible ? text : _ownNoDataText[message];
+        PerformanceMonitor.Ui.EmptyState.SetMessage(message, visibility == Visibility.Visible ? text : ownText);
     }
 }

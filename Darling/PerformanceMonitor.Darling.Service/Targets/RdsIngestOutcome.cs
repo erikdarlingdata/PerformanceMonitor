@@ -67,6 +67,13 @@ public readonly record struct RdsIngestOutcome(
             filesSkipped, resumeFileMissing, ErrorVerbosityReread: errorVerbosityReread,
             SlowStatementsDropped: slowStatementsDropped, CsvDiscards: csvDiscards, UnreadablePlans: unreadablePlans);
 
+    /* #12851: what a failed cycle hands to the next one. StoreMs (a time), and SourceReached, ResumeFileMissing,
+       ErrorVerbosityReread and ReadGapNote (the state of one read) stay behind. */
+    internal RdsIngestOutcome CountsOnly()
+        => new(
+            Rows, false, ForeignZoneLines, CsvRecordsDiscarded, ForgedCaptures, RaiseShapedSkipped, FilesSkipped,
+            SlowStatementsDropped: SlowStatementsDropped, CsvDiscards: CsvDiscards, UnreadablePlans: UnreadablePlans);
+
     /// <summary>
     /// This cycle's outcome after another read pass (#4708): counts add, the source was reached if either pass reached it,
     /// and a missing resume file or a read in the other verbosity format (#12078) on any pass stays reported.

@@ -43,10 +43,11 @@ public static class KnownPatternsEditorModel
     /// <summary>
     /// Builds the input a Save sends. Returns null and sets <paramref name="input"/> when the form is acceptable; otherwise returns the
     /// text to show the operator. Blank time of day, window and expiry mean "none", "the shared default" and "never".
+    /// The expiry is typed in <paramref name="expiryZone"/> (the display zone by default, #12805) and stored as UTC.
     /// </summary>
     public static string? TryBuild(
         int? serverId, string? metricName, string? timeOfDayText, string? timeZone, string? windowText,
-        string? note, string? expiresText, out KnownPatternInput? input)
+        string? note, string? expiresText, out KnownPatternInput? input, TimeZoneInfo? expiryZone = null)
     {
         input = null;
 
@@ -75,13 +76,14 @@ public static class KnownPatternsEditorModel
         DateTime? expires = null;
         if (!string.IsNullOrWhiteSpace(expiresText))
         {
-            if (!DateTime.TryParseExact(expiresText.Trim(), ExpiryFormats, CultureInfo.InvariantCulture,
-                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
+            var zone = expiryZone ?? ViewerTimeHelper.FleetWideZone();
+            if (!DateTime.TryParseExact(expiresText.Trim(), ExpiryFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)
+                || zone.IsInvalidTime(parsed))
             {
-                return $"The expiry '{expiresText.Trim()}' is not a date. Use UTC as yyyy-MM-dd or yyyy-MM-dd HH:mm, or leave it empty for no expiry.";
+                return $"The expiry '{expiresText.Trim()}' is not a date. Use local time as yyyy-MM-dd or yyyy-MM-dd HH:mm, or leave it empty for no expiry.";
             }
 
-            expires = DateTime.SpecifyKind(parsed, DateTimeKind.Utc);
+            expires = TimeZoneInfo.ConvertTimeToUtc(parsed, zone);
         }
 
         var built = new KnownPatternInput(serverId, metricName, timeOfDay, timeZone, window, note, expires);
@@ -141,6 +143,9 @@ public sealed class KnownPatternRow
     public DateTime ExpiresSortUtc => Entry.ExpiresAtUtc ?? DateTime.MaxValue;
 
     public string ExpiresDisplay => Entry.ExpiresAtUtc is { } at
-        ? at.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) + " UTC"
+        ? ViewerTimeHelper.FormatFleetWide(at, "yyyy-MM-dd HH:mm")
         : "Never";
+
+    /// <summary>"Expired" once the expiry has passed, else "Active", the web page's two words (#12805).</summary>
+    public string Status => Entry.ExpiresAtUtc is { } at && at <= DateTime.UtcNow ? "Expired" : "Active";
 }

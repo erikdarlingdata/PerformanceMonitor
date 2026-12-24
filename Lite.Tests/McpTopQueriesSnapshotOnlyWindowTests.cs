@@ -66,6 +66,7 @@ public sealed class McpTopQueriesSnapshotOnlyWindowTests : IClassFixture<SharedD
         await SeedAsync(now.AddMinutes(-70), "0xFIRST2", 0, 0, 0);
         await SeedAsync(now.AddMinutes(-20), "0xFIRST3", 0, 0, 0);
         await SeedAsync(measuredAt, "0xBUSY", 40, 8_000_000, 9_000_000);
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, "TestServer", "query_stats", 5);
 
         var json = await McpQueryTools.GetTopQueriesByCpu(
             new LocalDataService(_duckDb), _serverManager, "TestServer", hours_back: 4);
@@ -75,6 +76,7 @@ public sealed class McpTopQueriesSnapshotOnlyWindowTests : IClassFixture<SharedD
         var message = doc.RootElement.GetProperty("message").GetString();
         Assert.DoesNotContain("No query stats available", message, StringComparison.Ordinal);
         Assert.Contains("none carries a measured delta", message, StringComparison.Ordinal);
+        Assert.Contains("This is not a collection gap", message, StringComparison.Ordinal);
         var hints = doc.RootElement.GetProperty("hints");
         Assert.Equal(4, hints.GetProperty("snapshots_in_window").GetInt64());
         Assert.Equal(0, hints.GetProperty("snapshots_with_measured_delta").GetInt64());
@@ -84,6 +86,22 @@ public sealed class McpTopQueriesSnapshotOnlyWindowTests : IClassFixture<SharedD
             new LocalDataService(_duckDb), _serverManager, "TestServer",
             hours_back: hints.GetProperty("suggested_hours_back").GetInt32() + 1)).RootElement;
         Assert.Equal("0xBUSY", wider.GetProperty("queries").EnumerateArray().Single().GetProperty("query_hash").GetString());
+    }
+
+    /// <summary>#12948: the collector ran in the last hour only, so its idle snapshots cannot deny a gap in the hours before.</summary>
+    [Fact]
+    public async Task SnapshotsInAPartlyWatchedWindow_DoNotDenyAGap()
+    {
+        await SeedAsync(DateTime.UtcNow.AddMinutes(-20), "0xFIRST1", 0, 0, 0);
+        await WatchedRuns.SeedAsync(_duckDb, _serverId, "TestServer", "query_stats", 1);
+
+        using var doc = JsonDocument.Parse(await McpQueryTools.GetTopQueriesByCpu(
+            new LocalDataService(_duckDb), _serverManager, "TestServer", hours_back: 4));
+
+        var message = doc.RootElement.GetProperty("message").GetString();
+        Assert.Contains("none carries a measured delta", message, StringComparison.Ordinal);
+        Assert.DoesNotContain("not a collection gap", message, StringComparison.Ordinal);
+        Assert.Equal("partly_watched", doc.RootElement.GetProperty("hints").GetProperty("window_state").GetString());
     }
 
     [Fact]

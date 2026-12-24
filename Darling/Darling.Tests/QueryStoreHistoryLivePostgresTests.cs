@@ -97,8 +97,68 @@ public sealed class QueryStoreHistoryLivePostgresTests
             Assert.True(root.GetProperty("window_truncated").GetBoolean());
             Assert.Equal(Anchor.AddMinutes(1).ToString("yyyy-MM-dd'T'HH:mm", CultureInfo.InvariantCulture), root.GetProperty("effective_start").GetString()![..16]);
 
+            /* #12948: the collector ran over the part that holds rows. Without a run nothing was watched, and the miss is unavailable. */
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_store", Anchor, End, ct);
             Assert.Equal("empty", StatusOf(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(
                 postgres, Db, 9999, ServerName, hours_back: 24, as_of: End.ToString("o", CultureInfo.InvariantCulture), cancellationToken: ct)));
+
+            bodySucceeded = true;
+        }
+        finally
+        {
+            await LiveStoreCleanup.RunAsync(cs!, bodySucceeded, async (cleanup, cleanupCt) =>
+                await DeleteRowsAsync(cleanup, cleanupCt));
+        }
+    }
+
+    /// <summary>#12805: detail=snapshots keeps each snapshot of an interval as its own row, newest first, and a cut reply continues at the offset it names.
+    /// The default reply is the plans one.</summary>
+    [Fact]
+    public async Task TheSnapshots_AreNotFolded_PageByTheCutNotesOffset_AndTheDefaultReplyIsThePlansOne()
+    {
+        var cs = ConnectionString;
+        Assert.SkipWhen(string.IsNullOrEmpty(cs), "Set DARLING_TEST_PG to a Postgres connection string to run the live history test.");
+        var ct = TestContext.Current.CancellationToken;
+
+        await using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await PgMigrations.MigrateAsync(connection, ct);
+        await DeleteRowsAsync(connection, ct);
+        await using var postgres = NpgsqlDataSource.Create(cs!);
+
+        var bodySucceeded = false;
+        try
+        {
+            await RegisterServerAsync(connection, ct);
+            var interval = Anchor.AddMinutes(-30);
+            for (var i = 1; i <= 5; i++)
+                await InsertAsync(connection, Anchor.AddMinutes(i), 4242, 7, 1, interval, i * 10, 100_000, 40_000, ct);
+            var asOf = End.ToString("o", CultureInfo.InvariantCulture);
+
+            var byDefault = await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(postgres, Db, 4242, ServerName, 24, asOf, cancellationToken: ct);
+            Assert.Equal(byDefault, await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(postgres, Db, 4242, ServerName, 24, asOf, "plans", cancellationToken: ct));
+            using (var plans = JsonDocument.Parse(byDefault))
+            {
+                Assert.Single(plans.RootElement.GetProperty("plans").EnumerateArray());
+                Assert.False(plans.RootElement.TryGetProperty("snapshots", out _));
+            }
+
+            var executions = new System.Collections.Generic.List<long>();
+            var offset = 0;
+            var cuts = 0;
+            for (var call = 0; call < 5 && executions.Count < 5; call++)
+            {
+                using var page = JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.ReadHistoryAsync(
+                    postgres, Db, 4242, ServerName, 24, asOf, "snapshots", 200, offset, responseByteBudget: 4000, ct));
+                var rows = page.RootElement.GetProperty("snapshots").EnumerateArray().Select(r => r.GetProperty("execution_count").GetInt64()).ToArray();
+                executions.AddRange(rows);
+                if (!page.RootElement.TryGetProperty("budget_note", out var note)) break;
+                cuts++;
+                offset = int.Parse(System.Text.RegularExpressions.Regex.Match(note.GetString()!, @"offset (\d+)").Groups[1].Value, CultureInfo.InvariantCulture);
+            }
+
+            Assert.True(cuts > 0, "the small budget did not cut the reply");
+            Assert.Equal(new long[] { 50, 40, 30, 20, 10 }, executions);
 
             bodySucceeded = true;
         }
@@ -129,6 +189,8 @@ public sealed class QueryStoreHistoryLivePostgresTests
             await RegisterServerAsync(connection, ct);
             await InsertAsync(connection, Anchor.AddMinutes(1), 4242, 7, 1, Anchor, 5, 20_000, 10_000, ct);
 
+            /* #12948: the collector ran over the part that holds rows. Without a run nothing was watched, and the miss is unavailable. */
+            await WindowFloorLiveHarness.SeedWatchedAsync(connection, ServerName, "query_store", Anchor, End, ct);
             using var doc = JsonDocument.Parse(await DarlingMcpQueryStoreHistoryTools.GetQueryStoreQueryHistory(
                 postgres, Db, 9999, ServerName, hours_back: 24, as_of: End.ToString("o", CultureInfo.InvariantCulture), cancellationToken: ct));
             Assert.Equal("empty", doc.RootElement.GetProperty("status").GetString());
@@ -209,7 +271,7 @@ public sealed class QueryStoreHistoryLivePostgresTests
     /// <summary>
     /// #5300: Query Store keeps a plan's Regular and Aborted runs, and an availability group's replicas, in separate rows
     /// that share a collection time. The series draws ONE value per plan and instant, execution-weighted, and the plan table
-    /// folds the same rows the same way. A window under 24 hours never consults the interval table, so this reads raw.
+    /// folds the same rows the same way. The interval table does not answer a window under 24 hours that raw still holds, so this reads raw.
     /// </summary>
     [Fact]
     public async Task OutcomesAndReplicas_AtOneInstant_GiveOnePointPerPlan_ExecutionWeighted()
@@ -306,7 +368,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, $11, $12, FALSE, $13, $14)"
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, System.Threading.CancellationToken ct)
     {
         await using var cleanup = new NpgsqlCommand(
-            $"DELETE FROM query_store_stats WHERE server_id = {ServerId}; " +
+            $"DELETE FROM query_store_stats WHERE server_id = {ServerId}; DELETE FROM collection_log WHERE server_id = {ServerId}; " +
             $"DELETE FROM servers WHERE server_id = {ServerId};", connection);
         await cleanup.ExecuteNonQueryAsync(ct);
     }

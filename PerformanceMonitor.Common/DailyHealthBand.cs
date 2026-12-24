@@ -58,6 +58,10 @@ namespace PerformanceMonitor.Common
         /// <summary>True when any collection ran that day. When false the band is always <see cref="DailyHealthBand.NoData"/>.</summary>
         public bool HasData { get; init; }
 
+        /// <summary>True when too little of the window was watched for a Healthy band (#13018,
+        /// <see cref="DailySummaryWatch.TooShortForVerdict"/>). What was counted is real, so Warning and Critical stand.</summary>
+        public bool TooLittleWatched { get; init; }
+
         /// <summary>Deadlocks captured in the window. Banded as a RATE over <see cref="Window"/> through the
         /// card band's own tiers (#3525) — see <see cref="DailyHealthBandCalculator.Classify"/>.</summary>
         public long Deadlocks { get; init; }
@@ -69,6 +73,19 @@ namespace PerformanceMonitor.Common
         /// (see <see cref="ServerHealthMetrics.DeadlockWindow"/>).
         /// </summary>
         public TimeSpan Window { get; init; }
+
+        /// <summary>The watched time the blocking count covers (#13018, <see cref="DailySummaryWatch.BlockingWatched"/>), or null for all of
+        /// <see cref="Window"/>.</summary>
+        public TimeSpan? BlockingWatched { get; init; }
+
+        /// <summary><see cref="BlockingWatched"/> for the deadlock count.</summary>
+        public TimeSpan? DeadlocksWatched { get; init; }
+
+        /// <summary>The denominator of the blocking rate, for the band and its text.</summary>
+        internal TimeSpan BlockingRateWindow => BlockingWatched is { } watched && watched < Window ? watched : Window;
+
+        /// <summary>The denominator of the deadlock rate, for the band and its text.</summary>
+        internal TimeSpan DeadlockRateWindow => DeadlocksWatched is { } watched && watched < Window ? watched : Window;
 
         /// <summary>Collector runs that ended in ERROR in the window. Banded as a SHARE of
         /// <see cref="CollectionRuns"/> (#3539 A2): past the collector-health classifier's own 20% bar the
@@ -222,8 +239,9 @@ namespace PerformanceMonitor.Common
                its unrateable-window arm (a sub-hour or undeclared span) is exactly the fallback this
                classifier wants — a non-zero count reads Warning, a zero count (Unknown) stays out of the
                deadlock trigger entirely. */
-            var deadlockSeverity = ServerHealthClassifier.DeadlockSeverity(
-                signals.Deadlocks, signals.Window, t.DeadlockRates);
+            var deadlockSeverity = Worse(
+                ServerHealthClassifier.DeadlockSeverity(signals.Deadlocks, signals.DeadlockRateWindow, t.DeadlockRates),
+                ServerHealthClassifier.DeadlockSeverity(signals.Deadlocks, signals.Window, t.DeadlockRates));
 
             /* Blocking bands the same way (#3539 A2/A3): through the card band's own BlockingSeverity, over
                the same window, with the day's peak block as the wait arm. The count trigger this replaced
@@ -233,9 +251,12 @@ namespace PerformanceMonitor.Common
                the day cell, the card dot and the sweep one banding, and its unrateable arm (a sub-hour or
                undeclared span) is the fallback this classifier wants: a non-zero count reads Warning, a zero
                count (Unknown) stays out of the blocking trigger. */
-            var blockingSeverity = ServerHealthClassifier.BlockingSeverity(
-                signals.BlockingReports ?? signals.BlockingEvents, signals.PeakBlockWaitMs / 1000.0, signals.Window, t.BlockingBands,
-                signals.PeakSnapshotWaitMs.HasValue ? signals.PeakSnapshotWaitMs.Value / 1000.0 : null);
+            var blockingReports = signals.BlockingReports ?? signals.BlockingEvents;
+            var peakBlockSeconds = signals.PeakBlockWaitMs / 1000.0;
+            double? peakSnapshotSeconds = signals.PeakSnapshotWaitMs.HasValue ? signals.PeakSnapshotWaitMs.Value / 1000.0 : null;
+            HealthSeverity Blocking(TimeSpan window) => ServerHealthClassifier.BlockingSeverity(
+                blockingReports, peakBlockSeconds, window, t.BlockingBands, peakSnapshotSeconds);
+            var blockingSeverity = Worse(Blocking(signals.BlockingRateWindow), Blocking(signals.Window));
 
             var cpuSeverity = HighCpuSeverity(signals.HighCpuEvents, signals.Window, t);
             var collectionSeverity = CollectionErrorSeverity(signals.CollectionErrors, signals.CollectionRuns);
@@ -264,8 +285,12 @@ namespace PerformanceMonitor.Common
                 return DailyHealthBand.Warning;
             }
 
-            return DailyHealthBand.Healthy;
+            return signals.TooLittleWatched ? DailyHealthBand.NoData : DailyHealthBand.Healthy;
         }
+
+        /// <summary>A watched span under an hour gives no rate, so it reads Warning at most. A count that is Critical over the whole window
+        /// stays Critical (#13018).</summary>
+        private static HealthSeverity Worse(HealthSeverity a, HealthSeverity b) => a > b ? a : b;
 
         /// <summary>
         /// The high-CPU arm of the composite band (#3539 A2): hot samples against a bar that is the greater of an
@@ -359,7 +384,7 @@ namespace PerformanceMonitor.Common
                 return "No data collected.";
 
             var lines = BuildSignalLines(signals, peakBlockMs: 0);
-            return lines.Count == 0 ? "No issues detected." : string.Join(Environment.NewLine, lines);
+            return lines.Count == 0 ? QuietText(signals) : string.Join(Environment.NewLine, lines);
         }
 
         /// <summary>
@@ -374,8 +399,10 @@ namespace PerformanceMonitor.Common
         /// null for the sentence without a date.</param>
         /// <param name="signalSourcesPresent">How many of the <see cref="DailySummaryRetention.SignalSourceCount"/>
         /// signal sources still hold rows for the day, used in the past-horizon sentence.</param>
+        /// <param name="watch">What was watched of the day, whose sentence follows the signals of a partly watched one.</param>
         public static string Describe(
-            in DailyHealthSignals signals, DailySummaryDataState state, DateTime? retentionHorizon, int signalSourcesPresent = 0)
+            in DailyHealthSignals signals, DailySummaryDataState state, DateTime? retentionHorizon, int signalSourcesPresent = 0,
+            DailySummaryWatch? watch = null)
         {
             var horizon = retentionHorizon is DateTime h
                 ? " (" + h.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ")"
@@ -396,6 +423,8 @@ namespace PerformanceMonitor.Common
                        tooltip and the missing run record is a trailing disclosure, not a replacement. */
                     return Describe(signals) + Environment.NewLine
                         + "No collector run is recorded for this day; the counts are as read, but nothing records that the day was fully collected.";
+                case DailySummaryDataState.PartlyWatched when watch?.Sentence is { } sentence:
+                    return Describe(signals) + Environment.NewLine + sentence;
                 default:
                     return Describe(signals);
             }
@@ -413,8 +442,11 @@ namespace PerformanceMonitor.Common
                 return new[] { "No collection this day." };
 
             var lines = BuildSignalLines(signals, peakBlockMs);
-            return lines.Count == 0 ? new List<string> { "No issues detected." } : lines;
+            return lines.Count == 0 ? new List<string> { QuietText(signals) } : lines;
         }
+
+        private static string QuietText(in DailyHealthSignals signals) =>
+            signals.TooLittleWatched ? "Too little of this day was watched to call it healthy." : "No issues detected.";
 
         /// <summary>
         /// Which day-detail drill buttons to offer, in panel order. A day with no collection offers none. Top Queries is always
@@ -510,7 +542,7 @@ namespace PerformanceMonitor.Common
 
             var noun = signals.Deadlocks == 1 ? "deadlock" : "deadlocks";
             var line = signals.Deadlocks.ToString("N0", CultureInfo.InvariantCulture) + " " + noun;
-            var rate = ServerHealthClassifier.DeadlockRatePerHour(signals.Deadlocks, signals.Window);
+            var rate = ServerHealthClassifier.DeadlockRatePerHour(signals.Deadlocks, signals.DeadlockRateWindow);
             if (rate.HasValue)
                 line += " (" + RatePerHourText(rate.Value) + "/hr)";
             lines.Add(line);
@@ -550,7 +582,7 @@ namespace PerformanceMonitor.Common
             var line = count.ToString("N0", CultureInfo.InvariantCulture) + " " + noun;
 
             var qualifiers = new List<string>(2);
-            var rate = ServerHealthClassifier.BlockingRatePerHour(signals.BlockingReports ?? count, signals.Window);
+            var rate = ServerHealthClassifier.BlockingRatePerHour(signals.BlockingReports ?? count, signals.BlockingRateWindow);
             if (rate.HasValue)
                 qualifiers.Add(RatePerHourText(rate.Value)
                     + (signals.BlockingReports.HasValue ? " reports/hr" : " waits/hr"));

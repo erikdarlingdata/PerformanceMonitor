@@ -213,15 +213,16 @@ public static class ServerHardwareScope
     public static string RightSizedExplanation(decimal avgCpuPct, decimal p95CpuPct, int maxCpuPct, decimal grantUtilizationPct, double bufferPoolPct, bool azureSqlDatabase)
     {
         var target = azureSqlDatabase ? "database" : "server";
-        var cpu = avgCpuPct >= ProvisioningVerdict.IdleAvgCpuPercent
+        var moderate = avgCpuPct >= ProvisioningVerdict.IdleAvgCpuPercent;
+        var cpu = moderate
             ? string.Create(CultureInfo.CurrentCulture, $"CPU is moderately loaded (avg {avgCpuPct:N1}%, p95 {p95CpuPct:N1}%)")
             : maxCpuPct >= ProvisioningVerdict.IdleMaxCpuPercent
                 ? string.Create(CultureInfo.CurrentCulture, $"CPU averaged {avgCpuPct:N1}% (p95 {p95CpuPct:N1}%), but one sample reached {maxCpuPct:N0}%, so this {target} is not rated over-provisioned")
                 : string.Create(CultureInfo.CurrentCulture, $"CPU is lightly loaded (avg {avgCpuPct:N1}%, p95 {p95CpuPct:N1}%), but its memory grants peaked at {grantUtilizationPct:N0}% of their target (threshold: {ProvisioningVerdict.IdleGrantUtilizationPercent:N0}%), so this {target} is not rated over-provisioned");
         var memory = bufferPoolPct >= ProvisioningVerdict.WellUtilizedBufferPoolPercent
-            ? string.Create(CultureInfo.CurrentCulture, $"memory is well-utilized (buffer pool uses {bufferPoolPct:N0}% of {MemoryBasis(azureSqlDatabase)})")
-            : string.Create(CultureInfo.CurrentCulture, $"the buffer pool uses {bufferPoolPct:N0}% of {MemoryBasis(azureSqlDatabase)}");
-        return cpu + " and " + memory + ". No action needed.";
+            ? string.Create(CultureInfo.CurrentCulture, $"{(moderate ? "memory" : "Memory")} is well-utilized (buffer pool uses {bufferPoolPct:N0}% of {MemoryBasis(azureSqlDatabase)})")
+            : string.Create(CultureInfo.CurrentCulture, $"{(moderate ? "the" : "The")} buffer pool uses {bufferPoolPct:N0}% of {MemoryBasis(azureSqlDatabase)}");
+        return cpu + (moderate ? " and " : ". ") + memory + ". No action needed.";
     }
 
     /// <summary>
@@ -248,6 +249,13 @@ public static class ServerHardwareScope
     /// </summary>
     public static string WorkerThreadsText(int? currentWorkers, int maxWorkers) =>
         string.Create(CultureInfo.CurrentCulture, $"{(currentWorkers is int inUse ? inUse.ToString("N0", CultureInfo.CurrentCulture) : NotApplicable)} / {maxWorkers:N0}");
+
+    /// <summary>The card's workers figure, empty when no maximum is known (#12805), so the line leaves workers out.</summary>
+    public static string WorkerThreadsPart(int? currentWorkers, int maxWorkers) =>
+        maxWorkers > 0 ? WorkerThreadsText(currentWorkers, maxWorkers) : "";
+
+    /// <summary>The word after <see cref="WorkerThreadsPart"/>.</summary>
+    public static string WorkerThreadsUnit(int maxWorkers) => maxWorkers > 0 ? " workers, " : "";
 
     /// <summary>
     /// The tooltip on the FinOps health score when it has no CPU term: the 24-hour window held no CPU sample, so CPU is

@@ -92,9 +92,6 @@ public static class ObjectUsageWindowRead
     /// </summary>
     public static readonly string SqlThrough = WindowSql("s.collection_time", through: true);
 
-    /// <summary><see cref="SqlInCollectionIdOrder"/> cut off at $4, the twin of <see cref="SqlThrough"/>.</summary>
-    public static readonly string SqlInCollectionIdOrderThrough = WindowSql("s.collection_time,\n    s.collection_id", through: true);
-
     private static string WindowSql(string orderBy, bool through = false) => BaselineCte + $"""
 
 

@@ -56,6 +56,28 @@ internal static class SystemEventRowFormat
         utc is { } t ? ViewerTimeHelper.FormatForDisplay(t, "yyyy-MM-dd HH:mm:ss") : "";
 }
 
+/// <summary>One system_health snapshot row (system_health Entries sub-tab), the web table's columns.</summary>
+public sealed class SystemHealthEntryRow(SystemHealthRecord record)
+{
+    public string EventTimeLocal => SystemEventRowFormat.Local(record.EventTime);
+    public DateTime? EventTime => record.EventTime;
+    public long? SqlCpuUtilization => record.SqlCpuUtilization;
+    public long? SystemCpuUtilization => record.SystemCpuUtilization;
+    public long? NonYieldingTasksReported => record.NonYieldingTasksReported;
+    public long? LatchWarnings => record.LatchWarnings;
+    public long? SpinlockBackoffs => record.SpinlockBackoffs;
+    public string? SickSpinlockType => record.SickSpinlockType;
+    public long? BadPagesDetected => record.BadPagesDetected;
+    public long? BadPagesFixed => record.BadPagesFixed;
+    public long? IsAccessViolationOccurred => record.IsAccessViolationOccurred;
+    public long? TotalDumpRequests => record.TotalDumpRequests;
+    public long? PageFaults => record.PageFaults;
+
+    /// <summary>The grid's rows from the charts' oldest-first read, newest first.</summary>
+    public static List<SystemHealthEntryRow> NewestFirst(IEnumerable<SystemHealthRecord> records) =>
+        records.OrderByDescending(r => r.EventTime).Select(r => new SystemHealthEntryRow(r)).ToList();
+}
+
 /// <summary>One scheduler-monitor utilization sample (Scheduler Issues sub-tab), flagged the way sp_HealthParser flags this section: SQL CPU pinned, other-process CPU high, or memory utilization low.</summary>
 public sealed class SchedulerIssueRow(SchedulerIssueRecord record)
 {
@@ -136,12 +158,12 @@ public sealed class MemoryBrokerRow(MemoryBrokerRecord record)
     public long? PoolMetadataId => record.PoolMetadataId;
     public long? DeltaTime => record.DeltaTime;
     public long? MemoryRatio => record.MemoryRatio;
-    public long? NewTarget => record.NewTarget;
-    public long? Overall => record.Overall;
+    public decimal? NewTarget => MemoryBrokerRecord.PagesToMb(record.NewTarget);
+    public decimal? Overall => MemoryBrokerRecord.PagesToMb(record.Overall);
     public long? Rate => record.Rate;
-    public long? CurrentlyPredicated => record.CurrentlyPredicated;
-    public long? CurrentlyAllocated => record.CurrentlyAllocated;
-    public long? PreviouslyAllocated => record.PreviouslyAllocated;
+    public decimal? CurrentlyPredicated => MemoryBrokerRecord.PagesToMb(record.CurrentlyPredicated);
+    public decimal? CurrentlyAllocated => MemoryBrokerRecord.PagesToMb(record.CurrentlyAllocated);
+    public decimal? PreviouslyAllocated => MemoryBrokerRecord.PagesToMb(record.PreviouslyAllocated);
     public string? Broker => record.Broker;
     public string? Notification => record.Notification;
 }

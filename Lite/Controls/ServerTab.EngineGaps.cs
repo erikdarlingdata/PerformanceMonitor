@@ -25,6 +25,106 @@ public partial class ServerTab : UserControl
     /* The note the Running Jobs loader built from the shared skipped-collector wording, by collector name. */
     private readonly Dictionary<string, string> _skippedNotes = new(StringComparer.Ordinal);
 
+    /* #12900: true while the server has no successful run at all. Read once per refresh until it is false, then never again:
+       a server that has collected something cannot go back to never having done so. */
+    private bool _everCollected;
+    private bool _nothingCollected;
+
+    /* The note the panels last showed, so only a panel that still says it gets its own text back. */
+    private string? _nothingNoteShown;
+
+    /// <summary>The sentence every empty surface shows for a server nothing was ever collected from.</summary>
+    internal static string NothingCollectedNote(string serverName, bool isEnabled) =>
+        isEnabled
+            ? $"Nothing has been collected from {serverName} yet."
+            : $"Collection is off for {serverName}, and nothing was collected before.";
+
+    private string? NothingNote => _nothingCollected ? NothingCollectedNote(_server.DisplayName, _server.IsEnabled) : null;
+
+    /// <summary>Whether anything was ever collected from this tab's server. A failed read answers true, which makes no claim.</summary>
+    internal async System.Threading.Tasks.Task<bool> HasCollectedAsync()
+    {
+        await RefreshNothingCollectedAsync();
+        return !_nothingCollected;
+    }
+
+    private async System.Threading.Tasks.Task RefreshNothingCollectedAsync()
+    {
+        if (_everCollected)
+            return;
+
+        try
+        {
+            _everCollected = await System.Threading.Tasks.Task.Run(() => _dataService.HasCollectedAsync(_serverId));
+            _nothingCollected = !_everCollected;
+            if (_nothingCollected)
+                KeepOwnEmptyTexts();
+        }
+        catch (Exception) when (!ReadScope.IsCancelled)
+        {
+            /* A failed read makes no claim. */
+            _nothingCollected = false;
+        }
+    }
+
+    /// <summary>
+    /// After a tab's load: the panels with a fixed sentence say the nothing-collected note while it holds, and no banner names
+    /// a start of data there is none of.
+    /// </summary>
+    private void ApplyNothingCollectedNote()
+    {
+        var note = NothingNote;
+        if (note is null && _nothingNoteShown is null)
+            return;
+
+        foreach (var block in TextBlocksUnder(this))
+        {
+            if (block.Name.EndsWith("NoDataMessage", StringComparison.Ordinal))
+            {
+                /* The note stands in only for the panel's own text. Whatever else the loader wrote there (an engine gap, a skipped
+                   run, a failed read) says more, before and after something is collected. */
+                var ownText = block.Tag as string ?? "";
+                if (Says(block, _nothingNoteShown) || (note is not null && Says(block, ownText)))
+                    PerformanceMonitor.Ui.EmptyState.SetMessage(block, note ?? ownText);
+            }
+            else if (note is not null && block.Text.StartsWith("Showing since", StringComparison.Ordinal))
+            {
+                block.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        _nothingNoteShown = note;
+    }
+
+    /* A block holds a text as written (XAML) or as SetMessage shows it: shortened, collector names as words. */
+    private static bool Says(TextBlock block, string? text) =>
+        text is not null && (block.Text == text || block.Text == PerformanceMonitor.Ui.EmptyState.ShownText(text));
+
+    /* Runs before the tab's loaders write anything, so the Tag holds the panel's own text and not a note. */
+    private void KeepOwnEmptyTexts()
+    {
+        foreach (var block in TextBlocksUnder(this))
+        {
+            if (block.Tag is null && block.Name.EndsWith("NoDataMessage", StringComparison.Ordinal))
+                block.Tag = block.Text;
+        }
+    }
+
+    private static IEnumerable<TextBlock> TextBlocksUnder(DependencyObject root)
+    {
+        foreach (var child in LogicalTreeHelper.GetChildren(root))
+        {
+            if (child is not DependencyObject element)
+                continue;
+
+            if (element is TextBlock block)
+                yield return block;
+
+            foreach (var nested in TextBlocksUnder(element))
+                yield return nested;
+        }
+    }
+
     /// <summary>The tabs whose empty states read <see cref="_collectorRuns"/>: Memory, Configuration and Configuration Changes.</summary>
     private static bool TabReadsCollectorRuns(int tabIndex) => tabIndex is 5 or 11 or 17;
 
@@ -149,7 +249,7 @@ public partial class ServerTab : UserControl
     /// <summary><see cref="EmptyPanelText(string, bool, string, int, AwsRdsKind, int, string, int)"/> for this tab's server, for a panel whose
     /// empty sentence is the time-range strip's message (Active Queries, Top Queries by CPU, Procedure Stats).</summary>
     private string EmptyPanelText(string collectorName, int rowCount, string ownText) =>
-        EmptyPanelText(_server.DisplayName, _isAzureSqlDatabase, collectorName, rowCount, _awsRdsKind, _sqlMajorVersion, ownText, _engineEdition);
+        EmptyPanelText(_server.DisplayName, _isAzureSqlDatabase, collectorName, rowCount, _awsRdsKind, _sqlMajorVersion, NothingNote ?? ownText, _engineEdition);
 
     /// <summary>
     /// An empty surface's note: shown only with no rows, when the engine rules the collector out (the MCP <c>not_collected</c> sentence)
@@ -173,6 +273,65 @@ public partial class ServerTab : UserControl
             ?? (collectorNeverRan ? neverRanNote ?? NeverCollectedNote(serverName, collectorName) : null);
 
         return text is not null && rowCount == 0 ? (text, Visibility.Visible) : ("", Visibility.Collapsed);
+    }
+
+    /// <summary>
+    /// For a grid whose only message is its empty text (#12805): with no rows it says the note in place of
+    /// <paramref name="ownText"/>. A grid with rows reads nothing.
+    /// </summary>
+    private System.Threading.Tasks.Task ShowGridNoteAsync(DataGrid grid, string collectorName, int rowCount, string ownText) =>
+        ShowGridNoteAsync(grid, rowCount, ownText, () => GridNoteAsync(collectorName));
+
+    /// <summary>The note of an empty grid, or null. The whole-server note wins over everything but the engine's.</summary>
+    private async System.Threading.Tasks.Task<string?> GridNoteAsync(string collectorName)
+    {
+        var note = await ReadGridNoteAsync(
+            _dataService, _serverId, _server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition);
+
+        return EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition) is null
+            ? NothingNote ?? note
+            : note;
+    }
+
+    internal static async System.Threading.Tasks.Task ShowGridNoteAsync(
+        DataGrid grid, int rowCount, string ownText, Func<System.Threading.Tasks.Task<string?>> readNote)
+    {
+        if (rowCount > 0)
+        {
+            PerformanceMonitor.Ui.EmptyState.SetText(grid, ownText);
+            return;
+        }
+
+        var note = await readNote();
+
+        /* A newer read may have filled the grid meanwhile. */
+        if (grid.Items.Count > 0)
+            return;
+
+        PerformanceMonitor.Ui.EmptyState.SetText(grid, note ?? ownText);
+        PerformanceMonitor.Ui.EmptyState.Show(grid, true);
+    }
+
+    /// <summary>The engine gap, skipped-run or never-ran sentence for an empty grid, or null. A failed read makes no claim.</summary>
+    internal static async System.Threading.Tasks.Task<string?> ReadGridNoteAsync(
+        LocalDataService data, int serverId, string serverName, bool isAzureSqlDatabase, string collectorName,
+        AwsRdsKind awsRdsKind, int sqlMajorVersion, int engineEdition)
+    {
+        string? skipped = null;
+        var runs = CollectorRunHistory.Empty;
+        try
+        {
+            (skipped, runs) = await System.Threading.Tasks.Task.Run(async () =>
+                (await SkippedRunNoteAsync(data, serverId, serverName, collectorName), await data.GetCollectorRunHistoryAsync(serverId)));
+        }
+        catch (Exception ex) when (!ReadScope.IsCancelled)
+        {
+            AppLogger.Info("ServerTab", $"[{serverName}] {collectorName} run history read failed: {ex.Message}");
+        }
+
+        var gap = EngineGapStateFromRuns(
+            serverName, isAzureSqlDatabase, collectorName, 0, skipped, runs, awsRdsKind, sqlMajorVersion, engineEdition);
+        return gap.Visibility == Visibility.Visible ? gap.Text : null;
     }
 
     /// <summary>
@@ -204,7 +363,14 @@ public partial class ServerTab : UserControl
             _awsRdsKind, _sqlMajorVersion, _engineEdition);
         var gapShows = gap.Visibility == Visibility.Visible;
 
-        message.Text = gapShows ? gap.Text : ownText;
+        if (rowCount == 0 && NothingNote is { } nothing
+            && EngineGapNote(_server.DisplayName, _isAzureSqlDatabase, collectorName, _awsRdsKind, _sqlMajorVersion, _engineEdition) is null)
+        {
+            gap = (nothing, Visibility.Visible);
+            gapShows = true;
+        }
+
+        PerformanceMonitor.Ui.EmptyState.SetMessage(message, gapShows ? gap.Text : ownText);
         message.Visibility = gapShows || (keepsOwnEmptyText && rowCount == 0) ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -285,7 +451,11 @@ public partial class ServerTab : UserControl
         var (text, visibility) = CollectorOutcomeState(
             _server.DisplayName, _isAzureSqlDatabase, "tempdb_stats", rowCount, status, errorMessage, observedUtc,
             collectorLastRunUtc, serverLastCollectedUtc, serverFirstCollectedUtc);
-        TempDbNoDataMessage.Text = text;
+
+        if (rowCount == 0 && NothingNote is { } nothing && visibility != Visibility.Visible)
+            (text, visibility) = (nothing, Visibility.Visible);
+
+        PerformanceMonitor.Ui.EmptyState.SetMessage(TempDbNoDataMessage, text);
         TempDbNoDataMessage.Visibility = visibility;
     }
 

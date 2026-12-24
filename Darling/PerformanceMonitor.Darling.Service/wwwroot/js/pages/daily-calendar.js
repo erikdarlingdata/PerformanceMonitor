@@ -20,9 +20,27 @@
  *   - the day detail: get_daily_summary for that day, whose `reasons` and `drills` the service builds with the same calculator
  *     the desktop calendar uses.
  * A day with no row is "no data", never Healthy: the range lists a day when ANY collection happened, so a missing day is a
- * collection gap. A day the store purged comes back as band NoData and is drawn the same way, with the read's own note.
+ * collection gap. A day too little of which was watched (#13018) is band NoData with its own note. A day the store purged comes back as band NoData and is drawn the same way, with the read's own note.
  */
-import { el, errorStrip, emptyStrip, noticeStrip, storeHash } from "../util.js";
+import { el, errorStrip, emptyStrip, noticeStrip, noticeStripWithDetail, storeHash } from "../util.js";
+
+/* #12805: what a day whose counts are not whole measurements says, as the apps' day detail does. The read's own note is behind "More detail". */
+const DATA_STATE_LINES = {
+  purged: "This day's data is older than the store keeps, so it has no health verdict.",
+  past_horizon: "Some of this day's data is older than the store keeps, so it has no health verdict.",
+  no_run_record: "No collector run is recorded for this day, so its counts may be incomplete.",
+  partly_watched: "The collectors ran for only part of this day, so its counts may be too low.",
+};
+const ENGINE_GAP_LINE = "This server's engine does not run every collector behind this day's blocking and deadlock counts.";
+/* The watched part of a partly watched day's note when every gap in it is a collector that the engine does not run. */
+const ONLY_ENGINE_GAPS = /covers only the watched part\. (?:(?:Blocking and deadlocks|Blocking|Deadlocks): This server's engine does not run the \w+ collector, so nothing was watched\. ?)+(?:That is under an hour|$)/;
+
+/** The short line of a day with a note. */
+const dayLine = (row) =>
+  row.data_state === "partly_watched" && ONLY_ENGINE_GAPS.test(row.data_note) ? ENGINE_GAP_LINE : DATA_STATE_LINES[row.data_state] || row.data_note;
+
+/** The note of a day whose counts are not whole measurements, the read's own note behind "More detail", or null for a day without one. */
+export const dayNoteStrip = (row) => (row.data_note ? noticeStripWithDetail(dayLine(row), row.data_note) : null);
 
 const DAY_MS = 86400000;
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -168,13 +186,17 @@ export async function openServerTabOnDay(server, iso, target) {
 
 const numberText = (n) => Number(n).toLocaleString(undefined, { maximumFractionDigits: 0 });
 
+/* The apps' words for the total wait (DailyHealthBand.BuildKeyMetricsLine): tenths of a second, minutes from 1,000 s. */
+const oneDecimal = (n) => Number(n).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const totalWaitText = (seconds) => (seconds < 1000 ? oneDecimal(seconds) + " s" : oneDecimal(seconds / 60) + " min");
+
 /** The one line of figures under a day's reasons, from the row's own fields. */
 function metricsLine(d) {
   const wait = d.top_wait_type ? d.top_wait_type : "none";
   const queries = d.unique_queries == null ? "not materialized at this tier" : numberText(d.unique_queries);
   return (
     "Top wait: " + wait + "   High-CPU samples: " + numberText(d.high_cpu_events ?? 0) +
-    "   Total wait: " + numberText(d.total_wait_time_sec ?? 0) + " s   Queries stored: " + queries
+    "   Total wait: " + totalWaitText(d.total_wait_time_sec ?? 0) + "   Queries stored: " + queries
   );
 }
 
@@ -223,9 +245,9 @@ export function dailyHealthCalendar({ server, initial, read, renderTable, openDa
     if (res.kind === "aborted") return { aborted: true };
     let entry;
     if (res.kind === "error") entry = { failure: res.message };
-    /* "empty" is a month with no collected day while the server has history elsewhere: a month of "no data" cells, which is the
-       true answer, and the read's sentence says so under it. "unavailable" is a server nothing was ever collected for. */
-    else if (res.kind === "empty") entry = { ...monthDays([], [], month), note: res.message, neverCollected: res.status === "unavailable" };
+    /* hints.collected_elsewhere (#13018) is a month with no collected day while the server has history elsewhere: a month of "no data"
+       cells, which is the true answer, and the read's sentence says so under it. Without it nothing was ever collected. */
+    else if (res.kind === "empty") entry = { ...monthDays([], [], month), note: res.message, neverCollected: res.status === "unavailable" && !(res.hints && res.hints.collected_elsewhere) && !res.notHeld };
     else entry = monthDays((res.data || {}).days, (res.data || {}).days_missing, month);
     if (!entry.failure) loaded.set(key, entry);
     return entry;
@@ -267,7 +289,7 @@ export function dailyHealthCalendar({ server, initial, read, renderTable, openDa
       /* A gap day (#7193) and a purged day both answer status "unavailable", so the status cannot tell them apart. Only the purged answer
          carries hints.data_state "purged": it gets the service's sentence (it names the horizon), a gap day the page's own words. */
       const purged = !!(res.hints && res.hints.data_state === "purged");
-      return swap(detail, title, el("div", { class: "daycal-band band-NoData", text: "No Data" }), emptyStrip(purged ? res.message : "No collection this day."));
+      return swap(detail, title, el("div", { class: "daycal-band band-NoData", text: "No Data" }), purged ? noticeStripWithDetail(DATA_STATE_LINES.purged, res.message) : emptyStrip("No collection this day."));
     }
     const d = res.data || {};
     const band = cellOf(d).band;
@@ -279,7 +301,7 @@ export function dailyHealthCalendar({ server, initial, read, renderTable, openDa
       el("div", { class: "daycal-band band-" + band, text: cellOf(d).word }),
       el("div", { class: "daycal-why", text: "Why this day is " + (band === "NoData" ? "No Data" : band) + ":" }),
       el("ul", { class: "daycal-reasons" }, reasons.map((r) => el("li", { text: r }))),
-      d.data_note ? noticeStrip(d.data_note) : null,
+      dayNoteStrip(d),
       el("div", { class: "muted daycal-metrics", text: metricsLine(d) }),
       el("div", { class: "daycal-drills" }, drills.filter((t) => DRILLS[t]).map((t) =>
         el("button", { type: "button", class: "daycal-btn", onClick: async () => { message.textContent = (await openDay(server, iso, t)) || ""; } }, [DRILLS[t].label])
@@ -302,7 +324,7 @@ export function dailyHealthCalendar({ server, initial, read, renderTable, openDa
           /* #6353: after the calendar's today a day has not happened (ISO days compare as text): not "no data", not a collection gap. */
           const future = iso > todayIso;
           const c = future ? { band: "Future", word: "not yet" } : cellOf(row);
-          const tip = future ? iso + " (UTC): not yet. This day has not happened." : iso + " (UTC): " + c.word + (row && row.data_note ? ". " + row.data_note : c.band === "NoData" && !row ? ". No collection recorded for this day." : "");
+          const tip = future ? iso + " (UTC): not yet. This day has not happened." : iso + " (UTC): " + c.word + (row && row.data_note ? ". " + dayLine(row) : c.band === "NoData" && !row ? ". No collection recorded for this day." : "");
           return el("button", {
             type: "button",
             role: "gridcell",
@@ -320,7 +342,7 @@ export function dailyHealthCalendar({ server, initial, read, renderTable, openDa
     swap(grid,
       entry.note ? (entry.neverCollected ? emptyStrip(entry.note) : noticeStrip(entry.note)) : null,
       table,
-      el("div", { class: "muted daycal-legend", text: "Days are UTC days. A day with no data was not collected, which is not the same as healthy." })
+      el("div", { class: "muted daycal-legend", text: "Days are UTC days. A day with no data was not collected, or too little of it was watched, which is not the same as healthy." })
     );
   }
 

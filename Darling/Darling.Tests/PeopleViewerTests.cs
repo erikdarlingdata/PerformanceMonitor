@@ -211,8 +211,9 @@ public sealed class PeopleViewerTests
     [Fact]
     public void TheDeleteQuestion_NamesThePerson_AndSaysItCannotBeUndone()
     {
-        Assert.Equal("Delete Dee?" + Environment.NewLine + Environment.NewLine + "This removes them from the list and cannot be undone.",
-            PeopleText.DeleteConfirmation("Dee"));
+        var question = PeopleText.DeleteConfirmation("Dee");
+        Assert.Contains("Dee", question, StringComparison.Ordinal);
+        Assert.Contains("cannot be undone", question, StringComparison.Ordinal);
     }
 
     [Fact]

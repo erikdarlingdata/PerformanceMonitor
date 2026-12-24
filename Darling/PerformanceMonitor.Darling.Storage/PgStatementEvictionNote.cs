@@ -23,13 +23,13 @@ public static class PgStatementEvictionNote
                view's own two preconditions are the causes left. */
             if (info is { AuroraWithoutExtension: true })
             {
-                return "Eviction count unknown for this target: pg_stat_statements is not created in the collector's database. "
+                return "Eviction count unknown for this server. The pg_stat_statements extension is not created in the collector's database. "
                      + "Aurora's aurora_stat_statements() serves the statements without it, but the eviction counter lives in "
                      + "the extension's pg_stat_statements_info; CREATE EXTENSION pg_stat_statements in that database to read it.";
             }
 
-            return "Eviction count unknown for this target (pg_stat_statements_info is absent: PostgreSQL before 14, "
-                 + "or the extension is below 1.9; ALTER EXTENSION pg_stat_statements UPDATE adds it).";
+            return "Eviction count unknown for this server. The pg_stat_statements_info view is absent: PostgreSQL before 14, "
+                 + "or the extension is below 1.9 (ALTER EXTENSION pg_stat_statements UPDATE adds it).";
         }
 
         var passes = info.EvictionPasses.Value;
@@ -40,8 +40,8 @@ public static class PgStatementEvictionNote
 
         var current = info.MaxEntries is { } max ? ", currently " + max.ToString(CultureInfo.InvariantCulture) : "";
         return "pg_stat_statements evicted entries " + CountText.Plural(passes, "time")
-             + " in this window (each pass drops about 5% of pg_stat_statements.max" + current
-             + "), so a rarely-run statement may be missing and a statement re-admitted after an eviction counts only from then: "
-             + "the totals here can under-report. Raising pg_stat_statements.max (a postmaster setting, restart required) reduces this.";
+             + " in this window, so the totals here can under-report. "
+             + "Each pass drops about 5% of pg_stat_statements.max" + current
+             + ", so a rarely-run statement may be missing and a statement re-admitted after an eviction counts only from then. Raising pg_stat_statements.max (a postmaster setting, restart required) reduces this.";
     }
 }

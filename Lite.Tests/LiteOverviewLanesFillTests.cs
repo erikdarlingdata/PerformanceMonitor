@@ -101,7 +101,7 @@ public sealed class LiteOverviewLanesFillTests
                     ChartLayoutProbe.Settle(window, Lanes(control));
 
                     var captions = Descendants<TextBlock>(control)
-                        .Where(t => t.IsVisible && t.ActualWidth > 0 && !string.IsNullOrWhiteSpace(t.Text)
+                        .Where(t => t.IsVisible && t.ActualWidth > 0 && !string.IsNullOrWhiteSpace(new System.Windows.Documents.TextRange(t.ContentStart, t.ContentEnd).Text)
                             && t.Name is not "ComparisonEmptyBanner" and not "BlockingLaneDataStartBanner")
                         .Select(t => t.TransformToAncestor(control).TransformBounds(new Rect(t.RenderSize)))
                         .ToList();

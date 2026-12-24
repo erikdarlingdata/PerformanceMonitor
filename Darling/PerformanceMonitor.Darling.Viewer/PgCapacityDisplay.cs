@@ -76,7 +76,7 @@ internal static class PgCapacityDisplay
         {
             if (s.DateUtc is not { } date) continue;
             dated++;
-            var sentence = s.Reason == PgCapacityReasons.AtLimit ? "At the limit." : $"Runs out on {Day(date)} at the current rate.";
+            var sentence = s.Reason == PgCapacityReasons.AtLimit ? "At the limit." : $"Runs out on {PgCapacityWords.Day(date)} at the current rate.";
             rows.Add(Row("sequences", Unit.Percent, $"{s.DatabaseName}.{s.SchemaName}.{s.SequenceName}", s.Reason, sentence, date, s.DaysLeft, s.PercentUsed, 100));
         }
 
@@ -137,7 +137,7 @@ internal static class PgCapacityDisplay
         {
             Resource = PgCapacityWords.Resource(resource),
             Name = name ?? Dash,
-            RunsOut = date is { } d ? Day(d) : reason == PgCapacityReasons.MoreThanAYear ? "more than a year" : Dash,
+            RunsOut = date is { } d ? PgCapacityWords.Day(d) : reason == PgCapacityReasons.MoreThanAYear ? "more than a year" : Dash,
             DateUtc = date,
             DaysLeft = daysLeft is { } days ? days.ToString("N1", CultureInfo.CurrentCulture) : Dash,
             DaysLeftSort = daysLeft,
@@ -147,7 +147,8 @@ internal static class PgCapacityDisplay
             LimitSort = limit,
             GrowthPerDay = Amount(growth, unit),
             GrowthPerDaySort = growth,
-            Says = sentence,
+            /* The shared sentence carries the date as yyyy-MM-dd, as the MCP tool answers it. */
+            Says = date is { } day ? sentence.Replace(day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), PgCapacityWords.Day(day), StringComparison.Ordinal) : sentence,
         };
 
     private static void LeftOut(List<ForecastRow> rows, string resource, int count, string noun)
@@ -159,8 +160,6 @@ internal static class PgCapacityDisplay
     }
 
     private static string NotListed(int count, string noun) => $"{count} more {noun}{(count == 1 ? " is" : "s are")} not listed.";
-
-    private static string Day(DateTime date) => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
     private static string Amount(double? value, Unit unit) => value is not { } v ? Dash : unit switch
     {

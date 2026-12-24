@@ -156,6 +156,8 @@ internal static class ProposalCommands
                 ["server_name"] = names.TryGetValue(row.ServerId, out var name) ? name : row.ServerId.ToString(CultureInfo.InvariantCulture),
                 ["target"] = target,
                 ["target_text"] = ProposalDisplay.TargetLine(row.Tool, target),
+                /* #12805: the Viewer's approval question shows what the agent saw, masked as the web page's is. */
+                ["binding"] = MaskedJson(JsonNode.Parse(row.BindingJson), masker),
                 ["state"] = row.State,
                 ["agent"] = row.Agent,
                 /* #11269: the reason is prose, masked as prose so a possessive does not become a quoted string. */

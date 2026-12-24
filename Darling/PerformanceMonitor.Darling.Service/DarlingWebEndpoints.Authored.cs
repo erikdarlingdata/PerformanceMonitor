@@ -381,7 +381,7 @@ public static partial class DarlingWebEndpoints
     /// read-only seat (<see cref="Hosting.DarlingWebSeat.IsRequestAllowed"/>). The store runs on the viewer pool
     /// (<paramref name="postgres"/>), never the owner pool.
     /// </summary>
-    private static void MapCustomAlerts(WebApplication app, NpgsqlDataSource postgres, ILogger logger, ReadAdmission? readAdmission = null, ReadLatencyRecorder? readLatencyRecorder = null)
+    internal static void MapCustomAlerts(WebApplication app, NpgsqlDataSource postgres, ILogger logger, ReadAdmission? readAdmission = null, ReadLatencyRecorder? readLatencyRecorder = null)
     {
         var store = new CustomAlertRuleStore(postgres, McpCommandDeadlines.ReadSeconds);
 
@@ -389,7 +389,19 @@ public static partial class DarlingWebEndpoints
         app.MapGet("/api/alerts", async (HttpContext context) =>
         {
             var rules = await store.ListAsync(context.RequestAborted);
-            return JsonNodeResult(BuildRuleSummariesNode(rules));
+            Dictionary<long, int>? firing = null;
+            try
+            {
+                var rows = await new CustomAlertStateStore(postgres, McpCommandDeadlines.ReadSeconds).ListAllWithRuleAsync(context.RequestAborted);
+                firing = rows.Where(r => r.Firing).GroupBy(r => r.RuleId).ToDictionary(g => g.Key, g => g.Count());
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                /* The list still draws; a card without firing_servers shows no state rather than "Quiet". */
+                logger.LogWarning(ex, "Could not read the alert rules' firing state.");
+            }
+
+            return JsonNodeResult(BuildRuleSummariesNode(rules, firing));
         });
 
         /* Get one — full, including the definition and 'enabled'; 404 when missing. */
@@ -465,8 +477,10 @@ public static partial class DarlingWebEndpoints
                 return ErrorResult("'version' is required for an update (optimistic concurrency).", StatusCodes.Status400BadRequest);
             }
 
+            /* #12845: this PUT is a full replace, so a pause or a rename sends the saved definition back. A definition that only
+               the write rules refuse is accepted when it is the stored one, checked below. */
             var (parsed, definitionError) = CustomAlertRuleDefinition.TryParse(request.DefinitionJson);
-            if (parsed is null || definitionError is not null)
+            if (parsed is null && CustomAlertRuleDefinition.TryParse(request.DefinitionJson, enforceWriteRules: false).Definition is null)
             {
                 return ErrorResult(definitionError ?? "definition is invalid.", StatusCodes.Status400BadRequest);
             }
@@ -477,6 +491,11 @@ public static partial class DarlingWebEndpoints
             if (existing is not CustomAlertRuleResult.Ok { Rule: { } existingRule })
             {
                 return AlertNotFoundResult();
+            }
+
+            if (parsed is null && !JsonNode.DeepEquals(JsonNode.Parse(request.DefinitionJson), JsonNode.Parse(existingRule.DefinitionJson)))
+            {
+                return ErrorResult(definitionError ?? "definition is invalid.", StatusCodes.Status400BadRequest);
             }
 
             var (updateExpiry, updateExpiryError) = Mcp.DarlingMcpCustomAlertTools.ResolveUpdateExpiry(

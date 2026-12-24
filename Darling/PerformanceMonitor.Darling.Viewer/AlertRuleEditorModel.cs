@@ -43,7 +43,8 @@ public sealed record AlertRuleForm(
     string ClearSamples,
     AlertRuleScopeKind Scope,
     IReadOnlyList<string> Servers,
-    int? TagId);
+    int? TagId,
+    string IntervalSeconds = "");
 
 /// <summary>
 /// The rule edit form's logic, kept out of the dialog so a test can drive it. It hands the definition JSON the web editor
@@ -97,11 +98,68 @@ public static class AlertRuleEditorModel
     public static string DefaultAggregateFor(ComposeMeasure m) =>
         m.Kind == MeasureKind.Ratio ? string.Empty : MeasureCatalog.WireName(m.DefaultTimeAgg);
 
+    /// <summary>The aggregate the form shows for a stored one: null when the metric has none, the default when the stored one is not offered.</summary>
+    public static string? ShownAggregate(ComposeMeasure m, string? aggregate)
+    {
+        var aggregates = AggregatesFor(m);
+        return aggregates.Count == 0 ? null : aggregates.Contains(aggregate ?? string.Empty) ? aggregate : DefaultAggregateFor(m);
+    }
+
+    /// <summary>The unit the form shows for a stored one: null when the metric has none, the default when the stored one is not offered.</summary>
+    public static string? ShownUnit(ComposeMeasure m, string? aggregate, string? unit)
+    {
+        var units = UnitChoicesFor(m, aggregate);
+        return !IsChoice(units[0]) ? null : unit is not null && units.Contains(unit) ? unit : units.Contains(m.DefaultUnit) ? m.DefaultUnit : units[0];
+    }
+
+    /// <summary>True when the definition's metric has a non-empty <c>groupBy</c>, which a new write refuses (#12845).</summary>
+    public static bool HasGroups(string? definitionJson)
+    {
+        if (string.IsNullOrWhiteSpace(definitionJson))
+        {
+            return false;
+        }
+
+        try
+        {
+            return ((JsonNode.Parse(definitionJson) as JsonObject)?["metric"] as JsonObject)?["groupBy"] is JsonArray { Count: > 0 };
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// Builds the definition JSON from the form, on top of <paramref name="existingJson"/> when editing, and validates it
     /// through <see cref="CustomAlertRuleDefinition.TryParse"/>. Returns null when accepted, else the refusal text.
     /// </summary>
     public static string? TryBuild(string? existingJson, AlertRuleForm form, out string definitionJson)
+    {
+        var error = Build(existingJson, form, out definitionJson);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        /* #12845: the form has no control for groupBy, so a build drops it. When that is the only difference from the saved rule,
+           the saved JSON goes back unchanged, which the store takes: a rename or a new expiry keeps the rule as it is. */
+        if (HasGroups(existingJson) && Load(existingJson!) is { } stored && MeasureCatalog.Measure(stored.MeasureKey) is { } measure)
+        {
+            var aggregate = ShownAggregate(measure, stored.Aggregate);
+            var untouched = stored with { Aggregate = aggregate, Unit = ShownUnit(measure, aggregate, stored.Unit) };
+            if (Build(existingJson, untouched, out var asStored) is null && JsonNode.DeepEquals(JsonNode.Parse(asStored), JsonNode.Parse(definitionJson)))
+            {
+                definitionJson = existingJson!;
+                return null;
+            }
+        }
+
+        return Validate(definitionJson);
+    }
+
+    /// <summary>Writes the form over <paramref name="existingJson"/>; returns the refusal of a box the form cannot read, else null.</summary>
+    private static string? Build(string? existingJson, AlertRuleForm form, out string definitionJson)
     {
         definitionJson = string.Empty;
         var measure = MeasureCatalog.Measure(form.MeasureKey);
@@ -125,6 +183,7 @@ public static class AlertRuleEditorModel
         var previousMeasure = metric["measure"]?.ToString();
         metric.Remove("measure");
         metric.Remove("ratio");
+        metric.Remove("groupBy");
         if (measure.Kind == MeasureKind.Ratio)
         {
             metric["ratio"] = measure.Key;
@@ -156,7 +215,7 @@ public static class AlertRuleEditorModel
             metric["unit"] = form.Unit;
         }
 
-        if (!TryNumber(form.Hours, "Window (hours)", required: true, out var hours, out var error))
+        if (!TryNumber(form.Hours, "Evaluate over (hours)", required: true, out var hours, out var error))
         {
             return error;
         }
@@ -184,8 +243,8 @@ public static class AlertRuleEditorModel
         root["predicate"] = predicate;
 
         var hysteresis = new JsonObject();
-        if (!TryAdd(hysteresis, "breachSamples", form.BreachSamples, "Breach samples", false, out error)
-            || !TryAdd(hysteresis, "clearSamples", form.ClearSamples, "Clear samples", false, out error))
+        if (!TryAdd(hysteresis, "breachSamples", form.BreachSamples, "Samples to fire", false, out error)
+            || !TryAdd(hysteresis, "clearSamples", form.ClearSamples, "Samples to resolve", false, out error))
         {
             return error;
         }
@@ -216,8 +275,22 @@ public static class AlertRuleEditorModel
                 break;
         }
 
+        if (string.IsNullOrWhiteSpace(form.IntervalSeconds))
+        {
+            root.Remove("evaluationIntervalSeconds");
+        }
+        else if (int.TryParse(form.IntervalSeconds.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var interval)
+            && interval >= CustomAlertRuleDefinition.MinEvaluationIntervalSeconds)
+        {
+            root["evaluationIntervalSeconds"] = interval;
+        }
+        else
+        {
+            return $"The evaluation interval must be at least {CustomAlertRuleDefinition.MinEvaluationIntervalSeconds} seconds.";
+        }
+
         definitionJson = root.ToJsonString();
-        return Validate(definitionJson);
+        return null;
     }
 
     /// <summary>The validator's verdict: null when the definition parses, else its error text, the same string <c>/api/alerts/validate</c> returns.</summary>
@@ -291,7 +364,44 @@ public static class AlertRuleEditorModel
             Text(hysteresis?["clearSamples"]),
             kind,
             servers,
-            tagId);
+            tagId,
+            Text(root["evaluationIntervalSeconds"]));
+    }
+
+    /// <summary>The rule list's Metric text, in the web card's words (#12805): "max cpu_utilization", or a ratio's key.</summary>
+    public static string DescribeMetric(string definitionJson) =>
+        Load(definitionJson) is not { MeasureKey.Length: > 0 } form ? ""
+        : MeasureCatalog.Measure(form.MeasureKey)?.Kind == MeasureKind.Ratio || form.Aggregate is not { Length: > 0 } ? form.MeasureKey
+        : $"{form.Aggregate} {form.MeasureKey}";
+
+    /// <summary>The rule list's Condition text, in the web card's words (#12805).</summary>
+    public static string DescribeCondition(string definitionJson)
+    {
+        if (Load(definitionJson) is not { } form)
+        {
+            return "";
+        }
+
+        if (IsRangeOp(form.Op))
+        {
+            if (form.Lower.Length == 0 || form.Upper.Length == 0)
+            {
+                return "";
+            }
+
+            var band = $"{form.Op} {form.Lower}\u2013{form.Upper}";
+            return form.CriticalLower.Length == 0 || form.CriticalUpper.Length == 0
+                ? band
+                : $"{band} (crit {(form.Op == "outside" ? "outside " : "")}{form.CriticalLower}\u2013{form.CriticalUpper})";
+        }
+
+        if (form.Warn.Length == 0)
+        {
+            return "";
+        }
+
+        var symbol = form.Op switch { "gt" => ">", "ge" => "\u2265", "lt" => "<", "le" => "\u2264", "" => "?", _ => form.Op };
+        return $"{symbol} {form.Warn}" + (form.Critical.Length == 0 ? "" : $" / crit {form.Critical}");
     }
 
     private static string Text(JsonNode? node) => node is null ? string.Empty : Convert.ToString(node.ToString(), CultureInfo.InvariantCulture) ?? string.Empty;

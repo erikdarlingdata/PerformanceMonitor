@@ -71,6 +71,15 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
         return end;
     }
 
+    /* #12916: SQL Server gives no text for some requests. The reads that trim WAITFOR sessions must still list such a row. */
+    private static async Task ClearTextAsync(string cs, int sessionId, CancellationToken ct)
+    {
+        using var connection = new NpgsqlConnection(cs);
+        await connection.OpenAsync(ct);
+        await DarlingMcpTestData.ExecAsync(connection, ct,
+            $"UPDATE collect.query_snapshots SET query_text = NULL WHERE server_id = {ServerId} AND session_id = {sessionId}");
+    }
+
     private static async Task DeleteRowsAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         using var cleanup = new NpgsqlCommand(
@@ -101,6 +110,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
                 "PerformanceMonitorDarling", "PerformanceMonitorLite", "PerformanceMonitorDarling-Remediation",
                 "MyPerformanceMonitorTool", "Orders.Api", null,
             }, ct);
+            await ClearTextAsync(cs!, 64, ct);
             var user = new string?[] { null, "MyPerformanceMonitorTool", "Orders.Api" };
 
             var rows = await DarlingSessionReader.GetActiveQueriesAsync(postgres, ServerId, end.AddHours(-1), end, 100, DatabaseFilter.All, cancellationToken: ct);
@@ -120,6 +130,10 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
             Assert.Equal(user, AppsOf(tool));
             var toolAll = await DarlingMcpSessionTools.GetActiveQueries(postgres, ServerName, 24, include_monitor: true, cancellationToken: ct);
             Assert.Equal(6, AppsOf(toolAll).Length);
+
+            await using var viewer = new PerformanceMonitor.Darling.Viewer.ViewerDataService(cs!);
+            var (_, grid) = await viewer.GetLatestQuerySnapshotsAsync(ServerId, end.AddHours(-1), end, cancellationToken: ct);
+            Assert.Equal(new[] { 63, 64, 65 }, grid.Select(r => r.SessionId).OrderBy(s => s).ToArray());
             bodySucceeded = true;
         }
         finally
@@ -146,6 +160,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
                 "PerformanceMonitorDarling", "PerformanceMonitorLite", "PerformanceMonitorDarling-Remediation",
                 "MyPerformanceMonitorTool", "Orders.Api", null,
             }, ct, oneInstant: true);
+            await ClearTextAsync(cs!, 64, ct);
             using (var connection = new NpgsqlConnection(cs))
             {
                 await connection.OpenAsync(ct);
@@ -198,6 +213,7 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$
         try
         {
             var end = await SeedAsync(cs!, new string?[] { "PerformanceMonitorDarling", "Orders.Api", "PerformanceMonitorLite", null }, ct);
+            await ClearTextAsync(cs!, 61, ct);
             using (var connection = new NpgsqlConnection(cs))
             {
                 await connection.OpenAsync(ct);

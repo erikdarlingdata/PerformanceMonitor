@@ -102,6 +102,14 @@ try {
         badgeClasses: byTag(root, "span").filter((s) => /^badge /.test(s.className)).map((s) => s.className),
       };
     },
+    perQuery: async () => {
+      const badActor = (hash, over) => finding({ severity: 0.5, category: "bad_actor", incident_id: "", story_path: "BAD_ACTOR_" + hash, ...over });
+      const root = await run("srv-a", { findings: [
+        badActor("0xAAAA", { finding_id: 1, root_fact: { key: "BAD_ACTOR_0xAAAA", value: 1 } }),
+        badActor("0xBBBB", { finding_id: 2 }),
+      ] });
+      return { headers: groupsOf(root).map(sum) };
+    },
     fix: async () => {
       const root = await run("srv-a");
       const pre = byTag(root, "pre");

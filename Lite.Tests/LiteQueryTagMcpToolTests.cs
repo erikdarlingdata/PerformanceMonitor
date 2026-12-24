@@ -119,17 +119,33 @@ public sealed class LiteQueryTagMcpToolTests : IDisposable
         Assert.Equal(8000.0, plan.GetProperty("fleet_total").GetProperty("cpu_ms").GetDouble());
     }
 
-    [Fact]
-    public async Task ResourceUse_AKnownTagThatMatchesNothing_IsEmptyWithItsOwnMessage()
+    /// <summary>#12948: good runs of every section's collector over the last day, so an empty answer is an all-clear.</summary>
+    private Task WatchedAsync() => ExecAsync("""
+        INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected)
+        SELECT 700000 + row_number() OVER (), $1, 'x', c.name, $2 - to_minutes(CAST(m.range AS BIGINT)), 'SUCCESS', 0
+        FROM (VALUES ('query_stats'), ('query_store'), ('procedure_stats'), ('blocked_process_report'), ('dmv_blocking_snapshot'), ('deadlocks')) AS c (name), range(0, 1445, 5) AS m
+        """, _idA, DateTime.UtcNow);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ResourceUse_AKnownTagThatMatchesNothing_IsEmptyWithItsOwnMessage(bool deadlocksWatched)
     {
+        await WatchedAsync();
+        if (!deadlocksWatched)
+        {
+            await ExecAsync("DELETE FROM collection_log WHERE collector_name = 'deadlocks'");
+        }
+
         await _service.CreateQueryTagAsync("Idle", null);
         await PlanAsync(_idA, "0x01", 1_000_000);
 
         var root = Parse(await McpQueryTagUsageTools.GetResourceUseByTag(_service, _serverManager, ServerA, 24, "Idle"));
 
-        Assert.Equal("empty", root.GetProperty("status").GetString());
+        Assert.Equal(deadlocksWatched ? "empty" : "unavailable", root.GetProperty("status").GetString());
         var message = root.GetProperty("message").GetString()!;
         Assert.Contains("query tag 'Idle'", message, StringComparison.Ordinal);
+        Assert.Equal(!deadlocksWatched, message.Contains("nothing was watched", StringComparison.Ordinal));
         Assert.DoesNotContain("No query tag is named", message, StringComparison.Ordinal);
         var plan = root.GetProperty("sections").EnumerateArray().Single(s => s.GetProperty("section").GetString() == "plan_cache");
         Assert.False(plan.TryGetProperty("untagged", out _), "a tag filter has no untagged row, even on an empty section");
@@ -159,9 +175,16 @@ public sealed class LiteQueryTagMcpToolTests : IDisposable
         Assert.Equal("hot", root.GetProperty("filters_applied").GetProperty("tag").GetString());
     }
 
+    /// <summary>#12948: good query_snapshots runs over the last hour, so a filter that matches nothing is a true negative.</summary>
+    private Task SnapshotsWatchedAsync() => ExecAsync("""
+        INSERT INTO collection_log (log_id, server_id, server_name, collector_name, collection_time, status, rows_collected)
+        SELECT 710000 + m.range, $1, 'x', 'query_snapshots', $2 - to_minutes(CAST(m.range AS BIGINT)), 'SUCCESS', 1 FROM range(0, 65, 5) AS m
+        """, _idA, DateTime.UtcNow);
+
     [Fact]
     public async Task ActiveQueries_TagOnlyThatMatchesNothing_SaysWhichTagInTheEmptyMessage()
     {
+        await SnapshotsWatchedAsync();
         await CpuTagAsync("Hot", _idA, "0x00000000000000AA");
         await SnapshotAsync(_idA, 53, "0x00000000000000BB", null);
 
@@ -271,6 +294,7 @@ public sealed class LiteQueryTagMcpToolTests : IDisposable
     [Fact]
     public async Task ResourceUse_OnAnAzureSqlDatabaseServerWithNoRows_IsEmptyWithItsSections_BecauseNoSourceCollectorSkipsThatEdition()
     {
+        await WatchedAsync();
         /* #8083: the tool reads no section on a store that defines no tag, so one is defined; it maps nothing. */
         await _service.CreateQueryTagAsync("fixture", null);
         await ExecAsync(

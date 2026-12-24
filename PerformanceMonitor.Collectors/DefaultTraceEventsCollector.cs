@@ -33,7 +33,8 @@ namespace PerformanceMonitor.Collectors;
 /// <para>Config changes (#3740): the snapshot diff owns WHAT changed, so the trace's config event classes are not
 /// collected. Only msg 15457 (the <c>sp_configure</c> ErrorLog line, class 22) records WHEN, for
 /// <c>ConfigChangeAttribution</c>. Its arm sits OUTSIDE every database predicate, since it is stamped with the session's
-/// database (often <c>master</c>). <c>Audit DBCC Event</c> stays: the diff does not track DBCC.</para>
+/// database (often <c>master</c>). <c>Audit DBCC Event</c> stays, except the monitor's own reads (#12830): the diff does
+/// not track DBCC.</para>
 /// <para>Not applied on Azure SQL Database, which has no default trace (<see cref="AppliesTo"/>).</para>
 /// </summary>
 public sealed class DefaultTraceEventsCollector : CollectorDefinitionBase<DefaultTraceEventsCollector.Row>
@@ -370,8 +371,8 @@ AND
         AND
         (
             ISNULL(ft.DatabaseID, 0) NOT IN (1, 3, 4) /*master, model, msdb*/
-            /*#12635: DBCC, audit changes and severe errors are kept from any session. Alter Trace is not: reading
-              sys.traces raises it, so this collector would store one for every run of its own.*/
+            /*#12635: DBCC, audit changes and severe errors are kept from any session (#12830 drops the monitor's own DBCC
+              reads below). Alter Trace is not: reading sys.traces raises it, so this collector would store one for every run.*/
             OR te.name IN (N'Audit Change Audit Event', N'Audit DBCC Event')
             OR (te.name = N'ErrorLog' AND ft.Severity >= 16)
         )
@@ -422,6 +423,18 @@ AND
             /*Security audit events (audit-change, DBCC, alter-trace)*/
             (te.name IN (N'Audit Change Audit Event', N'Audit DBCC Event', N'Audit Server Alter Trace Event'))
         )
+    )
+)
+/*#12830: the monitor's own DBCC reads (trace flag list, column statistics) are not audit events. NULL name or text is kept.*/
+AND NOT
+(
+    te.name = N'Audit DBCC Event'
+    AND ISNULL(ft.ApplicationName, N'') LIKE N'{2}'
+    AND
+    (
+        ISNULL(CONVERT(nvarchar(max), ft.TextData), N'') = N'DBCC TRACESTATUS(-1) WITH NO_INFOMSGS'
+        OR ISNULL(CONVERT(nvarchar(max), ft.TextData), N'') LIKE N'DBCC SHOW[_]STATISTICS (N''%'', N''%'') WITH STAT[_]HEADER, NO[_]INFOMSGS'
+        OR ISNULL(CONVERT(nvarchar(max), ft.TextData), N'') LIKE N'DBCC SHOW[_]STATISTICS (N''%'', N''%'') WITH DENSITY[_]VECTOR, NO[_]INFOMSGS'
     )
 )
 OPTION(RECOMPILE, MAXDOP 1);
@@ -488,7 +501,8 @@ SELECT /* PerformanceMonitorLite */
         var (exclusionClause, exclusionParameters) = BuildNullSafeDatabaseExclusion(context.ExcludedDatabases);
         var exclusionSplice = exclusionClause.Length == 0 ? string.Empty : "\r\n        " + exclusionClause;
 
-        var text = string.Format(CultureInfo.InvariantCulture, QueryTemplateFormat, exclusionSplice, CutoffExpression);
+        var text = string.Format(CultureInfo.InvariantCulture, QueryTemplateFormat, exclusionSplice, CutoffExpression,
+            PerformanceMonitor.Common.MonitorApplicationNames.SqlProgramNameLikePattern);
 
         /* Cutoff selection (the Dashboard's first-run guard, ported):
              - watermark present            -> steady state, collect newer than it. Already the server's own

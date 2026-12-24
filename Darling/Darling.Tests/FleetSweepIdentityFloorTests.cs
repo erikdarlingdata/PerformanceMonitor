@@ -95,7 +95,7 @@ public sealed class FleetSweepIdentityFloorTests
 
         var verdict = composition.Verdicts.Single();
         Assert.Equal("No Data", verdict.Band);
-        Assert.Equal("No collection inside the sweep span.", verdict.BandReason);
+        Assert.Equal("No collection in this sweep.", verdict.BandReason);
         Assert.DoesNotContain("Identity", verdict.BandReason);
 
         using var report = JsonDocument.Parse(composition.Run.ReportJson);

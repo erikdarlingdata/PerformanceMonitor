@@ -490,7 +490,7 @@ public static partial class DarlingWebEndpoints
                 }
 
                 return DarlingWebStatementSweep.JsonText(
-                    FeedbackListBody(rows, truncated, counts, hours, canRecord), "/api/investigation-feedback", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted);
+                    FeedbackListBody(rows, truncated, counts, hours, canRecord, FeedbackAuthor(DarlingWebSeat.FromContext(context).EditorPrincipal)), "/api/investigation-feedback", logger, stopwatch.ElapsedMilliseconds, context.RequestAborted);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -843,8 +843,7 @@ public static partial class DarlingWebEndpoints
             return false;
         }
 
-        /* A sign-in name the table's author rule cannot hold is shaped, not refused: DOMAIN\erik reads DOMAIN_erik-1a2b3c4d (a hash suffix keeps two such sign-ins apart). */
-        var author = InvestigationFeedbackRules.AuthorFromIdentity(identity) ?? "web";
+        var author = FeedbackAuthor(identity);
         var candidate = new InvestigationFeedbackSubmission(
             request, verdict ?? "", string.IsNullOrWhiteSpace(corrected) ? null : corrected,
             string.IsNullOrWhiteSpace(missed) ? null : missed, string.IsNullOrWhiteSpace(comment) ? null : comment, author);
@@ -859,11 +858,16 @@ public static partial class DarlingWebEndpoints
         return true;
     }
 
-    /// <summary>The list body, newest report first. <c>can_record</c> is whether the web dashboard's own store login may write feedback
+    /// <summary>The author the web stores feedback under. A sign-in name the table's author rule cannot hold is shaped, not refused:
+    /// DOMAIN\erik reads DOMAIN_erik-1a2b3c4d (a hash suffix keeps two such sign-ins apart).</summary>
+    private static string FeedbackAuthor(string? identity) => InvestigationFeedbackRules.AuthorFromIdentity(identity) ?? "web";
+
+    /// <summary>The list body, newest report first. <c>mine</c> marks the feedback a record by <paramref name="author"/> would replace
+    /// (#12974), in any letter case as the store's key has it. <c>can_record</c> is whether the web dashboard's own store login may write feedback
     /// (false on managed and compose stores, where it is the viewer role), and the page shows its form only then (#5913).</summary>
     internal static JsonObject FeedbackListBody(
         IReadOnlyList<InvestigationFeedbackListRow> rows, bool truncated, IReadOnlyList<InvestigationFamilyCounts> counts, int hoursBack,
-        bool canRecord)
+        bool canRecord, string? author = null)
     {
         static string Iso(DateTime t) => DateTime.SpecifyKind(t, DateTimeKind.Utc).ToString("o", CultureInfo.InvariantCulture);
         var requests = new JsonArray();
@@ -879,6 +883,7 @@ public static partial class DarlingWebEndpoints
                     ["missed_step"] = f.MissedStep,
                     ["comment"] = f.Comment,
                     ["author"] = f.Author,
+                    ["mine"] = string.Equals(f.Author, author, StringComparison.OrdinalIgnoreCase),
                     ["recorded_at_utc"] = Iso(f.CreatedAtUtc),
                 });
             }

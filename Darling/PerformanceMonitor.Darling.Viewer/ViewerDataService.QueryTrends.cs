@@ -29,7 +29,7 @@ public sealed class QueryTrendPoint
 /// <summary>One routed Performance Trends series and what it covers (#3653).</summary>
 /// <param name="Points">The plotted points, oldest first. A NULL-rate row is not among them.</param>
 /// <param name="Tier">The tier <see cref="DurationTrendRouting.ResolveTier"/> picked.</param>
-/// <param name="EffectiveStartUtc">The first served point, or the requested start when nothing came back.</param>
+/// <param name="EffectiveStartUtc">The first served point, or the requested start when nothing came back or that point began before it.</param>
 /// <param name="Truncated">The head is more than <see cref="DurationTrendRouting.TruncationSlack"/> after the requested start.</param>
 /// <param name="BucketMinutes">The raw tier's bucket width (#4234), or 0 when every point is one collection.</param>
 /// <param name="StartOlderThanTier">Truncated and older than the tier keeps (#7416): only then may the chart say it aged out.</param>
@@ -50,13 +50,14 @@ public sealed record QueryTrendSeries(List<QueryTrendPoint> Points, RetentionTie
 /// </summary>
 /// <param name="Points">The plotted points, oldest first. The first united point (NULL rate, #3541) is not among them.</param>
 /// <param name="Route">The route the read took: raw-only, or rollup below <c>RawStartUtc</c> and raw from it.</param>
-/// <param name="EffectiveStartUtc">The first served point, or the requested start when nothing came back.</param>
+/// <param name="EffectiveStartUtc">The first served point, or the requested start when nothing came back or that point began before it.</param>
 /// <param name="UnservedBeforeUtc">
 /// The rollup's floor when above the requested start (<see cref="QueryStoreTrendRouting.UnservedBefore"/>), else null.
 /// The chart discloses on this, not <c>Truncated</c>, as a late first point can just mean a quiet server.
 /// </param>
+/// <param name="RawStartUtc">#13010: where raw starts when raw alone answered and holds only part of the window, else null.</param>
 public sealed record QueryStoreTrendSeries(
-    List<QueryTrendPoint> Points, QueryStoreTrendRouting.QueryStoreTrendRoute Route, DateTime EffectiveStartUtc, DateTime? UnservedBeforeUtc)
+    List<QueryTrendPoint> Points, QueryStoreTrendRouting.QueryStoreTrendRoute Route, DateTime EffectiveStartUtc, DateTime? UnservedBeforeUtc, DateTime? RawStartUtc = null)
 {
     /// <summary>The payload word for the route — <see cref="QueryStoreTrendRouting.SourceWord"/> (<c>rollup+raw</c> / <c>raw</c>), so the chart and the tool use one vocabulary.</summary>
     public string Source => QueryStoreTrendRouting.SourceWord(Route);
@@ -162,7 +163,10 @@ public sealed partial class ViewerDataService
                    guard below is what COALESCE(interval_start_time_utc, collection_time) resolves to anyway.
                    Filtering on collection_time here put a point outside the range the caller asked for, and
                    dropped the range's final interval because its closing fetch had not happened yet. */
-                AND   interval_start_time_utc >= $2
+                /* #13035: an interval that started before $2 and ends after it belongs to the answer. The one-day bound is
+                   the longest INTERVAL_LENGTH_MINUTES, and a row that stored no end counts from its start. */
+                AND   interval_start_time_utc >= $2 - interval '1 day'
+                AND   (interval_start_time_utc >= $2 OR interval_end_time_utc > $2)
                 AND   interval_start_time_utc < $3
                 /* Chunk-exclusion bounds only; see the slicer for why the floor is free and why the ceiling
                    is a month rather than tight. */
@@ -266,10 +270,13 @@ public sealed partial class ViewerDataService
                 collection_time AS snapshot_time
             FROM query_store_interval_wide
             WHERE server_id = $1
-            AND   interval_start_time_utc >= $2
+            /* #13035: an interval that started before $2 and ends after it belongs to the answer. The one-day bound is
+               the longest INTERVAL_LENGTH_MINUTES, and a row that stored no end counts from its start. */
+            AND   interval_start_time_utc >= $2 - interval '1 day'
+            AND   (interval_start_time_utc >= $2 OR interval_end_time_utc > $2)
             AND   interval_start_time_utc < $3
             AND   interval_start_time_utc IS NOT NULL
-            AND   first_execution_time >= $2 - {{QueryStoreIntervalWide.IntervalStartSlackSql}}
+            AND   first_execution_time >= $2 - interval '1 day' - {{QueryStoreIntervalWide.IntervalStartSlackSql}}
             AND   first_execution_time <= $3 + {{QueryStoreIntervalWide.IntervalStartFirstExecMarginSql}}
             AND   ($5::text[] IS NULL OR database_name = ANY($5))
 
@@ -486,6 +493,7 @@ public sealed partial class ViewerDataService
         var (_, coverage) = await GetRollupAvailabilityAsync(cancellationToken);
         var route = await QueryStoreTrendRouting.ResolveAsync(coverage, _dataSource, cancellationToken);
         List<QueryTrendPoint> points;
+        DateTime? rawStart = null;
         if (route.UseRollup)
         {
             points = await ReadQueryStoreRollupTrendAsync(route, serverId, startUtc, endUtc, databaseNames, cancellationToken);
@@ -503,18 +511,23 @@ public sealed partial class ViewerDataService
                 }
             }
 
+            if (fromTable is null)
+            {
+                rawStart = await QueryStoreRawStartInsideAsync(serverId, startUtc, endUtc, cancellationToken);
+            }
+
             points = fromTable ?? await ReadDurationTrendAsync(QueryStoreDurationTrendSql, serverId, startUtc, endUtc, databaseNames, cancellationToken);
         }
 
         /* Coverage the MCP tool's way: effective_start from the first served point (the shared rule, so the
            chart and the payload name the same instant), the unserved head from the route's measured floor. */
         var (effectiveStart, _) = DurationTrendRouting.DescribeCoverage(points.Count > 0 ? points[0].CollectionTime : null, startUtc);
-        return new QueryStoreTrendSeries(points, route, effectiveStart, QueryStoreTrendRouting.UnservedBefore(route, startUtc));
+        return new QueryStoreTrendSeries(points, route, effectiveStart, QueryStoreTrendRouting.UnservedBefore(route, startUtc), rawStart);
     }
 
     /// <summary>
     /// The gate and table read on one REPEATABLE READ transaction so both see one snapshot (#4310). Null means "read raw",
-    /// including on any fault but cancellation. Null is not an empty list.
+    /// including on any fault but cancellation. Null is not an empty list. A fault over a window raw holds none of is thrown (#13010).
     /// </summary>
     private async Task<List<QueryTrendPoint>?> TryReadQueryStoreDurationTrendFromTableAsync(
         int serverId, DateTime startUtc, DateTime endUtc, DateTime? literalEndUtc, IReadOnlyList<string>? databaseNames, CancellationToken cancellationToken)
@@ -529,24 +542,29 @@ public sealed partial class ViewerDataService
                 await readOnly.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            /* Stays on the clamp (ReadsTableAsync, not ResolveReadAsync): _wide can hold legacy NULL
+            /* Stays on the clamp (ClampedStart, not ReadStart): _wide can hold legacy NULL
                interval_start_time_utc rows (QueryStoreCollector.cs:805), which make the table differ from raw
                for this read, and below raw's floor they can't be checked without a probe that walks every
                server's rows. This is the one reader that passes LegacyRows.Refuse (clause 6): arm 2 places
                a legacy row at every collection_time it was stored at, and the table keeps one snapshot of it. */
-            var (useTable, clampedStart) = await QueryStoreIntervalWide.ReadsTableAsync(
+            var plan = await QueryStoreIntervalWide.ResolveReadAsync(
                 connection, serverId, startUtc, endUtc, literalEndUtc, QueryStoreDurationTrendMinWindow,
                 ViewerCommandDeadlines.CurrentInteractiveReadSeconds, logger: null, legacyRows: QueryStoreIntervalWide.LegacyRows.Refuse,
                 cancellationToken, inTransaction: true);
-            if (!useTable)
+            if (!plan.UseTable)
             {
+                if (plan.DecisionError is { } decisionError)
+                {
+                    await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(decisionError, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
+                }
+
                 return null;
             }
 
             var items = new List<QueryTrendPoint>();
             await using var command = new Npgsql.NpgsqlCommand(QueryStoreDurationTrendTableSql, connection, transaction) { CommandTimeout = ViewerCommandDeadlines.CurrentInteractiveReadSeconds };
             command.Parameters.Add(new Npgsql.NpgsqlParameter<int> { TypedValue = serverId });
-            command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(clampedStart, DateTimeKind.Unspecified) });
+            command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(plan.ClampedStart, DateTimeKind.Unspecified) });
             command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
             command.Parameters.Add(new Npgsql.NpgsqlParameter<DateTime> { TypedValue = DateTime.SpecifyKind(endUtc, DateTimeKind.Unspecified) });
             command.Parameters.Add(DatabaseFilterParameter(databaseNames));
@@ -570,6 +588,7 @@ public sealed partial class ViewerDataService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            await QueryStoreIntervalWide.ThrowIfRawHoldsNoneAsync(ex, _dataSource, [serverId], endUtc, ViewerCommandDeadlines.CurrentInteractiveReadSeconds, ViewerReadScope.Effective(cancellationToken));
             System.Diagnostics.Trace.TraceWarning($"#4310 Query Store duration trend table read fell back to raw: {ex.GetType().Name}: {ex.Message}");
             return null;
         }

@@ -494,7 +494,7 @@ internal static class PgDisplay
         public string Reuses { get; init; } = "";
         public string Writes { get; init; } = "";
         public string WriteTimeMs { get; init; } = "";
-        /// <summary>The per-operation block size. PostgreSQL 18 removed it, so it reads "n/a" there rather
+        /// <summary>The per-operation block size. PostgreSQL 18 removed it, so it reads "N/A" there rather
         /// than 0 — on 18 a read is no longer one block and there is no single size to report.</summary>
         public string OpSize { get; init; } = "";
 
@@ -579,7 +579,7 @@ internal static class PgDisplay
         WriteTimeMs = row.WriteCountersTracked
             ? Math.Round(row.WriteTimeMs, 1).ToString("N1", CultureInfo.CurrentCulture)
             : "not tracked",
-        OpSize = row.ByteCountersTracked ? "n/a" : Bytes(row.OpBytes),
+        OpSize = row.ByteCountersTracked ? "N/A" : Bytes(row.OpBytes),
         /* Measured beats derived, and the estimate is labelled rather than silently equated with one.
            "not measured" is the third state: a server with neither op_bytes nor the 18 columns, which is
            not the same as having moved no bytes. */
@@ -677,7 +677,7 @@ internal static class PgDisplay
         {
             SlotName = row.SlotName,
             SlotType = row.SlotType ?? "",
-            ActiveText = row.IsActive ? "active" : "INACTIVE",
+            ActiveText = row.IsActive ? "active" : "inactive",
             WalStatus = row.WalStatus ?? "",
             RetainedWal = Bytes(row.RetainedWalBytes),
             RetainedWalTrend = ByteDelta(row.FirstRetainedWalBytes, row.RetainedWalBytes),
@@ -1153,9 +1153,13 @@ internal static class PgDisplay
 
     internal sealed record ConnectionLine(string Label, double[] Times, double[] Values);
 
-    /// <summary>Connections by state, with the ceiling as a flat line when there is one.</summary>
+    /// <summary>The ceiling as a number in the chart's note, so it does not scale the axis. Empty when there is none.</summary>
+    internal static string UsableCeilingNote(long? usableCeiling) =>
+        usableCeiling is { } ceiling ? $"Usable ceiling: {Count(ceiling)} connections." : "";
+
+    /// <summary>Connections by state.</summary>
     internal static List<ConnectionLine> ConnectionStateLines(
-        IReadOnlyList<DarlingPgConnectionStatsReader.PgConnectionTrendPoint> points, long? usableCeiling)
+        IReadOnlyList<DarlingPgConnectionStatsReader.PgConnectionTrendPoint> points)
     {
         var lines = new List<ConnectionLine>();
         if (points.Count == 0)
@@ -1172,11 +1176,6 @@ internal static class PgDisplay
         lines.Add(Line("Idle in transaction", p => p.IdleInTransaction));
         lines.Add(Line("Hidden", p => p.Hidden));
         lines.Add(Line("Other", p => p.Other));
-        if (usableCeiling is { } ceiling)
-        {
-            lines.Add(Line("Usable ceiling", _ => ceiling));
-        }
-
         return lines;
     }
 
@@ -1214,7 +1213,7 @@ internal static class PgDisplay
             Connections = Count(g.Connections),
             NewConnections = Count(g.NewConnections),
             LongIdle = Count(g.LongIdleConnections),
-            MaxStateSeconds = g.MaxStateSeconds is { } seconds ? Count(seconds) : NotApplicableText,
+            MaxStateSeconds = g.MaxStateSeconds is { } seconds ? DurationText(seconds) : NotApplicableText,
             Peak = Count(g.PeakConnections),
             PeakTime = Timestamp(g.PeakTimeUtc),
             ConnectionsSort = g.Connections,
@@ -1836,6 +1835,24 @@ internal static class PgDisplay
               + "own write, sync and buffer work lands in the same counters, so the checkpoint Requested, Write "
               + "Time, Sync Time and buffer figures are left blank rather than read as the workload's.";
 
+    /// <summary>The write stats panel's visible line; <see cref="WriteStatsNote"/> is its tooltip.</summary>
+    internal static string WriteStatsShortNote(DarlingPgWriteStatsReader.PgWriteStatsRow row, string? engineKind)
+    {
+        if (row.ResetDuringWindow)
+        {
+            return "Counters were reset in this window, so the affected figures are blank.";
+        }
+
+        if (row.PostmasterRestartedDuringWindow)
+        {
+            return "PostgreSQL restarted in this window, so checkpoint details are blank.";
+        }
+
+        return MonitoredEngineKind.IsAurora(engineKind)
+            ? "Change across the window. On Aurora, checkpoint counts are not a write signal."
+            : "Change across the window. A blank value is not exposed by this server, so it is not zero.";
+    }
+
     /// <summary>
     /// The write stats panel's note for a row: the reset caption when a family was reset, else the stock or Aurora caption, which leaves out its
     /// full-page images sentence when the row's Full Page Images value is blank (#12469). A restart inside the window adds its own sentence (#3955).
@@ -1886,10 +1903,8 @@ internal static class PgDisplay
            #12169: an Aurora server's figures are no write signal, so its note gives the restart first and then the row's own note. */
         string Checkpoint(string note) => row.PostmasterRestartedDuringWindow
             ? (isAurora
-                ? "Blank: PostgreSQL restarted inside this window. This figure is not stated across a restart. " + note
-                : "Blank: PostgreSQL restarted inside this window. The shutdown checkpoint is counted as requested and "
-                  + "its own write, sync and buffer work lands in the same counters, so across a restart this figure "
-                  + "cannot be told from the workload's. Choose a window that starts after the restart to see it.")
+                ? "Blank: PostgreSQL restarted inside this window. " + note
+                : "Blank: PostgreSQL restarted inside this window. The shutdown checkpoint skews this figure.")
             : note;
 
         return new List<WriteStatRow>
@@ -1907,26 +1922,22 @@ internal static class PgDisplay
             /* Two reasons can blank this one, so the restart note names both rather than replacing the version note. */
             Metric("Checkpoints", "SLRU Written", row.SlruWritten,
                 row.PostmasterRestartedDuringWindow
-                    ? "PostgreSQL 18+, so blank on earlier majors; and blank on any major across a restart inside this "
-                      + "window, for the reason the Requested row gives."
+                    ? "PostgreSQL 18+. Blank on earlier majors, and across a restart inside this window."
                     : "PostgreSQL 18+. Blank on earlier majors."),
             Metric("Restartpoints", "Timed", row.RestartpointsTimed,
                 "A standby's equivalent of a checkpoint. PostgreSQL 17+, and zero on a primary."),
             Metric("Restartpoints", "Requested", row.RestartpointsRequested,
                 "PostgreSQL 17+, and zero on a primary."),
             Metric("Restartpoints", "Completed", row.RestartpointsDone,
-                "PostgreSQL 17+. A standby where requested climbs and completed does not is falling behind "
-                + "on replay."),
+                "PostgreSQL 17+. Requested rising without Completed means replay is falling behind."),
             Metric("Background Writer", "Buffers Cleaned", row.BuffersClean,
                 "Buffers the background writer wrote out ahead of demand."),
             Metric("Background Writer", "Hit Max Written", row.MaxwrittenClean,
-                "Cleaning rounds that stopped early because bgwriter_lru_maxpages was reached. Sustained "
-                + "non-zero means the background writer is CAPPED rather than idle."),
+                "Rounds stopped early at bgwriter_lru_maxpages. A steady non-zero means the writer is capped."),
             Metric("Background Writer", "Buffers Allocated", row.BuffersAlloc,
                 "Buffers handed out: the denominator for how hard the pool is being churned."),
             Metric("Background Writer", "Buffers Written By Backends", row.BuffersBackend,
-                "Queries writing their own buffers because nothing else kept up. Blank on PostgreSQL 17+, "
-                + "which moved this to pg_stat_io; see the grid above, not a zero here."),
+                "Queries writing their own buffers. Blank on PostgreSQL 17+, see the grid above."),
             Metric("Background Writer", "Backend fsyncs", row.BuffersBackendFsync,
                 "Blank on PostgreSQL 17+ for the same reason."),
             /* #12169: Aurora has no pg_stat_wal, so every WAL row is blank there and says why. The full-page images row also drops its checkpoint_timeout reading. */
@@ -1935,8 +1946,7 @@ internal static class PgDisplay
             Metric("WAL", "Full Page Images", row.WalFpi,
                 isAurora || row.WalFpi is null
                     ? WalNote("Full-page writes.")
-                    : "Full-page writes. Spiking right after each checkpoint is the checkpoint_timeout-too-low "
-                      + "shape, and it is only legible next to the checkpoint counts above."),
+                    : "Full-page writes. A spike after each checkpoint suggests checkpoint_timeout is too low."),
             MetricBytes("WAL", "Bytes", row.WalBytes, WalNote("WAL volume generated across the window.")),
             Metric("WAL", "Buffers Full", row.WalBuffersFull, WalNote("Times a backend had to flush WAL because wal_buffers was full.")),
             Metric("WAL", "Writes", row.WalWrite,
@@ -2148,6 +2158,7 @@ internal static class PgDisplay
         public long EstimatedWaitMs { get; init; }
         public int BackendCount { get; init; }
         public bool CounterReset { get; init; }
+        public string CounterResetText => CounterReset ? "Yes" : "No";
         public string CaptureTime { get; init; } = "";
         /// <summary>The UTC instant <see cref="CaptureTime"/> is formatted from. The column sorts by it, not by that text.</summary>
         public DateTime CaptureTimeUtc { get; init; }
@@ -2203,7 +2214,8 @@ internal static class PgDisplay
     {
         ArgumentNullException.ThrowIfNull(rows);
 
-        return string.Create(CultureInfo.InvariantCulture, $"{CountText.Plural(rows.Count, "wait event")}, {WaitSamplingAttributedCount(rows):N0} attributed to a query. ")
+        return string.Create(CultureInfo.InvariantCulture, $"{CountText.Plural(rows.Count, "wait event")}, {WaitSamplingAttributedCount(rows):N0} attributed to a query")
+            + (reset ? ", and rows with a counter reset in this window (a restart or pg_wait_sampling_reset_profile) cover only the time since the reset. " : ". ")
             + (serviceTier
                 ? $"Instrument: SERVICE SAMPLER, the service polling pg_stat_activity {cadence}. "
                   + PgWaitInstrument.ServiceSampledCaveat + " "
@@ -2212,14 +2224,8 @@ internal static class PgDisplay
                     ? "Instrument: pg_wait_sampling extension (10 ms in-engine profiler). "
                       + PgWaitInstrument.ExtensionBackendsMeaning + " "
                     : string.Empty)
-            + "Est. Wait is samples multiplied by the profile period, an estimate from a sampling "
-            + "profiler and not a measured duration, so treat it as a ranking rather than a stopwatch. "
-            + "A Query ID of 0 is a background process rather than an unknown query, and CPU/Running "
-            + "is the backend on processor rather than waiting."
-            + (reset
-                ? " One or more counters RESET inside this window (a restart, or "
-                  + "pg_wait_sampling_reset_profile), so those rows cover only the time since the reset."
-                : string.Empty);
+            + "Est. Wait is samples times the profile period, an estimate and not a measured duration. "
+            + "Query ID 0 is a background process, and CPU/Running is on processor.";
     }
 
     /// <summary>
@@ -3030,7 +3036,7 @@ internal static class PgDisplay
     {
         public string? DatabaseName { get; init; }
         public string? SubscriptionName { get; init; }
-        /// <summary>streaming, no_worker or disabled, the same words <c>get_pg_subscriptions</c> returns.</summary>
+        /// <summary>streaming, no worker or disabled: the states <c>get_pg_subscriptions</c> returns, as words.</summary>
         public string State { get; init; } = "";
         public string SyncWorkers { get; init; } = "";
         /// <summary>Seconds since the publisher last reported an end position. Blank when the subscription has reported none, never drawn as zero.</summary>
@@ -3056,7 +3062,7 @@ internal static class PgDisplay
         {
             DatabaseName = r.DatabaseName,
             SubscriptionName = r.SubscriptionName,
-            State = r.State,
+            State = r.State == DarlingPgSubscriptionReader.StateNoWorker ? "no worker" : r.State,
             SyncWorkers = r.SyncWorkerCount is int w ? w.ToString("N0", CultureInfo.CurrentCulture) : "",
             Lag = r.LagSeconds is double lag ? lag.ToString("N1", CultureInfo.CurrentCulture) + " s" : "",
             LagSort = r.LagSeconds ?? -1,
@@ -3198,7 +3204,7 @@ internal static class PgDisplay
         }
 
         return (operations > shown ? $"{shown} of {operations} operations shown, running ones first. " : $"{CountText.Plural(shown, "operation")}, running ones first. ")
-            + "Percent is of the current phase only. Finished means only that the collector no longer sees the operation: it does not tell a finish from a failure or a cancel.";
+            + "Percent is of the current phase. Finished only means the operation is gone, so it may have failed or been cancelled.";
     }
 
     /// <summary>One recommendation of the vacuum advice (#12362 part C), the same item <c>get_pg_autovacuum_health</c> serves under <c>recommendations</c>. <see cref="Sql"/> is blank for advice a managed engine takes through its parameter group.</summary>
@@ -3225,24 +3231,113 @@ internal static class PgDisplay
             })
             .ToList();
 
+    /* #12805: a long panel note shows only its first sentence, so each note below puts its warning there. */
+
+    /// <summary>The Server Config panel's note: the settings waiting for a restart first, then how many differ from the default.</summary>
+    internal static string ServerConfigNote(int chosen, IReadOnlyList<string> pendingRestart)
+    {
+        ArgumentNullException.ThrowIfNull(pendingRestart);
+
+        var parts = new List<string>();
+        if (pendingRestart.Count > 0)
+        {
+            parts.Add($"{CountText.Plural(pendingRestart.Count, "setting")} {(pendingRestart.Count == 1 ? "is" : "are")} waiting for a restart: "
+                + string.Join(", ", pendingRestart) + ". The server uses the old value until it restarts.");
+        }
+
+        if (chosen > 0)
+        {
+            parts.Add($"{CountText.Plural(chosen, "setting")} {(chosen == 1 ? "differs" : "differ")} from the compiled-in default. The rest are not listed.");
+        }
+
+        return string.Join(" ", parts);
+    }
+
+    /// <summary>The Table Bloat panel's note: the rows with no estimate first, because they show a dash.</summary>
+    internal static string TableBloatNote(int rows, int suppressed) => suppressed == 0
+        ? "Bloat is estimated from column statistics, and the table is never read. Confirm it with pgstattuple before you rewrite a table."
+        : $"{suppressed} of {CountText.Plural(rows, "row")} {(suppressed == 1 ? "has" : "have")} no usable estimate and {(suppressed == 1 ? "shows" : "show")} a dash, see the Confidence column. "
+          + "Bloat is estimated from column statistics, and the table is never read. If most of them say 'no column statistics', the monitoring login "
+          + "cannot SELECT these tables: pg_stats is filtered by SELECT privilege and pg_monitor does not grant it, so granting pg_read_all_data "
+          + "(PostgreSQL 14+) fixes the whole instance at once.";
+
+    /// <summary>The Replication panel's note: how many standbys, how many of them dropped out of some samples, and the worst backlog.</summary>
+    internal static string ReplicationStatsNote(int standbys, int disconnecting, long worstBytes) =>
+        CountText.Plural(standbys, "standby connection")
+        + (disconnecting == 0 ? ""
+            : standbys == 1 ? ", missing from some samples, so it has been disconnecting"
+            : $", {disconnecting} missing from some samples, so {(disconnecting == 1 ? "it has" : "they have")} been disconnecting")
+        + $". The largest backlog in this window was {Bytes(worstBytes)} of unapplied WAL.";
+
+    /// <summary>The Column Statistics panel's note. What the login cannot read is in the first sentence, so a partial list never reads as the whole server.</summary>
+    internal static string ColumnStatsNote(int rows, int skewed, PgColumnStatsCoverageVerdict coverage)
+    {
+        if (rows == 0)
+        {
+            return coverage.Arm switch
+            {
+                PgColumnStatsCoverageArm.StatisticsNotVisible => "The monitoring login cannot read the column statistics of these tables. ",
+                PgColumnStatsCoverageArm.CollectionFault => "No column statistics were stored although the login can read some, so this is a collection fault. ",
+                PgColumnStatsCoverageArm.BelowSizeFloor => "No table is large enough for this collector to read. ",
+                _ => "No column statistics collected, so nothing is known here. ",
+            } + coverage.Message;
+        }
+
+        return $"{CountText.Plural(skewed, "column")} {(skewed == 1 ? "has" : "have")} one value covering a quarter or more of the table"
+            + (coverage.Arm == PgColumnStatsCoverageArm.PartialVisibility ? ", and some tables are missing because the monitoring login cannot read their statistics" : "")
+            + ". One plan can suit most values and fail for that one. Rows are ranked by suspicion. A negative Distinct is a ratio of the row count. "
+            + coverage.Message;
+    }
+
+    /// <summary>The Autovacuum Workers note: a window in which every worker was busy at some point says so first.</summary>
+    internal static string AutovacuumWorkersNote(string newest, string windowLine, long saturatedSamples) =>
+        saturatedSamples > 0 ? windowLine + ". " + newest + "." : newest + ". " + windowLine + ".";
+
+    internal const string NoVacuumAdviceText = "No vacuum recommendations for this window.";
+
     /// <summary>
     /// The note over the Recommendations grid, in the words the web page and <c>get_pg_autovacuum_health</c> use: the basis, that the advice is never run
-    /// by the product, that more tables fell behind than shown when the read was cut, and the large-table caveat when there is advice.
+    /// by the product, what limits it, that more tables fell behind than shown when the read was cut, and the large-table caveat when there is advice.
     /// </summary>
-    internal static string VacuumAdviceNote(DarlingPgVacuumAdvice.Section section)
+    internal static string VacuumAdviceNote(DarlingPgVacuumAdvice.Section section, string emptyText = NoVacuumAdviceText)
     {
-        var parts = new List<string> { section.Result.Basis.TrimEnd('.') + ".", "Advice only: nothing here is run by the product." };
+        /* #12805: a long note shows its first sentence, so what the advice is missing, the answer and a cut read come before the caveats. */
+        var parts = new List<string>();
+        /* #13021: a range nobody watched is said first. */
+        var unwatched = section.Result.Items.Count == 0 && emptyText != NoVacuumAdviceText;
+        if (unwatched)
+        {
+            parts.Add(emptyText);
+        }
+
+        if (!string.IsNullOrEmpty(section.Result.Limits))
+        {
+            parts.Add(section.Result.Limits);
+        }
+
+        if (section.Result.Items.Count == 0 && !unwatched)
+        {
+            parts.Add(emptyText);
+        }
+
         if (section.TablesTruncated)
         {
             parts.Add("More tables fell behind than shown.");
         }
+
+        parts.Add("Advice only: nothing here is run by the product.");
+        parts.Add(section.Result.Basis.TrimEnd('.') + ".");
 
         if (!string.IsNullOrEmpty(section.Result.FreezeListNote))
         {
             parts.Add(section.Result.FreezeListNote);
         }
 
-        parts.Add(section.Result.Items.Count == 0 ? "No vacuum recommendations for this window." : section.Result.LargeTableNote);
+        if (section.Result.Items.Count > 0)
+        {
+            parts.Add(section.Result.LargeTableNote);
+        }
+
         return string.Join(" ", parts);
     }
 
@@ -3408,6 +3503,7 @@ internal static class PgDisplay
         public string ExecWriteBytes { get; init; } = "";
         public long MajorFaults { get; init; }
         public bool CounterReset { get; init; }
+        public string CounterResetText => CounterReset ? "Yes" : "No";
         /// <summary>The number <see cref="ExecReadBytes"/> is formatted from (#6104). The column sorts by it, not by that text; null where the cell shows the not-applicable dash.</summary>
         public long? ExecReadBytesSort { get; init; }
         /// <summary>The number <see cref="ExecWriteBytes"/> is formatted from (#6104). The column sorts by it, not by that text; null where the cell shows the not-applicable dash.</summary>

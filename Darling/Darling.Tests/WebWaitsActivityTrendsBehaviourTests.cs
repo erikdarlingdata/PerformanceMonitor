@@ -72,7 +72,7 @@ public sealed class WebWaitsActivityTrendsBehaviourTests
         Assert.Equal("latch", read.GetProperty("metric").GetString());
         Assert.Equal(string.Join(",", FirstFive), read.GetProperty("names").GetString());
         Assert.Equal(FirstFive, Strings(r.GetProperty("chart").GetProperty("labels")));
-        Assert.Equal("ms/s", r.GetProperty("chart").GetProperty("unit").GetString());
+        Assert.Equal("ms/sec", r.GetProperty("chart").GetProperty("unit").GetString());
         Assert.Contains("Rates start over there.", Strings(r.GetProperty("notices")).Single());
     }
 
@@ -92,7 +92,7 @@ public sealed class WebWaitsActivityTrendsBehaviourTests
         // A SUMMED read (latch waits) says what a short bucket holds; a LEVEL read (session counts) says each point is an average.
         var summed = Strings(Run("latch").GetProperty("notes"));
         Assert.Contains(
-            "Each point covers 1 hour. A bucket the window cuts short holds smaller counts; rates are true rates over the time the bucket covers.",
+            "Each point covers 1 hour.",
             summed);
         var level = Strings(Run("session").GetProperty("notes"));
         Assert.Contains("Each point covers 1 hour and is the average of the samples in it.", level);

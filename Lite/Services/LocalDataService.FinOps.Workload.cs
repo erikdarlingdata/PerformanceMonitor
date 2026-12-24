@@ -299,26 +299,21 @@ ORDER BY lower(c.database_name), c.database_name";
         using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            var dbNameIsNull = reader.IsDBNull(0);
-            var dbName = dbNameIsNull ? "" : reader.GetString(0);
+            var dbName = reader.IsDBNull(0) ? "" : reader.GetString(0);
             var cpuTimeMs = reader.IsDBNull(1) ? 0L : ToInt64(reader.GetValue(1));
             var executionCount = reader.IsDBNull(2) ? 0L : ToInt64(reader.GetValue(2));
             var ioTotalMb = reader.IsDBNull(3) ? 0m : Convert.ToDecimal(reader.GetValue(3));
 
-            /* The ByTotal grid has always excluded an unattributed (NULL) database_name — the old
-               GetTopResourceConsumersByTotalAsync statement's WHERE c.database_name IS NOT NULL. */
-            if (!dbNameIsNull)
+            /* #12805: an unattributed (NULL) database_name keeps its row in both grids, with a blank name. */
+            totalCandidates.Add(new TopResourceConsumerRow
             {
-                totalCandidates.Add(new TopResourceConsumerRow
-                {
-                    DatabaseName = dbName,
-                    CpuTimeMs = cpuTimeMs,
-                    ExecutionCount = executionCount,
-                    IoTotalMb = ioTotalMb,
-                    PctCpu = reader.IsDBNull(4) ? 0m : Convert.ToDecimal(reader.GetValue(4)),
-                    PctIo = reader.IsDBNull(5) ? 0m : Convert.ToDecimal(reader.GetValue(5))
-                });
-            }
+                DatabaseName = dbName,
+                CpuTimeMs = cpuTimeMs,
+                ExecutionCount = executionCount,
+                IoTotalMb = ioTotalMb,
+                PctCpu = reader.IsDBNull(4) ? 0m : Convert.ToDecimal(reader.GetValue(4)),
+                PctIo = reader.IsDBNull(5) ? 0m : Convert.ToDecimal(reader.GetValue(5))
+            });
 
             /* The ByAvg grid never filtered a NULL database_name, only a zero-execution one; avg_cpu_ms (col 6)
                is NULL exactly for those, so testing it here reproduces the old HAVING SUM(delta_execution_count) > 0. */

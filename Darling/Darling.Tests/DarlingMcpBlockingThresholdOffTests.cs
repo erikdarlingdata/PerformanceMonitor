@@ -7,6 +7,7 @@
  */
 
 using System;
+using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Npgsql;
@@ -70,6 +71,12 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, $3, $4, 12, $5, 0, $6 FROM collecti
             await SeedRunAsync(ReportCollector, end.AddHours(-3), "SUCCESS", LossNote, c, name);
             await SeedRunAsync(ReportCollector, end.AddMinutes(-2), "SUCCESS", OffNote, c, name);
 
+            /* #12948: the report collector ran over the whole range, so a snapshot run changes nothing but the hint. */
+            for (var hours = 1; hours <= 24; hours++)
+            {
+                await SeedRunAsync(ReportCollector, end.AddHours(-hours).AddMinutes(-2), "SUCCESS", OffNote, c, name);
+            }
+
             /* The DMV snapshot did not cover the window: its one good run is before the window and the run inside it failed. The
                answer is what it is on any server, with no word about the threshold. */
             await SeedRunAsync(SnapshotCollector, end.AddHours(-25), "SUCCESS", null, c, name);
@@ -84,12 +91,14 @@ SELECT COALESCE(MAX(log_id), 0) + 1, $1, $2, $3, $4, 12, $5, 0, $6 FROM collecti
 
             var covered = await GetBlockingAsync(ds, name, end);
             Assert.Equal("empty", covered.GetProperty("status").GetString());
-            Assert.Equal(uncovered.GetProperty("message").GetString(), covered.GetProperty("message").GetString());
+            /* #12948: the snapshots at both ends bound the longer watched part, so the answer takes its range from them. */
+            Assert.Contains($"Only {end.AddHours(-24):yyyy-MM-dd HH:mm}", covered.GetProperty("message").GetString(), StringComparison.Ordinal);
+            Assert.Contains("The longest gap in it is", covered.GetProperty("message").GetString(), StringComparison.Ordinal);
             var hints = covered.GetProperty("hints");
             Assert.Equal(BlockedProcessThresholdOffNote.Hint, hints.GetProperty(BlockedProcessThresholdOffNote.HintKey).GetString());
 
-            /* Beside what the hints already carried, not instead of it: every key the uncovered answer had is still there with the same value. */
-            foreach (var before in uncovered.GetProperty("hints").EnumerateObject())
+            /* Beside what the hints already carried, not instead of it: every key but the watched range's own is still there with the same value. */
+            foreach (var before in uncovered.GetProperty("hints").EnumerateObject().Where(h => h.Name is not ("effective_start" or "effective_end" or "truncation_note")))
             {
                 Assert.Equal(before.Value.GetRawText(), hints.GetProperty(before.Name).GetRawText());
             }

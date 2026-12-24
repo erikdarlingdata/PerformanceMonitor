@@ -1,0 +1,369 @@
+/*
+ * Copyright (c) 2026 Erik Darling, Darling Data LLC
+ *
+ * This file is part of the SQL Server Performance Monitor Lite.
+ *
+ * Licensed under the MIT License. See LICENSE file in the project root for full license information.
+ */
+
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using PerformanceMonitor.Common;
+using PerformanceMonitorLite.Controls;
+using PerformanceMonitorLite.Database;
+using PerformanceMonitorLite.Models;
+using PerformanceMonitorLite.Services;
+using Xunit;
+
+namespace PerformanceMonitorLite.Tests;
+
+/// <summary>
+/// #13019: in the real server tab, the grids with a strip keep the newest choice whatever read ends last or fails. The grid and strip
+/// reads are answered by hand, and every other read goes to an empty store.
+/// </summary>
+[Collection("server-time-helper")]
+[InMemoryCredentials]
+public sealed class StripGridOlderAnswerTests : IDisposable
+{
+    private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+    private static readonly DateTime Day = new(2026, 11, 1);
+
+    private readonly string _tempDir;
+    private readonly DuckDbInitializer _duckDb;
+
+    public StripGridOlderAnswerTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), "StripGridOlder_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(_tempDir);
+        _duckDb = new DuckDbInitializer(Path.Combine(_tempDir, "test.duckdb"));
+    }
+
+    public void Dispose()
+    {
+        _duckDb.Dispose();
+        try { Directory.Delete(_tempDir, recursive: true); }
+        catch (IOException) { /* best-effort cleanup */ }
+    }
+
+    /// <summary>One grid of the tab with its strip, its held reads in the order they began, and what it shows.</summary>
+    private sealed class HeldGrid
+    {
+        private readonly ServerTab _tab;
+        private readonly string _grid;
+        private readonly string _refresh;
+        private readonly Dictionary<string, List<TaskCompletionSource<object>>> _reads = [];
+        private readonly Dictionary<string, List<DateTime?>> _starts = [];
+        private TaskCompletionSource _began = new();
+
+        internal HeldGrid(ServerTab tab, string grid)
+        {
+            (_tab, _grid) = (tab, grid);
+            var blocking = grid is "BlockedProcess" or "Deadlock";
+            _refresh = blocking ? "RefreshBlockingAsync" : "RefreshQueriesAsync";
+            ((TabControl)tab.FindName(blocking ? "BlockingSubTabControl" : "QueriesSubTabControl")).SelectedIndex =
+                grid switch { "ActiveQueries" => 1, "Deadlock" or "ProcStats" => 3, _ => 2 };
+            StripName = grid == "BlockedProcess" ? "BlockingSlicer" : grid + "Slicer";
+            Strip = (TimeRangeSlicerControl)tab.FindName(StripName);
+            tab.StripReadsOverride = (what, from) =>
+            {
+                var held = new TaskCompletionSource<object>();
+                Of(_reads, what).Add(held);
+                Of(_starts, what).Add(from);
+                _began.TrySetResult();
+                return held.Task;
+            };
+        }
+
+        internal string StripName { get; }
+        internal TimeRangeSlicerControl Strip { get; }
+
+        private static List<T> Of<T>(Dictionary<string, List<T>> all, string what) => all.TryGetValue(what, out var of) ? of : all[what] = [];
+
+        internal int GridReads => Of(_reads, _grid).Count;
+        internal DateTime? GridReadStart(int index) => Of(_starts, _grid)[index];
+
+        private async Task<TaskCompletionSource<object>> ReadAsync(string what, int index)
+        {
+            while (Of(_reads, what).Count <= index)
+            {
+                _began = new();
+                await _began.Task.WaitAsync(TimeSpan.FromSeconds(60));
+            }
+
+            return Of(_reads, what)[index];
+        }
+
+        /// <summary>Answers the grid's read with one row numbered <paramref name="row"/>.</summary>
+        internal async Task AnswerGridAsync(int index, int row) => (await ReadAsync(_grid, index)).SetResult(_grid switch
+        {
+            "BlockedProcess" => new BlockedProcessReportsRead([new BlockedProcessReportRow { BlockedEcid = row, CollectionTime = Day }], null),
+            "Deadlock" => new List<DeadlockRow> { new() { DeadlockTime = Day, DeadlockGraphXml = $"<deadlock><process-list><process id=\"p\" spid=\"{row}\"/></process-list></deadlock>" } },
+            _ => new List<QuerySnapshotRow> { new() { SessionId = row } },
+        });
+
+        internal async Task FailGridAsync(int index, Exception? error = null) => (await ReadAsync(_grid, index)).SetException(error ?? new InvalidOperationException("grid"));
+
+        /// <summary>Answers the strip's read with a day of hourly buckets.</summary>
+        internal async Task AnswerStripAsync(int index, DateTime start) => (await ReadAsync(StripName, index)).SetResult(
+            Enumerable.Range(0, 24).Select(hour => new TimeSliceBucket { BucketTime = start.AddHours(hour), Value = 1 }).ToList());
+
+        internal int StripReads => Of(_reads, StripName).Count;
+        internal DateTime? StripReadStart(int index) => Of(_starts, StripName)[index];
+        internal Task StripReadBeganAsync(int index) => ReadAsync(StripName, index);
+
+        internal async Task FailStripAsync(int index) => (await ReadAsync(StripName, index)).SetException(new InvalidOperationException("strip"));
+
+        /// <summary>The number of the one row the grid shows.</summary>
+        internal int? Row => ((DataGrid)_tab.FindName(_grid switch { "BlockedProcess" => "BlockedProcessReportGrid", "Deadlock" => "DeadlockGrid", _ => "QuerySnapshotsGrid" }))
+            .ItemsSource is IEnumerable rows
+            ? rows.Cast<object>().Select(r => r switch { BlockedProcessReportRow b => b.BlockedEcid, DeadlockProcessDetail d => d.Spid, QuerySnapshotRow q => q.SessionId, _ => (int?)null }).SingleOrDefault()
+            : null;
+
+        /// <summary>Loads the grid and the strip for the day that starts at <paramref name="start"/>, as the toolbar's range does.</summary>
+        internal Task Load(DateTime start)
+        {
+            typeof(ServerTab).GetMethod("SetDrillDownTimeRange", Private)!.Invoke(_tab, [start, start.AddDays(1)]);
+            return (Task)typeof(ServerTab).GetMethod(_refresh, Private)!.Invoke(_tab, [24, start, start.AddDays(1)])!;
+        }
+
+        /// <summary>Marks the second half of the strip, as a drag does, and reads the grid for it.</summary>
+        internal void PickSecondHalf(DateTime start)
+        {
+            typeof(TimeRangeSlicerControl).GetField("_rangeStart", Private)!.SetValue(Strip, 0.5);
+            var handler = _grid == "BlockedProcess" ? "OnBlockingSlicerChanged" : $"On{_grid}SlicerChanged";
+            typeof(ServerTab).GetMethod(handler, Private)!.Invoke(_tab, [null, new SlicerRangeEventArgs(start.AddHours(12), start.AddDays(1))]);
+        }
+
+        internal void Drill(string handler, DateTime at) => typeof(ServerTab).GetMethod(handler, Private)!.Invoke(_tab, [at]);
+    }
+
+    [Theory]
+    [InlineData("BlockedProcess", "OnBlockingDrillDown")]
+    [InlineData("Deadlock", "OnDeadlockDrillDown")]
+    [InlineData("ActiveQueries", "OnActiveQueriesDrillDown")]
+    [InlineData("ActiveQueries", "OnHeatmapDrillDown")]
+    public Task ADrillThatEndsLast_DoesNotDrawOverANewerLoad(string grid, string drill) => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, grid);
+        held.Drill(drill, Day.AddHours(3));
+        var load = held.Load(Day);
+        await held.AnswerGridAsync(1, row: 2);
+        await held.AnswerStripAsync(0, Day);
+        await load;
+        await SettleAsync();
+        Assert.Equal(2, held.Row);
+
+        await held.AnswerGridAsync(0, row: 1);
+        await SettleAsync();
+        Assert.Equal(2, held.Row);
+    });
+
+    [Theory]
+    [InlineData("BlockedProcess", "OnBlockingDrillDown")]
+    [InlineData("Deadlock", "OnDeadlockDrillDown")]
+    public Task ADrillThatOvertakesALoad_ReadsTheStripForItsOwnRange(string grid, string drill) => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, grid);
+        var load = held.Load(Day);
+        held.Drill(drill, Day.AddDays(2));
+        await held.AnswerGridAsync(1, row: 2);
+        await UntilAsync(() => held.StripReads == 1);
+        Assert.Equal(held.GridReadStart(1), held.StripReadStart(0));
+        await held.AnswerStripAsync(0, Day.AddDays(2));
+
+        await held.AnswerGridAsync(0, row: 1);
+        await load;
+        await SettleAsync();
+        Assert.Equal(2, held.Row);
+        Assert.Equal(1, held.StripReads);
+    });
+
+    [Theory]
+    [InlineData("BlockedProcess")]
+    [InlineData("Deadlock")]
+    [InlineData("ActiveQueries")]
+    public Task APickDraws_WhenTheNewerLoadFails(string grid) => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, grid);
+        held.PickSecondHalf(Day);
+        var load = held.Load(Day);
+        await held.AnswerGridAsync(0, row: 1);
+        await held.FailGridAsync(1);
+        await load;
+        await UntilAsync(() => held.Row == 1);
+        await SettleAsync();
+        Assert.Equal(2, held.GridReads);
+    });
+
+    [Theory]
+    [InlineData("BlockedProcess")]
+    [InlineData("Deadlock")]
+    [InlineData("ActiveQueries")]
+    public Task AFailedStripRead_ReadsThePickedRangeAgain_WhenItsLoadDrewOverThePick(string grid) => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, grid);
+        var first = held.Load(Day);
+        await held.AnswerGridAsync(0, row: 1);
+        await held.AnswerStripAsync(0, Day);
+        await first;
+        await SettleAsync();
+        held.PickSecondHalf(Day);
+        await held.AnswerGridAsync(1, row: 2);
+        await UntilAsync(() => held.Row == 2);
+
+        var second = held.Load(Day);
+        await held.AnswerGridAsync(2, row: 3);
+        await held.FailStripAsync(1);
+        await second;
+        await UntilAsync(() => held.GridReads == 4);
+        Assert.Equal(Day.AddHours(12), held.GridReadStart(3));
+        await held.AnswerGridAsync(3, row: 4);
+        await UntilAsync(() => held.Row == 4);
+    });
+
+    [Theory]
+    [InlineData("BlockedProcess")]
+    [InlineData("Deadlock")]
+    [InlineData("ActiveQueries")]
+    public Task AFailedStripRead_KeepsTheRowsOfAnotherDay_AndDropsTheOldStrip(string grid) => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, grid);
+        var first = held.Load(Day);
+        await held.AnswerGridAsync(0, row: 1);
+        await held.AnswerStripAsync(0, Day);
+        await first;
+        await SettleAsync();
+        held.PickSecondHalf(Day);
+        await held.AnswerGridAsync(1, row: 2);
+        await UntilAsync(() => held.Row == 2);
+
+        var second = held.Load(Day.AddDays(2));
+        await held.AnswerGridAsync(2, row: 3);
+        await held.FailStripAsync(1);
+        await second;
+        await UntilAsync(() => !held.Strip.HasData);
+        await SettleAsync();
+        Assert.Equal(3, held.Row);
+        Assert.Equal(3, held.GridReads);
+    });
+
+    /// <summary>A failed load raises the pick inside its refresh pass, and a newer request then cancels the pass.</summary>
+    [Theory]
+    [InlineData("ActiveQueries")]
+    [InlineData("QueryStats")]
+    [InlineData("ProcStats")]
+    public Task APickCancelledWithItsPass_RaisesNoError(string grid) => WithTabAsync(async tab =>
+    {
+        var errors = new List<Exception>();
+        DispatcherUnhandledExceptionEventHandler onError = (_, e) =>
+        {
+            errors.Add(e.Exception);
+            e.Handled = true;
+        };
+        Dispatcher.CurrentDispatcher.UnhandledException += onError;
+        try
+        {
+            var held = new HeldGrid(tab, grid);
+            using var pass = new CancellationTokenSource();
+            ReadScope.Enter(pass.Token);
+            held.PickSecondHalf(Day);
+            await pass.CancelAsync();
+            await held.FailGridAsync(0, new OperationCanceledException(pass.Token));
+            await SettleAsync();
+            Assert.Empty(errors);
+        }
+        finally
+        {
+            Dispatcher.CurrentDispatcher.UnhandledException -= onError;
+        }
+    });
+
+    /// <summary>Query Store is not here: its strip reads run one at a time, so an older one never ends after a newer one.</summary>
+    [Theory]
+    [InlineData("BlockedProcess")]
+    [InlineData("Deadlock")]
+    [InlineData("ActiveQueries")]
+    [InlineData("QueryStats")]
+    [InlineData("ProcStats")]
+    public Task AnOlderLoadsStrip_DoesNotReplaceTheNewerLoads(string grid) => WithTabAsync(async tab =>
+    {
+        var held = new HeldGrid(tab, grid);
+        var heldRows = grid is not ("QueryStats" or "ProcStats");
+        var older = held.Load(Day);
+        if (heldRows) await held.AnswerGridAsync(0, row: 1);
+        await held.StripReadBeganAsync(0);
+        var newer = held.Load(Day.AddDays(2));
+        if (heldRows) await held.AnswerGridAsync(1, row: 2);
+        await held.AnswerStripAsync(1, Day.AddDays(2));
+        await newer;
+        await SettleAsync();
+        Assert.Equal(Day.AddDays(2), held.Strip.SelectionStartUtc);
+
+        await held.AnswerStripAsync(0, Day);
+        await older;
+        await SettleAsync();
+        Assert.Equal(Day.AddDays(2), held.Strip.SelectionStartUtc);
+    });
+
+    /// <summary>Lets everything already queued on the UI thread run.</summary>
+    private static async Task SettleAsync()
+    {
+        for (var turn = 0; turn < 5; turn++)
+        {
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        }
+    }
+
+    private static async Task UntilAsync(Func<bool> done)
+    {
+        for (var turn = 0; !done() && turn < 1000; turn++)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.True(done(), "the awaited step did not happen");
+    }
+
+    /// <summary>A real ServerTab over the empty store, with no live connection and no refresh of its own.</summary>
+    private async Task WithTabAsync(Func<ServerTab, Task> body)
+    {
+        await _duckDb.InitializeFromTemplateAsync();
+        var server = new ServerConnection { Id = Guid.NewGuid().ToString(), ServerName = "StripGridServer", DisplayName = "StripGridServer", IsEnabled = true, CreatedDate = Day };
+        StaTestThread.Run(async () =>
+        {
+            var app = Application.Current ?? new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            ResourceDictionary? added = null;
+            if (!app.Resources.Contains("NumericCell"))
+            {
+                added = new ResourceDictionary { Source = new Uri("pack://application:,,,/PerformanceMonitorLite;component/Themes/DarkTheme.xaml") };
+                app.Resources.MergedDictionaries.Add(added);
+            }
+
+            var clockBefore = ServerTimeHelper.ActiveServerClock;   // the tab sets it
+            var tab = new ServerTab(server, _duckDb, new CredentialResolver(new CredentialService(), null));
+            try
+            {
+                typeof(ServerTab).GetField("_suppressRangeRefresh", Private)!.SetValue(tab, true);
+                await body(tab);
+            }
+            finally
+            {
+                tab.StopRefresh();
+                ServerTimeHelper.ActiveServerClock = clockBefore;
+                if (added is not null)
+                {
+                    app.Resources.MergedDictionaries.Remove(added);
+                }
+            }
+        });
+    }
+}

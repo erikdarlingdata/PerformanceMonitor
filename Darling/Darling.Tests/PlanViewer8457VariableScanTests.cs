@@ -115,4 +115,25 @@ public sealed class PlanViewer8457VariableScanTests
 
         Assert.Contains("Variables in query without values: @id.", script, StringComparison.Ordinal);
     }
+
+    /* #12864: a name the statement only puts a value into needs no value from the reader. */
+    [Theory]
+    [InlineData("EXEC dbo.P @A = @b OUTPUT", "@b")]
+    [InlineData("INSERT INTO dbo.t EXEC dbo.P @Arg = @local", "@local")]
+    [InlineData("EXEC @rc = dbo.P", "")]
+    [InlineData("SELECT @x = col FROM dbo.t", "")]
+    [InlineData("SET @x = 1", "")]
+    [InlineData("SET @x += 1", "@x")]
+    [InlineData("EXEC dbo.P @A = @A", "@A")]
+    [InlineData("SET @x = 1; SELECT @x", "@x")]
+    [InlineData("SELECT @@ROWCOUNT", "")]
+    public void TheReproScript_WarnsOnlyOfTheVariablesTheQueryReads(string text, string expected)
+    {
+        var script = ReproScriptBuilder.BuildReproScript(text, "db", planXml: null, isolationLevel: null);
+
+        if (expected.Length == 0)
+            Assert.DoesNotContain("Variables in query without values", script, StringComparison.Ordinal);
+        else
+            Assert.Contains($"Variables in query without values: {expected}.", script, StringComparison.Ordinal);
+    }
 }

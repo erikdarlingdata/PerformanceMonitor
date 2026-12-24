@@ -27,7 +27,10 @@ export function holdsPage(container, key, isPoll) {
 /** Draw `nodes` into `container` in one step, keeping the reader's scroll position, and remember them as page `key`. */
 export function showPage(container, key, nodes) {
   cancelPending(container);
-  keepScroll(() => mount(container, nodes));
+  keepScroll(() => {
+    mount(container, nodes);
+    balanceNow(container);
+  });
   held.set(container, { key, first: container.firstChild });
 }
 
@@ -309,7 +312,24 @@ function flushSwaps() {
     if (failed && !find(job.old, isError)) noteRefreshError(job.old, failed.textContent, 1);
     else batch.push(job);
   });
-  if (batch.length) keepScroll(() => batch.forEach((job) => swapUnit(job.old, job.fresh)));
+  if (batch.length) {
+    keepScroll(() => {
+      batch.forEach((job) => swapUnit(job.old, job.fresh));
+      balanceNow(batch.map((job) => job.old));
+    });
+  }
+}
+
+/** Set the columns of each stat grid under `roots` (one node or a list) now that they are on the page (panels.js balanceTiles), before their first paint.
+ *  Every grid is measured before any is written, so a batch costs one layout (#11848). */
+export function balanceNow(roots) {
+  const grids = [];
+  for (const root of Array.isArray(roots) ? roots : [roots]) {
+    if (typeof root.querySelectorAll !== "function") continue;
+    for (const grid of root.querySelectorAll(".stats")) if (grid.balanceTiles) grids.push(grid);
+  }
+  const columns = grids.map((grid) => grid.balanceTiles.measure());
+  grids.forEach((grid, i) => grid.balanceTiles.apply(columns[i]));
 }
 
 function swapUnit(old, fresh) {

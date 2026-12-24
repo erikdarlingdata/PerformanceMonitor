@@ -36,8 +36,11 @@ public sealed class QueryStoreOversizedDayLiveTests
         NpgsqlConnection connection, CapturingTestLogger log, Func<int> daysDone, Action onCommit, CancellationToken ct, int cancelAfterCommits = 2)
     {
         using var copyBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        /* A clock on which every batch is slow, so the batches stay at the size the test set (#12938 grows quick ones). */
+        var now = TimeSpan.Zero;
         await TimescaleSupport.RunQueryStoreDailyCopyStepAsync(
             connection, log, Reached, copyBudget, TimeSpan.FromHours(1), ct,
+            elapsed: () => now += TimeSpan.FromMinutes(1),
             afterBatch: _ => onCommit(),
             beforeCommit: _ =>
             {

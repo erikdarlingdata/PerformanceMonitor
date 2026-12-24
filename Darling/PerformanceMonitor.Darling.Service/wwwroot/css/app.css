@@ -95,9 +95,7 @@ a:hover { text-decoration: underline; }
   border: 0;
   color: var(--muted);
   font: inherit;
-  font-size: 0.7rem;
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
+  font-size: 0.76rem;
   text-align: left;
   cursor: pointer;
 }
@@ -128,24 +126,23 @@ a:hover { text-decoration: underline; }
 
 .server-list-header {
   padding: 0.75rem 1.25rem 0.4rem;
-  font-size: 0.7rem;
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
+  font-size: 0.76rem;
   color: var(--muted);
 }
 /* #8578: the Servers heading and the search box stay put; only the rows scroll, and they take every pixel the page links and the
    views leave. The minimum is about five rows. */
 .server-list-header, .server-search { flex: 0 0 auto; }
 #server-list { flex: 1 1 0; min-height: 11.5rem; overflow-y: auto; }
-/* #8631: on a desktop-width window the 15rem cap above was a cap at every height, so most of the sixteen page links sat behind a
+/* #8631: on a desktop-width window the 15rem cap above was a cap at every height, so most of the page links sat behind a
    scroll on a 1080-high window. Here the page links take their own height and every entry shows whenever the sidebar has room for
    all of them and five server rows. Only when it has not does space come out: first from the views list (a shrink factor of 100
    against the page block's 1 takes nearly all of a shortfall first, down to about two rows, and the list scrolls inside that), then
-   from the page block, which shrinks with the window (the sidebar is as tall as the window) down to the button and five entries, so
-   Alert History stays in view at 1280x720. The server list keeps five rows (12rem at 32 px a row). The phone-width menu below
-   768 px keeps the rules above. */
+   from the page block, which shrinks with the window (the sidebar is as tall as the window) down to the button and six entries, so
+   Alert History stays in view at 1280x720. The server list keeps five rows (12rem at 32 px a row). The page links are
+   29 px a row, so all eighteen fit a 1080-high window (#12805). The phone-width menu below 768 px keeps the rules above. */
 @media (min-width: 769px) {
   .nav { max-height: none; }
+  .nav a { padding-block: 0.4rem; }
   #sidebar > .nav-block:has(> .nav:not([hidden])) { min-height: 14rem; }
   #server-list { min-height: 12rem; }
   #sidebar > #view-list { flex: 0 100 auto; min-height: 4.5rem; overflow-y: auto; }
@@ -315,7 +312,7 @@ a:hover { text-decoration: underline; }
 .badge.band-Healthy { background: rgba(129, 199, 132, 0.16); color: var(--ok); }
 .badge.band-Warning { background: rgba(255, 213, 79, 0.16); color: var(--warn); }
 .badge.band-Critical { background: rgba(229, 115, 115, 0.18); color: var(--err); }
-.badge.band-Offline { background: rgba(168, 174, 186, 0.16); color: var(--muted); }
+.badge.band-Offline { background: rgba(229, 115, 115, 0.18); color: var(--band-offline); }
 
 /* ─────────────────────────── cards / grid ─────────────────────────── */
 
@@ -376,6 +373,8 @@ a:hover { text-decoration: underline; }
   padding: 1rem;
 }
 .panel { margin-bottom: 1.25rem; }
+/* #12805: a section that holds only a message strip keeps the panel gap. */
+.finops-utilization > .finops-section { margin-bottom: 1.25rem; }
 
 /* Custom-views renderer grid (#1563): stored panels tile responsively, capped at two columns on wide screens so a
    dense view no longer crams 4-across; a span-2 panel spans the full width via .panel.span-2 { grid-column: 1 / -1 }
@@ -458,7 +457,7 @@ a:hover { text-decoration: underline; }
 .panel-body.loading-strips:has(> :is(.strip.loading, .strip.busy-retry)) { min-height: var(--strips-h, 0px); }
 /* #12569: the blank tiles of a loading stat panel (panels.js loadingTiles) are dimmed. */
 .stats.loading { opacity: 0.55; }
-/* A panel whose body holds only its empty-state line (the Deadlock trend beside a drawn Blocked process report trend) is as tall as its row, so the
+/* A panel whose body holds only its empty-state line (the Deadlock Trend beside a drawn Blocked Process Report Trend) is as tall as its row, so the
    line is centred in the card and reads as a deliberate empty state at any width, not as a chart that failed to draw under a heading. */
 .panel-grid > .panel:has(> .panel-body > .strip.empty:only-child) { display: flex; flex-direction: column; }
 .panel-grid > .panel:has(> .panel-body > .strip.empty:only-child) > .panel-body { flex: 1; display: flex; flex-direction: column; justify-content: center; }
@@ -611,7 +610,7 @@ a:hover { text-decoration: underline; }
 .rollup .tile.healthy .num { color: var(--ok); }
 .rollup .tile.warning .num { color: var(--warn); }
 .rollup .tile.critical .num { color: var(--err); }
-.rollup .tile.offline .num { color: var(--muted); }
+.rollup .tile.offline .num { color: var(--band-offline); }
 
 /* ─────────────────────────── stat tiles ─────────────────────────── */
 
@@ -630,6 +629,7 @@ a:hover { text-decoration: underline; }
    overflow-wrap: anywhere breaks it only when it does not fit, so the tile grows taller and a wide tile looks as before. */
 .stat .value { font-size: 1.4rem; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .stat .value.small { font-size: 1rem; font-weight: 600; }
+.stat .value.small.cut { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* A stat whose descriptor carries a pre-computed severity hint colors its value (coloring only, never a re-band). */
 .stat .value.sev-Healthy { color: var(--ok); }
 .stat .value.sev-Warning { color: var(--warn); }
@@ -667,9 +667,7 @@ table.data td {
 table.data th {
   color: var(--muted);
   font-weight: 600;
-  font-size: 0.72rem;
-  text-transform: uppercase;
-  letter-spacing: 0.4px;
+  font-size: 0.78rem;
   background: var(--card);
 }
 table.data tbody tr:nth-child(even) { background: var(--row-alt); }
@@ -711,6 +709,7 @@ table.data .export-only { display: none; }
 table.data td.flow-cell { min-width: 12rem; max-width: none; overflow-wrap: anywhere; }
 /* #7410: a narrower floor for the short wrapping columns of a wide grid (Logging Settings Audit), so its last column is not pushed past the panel at 1280 px. */
 table.data td.flow-cell.flow-narrow { min-width: 8rem; }
+table.data td.flow-cell.flow-mid { min-width: 11rem; }
 /* #7578: a floor that holds a date over its time ("11/5/2026," over "3:41:00 PM") for the date-time columns of a wide grid (Resource Semaphore Pressure), and a header that wraps at its spaces (`wrapHead`), so twelve columns fit the 948 px panel of a 1280 px window. */
 table.data td.flow-cell.flow-tight { min-width: 6rem; }
 table.data th.wrap-head { white-space: normal; }
@@ -724,13 +723,15 @@ table.data td.pre { white-space: pre-wrap; }
 table.data td.mono { font-family: var(--mono); font-size: 0.78rem; }
 /* A long identifier has no space to wrap at, so it breaks anywhere rather than run into the next column. */
 table.data td.wrap.mono { overflow-wrap: anywhere; }
+/* A function name offers its own breaks (wbr), so the column is never narrower than its longest word. */
+table.data td.wrap.mono.fn-cell { overflow-wrap: break-word; }
 table.data td.sev-Warning { color: var(--warn); }
 table.data td.sev-Critical { color: var(--err); }
 table.data td.sev-Healthy { color: var(--ok); }
 /* Job History runs: failed red, long-running and retry amber, canceled grey (the desktop grid's row colours). */
 table.data tbody tr.sev-Critical { background: rgba(229, 115, 115, 0.18); }
 table.data tbody tr.sev-Warning { background: rgba(255, 213, 79, 0.16); }
-table.data tbody tr.band-Offline { background: rgba(168, 174, 186, 0.16); }
+table.data tbody tr.band-Offline { background: rgba(229, 115, 115, 0.18); }
 
 /* Copy and CSV strip above a data table (#4843). */
 .grid-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 4px; }
@@ -775,6 +776,10 @@ table.data tbody tr:has(> td > .plan-cell.plan-open) > td { vertical-align: top;
 .plan-panel .plan-tree-hot-line { margin: 4px 0; font-weight: 600; }
 .plan-panel table.plan-tree-table tbody tr.plan-tree-hot { background: rgba(255, 213, 79, 0.16); }
 .plan-panel .plan-tree-badge { margin-left: 0.5rem; background: rgba(255, 213, 79, 0.16); color: var(--warn); }
+/* #12805: the SQL Server plan drawing. */
+.plan-panel .plan-drawing pre { max-height: 14rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.plan-panel .plan-statements { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; max-height: 10rem; overflow: auto; }
+.plan-panel .plan-statements [aria-pressed="true"], .plan-panel .grid-tools [aria-pressed="true"] { font-weight: 600; text-decoration: underline; }
 /* #12275 part 3: the compare pane. Two trees side by side; each node carries its mark as a word (same, changed, added, removed), and the tint is a second cue. */
 .pg-plan-compare-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(26rem, 1fr)); gap: 0.75rem; align-items: start; }
 .pg-plan-compare .plan-tree-mark { margin-left: 0.5rem; }
@@ -860,6 +865,8 @@ td.cell-picked { outline: 1px solid var(--accent); outline-offset: -1px; }
 .chart .overview-strips { display: block; max-width: 100%; max-height: none; user-select: none; }
 .chart .overview-strips .strip-title { fill: var(--fg); font-size: 12px; font-weight: 600; }
 .chart .overview-strips .strip-readout { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+/* No fill here: a CSS fill would override the line color that the name carries as its fill attribute. */
+.chart .overview-strips .strip-key { font-size: 11px; }
 .chart .overview-strips .strip-none { fill: var(--dim); font-size: 11px; }
 .chart .overview-strips .strip-band { fill: rgba(46, 174, 241, 0.14); }
 /* #7678: one small dot for a point alone above the band (no outline), one thicker segment in the marker colour over a run of neighbours. */
@@ -1003,6 +1010,10 @@ td.cell-picked { outline: 1px solid var(--accent); outline-offset: -1px; }
 /* #7482: a disclosure inside a grid cell has no top margin. The rule above is for one placed under a panel; it also matched a cell's
    disclosure and put its text about 4 px below the plain cells beside it (the cell centres its content). */
 table.data td .disclosure { margin-top: 0; }
+/* The note lines under a trend's charts share one gap. */
+.panel .trend-notes { display: grid; gap: 0.4rem; margin-top: 0.5rem; }
+.panel .trend-notes > * { margin-top: 0; }
+.below-chart { margin-top: 0.75rem; }
 
 /* ─────────────────────────── custom view chrome (#1563 view-level scope) ─────────────────────────── */
 
@@ -1018,7 +1029,7 @@ table.data td .disclosure { margin-top: 0; }
   border-radius: var(--radius);
 }
 .view-controls .vc-field { display: flex; flex-direction: column; gap: 0.25rem; min-width: 160px; }
-.view-controls .vc-label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.4px; color: var(--muted); }
+.view-controls .vc-label { font-size: 0.76rem; color: var(--muted); }
 
 /* Server scope picker: a <details> dropdown of checkboxes (single / multi / All). */
 .scope-picker { position: relative; }
@@ -1091,6 +1102,9 @@ table.data td .disclosure { margin-top: 0; }
    a Copy bar) starts a normal gap below it, at every width, instead of each page adding its own margin. In normal flow this
    collapses with a margin the next block already has. A grid or flex parent owns spacing with its gap, so it is left alone. */
 .strip:not(:last-child), .run-row:not(:last-child) { margin-bottom: 0.75rem; }
+.strip.source.plain-note:has(+ .tag-form) { margin-bottom: 0; }
+.strip.source.plain-note + .tag-form { padding-top: 0; }
+.tag-map-line { margin-bottom: 0.6rem; }
 .grid > .strip, .panel-grid > .strip, .stats > .strip { margin-bottom: 0; }
 /* The Run now row (Queries Run live now, Collection Health Run all collectors now): the button, then its explanation in
    the page's small muted text, wrapping beside the button rather than under it. */
@@ -1252,7 +1266,7 @@ table.data td .disclosure { margin-top: 0; }
   height: 28px;
   display: flex;
   align-items: center;
-  gap: 0.6rem;
+  gap: 1.25rem;
   padding: 0 1rem;
   background: var(--bg-dark);
   border-top: 1px solid var(--border);
@@ -1260,7 +1274,6 @@ table.data td .disclosure { margin-top: 0; }
   color: var(--muted);
   z-index: 20;
 }
-#statusbar .sb-sep { color: var(--border); }
 /* A collection state that is not ok reads as a warning. */
 #statusbar .sb-warn { color: var(--warn, #e0a030); font-weight: 600; }
 
@@ -1413,7 +1426,7 @@ pre.code {
   font-size: 0.68rem;
   font-weight: 700;
   letter-spacing: 0.3px;
-  text-transform: uppercase;
+  text-transform: capitalize;
   background: rgba(46, 174, 241, 0.16);
   color: var(--accent);
   border: 1px solid rgba(46, 174, 241, 0.35);
@@ -1546,7 +1559,7 @@ pre.code {
   max-width: 100%;
 }
 .subtab:hover { color: var(--fg); background: rgba(127, 127, 127, 0.08); }
-.subtab.active { color: var(--fg); font-weight: 600; border-bottom-color: var(--accent); }
+.subtab.active { color: var(--fg); background: rgba(127, 127, 127, 0.14); border-bottom-color: var(--accent); }
 .subtab:focus-visible { outline: 2px solid var(--muted); outline-offset: -2px; }
 /* #11930: the slot holds a loading line until the fleet card names the engine and so the tabs. It reserves one tab row (2 x 0.45rem padding and a 0.85rem line at
    1.45, a 1px rule, a 1rem margin) so the panels do not move down when the bar appears, and the tab's note line (a .strip.source: 2 x 0.6rem padding and a
@@ -1602,7 +1615,7 @@ pre.code {
 .sweep-doc.instruments-dead { border-left-color: var(--err); }
 .sweep-doc-head { display: flex; align-items: baseline; gap: 0.75rem; flex-wrap: wrap; }
 .sweep-doc-head h3 { margin: 0; }
-.sweep-section { margin: 1.1rem 0 0.4rem; font-size: 0.85rem; letter-spacing: 0.3px; color: var(--muted); text-transform: uppercase; }
+.sweep-section { margin: 1.1rem 0 0.4rem; font-size: 0.9rem; color: var(--muted); }
 .sweep-line { font-size: 0.85rem; margin: 0.35rem 0; }
 
 /* The two honesty banners. The mute banner is a status (amber — an operator decision being restated);
@@ -1652,6 +1665,9 @@ pre.code {
 .finops-panel { min-width: 0; }
 /* FinOps > Recommendations: the Finding and Detail prose cells keep a readable width; the grid's .table-wrap scrolls sideways, as Job History's message column does. */
 table.data td.rec-text { min-width: 16rem; }
+table.data td.rec-text.rec-detail { min-width: 26rem; }
+/* Holds the "Est. Savings ($/mo)" header in two lines with its sort mark. */
+table.data td.rec-savings { min-width: 8rem; }
 
 /* Locking & Contention index detail pane (#5311): opens above the table on a row click. */
 .locking-detail:empty { display: none; }
@@ -1727,7 +1743,6 @@ table.data td.rec-text { min-width: 16rem; }
     padding: 0.3rem 1rem;
   }
   #statusbar .sb-item { white-space: nowrap; }
-  #statusbar .sb-sep { display: none; }
   #main { padding-bottom: calc(3rem + 56px); }
   .grid > *, .panel-grid > *, .stats > *, .rollup-group > *, .picker-row > * { min-width: 0; }
   .range-control, .picker-row > * { max-width: 100%; }
@@ -1781,6 +1796,7 @@ table.data td.rec-text { min-width: 16rem; }
 .qh-band-8 { background: rgba(46, 174, 241, 1); }
 .qh-cell.qh-selected { outline: 2px solid var(--fg); outline-offset: -1px; }
 .qh-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 1px; margin-bottom: 0.4rem; font-size: 0.75rem; }
+.qh-legend > span:not(.qh-swatch) { margin: 0 0.35rem; }
 .qh-legend .qh-swatch { display: inline-block; width: 14px; height: 12px; }
 .qh-detail { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin-top: 0.4rem; min-height: 2.4rem; font-size: 0.8rem; }
 .qh-detail-text { white-space: pre-line; overflow-wrap: anywhere; min-width: 0; }
@@ -1829,7 +1845,7 @@ table.data td.rec-text { min-width: 16rem; }
 .slicer-panel { padding: 0.5rem 0.75rem; }
 .slicer { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; }
 .slicer-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; font-size: 0.78rem; }
-.slicer-title { font-weight: 600; color: var(--fg); }
+.slicer-title { font-size: 0.95rem; font-weight: 600; color: var(--fg); }
 .slicer-readout { color: var(--muted); flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
 .slicer-overlay-note { color: var(--warn); font-size: 0.74rem; overflow-wrap: anywhere; }
 .slicer-strip-note { color: var(--muted); font-size: 0.74rem; overflow-wrap: anywhere; }
@@ -1929,3 +1945,6 @@ table.data tr[aria-pressed]:focus-visible { outline: 2px solid var(--accent); ou
 .store-health-measure table.kv { margin: 0.5rem 0; border-collapse: collapse; }
 .store-health-measure table.kv th { text-align: left; font-weight: 600; padding: 0.15rem 1rem 0.15rem 0; vertical-align: top; }
 .store-health-measure table.kv td { padding: 0.15rem 0; }
+
+/* A routine late data start: the caption's look on a notice (util.js noticeStrip). */
+.strip.notice[data-quiet] { border-color: transparent; background: none; color: var(--muted); padding-top: 0.15rem; padding-bottom: 0.15rem; }

@@ -20,7 +20,8 @@
  * KnownPatternsPageBehaviourTests. All entry text, the note above all, reaches the DOM through el()/textContent.
  */
 
-import { storeHeaders, el, mount, apiGet, readTool, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, localTime, parseUtc, reportSessionExpired, networkErrorText, browserZoneOrBlank } from "../util.js";
+import { storeHeaders, el, mount, showRefusal, apiGet, readTool, loadingStrip, errorStrip, emptyStrip, plainEmptyStrip, localTime, parseUtc, reportSessionExpired, networkErrorText, browserZoneOrBlank } from "../util.js";
+import { METRIC_NAMES } from "../metric-names.js";
 import * as api from "../alerts-api.js";
 
 /** The most characters a note holds (KnownPatternMatcher.MaxNoteLength). The server refuses more; the counter only warns early. */
@@ -45,9 +46,22 @@ export function isoToLocalInput(iso) {
   return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + "T" + p(d.getHours()) + ":" + p(d.getMinutes());
 }
 
-/** The write body for a form's raw string values. Blank server, metric, time and expiry are null (any / never); blank zone is the
- *  browser's zone only when a time of day is set. The whole entry is sent every time: PUT replaces. */
-export function formToBody(values, zoneFallback) {
+/** Why the form cannot be sent, or null. The window is blank or digits from 0 to MAX_WINDOW, so no other text is read as blank. */
+export function formRefusal(values) {
+  const text = values.window_minutes == null ? "" : String(values.window_minutes).trim();
+  if (text === "" || (/^\d+$/.test(text) && Number(text) <= MAX_WINDOW)) return null;
+  return "Window, minutes either side must be a whole number from 0 to " + MAX_WINDOW + ", or blank for " + DEFAULT_WINDOW + ".";
+}
+
+/** The box holds minutes, so an untouched expiry is sent as the stored instant, seconds included. */
+function expiryToSend(boxText, stored) {
+  if (!stored || boxText !== isoToLocalInput(stored)) return localInputToIso(boxText);
+  return parseUtc(stored).toISOString();
+}
+
+/** The write body for a form's raw string values. Blank server, metric, time and expiry are null (any / never). A blank zone
+ *  is null, which the matcher reads as UTC (#12805). The whole entry is sent every time: PUT replaces. */
+export function formToBody(values, storedExpiry) {
   const text = (k) => (values[k] == null ? "" : String(values[k]).trim());
   const time = text("time_of_day");
   const zone = text("time_zone");
@@ -57,20 +71,20 @@ export function formToBody(values, zoneFallback) {
     server_id: /^-?\d+$/.test(server) ? Number(server) : null,
     metric_name: text("metric_name") || null,
     time_of_day: time || null,
-    time_zone: time ? zone || zoneFallback || null : null,
+    time_zone: time ? zone || null : null,
     window_minutes: time && /^\d+$/.test(windowText) ? Number(windowText) : null,
     note: values.note == null ? "" : String(values.note),
-    expires_at_utc: localInputToIso(text("expires_at_utc")),
+    expires_at_utc: expiryToSend(text("expires_at_utc"), storedExpiry),
   };
 }
 
 /** The form values for an entry read from get_known_patterns. */
-export function valuesOf(e, zoneFallback) {
+export function valuesOf(e) {
   return {
     server_id: e.server_id == null ? "" : String(e.server_id),
     metric_name: e.metric_name || "",
     time_of_day: e.time_of_day || "",
-    time_zone: e.time_zone || zoneFallback || "",
+    time_zone: e.time_zone || "",
     window_minutes: e.window_minutes == null ? "" : String(e.window_minutes),
     note: e.note || "",
     expires_at_utc: isoToLocalInput(e.expires_at_utc),
@@ -104,7 +118,7 @@ export function isExpired(e, now) {
 
 /** One line for the Scope column. */
 export function scopeText(e, serverLabel) {
-  const server = e.server_id == null ? "Every server" : serverLabel(e.server_id);
+  const server = e.server_id == null ? "All servers" : serverLabel(e.server_id);
   const metric = e.metric_name ? e.metric_name : "any alert";
   const when = e.time_of_day
     ? "around " + e.time_of_day + " " + (e.time_zone || "UTC") + " (+/- " + (e.window_minutes == null ? DEFAULT_WINDOW : e.window_minutes) + " min)"
@@ -178,10 +192,10 @@ export async function renderKnownPatterns(main) {
   }
   const session = await api.getSession();
   const canEdit = !!session.can_edit;
-  const newBtn = canEdit ? el("button", { class: "btn primary", type: "button", text: "New known pattern" }) : null;
+  const newBtn = canEdit ? el("button", { class: "btn primary", type: "button", text: "New Known Pattern" }) : null;
   const headEl = el("div", { class: "page-head" }, [
     el("h2", { text: "Known Patterns" }),
-    el("div", { class: "meta", text: "what an operator already knows about an alert: shown beside matching alerts, nothing is suppressed" }),
+    el("div", { class: "meta", text: "Notes for expected alerts, such as a nightly job. Matching alerts are not muted." }),
     el("div", { class: "spacer" }),
     newBtn,
   ]);
@@ -204,14 +218,14 @@ async function refreshList(state) {
   if (res.kind === "error") return mount(state.listBox, errorStrip(res.message));
   if (res.kind === "empty") {
     state.entries = [];
-    return mount(state.listBox, res.message ? plainEmptyStrip(res, "No known patterns are recorded.") : emptyStrip("No known patterns are recorded."));
+    return mount(state.listBox, res.message ? plainEmptyStrip(res, "No known patterns yet.") : emptyStrip("No known patterns yet."));
   }
   state.entries = (res.data && res.data.known_patterns) || [];
   drawList(state);
 }
 
 function drawList(state) {
-  if (!state.entries.length) return mount(state.listBox, emptyStrip("No known patterns are recorded."));
+  if (!state.entries.length) return mount(state.listBox, emptyStrip("No known patterns yet."));
   const head = ["Status", "Scope", "Note", "Expires", "Added by", state.canEdit ? "" : null]
     .filter((h) => h !== null)
     .map((h) => el("th", { text: h }));
@@ -238,7 +252,7 @@ function entryRow(e, canEdit) {
   ];
   if (canEdit) {
     cells.push(el("td", { class: "mute-actions" }, [
-      el("button", { class: "btn", type: "button", text: "Edit", onClick: () => openForm({ mode: "edit", id: e.id, values: valuesOf(e, browserZoneOrBlank()) }) }),
+      el("button", { class: "btn", type: "button", text: "Edit", onClick: () => openForm({ mode: "edit", id: e.id, storedExpiry: e.expires_at_utc, values: valuesOf(e) }) }),
       el("button", { class: "btn", type: "button", text: "Delete", onClick: () => remove(e) }),
     ]));
   }
@@ -246,7 +260,10 @@ function entryRow(e, canEdit) {
 }
 
 function notify(message, isError) {
-  if (live) mount(live.formBox, [form ? formNode() : null, el("div", { class: "strip " + (isError ? "error" : "notice"), text: message })]);
+  if (!live) return;
+  const strip = el("div", { class: "strip " + (isError ? "error" : "notice"), role: isError ? "alert" : "status", text: message });
+  mount(live.formBox, [form ? formNode() : null, strip]);
+  if (isError) showRefusal(strip);
 }
 
 async function remove(e) {
@@ -268,6 +285,12 @@ function drawForm() {
   mount(live.formBox, form ? formNode() : []);
 }
 
+/** Redraws the form after a refused save and brings the refusal into view (#13014). */
+function drawRefused() {
+  drawForm();
+  if (live && form) showRefusal(form.bannerNode);
+}
+
 function closeForm() {
   form = null;
   drawForm();
@@ -284,7 +307,7 @@ function textInput(key, label, type, attrs) {
 }
 
 function serverSelect() {
-  const options = [el("option", { value: "", text: "Every server" })].concat(
+  const options = [el("option", { value: "", text: "All servers" })].concat(
     servers.map((s) => el("option", { value: String(s.id), text: s.label })));
   const current = form.values.server_id || "";
   /* A server the picker no longer lists stays selectable so an edit does not silently widen the entry to every server. */
@@ -296,6 +319,14 @@ function serverSelect() {
 }
 
 function formNode() {
+  const expires = textInput("expires_at_utc", "Expires", "datetime-local");
+  const expiresRow = labelled("Expires (local time; blank = never)", expires);
+  const time = textInput("time_of_day", "Time of day", "time");
+  const timeRow = labelled("Time of day (24-hour, blank = any time)", time);
+  form.timeBoxes = [
+    { input: time, row: timeRow, note: null, refusal: "Time of day must be a complete time, or blank." },
+    { input: expires, row: expiresRow, note: null, refusal: "Expires must be a complete date and time, or blank." },
+  ];
   const counter = el("span", { class: "meta", "data-role": "note-counter", text: noteCounter(form.values.note).text });
   const note = el("textarea", { class: "mute-input", rows: "3", "aria-label": "Note", "data-field": "note" });
   note.value = form.values.note || "";
@@ -307,17 +338,19 @@ function formNode() {
   });
   saveButton = el("button", { class: "btn primary", type: "button", text: "Save", onClick: submit });
   saveButton.disabled = busy;
+  form.bannerNode = form.banner ? el("div", { class: "strip error", role: "alert", "data-role": "refusal", text: form.banner }) : null;
   return el("div", { class: "card mute-form" }, [
     el("h3", { text: form.mode === "create" ? "New known pattern" : "Edit known pattern" }),
     el("div", { class: "meta", text: "An alert that matches ALL filled fields shows this note. Blank fields match anything." }),
-    form.banner ? el("div", { class: "strip error", role: "alert", "data-role": "refusal", text: form.banner }) : null,
+    form.bannerNode,
     labelled("Server", serverSelect()),
-    labelled("Metric (blank = any alert)", textInput("metric_name", "Metric", "text")),
-    labelled("Time of day (24-hour, blank = any time)", textInput("time_of_day", "Time of day", "time")),
-    labelled("Time zone (IANA id)", textInput("time_zone", "Time zone", "text", { placeholder: browserZoneOrBlank() })),
-    labelled("Window, minutes either side (0 to " + MAX_WINDOW + ", blank = " + DEFAULT_WINDOW + ")", textInput("window_minutes", "Window minutes", "number", { min: "0", max: String(MAX_WINDOW) })),
+    labelled("Metric (blank = any alert)", textInput("metric_name", "Metric", "text", { list: "known-pattern-metrics" }),
+      el("datalist", { id: "known-pattern-metrics" }, METRIC_NAMES.map((m) => el("option", { value: m })))),
+    timeRow,
+    labelled("Time zone (IANA id, blank = UTC)", textInput("time_zone", "Time zone", "text")),
+    labelled("Window, minutes either side (0 to " + MAX_WINDOW + ", blank = " + DEFAULT_WINDOW + ")", textInput("window_minutes", "Window minutes", "text", { inputmode: "numeric" })),
     labelled("Note (required, " + MAX_NOTE + " characters at most)", note, counter),
-    labelled("Expires (local time; blank = never)", textInput("expires_at_utc", "Expires", "datetime-local")),
+    expiresRow,
     el("div", { class: "form-actions" }, [
       saveButton,
       el("button", { class: "btn", type: "button", text: "Cancel", onClick: closeForm }),
@@ -325,15 +358,31 @@ function formNode() {
   ]);
 }
 
+/** True when a time or date box is half-typed. Its value is then "", which would be sent as any time or never, so the refusal is
+ *  added under the box without redrawing the form: a redraw would blank what was typed. */
+function halfTyped(boxes) {
+  let first = null;
+  for (const box of boxes || []) {
+    const bad = !!(box.input.validity && box.input.validity.badInput);
+    if (bad && !box.note) box.row.appendChild((box.note = el("span", { class: "mute-rules-field-error", role: "alert", "data-role": "box-refusal" })));
+    if (box.note) box.note.textContent = bad ? box.refusal : "";
+    if (bad && !first) first = box.note;
+  }
+  showRefusal(first);
+  return first !== null;
+}
+
 async function submit() {
   if (busy || !form) return;
   const f = form;
+  if (halfTyped(f.timeBoxes)) return;
+  f.banner = formRefusal(f.values);
+  if (f.banner) return drawRefused();
   busy = true;
   if (saveButton) saveButton.disabled = true;
   let res;
   try {
-    f.banner = null;
-    const body = formToBody(f.values, browserZoneOrBlank());
+    const body = formToBody(f.values, f.storedExpiry);
     res = f.mode === "create" ? await createEntry(body) : await replaceEntry(f.id, body);
   } finally {
     busy = false;
@@ -347,5 +396,5 @@ async function submit() {
   }
   if (form !== f) return;
   f.banner = res.message;
-  drawForm();
+  drawRefused();
 }

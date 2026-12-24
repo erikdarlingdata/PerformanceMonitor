@@ -104,7 +104,7 @@ public sealed class StatementScrubQueryStatsLiveTests
 
     /// <summary>The digest the host caches for a plan it fetched: the digest of the filtered plan.</summary>
     private static string CachedDigestOf(string filteredPlan) =>
-        Convert.ToHexString(PayloadDimensions.Digest(PgCollectorRowWriter.StripEmbeddedNuls(filteredPlan)));
+        Convert.ToHexString(PayloadDimensions.Digest(PgCollectorRowWriter.StorableText(filteredPlan)));
 
     private static async Task<IReadOnlyList<string>> WriteBatchAsync(
         NpgsqlConnection connection, int serverId, string serverName, DateTime collectionTime,
@@ -192,7 +192,7 @@ public sealed class StatementScrubQueryStatsLiveTests
         text.Parameters.Add(new NpgsqlParameter
         {
             NpgsqlDbType = NpgsqlDbType.Bytea,
-            Value = PayloadDimensions.Digest(PgCollectorRowWriter.StripEmbeddedNuls(SensitiveStatements.PlaceholderText)),
+            Value = PayloadDimensions.Digest(PgCollectorRowWriter.StorableText(SensitiveStatements.PlaceholderText)),
         });
         await text.ExecuteNonQueryAsync(ct);
     }
@@ -239,11 +239,11 @@ public sealed class StatementScrubQueryStatsLiveTests
             /* Nothing the raw statement or the raw plan would have stored is in the dimensions: neither raw digest has a
                row, and the stored plan holds no secret needle. */
             Assert.Equal(0L, await CountByDigestAsync(
-                connection, "query_text_dim", PayloadDimensions.Digest(PgCollectorRowWriter.StripEmbeddedNuls(StatementScrubCanary.CanaryStatement)), ct));
+                connection, "query_text_dim", PayloadDimensions.Digest(PgCollectorRowWriter.StorableText(StatementScrubCanary.CanaryStatement)), ct));
             Assert.Equal(0L, await CountByDigestAsync(
-                connection, "plan_content", PayloadDimensions.Digest(PgCollectorRowWriter.StripEmbeddedNuls(rawPlan)), ct));
+                connection, "plan_content", PayloadDimensions.Digest(PgCollectorRowWriter.StorableText(rawPlan)), ct));
             Assert.Equal(1L, await CountByDigestAsync(
-                connection, "query_text_dim", PayloadDimensions.Digest(PgCollectorRowWriter.StripEmbeddedNuls(SensitiveStatements.PlaceholderText)), ct));
+                connection, "query_text_dim", PayloadDimensions.Digest(PgCollectorRowWriter.StorableText(SensitiveStatements.PlaceholderText)), ct));
             Assert.Equal(1L, await CountByDigestAsync(connection, "plan_content", digests[0], ct));
 
             bodySucceeded = true;

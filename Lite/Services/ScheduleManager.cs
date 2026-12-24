@@ -153,55 +153,102 @@ public class ScheduleManager
     {
         lock (_lock)
         {
-            var schedule = _defaultSchedule.FirstOrDefault(s =>
-                s.Name.Equals(collectorName, StringComparison.OrdinalIgnoreCase));
-
-            if (schedule == null)
-            {
-                throw new InvalidOperationException($"Collector '{collectorName}' not found");
-            }
-
-            /* Refuse before mutating anything, so a bad frequency can't leave a half-applied update. */
-            if (frequencyMinutes.HasValue
-                && FrequencyError(collectorName, frequencyMinutes.Value) is string frequencyError)
-            {
-                throw new InvalidOperationException(frequencyError);
-            }
-
-            /* #4938: the run time that will stand after this update (the one passed, null clearing it, or the one already
-               set) must fit the frequency that will stand, so changing a daily collector to hourly while it has a run
-               time is refused with the editor's text instead of leaving a run time that is then ignored. */
-            var standingRunAt = changeRunAt ? NormalizeRunAt(runAt) : schedule.RunAt;
-            if (RunAtError(collectorName, frequencyMinutes ?? schedule.FrequencyMinutes, standingRunAt) is string runAtError)
-            {
-                throw new InvalidOperationException(runAtError);
-            }
-
-            if (enabled.HasValue)
-            {
-                schedule.Enabled = enabled.Value;
-            }
-
-            if (frequencyMinutes.HasValue)
-            {
-                schedule.FrequencyMinutes = frequencyMinutes.Value;
-            }
-
-            if (retentionDays.HasValue)
-            {
-                schedule.RetentionDays = retentionDays.Value;
-            }
-
-            if (changeRunAt)
-            {
-                schedule.RunAt = standingRunAt;
-            }
-
-            SaveSchedules();
-
-            _logger?.LogInformation("Updated schedule for collector '{Name}': Enabled={Enabled}, Frequency={Frequency}m, Retention={Retention}d",
-                collectorName, schedule.Enabled, schedule.FrequencyMinutes, schedule.RetentionDays);
+            var undo = ApplyToDefault(collectorName, enabled, frequencyMinutes, retentionDays, runAt, changeRunAt);
+            SaveOrUndo(undo);
         }
+    }
+
+    /// <summary>Changes the default schedule to these rows with one write of the file, so a write that fails changes none of them (#12969).</summary>
+    public void UpdateDefaultSchedule(IReadOnlyList<CollectorSchedule> edited)
+    {
+        lock (_lock)
+        {
+            var undos = new List<Action>();
+            void UndoAll() => undos.ForEach(undo => undo());
+            try
+            {
+                foreach (var row in edited)
+                {
+                    undos.Add(ApplyToDefault(row.Name, row.Enabled, row.FrequencyMinutes, row.RetentionDays, row.RunAt, changeRunAt: true));
+                }
+            }
+            catch
+            {
+                UndoAll();
+                throw;
+            }
+
+            SaveOrUndo(UndoAll);
+        }
+    }
+
+    /// <summary>Writes the file. When the write fails, puts the values in use back before the failure goes on to the caller.</summary>
+    private void SaveOrUndo(Action undo)
+    {
+        try
+        {
+            SaveSchedules();
+        }
+        catch
+        {
+            undo();
+            throw;
+        }
+    }
+
+    /// <summary>Changes one collector of the default schedule in memory and returns what puts it back. The caller holds the lock.</summary>
+    private Action ApplyToDefault(string collectorName, bool? enabled, int? frequencyMinutes, int? retentionDays, string? runAt, bool changeRunAt)
+    {
+        var schedule = _defaultSchedule.FirstOrDefault(s =>
+            s.Name.Equals(collectorName, StringComparison.OrdinalIgnoreCase));
+
+        if (schedule == null)
+        {
+            throw new InvalidOperationException($"Collector '{collectorName}' not found");
+        }
+
+        /* Refuse before mutating anything, so a bad frequency can't leave a half-applied update. */
+        if (frequencyMinutes.HasValue
+            && FrequencyError(collectorName, frequencyMinutes.Value) is string frequencyError)
+        {
+            throw new InvalidOperationException(frequencyError);
+        }
+
+        /* #4938: the run time that will stand after this update (the one passed, null clearing it, or the one already
+           set) must fit the frequency that will stand, so changing a daily collector to hourly while it has a run
+           time is refused with the editor's text instead of leaving a run time that is then ignored. */
+        var standingRunAt = changeRunAt ? NormalizeRunAt(runAt) : schedule.RunAt;
+        if (RunAtError(collectorName, frequencyMinutes ?? schedule.FrequencyMinutes, standingRunAt) is string runAtError)
+        {
+            throw new InvalidOperationException(runAtError);
+        }
+
+        var (oldEnabled, oldFrequency, oldRetention, oldRunAt) = (schedule.Enabled, schedule.FrequencyMinutes, schedule.RetentionDays, schedule.RunAt);
+
+        if (enabled.HasValue)
+        {
+            schedule.Enabled = enabled.Value;
+        }
+
+        if (frequencyMinutes.HasValue)
+        {
+            schedule.FrequencyMinutes = frequencyMinutes.Value;
+        }
+
+        if (retentionDays.HasValue)
+        {
+            schedule.RetentionDays = retentionDays.Value;
+        }
+
+        if (changeRunAt)
+        {
+            schedule.RunAt = standingRunAt;
+        }
+
+        _logger?.LogInformation("Updated schedule for collector '{Name}': Enabled={Enabled}, Frequency={Frequency}m, Retention={Retention}d",
+            collectorName, schedule.Enabled, schedule.FrequencyMinutes, schedule.RetentionDays);
+
+        return () => (schedule.Enabled, schedule.FrequencyMinutes, schedule.RetentionDays, schedule.RunAt) = (oldEnabled, oldFrequency, oldRetention, oldRunAt);
     }
 
     /// <summary>
@@ -212,8 +259,9 @@ public class ScheduleManager
     {
         lock (_lock)
         {
+            var old = _defaultSchedule;
             _defaultSchedule = GetDefaultSchedules();
-            SaveSchedules();
+            SaveOrUndo(() => _defaultSchedule = old);
             _logger?.LogInformation("Reset the default schedule to the shipped defaults");
         }
     }
@@ -856,8 +904,13 @@ public class ScheduleManager
                 }
             }
 
+            var had = _serverOverrides.TryGetValue(serverId, out var old);
             _serverOverrides[serverId] = new ServerScheduleOverride { Collectors = schedules };
-            SaveSchedules();
+            SaveOrUndo(() =>
+            {
+                if (had) _serverOverrides[serverId] = old!;
+                else _serverOverrides.Remove(serverId);
+            });
 
             _logger?.LogInformation("Set schedule override for server {ServerId} ({Count} collectors)",
                 serverId, schedules.Count);
@@ -871,11 +924,42 @@ public class ScheduleManager
     {
         lock (_lock)
         {
-            if (_serverOverrides.Remove(serverId))
+            if (_serverOverrides.Remove(serverId, out var old))
             {
-                SaveSchedules();
+                SaveOrUndo(() => _serverOverrides[serverId] = old);
                 _logger?.LogInformation("Removed schedule override for server {ServerId}", serverId);
             }
+        }
+    }
+
+    /// <summary>Reverts these servers to the default schedule with one write of the file, so a write that fails changes none of them (#12969).</summary>
+    public void RemoveServerOverrides(IEnumerable<string> serverIds)
+    {
+        lock (_lock)
+        {
+            var removed = new List<(string ServerId, ServerScheduleOverride Override)>();
+            foreach (var serverId in serverIds)
+            {
+                if (_serverOverrides.Remove(serverId, out var old)) removed.Add((serverId, old));
+            }
+
+            if (removed.Count == 0) return;
+
+            SaveOrUndo(() => removed.ForEach(r => _serverOverrides[r.ServerId] = r.Override));
+            _logger?.LogInformation("Removed schedule overrides for {Count} servers", removed.Count);
+        }
+    }
+
+    /// <summary>
+    /// Removes every server's schedule override in one write and returns how many there were. The default schedule is not changed.
+    /// </summary>
+    public int RemoveAllServerOverrides()
+    {
+        lock (_lock)
+        {
+            var serverIds = _serverOverrides.Keys.ToList();
+            RemoveServerOverrides(serverIds);
+            return serverIds.Count;
         }
     }
 

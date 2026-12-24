@@ -175,7 +175,9 @@ VALUES ($1, $2, $3, 'pg_stat_statements', $4, 'SUCCESS')",
                 CollectionIdGenerator.Next(), ServerId, ServerName, DarlingMcpTestData.Naive(now));
 
             var plans = JsonDocument.Parse(await DarlingMcpPgPlanTools.GetPgPlans(postgres, ServerName, 24, 10, cancellationToken: ct)).RootElement;
-            Assert.Equal("empty", plans.GetProperty("status").GetString());
+            /* #12948: the one capture run stood down, so nothing was watched. The text is still the one for a target whose capture is set up. */
+            Assert.Equal("unavailable", plans.GetProperty("status").GetString());
+            Assert.Contains("Capture is configured on this server", plans.GetProperty("message").GetString(), StringComparison.Ordinal);
         });
     }
 

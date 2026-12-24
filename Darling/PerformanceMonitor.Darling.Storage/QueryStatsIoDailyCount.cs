@@ -290,12 +290,13 @@ GROUP BY d.server_id, d.bucket", connection, transaction) { CommandTimeout = Com
     /// <summary>
     /// The days the catch-up counts: from the io daily's oldest chunk up to the boundary, with no count row for any server and at least one io daily row,
     /// newest first, so the recent days the 7 and 30 day windows read are counted by the first pass. $1 the oldest chunk's day, $2 the cap.
+    /// <c>OFFSET 0</c> keeps the io daily probe one read a day, not a join over the whole io daily, and the range pair keeps a day with no row from scanning an uncompressed chunk (#12962).
     /// </summary>
     public static string CatchUpDaysSql(string boundarySql) => $@"
 SELECT g.d
 FROM generate_series(date_trunc('day', $1::timestamp), {boundarySql} - INTERVAL '1 day', INTERVAL '1 day') AS g(d)
 WHERE NOT EXISTS (SELECT 1 FROM collect.{Table} AS c WHERE c.bucket = g.d)
-  AND EXISTS (SELECT 1 FROM collect.{SourceView} AS d WHERE d.bucket = g.d)
+  AND EXISTS (SELECT 1 FROM collect.{SourceView} AS d WHERE d.bucket >= g.d AND d.bucket <= g.d OFFSET 0)
 ORDER BY g.d DESC
 LIMIT $2";
 
