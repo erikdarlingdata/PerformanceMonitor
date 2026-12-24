@@ -28,6 +28,11 @@ const answers = {
   ] }),
   blocking: data({ chains: [{ captured_at: T(2), root_pid: 77, total_victims: 3 }] }),
   deadlocks: data({ deadlocks: [] }),
+  schema: data({ changes: [
+    { change_kind: "altered", object_kind: "table", schema_name: "public", object_name: "orders", detected_at: T(2) },
+    { change_kind: "size_jump", object_kind: "index", schema_name: "public", object_name: "orders_pkey", parent_name: "public.orders", detected_at: T(1) },
+    { change_kind: "truncated_list", detected_at: T(3) },
+  ] }),
   config: { kind: "error", message: "boom" },
   logs: data({ events: [{ occurred_at: T(3), severity: "FATAL", family: "error" }] }),
   /* #12904: get_pg_log_events, newest first. The middle one is a run stored without its lifted figures. */
@@ -92,6 +97,7 @@ console.log(JSON.stringify({
   autovacuumNone: noRuns.note,
   events: { n: row("events").markers.length, note: row("events").note },
   alerts: row("alerts").markers.map((m) => m.text),
+  schema: row("schema").markers.map((m) => m.text),
   alertsCap: {
     exact: { n: exactModel.rows.find((r) => r.key === "alerts").markers.length, capNote: exactModel.rows.find((r) => r.key === "alerts").capNote },
     cut: { n: cutModel.rows.find((r) => r.key === "alerts").markers.length, capNote: cutModel.rows.find((r) => r.key === "alerts").capNote },

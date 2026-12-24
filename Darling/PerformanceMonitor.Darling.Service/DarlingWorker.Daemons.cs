@@ -689,6 +689,10 @@ public sealed partial class DarlingWorker
     internal static bool IsSchemaObjectsCollector(string collectorName) =>
         string.Equals(collectorName, SchemaObjectsCollector.Instance.Name, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>#12809: whether a dispatched collector name is pg_schema_changes, detached like schema_objects: a baseline reads every database's catalog.</summary>
+    internal static bool IsPgSchemaChangesCollector(string collectorName) =>
+        string.Equals(collectorName, PgSchemaChangesCollector.Instance.Name, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>#8798: whether a dispatched collector name is column_stats, detached from the sequential body like schema_objects: a first baseline reads every statistic of every database for minutes. A skipped tick is safe, the next run re-reads whatever STATS_DATE says changed.</summary>
     internal static bool IsColumnStatsCollector(string collectorName) =>
         string.Equals(collectorName, ColumnStatsCollector.Instance.Name, StringComparison.OrdinalIgnoreCase);
