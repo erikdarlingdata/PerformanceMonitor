@@ -393,9 +393,11 @@ public sealed class QueryStoreOldWindowReadersLiveTests
         await AddPlanCorrectionAsync(rig, 5, S.AddHours(1), "Off", null, ct);
         await AddCaptureAsync(rig, S.AddHours(3), ct, (5, 51));
 
-        var target = new ForcePlanTarget("qsA", 5, 50);
-        async Task<string[]> BlockersAsync()
+        await AddCaptureAsync(rig, S.AddHours(3), ct, "qsB");
+
+        async Task<string[]> BlockersAsync(string database)
         {
+            var target = new ForcePlanTarget(database, 5, 50);
             var (states, reason) = await new PgPlanForceActionStore(rig.Postgres).TryGetTargetStatesAsync(ServerId, [target], S.AddHours(4), ct);
             Assert.NotNull(states);
             var blockers = ForcePlanBotPolicy.Blockers(target, states[ForcePlanTargetKey.Of(target)], reason, enablementIsCollected: true);
@@ -404,9 +406,11 @@ public sealed class QueryStoreOldWindowReadersLiveTests
             return ForcePlanBotPolicy.Names(blockers).ToArray();
         }
 
-        Assert.Equal(["already_forced"], await BlockersAsync());
+        Assert.Equal(["already_forced"], await BlockersAsync("qsA"));
+        /* qsB has a capture without a forced plan and nothing else, so whether a force of this plan failed before is not known. */
+        Assert.Equal(["state_unavailable"], await BlockersAsync("qsB"));
         await ExecAsync(rig, "ALTER TABLE collect.query_store_forced_plans RENAME COLUMN force_failure_count TO renamed", null, ct);
-        Assert.Equal(["state_unavailable"], await BlockersAsync());
+        Assert.Equal(["state_unavailable"], await BlockersAsync("qsA"));
     }
 
     private static Task AddCaptureAsync(Rig rig, DateTime at, CancellationToken ct, params (long Query, long Plan)[] forced) =>

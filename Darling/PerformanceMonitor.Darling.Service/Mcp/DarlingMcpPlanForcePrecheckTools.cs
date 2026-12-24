@@ -390,7 +390,7 @@ public sealed class DarlingMcpPlanForcePrecheckTools
             if (selfForcedByGate == true || (!fromCapture && candidate.AsOfEnd?.IsForced == true && !laterRowDiffers))
                 blockers.Add(new Finding(BlockerPlanAlreadyForced,
                     $"Plan {plan_id} is already the forced plan of query {query_id}, so a force would change nothing.",
-                    new { plan_id, is_forced_plan = true, plan_forcing_type = fromCapture ? gateState!.PlanForcingType : candidate.AsOfEnd?.ForcingType }));
+                    new { plan_id, is_forced_plan = true, plan_forcing_type = selfForcedByGate == true ? gateState!.PlanForcingType : candidate.AsOfEnd?.ForcingType }));
             else if (selfForcedByGate is null && laterRowDiffers)
                 unknown.Add(new Unknown(BlockerPlanAlreadyForced,
                     $"the newest row of plan {plan_id} was collected after as_of and says is_forced_plan = {(candidate.IsForced ? "true" : "false")}. No snapshot of that interval as of then is held, so whether the plan was already forced at as_of is not known"));

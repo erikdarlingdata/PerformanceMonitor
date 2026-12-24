@@ -198,14 +198,15 @@ ORDER BY t.database_name, t.query_id, t.plan_id";
     /// $1 server_id, $2 lookback start, $3 and $4 the target queries (database names and query ids, pairwise), $5 the newest
     /// <c>collection_time</c> to read (infinity for "now"). Per target database that has a capture: its newest marker row (<c>plan_id</c>
     /// NULL) with the capture's time and its number of forced plans, then that capture's forced plans of the target queries.
-    /// <c>is_forced_since</c> is a plan's newest <c>query_store_stats</c> row after the capture, NULL when it has none.
+    /// <c>is_forced_since</c> is a plan's newest <c>query_store_stats</c> row after the capture, NULL when it has none. MATERIALIZED so the newest
+    /// marker is found once per database, not once per forced-plan row of the lookback.
     /// </summary>
     public const string ForcedPlanCaptureSql = @"
 WITH target_queries AS (
     SELECT DISTINCT t.database_name, t.query_id
     FROM unnest($3::text[], $4::bigint[]) AS t(database_name, query_id)
 ),
-captures AS (
+captures AS MATERIALIZED (
     SELECT d.database_name, m.captured_at
     FROM (SELECT DISTINCT database_name FROM target_queries) AS d
     CROSS JOIN LATERAL (
