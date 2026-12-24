@@ -25,6 +25,7 @@ class FakeNode {
     this.className = "";
   }
   get parentNode() { return this.parent; }
+  get isConnected() { let n = this; while (n.parent) n = n.parent; return n.offPage !== true; }
   closest(tag) { for (let n = this; n; n = n.parent) if (n.tag === tag) return n; return null; }
   get firstChild() { return this.children[0] || null; }
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
@@ -333,6 +334,7 @@ let prevSignal = null;
 let live = null;
 const dead = [];
 for (let i = 0; i < 6; i++) {
+  if (live) live.offPage = true;
   if (live) dead.push({ root: live, title: all(live).find((n) => n.tag === "h3" && n.textContent.startsWith("Top Queries")) });
   if (prevSignal) prevSignal.abort();
   prevSignal = new AbortController();

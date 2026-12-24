@@ -542,12 +542,12 @@ try {
       const grid = util.el("div", { class: "panel card", text: "grid" });
       const slot = snapshots.activeQueriesSnapshotSlot("SRV1", { hours: 1 }, "", {}, () => grid, () => placeholder);
       /* a second slot with its own grid node, since a node can sit under one parent only */
-      out.firstChildIsPlaceholder = slot.children[0] === placeholder;
+      out.firstChildIsPlaceholder = slot.children[0].children[0] === placeholder;
       out.loadingLinesBefore = loadingStrips(slot);
       const plain = snapshots.activeQueriesSnapshotSlot("SRV1", { hours: 1 }, "", {}, () => util.el("div", { class: "panel card", text: "grid" }));
       out.plainHasLoadingLine = loadingStrips(plain);
       await settle();
-      out.replacedByGrid = slot.children.length === 1 && slot.children[0] === grid;
+      out.replacedByGrid = slot.children[0].children.length === 1 && slot.children[0].children[0] === grid;
     },
     /* #11930: the Queries tab wraps its panels in lazyPanels, so the box a reader sees first is the placeholder (lazy-panels.js), not the shell
        the panel draws once it comes near. The real tab is built, its placeholders put on a grid that sits in view, and each is swapped for its
