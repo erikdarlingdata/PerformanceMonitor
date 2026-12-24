@@ -66,8 +66,16 @@ export function periods(endMs, hours, withPick) {
   };
 }
 
+/* get_pg_io_stats answers "nothing found" and "not measured" without a message, so the page's fetch layer hands them over as data. */
+function asEmpty(res) {
+  const d = res && res.kind === "data" ? res.data : null;
+  const nothing = d && (d.status === "empty" || d.status === "unavailable") && typeof d.finding === "string";
+  return nothing ? { ...res, kind: "empty", status: d.status, message: d.finding, hints: d.hints } : res;
+}
+
 /* One side of a section: the read's result as ok / partly / why not. */
-export function sideOf(res) {
+export function sideOf(reply) {
+  const res = asEmpty(reply);
   if (res && res.kind === "data" && res.data) {
     return { ok: true, data: res.data, partial: res.data.window_truncated === true || !!res.keptHours };
   }
@@ -317,7 +325,7 @@ export const SECTIONS = [
   },
   {
     id: "queries", title: "Top queries", read: "get_pg_top_queries", limit: 100,
-    headers: ["Query", "Status", "Total time", "Calls", "Time per call"], textColumns: 2, zero: { queries: [] }, note: cutNotes(100),
+    headers: ["Query", "Status", "Total time", "Calls", "Time per call"], textColumns: 2, note: cutNotes(100),
     rows: (e, l) => matched(e.data.queries, l.data.queries, e, l, {
       limit: 100, keyOf: (r) => [r.database_name, r.queryid], labelOf: queryLabel, sums: ["total_exec_time_ms", "calls"],
       columns: [duration("total_exec_time_ms"), count("calls"), { of: (t) => (t.calls > 0 && t.total_exec_time_ms != null ? t.total_exec_time_ms / t.calls : null), format: fmtMs }],

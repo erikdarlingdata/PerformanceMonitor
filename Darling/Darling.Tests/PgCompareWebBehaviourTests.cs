@@ -244,6 +244,7 @@ public sealed class PgCompareWebBehaviourTests
         Assert.Equal(new[] { "b, o, c", "new", "3 (was 0)", "\u2014", "2 (was 0)" }, Assert.Single(Rows("io")));
         Assert.Contains(Rows("vacuum"), x => x.SequenceEqual(new[] { "Peak workers", "0", "2", "new" }));
         Assert.All(r.GetProperty("cut").EnumerateArray(), n => Assert.Equal(0, n.GetInt32()));
+        Assert.All(r.GetProperty("cutNotes").EnumerateArray(), n => Assert.True(n.GetInt32() > 0));
     }
 
     [Theory]

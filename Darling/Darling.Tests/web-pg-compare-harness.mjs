@@ -105,14 +105,20 @@ if (scenario === "periods") {
   out.neither = model.buildSection(def("activity"), side(false), side(false)).notes;
 } else if (scenario === "measuredZero") {
   const empty = (hints) => model.sideOf({ kind: "empty", status: "empty", message: "nothing moved", hints });
-  const watched = empty({ window_truncated: false, window_state: "all_clear" });
+  const clear = { window_truncated: false, window_state: "all_clear" };
+  const watched = empty(clear);
+  /* The body get_pg_io_stats sends: no message, so it arrives as data. */
+  const io = (status, hints) => model.sideOf({ kind: "data", data: { server: "pg", hours_back: 1, status, hints, finding: "nothing moved" } });
   const have = {
     activity: good({ databases: [{ xact_commit: 9, tup_inserted: 4 }] }),
     io: good({ combinations: [{ backend_type: "b", object_type: "o", context: "c", reads: 3, read_time_ms: null, writes: 2 }] }),
     vacuum: good({ window: { peak_workers: 2, saturated_share: 0.5, longest_runs: [{ database: "app", relation: "t", running_seconds: 60 }] } }),
   };
-  for (const id of Object.keys(have)) out[id] = model.buildSection(def(id), watched, have[id]).rows;
-  out.cut = [empty({ window_truncated: true, effective_start: "2026-03-10T11:30:00Z", window_state: "partly_watched" }), empty(null)].map((s) => model.buildSection(def("io"), s, have.io).rows.length);
+  for (const id of Object.keys(have)) out[id] = model.buildSection(def(id), id === "io" ? io("empty", clear) : watched, have[id]).rows;
+  const partly = { window_truncated: true, effective_start: "2026-03-10T11:30:00Z", window_state: "partly_watched" };
+  const notMeasured = [io("empty", partly), io("empty"), io("unavailable", partly), io("unavailable", clear)].map((s) => model.buildSection(def("io"), s, have.io));
+  out.cut = notMeasured.map((s) => s.rows.length);
+  out.cutNotes = notMeasured.map((s) => s.notes.length);
 } else if (scenario === "endBox") {
   globalThis.fetch = async (path) => ({ ok: true, status: 200, url: path, headers: { get: () => null }, text: async () => "{}" });
   const page = await import(pathToFileURL(root + "/pages/pg-compare.js").href);
