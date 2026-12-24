@@ -5307,7 +5307,8 @@
                             <StackPanel Grid.Row="5">
                                 <!-- #12817 the log summary: the window's top groups. A selected row filters the grid below. -->
                                 <StackPanel x:Name="PgLogSummaryPanel" Visibility="Collapsed">
-                                    <TextBlock x:Name="PgLogSummaryNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
+                                    <TextBlock Text="Log Summary" Style="{StaticResource SectionHeader}" Margin="0,10,0,0"/>
+                                    <TextBlock x:Name="PgLogSummaryNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                                Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                     <DataGrid x:Name="PgLogSummaryGrid" Style="{StaticResource DarkGrid}" MaxHeight="220"
                                               SelectionMode="Single" SelectionChanged="PgLogSummaryGrid_SelectionChanged"
@@ -5328,12 +5329,13 @@
                                         </DataGrid.Columns>
                                     </DataGrid>
                                 </StackPanel>
-                                <TextBlock x:Name="PgLogEventsNote" FontSize="12" Margin="0,10,0,6" TextWrapping="Wrap"
+                                <TextBlock Text="Log Events" Style="{StaticResource SectionHeader}" Margin="0,10,0,0"/>
+                                <TextBlock x:Name="PgLogEventsNote" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"
                                            Foreground="{DynamicResource ForegroundMutedBrush}"/>
                                 <StackPanel x:Name="PgLogFilterPanel" Orientation="Horizontal" Margin="0,0,0,6" Visibility="Collapsed">
                                     <TextBlock x:Name="PgLogFilterText" FontSize="12" VerticalAlignment="Center" MaxWidth="520"
                                                TextTrimming="CharacterEllipsis" Foreground="{DynamicResource ForegroundBrush}"/>
-                                    <Button Content="Clear filter" Margin="8,0,0,0" Padding="8,2" Click="PgLogClearFilter_Click"/>
+                                    <Button Content="Clear Filter" Margin="8,0,0,0" Padding="8,2" Click="PgLogClearFilter_Click"/>
                                 </StackPanel>
                                 <TextBlock x:Name="PgLogEventsDataStartBanner" Visibility="Collapsed" Margin="0,0,0,6" TextWrapping="Wrap"
                                            Padding="8,4" FontWeight="Bold"

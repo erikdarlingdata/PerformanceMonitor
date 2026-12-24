@@ -1111,7 +1111,8 @@ public partial class ViewerServerTab
             PgLogSummaryGrid.SelectedItem = kept is null ? null : rows.First(r => r.Filter == kept);
             _pgLogSelecting = false;
 
-            PgLogSummaryNote.Text = from == startUtc ? "Log Summary" : "Log Summary: newest 7 days of the range";
+            PgLogSummaryNote.Text = from == startUtc ? string.Empty : "Newest 7 days of the range.";
+            PgLogSummaryNote.Visibility = from == startUtc ? Visibility.Collapsed : Visibility.Visible;
             PgLogSummaryNote.ToolTip = null;
             PgLogSummaryGrid.Visibility = Visibility.Visible;
             PgLogSummaryPanel.Visibility = rows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -1131,6 +1132,7 @@ public partial class ViewerServerTab
             var failure = ViewerRefreshFailure.Report($"{_server.DisplayName}: PostgreSQL Log Summary", null, clock.ElapsedMilliseconds, ex, hasRange: true);
             PgLogSummaryNote.Text = failure;
             PgLogSummaryNote.ToolTip = failure;
+            PgLogSummaryNote.Visibility = Visibility.Visible;
             PgLogSummaryGrid.ItemsSource = null;
             PgLogSummaryGrid.Visibility = Visibility.Collapsed;
             PgLogSummaryPanel.Visibility = Visibility.Visible;
@@ -1175,7 +1177,8 @@ public partial class ViewerServerTab
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             PgLogEventsGrid.ItemsSource = null;
-            PgLogEventsNote.Text = ViewerRefreshFailure.Report($"{_server.DisplayName}: PostgreSQL Log Events", null, clock.ElapsedMilliseconds, ex, hasRange: true);
+            PerformanceMonitor.Ui.EmptyState.SetShortened(PgLogEventsNote,
+                ViewerRefreshFailure.Report($"{_server.DisplayName}: PostgreSQL Log Events", null, clock.ElapsedMilliseconds, ex, hasRange: true), null);
         }
     }
 
